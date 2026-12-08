@@ -5,7 +5,7 @@ import path from "node:path";
 import { DEFAULT_ATTRIBUTION, withViaOrchid } from "../attribution/attribution.js";
 import { baseOf, remoteOf } from "./merge.js";
 import { revertKey } from "./landed.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 /**
  * Undoing a landed stream, the git way (owner: nothing Orchid does may be beyond undoing). A
  * revert of what the stream's PR brought goes on a branch of its own and lands like any other
@@ -27,7 +27,7 @@ function lastMerge(env, stream) {
  * Without a commit of its own per reverted commit, so empty commits in the range don't stop it.
  */
 function revertArgs(root, baseRef, m) {
-    for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(LINE_BREAK)) {
+    for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(GIT_LINE)) {
         const [commit, first, ...others] = line.split(" ");
         if (first && others.includes(m.sha))
             return ["revert", "--no-commit", "-m", "1", commit];

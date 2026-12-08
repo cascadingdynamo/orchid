@@ -17,6 +17,7 @@ import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/san
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { ignoresOrchid } from "../init.js";
 /** Where to get git, by platform. */
 export const GIT_INSTALL = process.platform === "win32"
     ? "Install it from https://git-scm.com/download/win (or: winget install Git.Git)."
@@ -214,8 +215,8 @@ export function projectChecks(o) {
     }
     out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
     out.push(usagePacingCheck(config));
-    const ignore = existsSync(path.join(root, ".gitignore")) ? readText(path.join(root, ".gitignore")) : "";
-    out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
+    const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
+    out.push(ignoresOrchid(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
     const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n");
     const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
     out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });

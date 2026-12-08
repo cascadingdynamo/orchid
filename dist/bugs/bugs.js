@@ -3,7 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 export { DEFAULT_BUGS } from "./bugs-config.js";
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE = /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
@@ -211,7 +211,7 @@ export function changedSinceBase(cwd, base = "main") {
         return undefined;
     try {
         const out = git("diff", "--name-only", mergeBase, "HEAD");
-        return out ? out.split(LINE_BREAK) : [];
+        return out ? out.split(GIT_LINE) : [];
     }
     catch {
         return undefined;

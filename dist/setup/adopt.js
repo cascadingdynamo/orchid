@@ -13,7 +13,7 @@ import { foundationSections, hotspots } from "./hotspots.js";
 import { setupFromLockfile } from "./lockfile.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, PARAGRAPH_BREAK, readText } from "../text/lines.js";
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
 function git(root, ...args) {
@@ -67,7 +67,7 @@ export function surveyProject(root, extra = {}) {
     const text = readme ? readText(readme) : "";
     const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
     const description = text
-        .split(/\n\s*\n/)
+        .split(PARAGRAPH_BREAK)
         .map((p) => p.trim())
         .find((p) => p && !p.startsWith("#") && !p.startsWith("[!") && !p.startsWith("<") && !p.startsWith("```"))
         ?.replace(/\s+/g, " ")
@@ -138,7 +138,7 @@ export function surveyProject(root, extra = {}) {
         ...subdirs(path.join(root, ".github")).includes("workflows") ? readdirSync(path.join(root, ".github", "workflows")).map((f) => `.github/workflows/${f}`) : [],
         ...[".gitlab-ci.yml", ".woodpecker.yml", "Jenkinsfile", ".circleci/config.yml"].filter((f) => existsSync(path.join(root, f))),
     ];
-    const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(LINE_BREAK).filter(Boolean);
+    const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(GIT_LINE).filter(Boolean);
     const remoteUrl = git(root, "remote", "get-url", "origin");
     const issues = extra.issues ?? [];
     return {

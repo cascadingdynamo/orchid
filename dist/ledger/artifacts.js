@@ -3,7 +3,7 @@ import path from "node:path";
 import { crc32, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
 import { credentialPath } from "./agent-images.js";
 import { readInsideOnce } from "./images.js";
-import { embeddedStreams, inflateLenient } from "./embedded.js";
+import { embeddedStreams, inflateWhole } from "./embedded.js";
 /**
  * Spike artifacts (#136): `orchid share` posts a file a spike made (an HTML prototype, a zip, a
  * diagram, a report, data) to the spike's Discord thread with a note on what to evaluate. It reuses
@@ -586,20 +586,39 @@ function contents(name, data, label, room, layers, depth = 0) {
         throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
     // A plain file's compressed text (a PDF's Flate streams, a PNG's zTXt) is scanned as the file (#229).
     if (kind === "file")
-        return [{ name, data }, ...embeddedStreams(data, label, (raw) => room.inflate(inflateLenient, raw)).map((d) => ({ name, data: d }))];
+        return [{ name, data }, ...embedded(name, data, label, room, layers, depth)];
     if (depth > 0)
         throw new Error(`${label} holds another archive (${name}), which Orchid does not unpack to check. Put its files in the zip directly.`);
     layers.push(data);
+    // An archive's own bytes are read as a picture or PDF too: a PNG or PDF with a zip after it (a
+    // polyglot) opens as either, and a stored PDF's streams are in the zip's bytes as they are.
+    const outer = embedded(name, data, label, room, layers, depth);
     const inside = (e) => contents(e.name, e.data, label, room, layers, depth + 1);
+    // The files inside first, so a secret found in one is named by its file.
     if (kind === "zip")
-        return zipEntries(data, label, room, layers).flatMap(inside);
+        return [...zipEntries(data, label, room, layers).flatMap(inside), ...outer];
     if (kind === "tar")
-        return tarEntries(data, label, layers).flatMap(inside);
+        return [...tarEntries(data, label, layers).flatMap(inside), ...outer];
     const inner = room.inflate(gunzipSync, data);
     layers.push(inner);
     const unzipped = name.replace(/\.svgz$/i, ".svg").replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
     // A gzip holds one file; a tar inside it is read as part of the same archive.
-    return sniff(unzipped, inner) === "tar" ? tarEntries(inner, label, layers).flatMap(inside) : inside({ name: unzipped, data: inner });
+    return [...(sniff(unzipped, inner) === "tar" ? tarEntries(inner, label, layers).flatMap(inside) : inside({ name: unzipped, data: inner })), ...outer];
+}
+/** PDF attachments inside one another past this are refused (each is smaller, but the work is bounded). */
+const MAX_ATTACHMENT_DEPTH = 8;
+/**
+ * What a file holds in compressed streams and encoded strings (src/ledger/embedded.ts), scanned as
+ * the file; a PDF's attachment is checked as a file of its own, one level down.
+ */
+function embedded(name, data, label, room, layers, depth) {
+    return embeddedStreams(data, label, (raw) => room.inflate(inflateWhole, raw)).flatMap((e) => {
+        if (!e.attachment)
+            return [{ name, data: e.data }];
+        if (depth >= MAX_ATTACHMENT_DEPTH)
+            throw new Error(`${label} has PDF attachments nested too deep for Orchid to check.`);
+        return contents(`${name} (attachment)`, e.data, label, room, layers, depth + 1);
+    });
 }
 /**
  * Why `bytes` (a file called `name`) must not leave this machine, or undefined. Checks the name and

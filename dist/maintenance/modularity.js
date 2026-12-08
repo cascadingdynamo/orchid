@@ -5,7 +5,7 @@ import { ownsPath } from "../streams/next.js";
 import { branchChanges, CODE_FILE, commentText, TEST_FILE } from "./diff.js";
 import { importSpecifiers, resolveImport } from "./imports.js";
 import { GENERATED_OUTPUT } from "./health-config.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 const generated = (file) => ownsPath([...GENERATED_OUTPUT], file);
 const normal = (l) => l.trim().replace(/\s+/g, " ");
 /** Lines too common to mean anything when repeated. */
@@ -19,7 +19,7 @@ function meaningful(text, file) {
 function trackedCode(cwd) {
     try {
         return execGit(["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-            .split(LINE_BREAK)
+            .split(GIT_LINE)
             .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
             .slice(0, 5000);
     }

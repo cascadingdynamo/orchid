@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, readText } from "../text/lines.js";
 const recordKey = (task) => `health:${task}`;
 const SPIKE_KEY = (task) => `task.kind:${task}`;
 const EXCEPTIONS = "ratchet.exceptions";
@@ -57,7 +57,7 @@ export function branchStart(cwd, base) {
             continue;
         }
         try {
-            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(LINE_BREAK).filter(Boolean);
+            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
             return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
         }
         catch {
@@ -74,7 +74,7 @@ export function touchedScopes(cwd, areas, base) {
         return undefined;
     const files = new Set();
     const changed = new Map(); // area → any change other than a deletion
-    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(LINE_BREAK)) {
+    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
         const [status, file] = line.split("\t");
         if (!status || !file)
             continue;

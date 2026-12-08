@@ -3,7 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE } from "../text/lines.js";
 export { DEFAULT_IDENTITY, identityConfig } from "./identity-config.js";
 /**
  * Keeping a project's look consistent (Marc: "the identity belongs to the project; Orchid
@@ -165,7 +165,7 @@ export function identityFindings(ledger, config, cwd) {
     const out = { newFiles: [], newTokens: [], ui: false };
     if (!base)
         return out;
-    const status = (git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`) ?? "").split(LINE_BREAK).filter(Boolean);
+    const status = (git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`) ?? "").split(GIT_LINE).filter(Boolean);
     const changed = status.map((l) => {
         const [s, f] = l.split("\t");
         return { status: s, file: f };
@@ -183,7 +183,7 @@ export function identityFindings(ledger, config, cwd) {
         if (c.status === "M" && TOKEN_FILE.test(c.file)) {
             const before = git(cwd, "show", `${base}:${c.file}`) ?? "";
             const had = new Set([...before.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
-            const added = (git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file) ?? "").split(LINE_BREAK).filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+            const added = (git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file) ?? "").split(GIT_LINE).filter((l) => l.startsWith("+") && !l.startsWith("+++"));
             for (const l of added) {
                 for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
                     const key = `${c.file}#${m[1]}`;

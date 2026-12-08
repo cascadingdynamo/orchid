@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
 import { outsideProjects } from "../setup/empty-dir.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 export const realShell = {
     run(cmd, args, cwd, env) {
         const options = { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
@@ -72,8 +72,8 @@ export function planUpdate(shell, root, ref = "origin/main") {
     if (shell.run("git", ["merge-base", "--is-ancestor", from, to], root).code !== 0) {
         throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
     }
-    const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(LINE_BREAK).filter(Boolean);
-    const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(LINE_BREAK).filter(Boolean);
+    const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_LINE).filter(Boolean);
+    const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(GIT_LINE).filter(Boolean);
     return {
         kind: "checkout",
         tag,
@@ -243,7 +243,7 @@ export function remoteReleaseTags(shell, root) {
     if (r.code !== 0)
         throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}).`);
     return r.stdout
-        .split(LINE_BREAK)
+        .split(GIT_LINE)
         .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
         .filter((t) => SEMVER.test(t))
         .sort(compareTags);

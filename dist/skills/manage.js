@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync 
 import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest } from "../archive/archive.js";
 import { readSkill } from "./skills.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Skill management (Marc, 2026-12-05: skills, without "skill creep"). Self-written skills are
  * project know-how only, named `orchid-<name>`, capped per project, proposed on Discord before
@@ -149,7 +149,7 @@ export function applyProposals(ledger, root, now = new Date(), by) {
 const KNOWN_OUTPUT = { superpowers: ["docs/superpowers", "docs/plans"] };
 function tracked(root) {
     try {
-        return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(LINE_BREAK).filter(Boolean);
+        return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
     }
     catch {
         return [];
