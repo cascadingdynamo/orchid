@@ -17,6 +17,10 @@ export const OWNER_ONLY = {
     /** Recording a stream as merged by hand, instead of `orchid stream merge`. */
     "stream.merged": "Only the owner records a stream as merged. Merge it with `orchid stream merge <name>`, or ask for it as an owner action.",
     "stream.not-now": "Only the owner says Not now to a stream.",
+    /** A task's kind once work on it started, or once a spike has its finding (#136): changing it then could skip production gates. */
+    "task.kind": "Only the owner changes the kind of a task that has started (or a spike that has its finding or has finished). Ask with `orchid question ask`.",
+    /** Reopening a spike stream (#136): a finished spike is dropped by design. */
+    "stream.reopen-spike": "Only the owner reopens a spike stream. Ask with `orchid question ask`.",
     idle: "Only the owner turns Idle on or off. Ask with `orchid question ask`.",
     /** `orchid pause` and `orchid resume`, as /orchid pause and /orchid resume do in Discord (#120). */
     pause: "Only the owner pauses or resumes Orchid. Ask with `orchid question ask`.",

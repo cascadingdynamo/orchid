@@ -27,7 +27,7 @@ import { posixShell, shellArgs } from "../shell/posix.js";
  * - A plan can declare a planned regression with a reason and an end date, approved at planning.
  * - Deleted code and its tests do not count as a coverage drop.
  * - A refusal tells the agent to rethink or ask for an exception, and counts toward the task's
- *   retry budget; spikes skip ratchets but cannot merge until they pass.
+ *   retry budget; spikes skip ratchets, and their code never lands (src/streams/spike.ts).
  */
 import { BEHAVIOURAL, DEFAULT_HEALTH, METRICS } from "./health-config.js";
 import { sizeTier } from "./file-size.js";

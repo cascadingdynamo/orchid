@@ -9,7 +9,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 `usage.maxReadingAgeHours`, after which a saved usage reading stops counting; see
 [old readings](operations.md#readings-that-are-old-or-left-over)),
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
-`followUpCap`, `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+`followUpCap`, `spikes` (`budget`: the minutes and tool calls of a cheap spike; see [Spikes](building-well.md#spikes)), `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
 `actors` switches off the parts that act on their own, by name: `githubSync`, `autoLand`,
 `branchCleanup`, `branchTidy`, `releases`, `updateOffer`, `updateRestart`, `approvals`,
@@ -50,6 +50,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 - `retryBudget`: 2
 - `repeatFailureLimit`: 3
 - `followUpCap`: 3
+- `spikes`: {"budget":{"minutes":45,"toolCalls":60}}
 - `bugs`: {"rootCauseAt":2,"testPattern":"(^|/)(test|tests|__tests__|spec)/|\...
 - `orchestratorEditable`: [".orchid/plans/",".orchid/streams/",".orchid/skills/drafts/",".orc...
 - `requireLedgerEntryForAgents`: true

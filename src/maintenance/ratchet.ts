@@ -2,6 +2,7 @@ import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
+import { isSpikeTask } from "../streams/spike.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -42,7 +43,7 @@ const NO_CHECK = "has no health check";
 export const exceptionTag = (task: string, metric: string, scope: string) => `ratchet:${task}:${metric}:${scope}`;
 
 export function isSpike(ledger: Ledger, taskId: string): boolean {
-  return ledger.getSetting(SPIKE_KEY(taskId)) === "spike";
+  return isSpikeTask(ledger, taskId);
 }
 export function setSpike(ledger: Ledger, taskId: string, on: boolean): void {
   ledger.setSetting(SPIKE_KEY(taskId), on ? "spike" : undefined);
@@ -56,33 +57,6 @@ export function healthRecord(ledger: Ledger, taskId: string): HealthRecord | und
 
 export function healthOn(config: OrchidConfig): boolean {
   return METRICS.some((m) => config.health.metrics[m].on);
-}
-
-/**
- * A spike skips ratchets while it explores, but cannot reach main until they pass. `block` is
- * the refusal when a spike in the stream holds the merge; `notes` are warnings to show. Both
- * `orchid stream merge` and Orchid's own landing pass ask here.
- */
-export function spikeHold(ledger: Ledger, config: OrchidConfig, stream: string, force = false): { block?: string; notes: string[] } {
-  const notes: string[] = [];
-  if (!healthOn(config)) return { notes };
-  for (const t of ledger.listTasks().filter((x) => x.stream_id === stream && isSpike(ledger, x.id))) {
-    const record = healthRecord(ledger, t.id);
-    const findings = record?.findings.filter((f) => !f.allowedBy) ?? [];
-    if (record && !findings.length) continue;
-    const gate = findings.some((f) => f.behavioural) || !record ? "ratchet" : "ratchet_vanity";
-    const mode = effectiveMode(ledger, config, gate, t);
-    const what = `${t.id} is a spike and cannot merge until its ratchets pass: ${record ? findings.slice(0, 3).map(formatFinding).join("; ") : "it has no health check"}. Run orchid health --task ${t.id}.`;
-    if ((mode === "block" || mode === "strict") && !force) {
-      ledger.logEvent("gate.blocked", { gate, stream, task: t.id, reason: what });
-      return { block: what, notes };
-    }
-    if (mode !== "off") {
-      ledger.logEvent(force ? "gate.forced" : "gate.would_block", { gate, stream, task: t.id, reason: what });
-      notes.push(what);
-    }
-  }
-  return { notes };
 }
 
 interface Touched {
