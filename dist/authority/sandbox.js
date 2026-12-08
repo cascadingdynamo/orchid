@@ -278,6 +278,63 @@ const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
 /** A `tee` and its arguments, up to the end of its command. */
 const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
 /**
+ * The command after quote removal, with $HOME and ${HOME} replaced by `home` where the shell expands
+ * them (unquoted or in double quotes, not in single quotes or escaped), and for each character of
+ * the result whether it was quoted or escaped, so a ~ the shell leaves alone is told apart (#296).
+ * Close enough for spotting paths; the shell reader (src/shell) keeps no per-character quoting.
+ */
+function homeExpanded(command, home) {
+    let text = "";
+    const quoted = [];
+    const put = (s, q) => {
+        text += s;
+        for (let k = 0; k < s.length; k++)
+            quoted.push(q);
+    };
+    let state = "none";
+    for (let i = 0; i < command.length; i++) {
+        const c = command.charAt(i);
+        if (state === "single" || state === "ansi") {
+            if (c === "'")
+                state = "none";
+            else if (c === "\\" && state === "ansi")
+                put(command.charAt(++i), true);
+            else
+                put(c, true);
+            continue;
+        }
+        // In double quotes a backslash escapes only $ ` " \ and a newline; elsewhere any character.
+        if (c === "\\" && (state === "none" || /[$`"\\\n]/.test(command.charAt(i + 1)))) {
+            put(command.charAt(++i), true);
+            continue;
+        }
+        const name = /^\$(?:HOME(?!\w)|\{HOME\})/.exec(command.slice(i));
+        if (name) {
+            put(home, state === "double");
+            i += name[0].length - 1;
+            continue;
+        }
+        if (state === "double") {
+            if (c === '"')
+                state = "none";
+            else
+                put(c, true);
+            continue;
+        }
+        if (c === "'")
+            state = "single";
+        else if (c === '"')
+            state = "double";
+        else if (c === "$" && command[i + 1] === "'") {
+            state = "ansi";
+            i++;
+        }
+        else
+            put(c, false);
+    }
+    return { text, quoted };
+}
+/**
  * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
  * a path that a denied folder covers and no allowed read does. The path comes from the error lines
  * themselves when they name any, so a failure elsewhere is never blamed on a hidden path the command
@@ -289,10 +346,16 @@ export function hiddenRead(command, output, fs, home = os.homedir()) {
     if (!errors.length)
         return undefined;
     const expand = (word) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
-    const cmd = command.replace(/\$\{?HOME\}?(?=\/)/g, "~");
-    const targets = [...(cmd.match(REDIRECT) ?? []), ...(cmd.match(TEE) ?? [])];
-    const writes = targets.flatMap((t) => t.match(PATH_WORDS) ?? []).map(expand);
-    const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
+    const { text: cmd, quoted } = homeExpanded(command, home);
+    const targets = [...cmd.matchAll(REDIRECT), ...cmd.matchAll(TEE)].filter((m) => !quoted[m.index]).map((m) => [m.index, m.index + m[0].length]);
+    const writes = [];
+    const reads = [];
+    for (const m of cmd.matchAll(PATH_WORDS)) {
+        // The shell expands ~ only unquoted and unescaped: a quoted one is the text "~", no path (#296).
+        if (m[0].startsWith("~") && quoted[m.index])
+            continue;
+        (targets.some(([a, b]) => m.index >= a && m.index < b) ? writes : reads).push(expand(m[0]));
+    }
     const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
     const inError = inErrors.length > 0;
     const under = (p, dir) => p === dir || p.startsWith(dir + path.sep);

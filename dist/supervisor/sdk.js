@@ -113,13 +113,13 @@ export function loadedFromInit(message) {
         pluginErrors: list(message.plugin_errors).map((e) => ({ plugin: clean(e?.plugin, 200), type: clean(e?.type, 60), message: clean(e?.message) })),
     };
 }
-/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
 /** Whether a Bash result that reached PostToolUse still reports a non-zero exit code. */
 function exitedNonZero(response) {
     const r = response;
     const code = r && typeof r === "object" ? (r.exitCode ?? r.exit_code ?? r.returnCode) : undefined;
     return typeof code === "number" && code !== 0;
 }
+/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
 function bashOutput(response) {
     if (typeof response === "string")
         return response;
