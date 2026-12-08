@@ -231,7 +231,8 @@ export class Supervisor {
             queuedMessages: this.outbox.length,
             pendingClear: this.pendingClear ?? null,
             turnActive: this.turnActive,
-            limit: this.limit
+            // The owner's pause wins over a usage limit held under it: every surface shows paused (#120).
+            limit: this.limit && this._state !== "paused"
                 ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks }
                 : null,
         };
@@ -1124,6 +1125,19 @@ export class Supervisor {
         const limit = this.limit;
         if (!limit)
             return;
+        // A pause the timer has not seen yet wins: the limit's work waits for the owner's resume (#120).
+        if (isPaused(this.ledger)) {
+            this.stopLimitTimer();
+            this.limit = undefined;
+            this.saveLimit();
+            if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open")
+                this.ledger.cancelQuestion(limit.questionId);
+            this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
+            this.pauseSeen = true;
+            this.setState("paused");
+            this.emit("alert", "The usage limit is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.");
+            return;
+        }
         this.stopLimitTimer();
         this.lastLimitAttempts = limit.attempts;
         this.limit = undefined;
