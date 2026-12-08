@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { idleRefusal, isIdle } from "../actors/index.js";
-import { editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand } from "../authority/index.js";
+import { editProblem, isAgentEnv, real, shellAuthorityProblem, tagWorkerCommand } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
@@ -391,9 +391,9 @@ function mainLandingGuard(payload, ctx, command) {
         `\`${cmd} stream pr <stream>\`; \`${cmd} stream merge <stream>\` then merges it once the required checks are green and the review is clean (high-risk work also waits for the owner's yes). ` +
         `To bring ${base} up to date, use \`git fetch ${remote} ${base}\` then \`git merge --ff-only ${remote}/${base}\`.`);
 }
-/** True when `file` (absolute or relative to root) is inside one of the allowed paths. */
+/** True when `file` (absolute or relative to root) is inside one of the allowed paths, after `..` and symlinks are resolved. */
 export function isEditable(file, root, allowed) {
-    const rel = path.relative(root, path.resolve(root, file)).split(path.sep).join("/");
+    const rel = path.relative(real(root), real(path.resolve(root, file))).split(path.sep).join("/");
     if (rel.startsWith("../") || path.isAbsolute(rel))
         return false;
     return allowed.some((a) => (a.endsWith("/") ? rel.startsWith(a) || rel + "/" === a : rel === a));

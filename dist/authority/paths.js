@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 /**
  * What an agent may not edit, for the orchestrator and workers alike: one list, read by the
@@ -24,22 +24,40 @@ export const OWNER_CONFIG_KEYS = [
 export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skills/drafts/", ".orchid/decisions/drafts/"];
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
-/** `p` with `..` and every symlink resolved: the nearest existing ancestor's real path, plus the rest. */
-function real(p) {
-    let dir = path.resolve(p);
-    const rest = [];
-    for (;;) {
+/**
+ * `p` with `..` and every symlink resolved, also where the path does not exist yet: each component
+ * that is a symlink is followed (a dangling one too, to where it points), and the components past
+ * the last existing one are kept as written. Gives up after 40 links (a loop) and returns `p`
+ * resolved as far as it got.
+ */
+export function real(p) {
+    const todo = path.resolve(p).split(path.sep).filter(Boolean);
+    let done = path.parse(path.resolve(p)).root;
+    let hops = 0;
+    while (todo.length) {
+        const part = todo.shift();
+        if (part === "..") {
+            done = path.dirname(done);
+            continue;
+        }
+        const next = path.join(done, part);
+        let link;
         try {
-            return path.join(realpathSync(dir), ...rest);
+            if (lstatSync(next).isSymbolicLink())
+                link = readlinkSync(next);
         }
         catch {
-            const up = path.dirname(dir);
-            if (up === dir)
-                return path.resolve(p);
-            rest.unshift(path.basename(dir));
-            dir = up;
+            link = undefined;
         }
+        if (link === undefined || ++hops > 40) {
+            done = next;
+            continue;
+        }
+        const target = path.resolve(done, link);
+        todo.unshift(...target.split(path.sep).filter(Boolean));
+        done = path.parse(target).root;
     }
+    return done;
 }
 function inside(dir, file) {
     const rel = path.relative(real(dir), real(file));
