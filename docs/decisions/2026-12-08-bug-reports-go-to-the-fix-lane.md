@@ -47,6 +47,19 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
   drafted and none will get the fix lane (chosen or from its title), the prompt says so: a draft
   can be proposed again with `--lane fix`, while one already asked is the owner's to decide, so
   the drafter waits for their answer rather than drafting a second fix piece and asking twice.
+- **One table decides the guard** (review round 4 of #282). The guard had grown four edge cases
+  one at a time; the last let an accepted feature-lane task be drafted again as a fix, asking the
+  owner twice. It is now one decision from a table of piece state (draft, failed, asked, accepted
+  and not started, accepted and under way, dropped) by lane (src/orchestrator/fix-lane.ts): a
+  fix-lane piece silences it; a draft or failed piece is proposed again with `--lane fix`; an asked
+  one waits; an accepted one not started gets its lane set; one under way is left alone; and only
+  when none of them is the fix is a new fix drafted. `stream open --lane fix` was not a route for
+  the accepted task: fix work is decided by the task's own lane (the roadmap-done Idle refuses it,
+  and usage pacing passes only fix tasks). So proposing an accepted task piece again with its
+  accepted title and goal and `--lane` sets its task's lane, only while the task has not started
+  (inbox, planned or ready, in no stream), and asks the owner nothing: the lane was always the
+  drafter's choice, and the owner's accept was about the work, not the lane. No new command or
+  option. While such a task waits and nothing else is open, the guard stays in the prompt.
 - **Adopt's checks are not a gate.** Since [Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)
   adopt drafts no "Adopt Orchid" phase, so nothing turns its checks (doctor, tests, docs check,
   health baseline) into a task the owner's request depends on. The checks stay the owner's steps

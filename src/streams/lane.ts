@@ -27,9 +27,12 @@ const LINE = String.raw`^[\t >#*-]*`;
 const AFTER_HEAD = "on|in|when|while|after|at|with|from|that|which|where|if|during|for|of|caused|introduced|found|it|they|this|and|so|by|to|since|under|we|you";
 // Bug, crash, regression or defect as the head of the thing fixed: followed by the end of the line,
 // any Unicode punctuation, AFTER_HEAD, or an issue number. Punctuation joined to the word counts
-// unless it is a hyphen, apostrophe or underscore, which make a compound or possessive
-// ("bug-tracker", "crash's log"). Not as a modifier of another noun ("crash logs", "bug bounty"). Needs the u flag.
-const FIXED_THING = String.raw`(?:bugs?|crash(?:es)?|regressions?|defects?)(?=[ \t]*$|[ \t]+\p{P}|(?![-\u2010\u2011'\u2019_])\p{P}|\s+(?:${AFTER_HEAD})\b|\s+#\d)`;
+// unless it joins a compound or possessive ("bug-tracker", "crash's log", "bug–tracker"): COMPOUND_JOINERS.
+// Not as a modifier of another noun ("crash logs", "bug bounty"). Needs the u flag.
+// Hyphens (ASCII, U+2010, U+2011, the en dash U+2013 when joined, small U+FE63, fullwidth U+FF0D),
+// apostrophes (ASCII, U+2019, fullwidth U+FF07) and connectors (underscore, undertie U+203F).
+const COMPOUND_JOINERS = String.raw`\-\u2010\u2011\u2013\uFE63\uFF0D'\u2019\uFF07_\u203F`;
+const FIXED_THING = String.raw`(?:bugs?|crash(?:es)?|regressions?|defects?)(?=[ \t]*$|[ \t]+\p{P}|(?![${COMPOUND_JOINERS}])\p{P}|\s+(?:${AFTER_HEAD})\b|\s+#\d)`;
 
 const BUG_WORDING: readonly RegExp[] = [
   // A heading or prefix: "Bug:", "Bug report:", "Bugfix:", "Regression:", "Fix:", "fix(scope):".

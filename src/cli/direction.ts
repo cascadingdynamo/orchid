@@ -119,12 +119,16 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .requiredOption("--goal <name>", "the goal it serves")
     .option("--text <text>", "what it does, in a line")
     .option("--why <line>", "why you recommend accepting it, in a line")
-    .option("--lane <lane>", "fix or feature (default: fix when its own wording is a bug report, else feature)")
+    .option("--lane <lane>", "fix or feature (default: fix when its own wording is a bug report, else feature). On a task the owner accepted that has not started, with its accepted title and goal, sets only its lane")
     .action((id: string, title: string, opts: { goal: string; text?: string; why?: string; lane?: string }) => {
       const ledger = ctx.open().ledger;
       drafter();
       const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why, lane: opts.lane }, who().actor);
-      const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
+      // An accepted task proposed again with --lane only changes its lane (round 4).
+      const out =
+        p.status === "accepted"
+          ? `${id} "${p.name}" now goes to the ${ledger.getTask(id)!.lane} lane; the owner accepted it already and is not asked again.`
+          : asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
       ctx.refresh();
       deps.out(out);
     });

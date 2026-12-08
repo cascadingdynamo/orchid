@@ -264,7 +264,7 @@ describe("the plan, piece by piece (#97)", () => {
     proposeTask(ledger, { task: "D1", title: "Dark mode", goal: "v0.2" }, "orchestrator");
     const text = firstPlanSection(ledger, "orchid", 0).join("\n");
     expect(text).toMatch(NONE);
-    expect(text).toMatch(/If the fix is D1, propose it again under the same id with `--lane fix`\./);
+    expect(text).toMatch(/D1 is not asked yet: if it is the fix, propose it again under the same id with `--lane fix`\./);
     proposeTask(ledger, { task: "X1", title: "Export no longer crashes", goal: "v0.2", lane: "fix" }, "orchestrator");
     expect(firstPlanSection(ledger, "orchid", 0).join("\n")).not.toMatch(NONE);
   });
@@ -300,7 +300,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect(getPiece(ledger, taskPieceId("R1"))!.status).toBe("asked");
     const text = firstPlanSection(ledger, "orchid", 1).join("\n");
     expect(text).toMatch(/No task piece drafted so far goes to the fix lane \(R1\)/);
-    expect(text).toMatch(/R1 is already asked: if the fix is among them, do not draft it again; wait for the owner's answer \(Change lets them reword it\)\./);
+    expect(text).toMatch(/R1 is already asked: if it is the fix, draft nothing for it and wait for the owner's answer\./);
     expect(text).not.toMatch(/propose it again/);
   });
 
@@ -468,5 +468,57 @@ describe("the plan, piece by piece (#97)", () => {
     await orchid(repo, ["plan", "apply"], AGENT);
     const p = testProject(repo);
     expect(getGoal(p.ledger, "G")).toMatchObject({ set_by: "approvals" });
+  });
+});
+
+describe("an accepted task piece's lane (round 4)", () => {
+  function accepted(title = "Repair export") {
+    const { ledger, paths } = project();
+    proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
+    askPieces(ledger);
+    answer(ledger, goalPieceId("v0.2"), "Accept");
+    applyPieces(ledger, paths, "approvals");
+    proposeTask(ledger, { task: "R1", title, goal: "v0.2" }, "orchestrator");
+    askPieces(ledger);
+    answer(ledger, taskPieceId("R1"), "Accept");
+    applyPieces(ledger, paths, "approvals");
+    return { ledger, paths };
+  }
+
+  it("proposing it again with --lane sets the lane of its task while it has not started, asking nothing", () => {
+    const { ledger } = accepted();
+    const questions = ledger.listQuestions().length;
+    const p = proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2", lane: "fix" }, "orchestrator");
+    expect(p).toMatchObject({ status: "accepted", lane: "fix" });
+    expect(ledger.getTask("R1")!.lane).toBe("fix");
+    expect(ledger.listQuestions().length).toBe(questions);
+    expect(ledger.listEvents({ kind: "piece.lane_set" }).map((e) => e.payload)).toEqual([{ id: taskPieceId("R1"), task: "R1", from: "feature", to: "fix" }]);
+  });
+
+  it("refuses it without --lane, with other wording, or once the task has started", () => {
+    const { ledger } = accepted();
+    expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2" }, "orchestrator")).toThrow(/The task R1 is already accepted; only its lane can change/);
+    expect(() => proposeTask(ledger, { task: "R1", title: "Repair the export", goal: "v0.2", lane: "fix" }, "orchestrator")).toThrow(/accepted as "Repair export" for the goal "v0.2"/);
+    expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "Other", lane: "fix" }, "orchestrator")).toThrow(/accepted as "Repair export" for the goal "v0.2"/);
+    ledger.updateTask("R1", { status: "running" });
+    expect(() => proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2", lane: "fix" }, "orchestrator")).toThrow(/R1 has started \(running\); its lane stays feature/);
+    expect(ledger.getTask("R1")!.lane).toBe("feature");
+  });
+
+  it("a plan file that can't be drafted after the accept leaves the piece accepted, not back to draft", () => {
+    const { ledger, paths } = project();
+    proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
+    askPieces(ledger);
+    answer(ledger, goalPieceId("v0.2"), "Accept");
+    applyPieces(ledger, paths, "approvals");
+    proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2" }, "orchestrator");
+    askPieces(ledger);
+    answer(ledger, taskPieceId("R1"), "Accept");
+    // No .orchid folder to draft into: drafting the plan throws.
+    const out = applyPieces(ledger, { ...paths, orchidDir: undefined as unknown as string }, "approvals");
+    expect(out.map((o) => o.outcome)).toEqual(["accepted"]);
+    expect(getPiece(ledger, taskPieceId("R1"))!.status).toBe("accepted");
+    expect(ledger.getTask("R1")).toBeDefined();
+    expect(ledger.listEvents({ kind: "plan.draft_failed" }).map((e) => e.payload.task)).toEqual(["R1"]);
   });
 });

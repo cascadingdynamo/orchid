@@ -115,6 +115,19 @@ describe("the lane's wording test reads bug reports narrowly (#241)", () => {
     for (const t of ["Fix the bug-tracker link", "Fix the crash‑report uploader", "Fix the bug's root cause", "Fix the crash’s log viewer"]) expect(laneFor({ wording: [t] }), t).toBe("feature");
   });
 
+  it("takes an en dash, small or fullwidth hyphen, fullwidth apostrophe or undertie joined to the bug word as a compound (round 4)", () => {
+    const compounds = [
+      "Fix the bug\u2013tracker link",
+      "Fix the crash\uFF07s log viewer",
+      "Fix the crash\uFE63log viewer",
+      "Fix the crash\uFF0Dlog viewer",
+      "Fix the bug\u203Ftracker",
+    ];
+    for (const t of compounds) expect(laneFor({ wording: [t] }), t).toBe("feature");
+    // Spaced, the en dash still ends the bug word.
+    expect(laneFor({ wording: ["Fix the bug \u2013 export fails"] })).toBe("fix");
+  });
+
   it("takes and, so, by, to, since, under, we, you and an issue number after the bug word as the head (round 3)", () => {
     const fixes = [
       "Fix the bug so export keeps rows",
