@@ -8,6 +8,7 @@ import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
 import { globStart, pathKey, streamless, tryReal, within } from "./real-path.js";
+import { globEscape, globUnescape } from "../shell/glob.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
 function restrictedAllow(entries, file) {
@@ -144,8 +145,11 @@ function protectedForms(list, home) {
  * when `allowed` covers it. A path that cannot be resolved (a link loop) counts as a hit unless
  * `unresolved` is "pass" (a caller whose other checks refuse it already).
  *
- * `file` may be a pattern (a glob in a command or the Glob tool, `dir/*` for a search root): what
- * it may match is judged from its literal part (globStart). Its folder is judged as a path, and
+ * `file` is a glob source (src/shell/glob.ts): a path whose characters are all literal (none, or
+ * only marked, glob characters: plain text, or globEscape of a known path) is judged as a literal
+ * path, never cut at a `[` or `*` its name holds. A pattern (a glob in a command or the Glob tool,
+ * `dir/*` for a search root) is judged as written too, the word bash keeps when nothing matches,
+ * and by what it may match from its literal part (globStart): its folder is judged as a path, and
  * any protected place under that folder whose next name starts with the literal rest is a hit:
  * `~/.ssh/id_*` and `~/.git-credential?` are hits, `<worktree>/*.md` and `~/notes*` are not.
  */
@@ -161,16 +165,21 @@ function judgeAgainst(list, home, allowed, unresolved = "hit") {
     const places = protectedForms(list, home);
     const free = allowed.map((a) => path.resolve(expandHome(a, home)));
     return (file) => {
-        const raw = expandHome(file, home);
-        const abs = path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw;
-        return judgeUnder(file, abs, places, free, unresolved);
+        // `~` only where it is not marked literal; the home folder and the cwd are literal text.
+        const raw = file === "~" ? globEscape(home) : file.startsWith("~/") || (process.platform === "win32" && file.startsWith("~\\")) ? globEscape(home) + path.sep + file.slice(2) : file;
+        const abs = path.isAbsolute(globUnescape(raw)) ? raw : globEscape(process.cwd()) + path.sep + raw;
+        const literal = globStart(abs) < 0;
+        return judgeUnder(globUnescape(file), abs, literal, places, free, unresolved);
     };
 }
-/** pathUnder for an absolute path or pattern, with the protected places and allowed folders already resolved. */
-function judgeUnder(file, abs, places, free, unresolved) {
-    const glob = globStart(abs);
-    if (glob < 0) {
-        const forms = bothForms(abs);
+/**
+ * pathUnder for an absolute glob source, with the protected places and allowed folders already
+ * resolved. `literal`: the source holds no glob (globStart), so it is one path, resolved as written
+ * and where it leads; otherwise a pattern, judged as described at pathUnder.
+ */
+function judgeUnder(file, abs, literal, places, free, unresolved) {
+    if (literal) {
+        const forms = bothForms(globUnescape(abs));
         if (forms === undefined)
             return unresolved === "hit" ? file : undefined;
         // Orchid's own install lives under ~/.local/share/orchid (the keeper's copy) and must stay readable.
@@ -183,12 +192,17 @@ function judgeUnder(file, abs, places, free, unresolved) {
         }
         return undefined;
     }
+    // The word as written: bash leaves a pattern that matches nothing as it is, a literal path.
+    const written = judgeUnder(file, globEscape(globUnescape(abs)), true, places, free, unresolved);
+    if (written !== undefined)
+        return written;
     // A pattern: its literal folder, and the start of the next name.
-    const literal = abs.slice(0, glob);
-    const cut = Math.max(literal.lastIndexOf("/"), process.platform === "win32" ? literal.lastIndexOf("\\") : -1);
-    const dir = literal.slice(0, cut + 1);
-    const partial = pathKey(literal.slice(cut + 1));
-    const inside = judgeUnder(file, dir, places, free, unresolved);
+    const glob = globStart(abs);
+    const literalPart = globUnescape(abs.slice(0, glob));
+    const cut = Math.max(literalPart.lastIndexOf("/"), process.platform === "win32" ? literalPart.lastIndexOf("\\") : -1);
+    const dir = literalPart.slice(0, cut + 1);
+    const partial = pathKey(literalPart.slice(cut + 1));
+    const inside = judgeUnder(file, globEscape(dir), true, places, free, unresolved);
     if (inside !== undefined)
         return inside;
     const forms = bothForms(dir);

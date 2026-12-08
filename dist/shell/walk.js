@@ -3,8 +3,9 @@ import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { globStart } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { globMatches, hasGlob } from "./glob.js";
+import { globEscape, globMatches, globUnescape, hasGlob, LIT, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
+import { programName, readOptions } from "./options.js";
 import { parseShell } from "./shell.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -69,32 +70,33 @@ function placed(from, q) {
 }
 /**
  * `~`, `~name`, `~/x`, `$HOME` and `${HOME}` expanded and made absolute (`..` kept for real()); a
- * path with any other variable, a glob or braces is UNKNOWN (expandWord places those). On Windows
+ * path with any other variable, a glob (any `[` too) or braces is UNKNOWN (expandWord places those). On Windows
  * the `?` of a device prefix (`\\?\C:\x`) is no glob (#226).
  */
 export function expandPath(from, p) {
     const q = homeWords(p);
     const glob = globStart(q);
-    if (q.includes("$") || (glob >= 0 && /[*?]/.test(q.slice(glob))) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q))
+    // Any `[` counts: a bracket that closes anywhere after it is a glob (#226 round 7).
+    if (q.includes("$") || (glob >= 0 && /[*?[]/.test(q.slice(glob))) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q))
         return UNKNOWN;
     return placed(from, q);
 }
 /**
- * Options that move a program to another folder before it reads its other words (#226 round 6):
- * the short letter (`-C dir`, `-Cdir`) and long names (`--directory=dir`, `--directory dir`, any
- * prefix of at least `--x`, as GNU getopt and npm's nopt take one). git's own are read by
- * parseGitArgs: `-C` (each relative to the last), `--work-tree` and `--git-dir`.
+ * Options that move a program to another folder before it reads its other words (#226 round 6),
+ * by the names the shared option reader gives them (src/shell/options.ts: `-C dir`, `-Cdir`,
+ * `--directory=dir`, a long abbreviation where the program takes one, tar's old-style `cfC`).
+ * git's own are read by parseGitArgs: `-C` (each relative to the last), `--work-tree` and `--git-dir`.
  */
 const FOLDER_OPTIONS = {
-    make: { short: "C", long: ["--directory"] },
-    gmake: { short: "C", long: ["--directory"] },
-    tar: { short: "C", long: ["--directory"] },
-    gtar: { short: "C", long: ["--directory"] },
-    bsdtar: { short: "C", long: ["--cd", "--directory"] },
-    npm: { short: "C", long: ["--prefix"] },
-    pnpm: { short: "C", long: ["--dir"] },
-    yarn: { short: "", long: ["--cwd"] },
-    go: { short: "C", long: [] },
+    make: ["-C", "--directory"],
+    gmake: ["-C", "--directory"],
+    tar: ["-C", "--directory"],
+    gtar: ["-C", "--directory"],
+    bsdtar: ["-C", "--cd", "--directory"],
+    npm: ["-C", "--prefix"],
+    pnpm: ["-C", "--dir"],
+    yarn: ["--cwd"],
+    go: ["-C"],
 };
 /**
  * Every folder a command's relative words may be read from: where it runs, then each folder an
@@ -102,11 +104,12 @@ const FOLDER_OPTIONS = {
  * one before, as `cd` would (`make -C a -C b` is a/b). A check judges each relative word from each
  * of them, so the order the program reads its options in does not matter (make reads -C first,
  * wherever it is). UNKNOWN among them when one cannot be placed (a variable, a glob), or when the
- * option is bundled where its value cannot be told apart (`tar -xCf d`, `make -kC d`, tar's
- * `xCf d`): then a relative word may be anywhere.
+ * option reader is not sure the word is that option or which value it takes (a letter before it
+ * in a bundle that its table does not list, an abbreviation that fits more than one option): then
+ * a relative word may be anywhere.
  */
 export function workingDirs(words, dir) {
-    const name = path.basename(words[0] ?? "").replace(/\.exe$/i, "").toLowerCase();
+    const name = programName(words[0] ?? "");
     const dirs = [dir];
     let cur = dir;
     const move = (to) => {
@@ -129,30 +132,16 @@ export function workingDirs(words, dir) {
         }
         return [...new Set(dirs)];
     }
-    const spec = Object.hasOwn(FOLDER_OPTIONS, name) ? FOLDER_OPTIONS[name] : undefined;
-    if (!spec)
+    const folder = Object.hasOwn(FOLDER_OPTIONS, name) ? FOLDER_OPTIONS[name] : undefined;
+    const read = folder ? readOptions(name, words.slice(1)) : undefined;
+    if (!folder || !read)
         return dirs;
-    const args = words.slice(1);
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === "--")
-            break;
-        if (a.startsWith("--")) {
-            const eq = a.indexOf("=");
-            const given = eq < 0 ? a : a.slice(0, eq);
-            if (given.length >= 3 && spec.long.some((l) => l.startsWith(given)))
-                move(eq < 0 ? (args[++i] ?? "") : a.slice(eq + 1));
+    for (const o of read.options) {
+        if (!o.could.some((c) => folder.includes(c)))
             continue;
-        }
-        // tar's old style: options bundled in the first word without a dash, their values after it in order.
-        const oldTar = i === 0 && (name === "tar" || name === "gtar" || name === "bsdtar") && /^[A-Za-z]+$/.test(a);
-        if (!spec.short || !(a.startsWith("-") || oldTar) || !a.includes(spec.short))
-            continue;
-        if (a === `-${spec.short}`)
-            move(args[++i] ?? "");
-        else if (a.startsWith(`-${spec.short}`))
-            move(a.slice(2));
-        else
+        if (o.value !== undefined)
+            move(o.value);
+        if (!o.sure || o.value === undefined || o.could.some((c) => !folder.includes(c)))
             dirs.push(UNKNOWN);
     }
     return [...new Set(dirs)];
@@ -165,14 +154,21 @@ export const BRACE_CAP = 64;
  * neither is literal text, as in bash. `${` is a variable, not a brace.
  */
 function firstBrace(w) {
-    for (let i = w.indexOf("{"); i >= 0; i = w.indexOf("{", i + 1)) {
-        if (i > 0 && w[i - 1] === "$")
+    for (let i = 0; i < w.length; i++) {
+        // A character marked literal (a quoted `{`, src/shell/glob.ts) is no brace.
+        if (w[i] === LIT) {
+            i++;
+            continue;
+        }
+        if (w[i] !== "{" || (i > 0 && w[i - 1] === "$" && w[i - 2] !== LIT))
             continue;
         let depth = 0;
         const cuts = [];
         for (let j = i; j < w.length; j++) {
             const c = w[j];
-            if (c === "{")
+            if (c === LIT)
+                j++;
+            else if (c === "{")
                 depth++;
             else if (c === "}" && --depth === 0) {
                 const body = w.slice(i + 1, j);
@@ -211,36 +207,67 @@ export function braceWords(word, cap = BRACE_CAP) {
     return out;
 }
 /**
- * Every path a word may name, as bash makes them (#226): braces expanded first, then `~` and
- * `~name` in each alternative, each placed from `from`. An alternative with a glob is kept as a
- * pattern, for a check that judges it by its literal part (src/authority/sandbox.ts), and, when
- * `glob` (bash expands it: the word's glob is unquoted), with every path it matches on disk
- * (src/shell/glob.ts, round 6), each a plain path judged where it really leads; `names` is the
- * Glob tool's reading of `**`. An alternative that cannot be placed because `from` is unknown is
- * left out. Undefined when the word cannot be judged at all (too many alternatives, a `~name`
- * whose home is unknown, a glob past its cap or over a folder it cannot read): the caller refuses it.
+ * `~`, `~name`, `$HOME` and `${HOME}` in a glob source (src/shell/glob.ts) expanded, the home folder
+ * marked literal; a `~` or `$` marked literal (quoted) is left as it is. A `~name` whose home is
+ * unknown, or whose name is partly quoted, is left as written (TILDE still matches it).
  */
-export function expandWord(from, word, glob = { expand: true }) {
-    const alts = braceWords(word);
-    if (alts === undefined)
-        return undefined;
+function homeSource(p) {
+    const home = globEscape(homedir());
+    const t = TILDE.exec(p);
+    const at = t && !t[1].includes(LIT) ? userHome(t[1]) : undefined;
+    const q = t && at !== undefined ? globEscape(at) + p.slice(t[0].length) : p;
+    return q.replace(/(?<!\u0001)(?:\$\{HOME\}|\$HOME\b)/g, () => home);
+}
+/** A glob source made absolute from the literal folder `from`, as placed() does. */
+function placedSource(from, q) {
+    if (TILDE.test(q))
+        return UNKNOWN;
+    if (driveRelative(q))
+        return UNKNOWN;
+    const w = windowsPath(q);
+    if (path.isAbsolute(globUnescape(w)))
+        return w;
+    return from === UNKNOWN ? UNKNOWN : windowsPath(globEscape(from) + path.sep + w);
+}
+/**
+ * Every path a word may name, as bash makes them (#226), as glob sources (src/shell/glob.ts): the
+ * word's own characters marked literal where it quotes or escapes them, and the folder `from`
+ * marked literal all through. Braces expanded first (a marked brace is text), then `~` and
+ * `~name` in each alternative, each placed from `from`. An alternative with a glob is kept as a
+ * pattern, for a check that judges it by its literal part (src/authority/sandbox.ts), with every
+ * path it matches on disk (src/shell/glob.ts, round 6), each a literal path judged where it really
+ * leads; `names` is the Glob tool's reading of `**`. A literal alternative stays literal: its `[`
+ * or `*` is part of its name. An alternative that cannot be placed because `from` is unknown is
+ * left out. A quoted leading `~` is read both as the folder named `~` and as home, since some
+ * programs expand it themselves. With `match: false`, the patterns are kept as they are and nothing is read from disk.
+ * `why` when the word cannot be judged at all, for the caller to refuse: `over`, too many
+ * alternatives or a glob past its cap or over a folder it cannot read; `home`, a `~name` whose home
+ * is unknown.
+ */
+export function expandWord(from, source, glob = {}) {
+    const braced = braceWords(source);
+    if (braced === undefined)
+        return { why: "over" };
+    // A quoted leading `~` is a folder named `~` to bash, but some programs expand it themselves
+    // (git's config paths, ssh): read both ways.
+    const alts = braced.flatMap((a) => (a.startsWith(LIT + "~") ? [a, a.slice(1)] : [a]));
     const out = [];
     for (const alt of alts) {
-        const q = homeWords(alt);
+        const q = homeSource(alt);
         if (TILDE.test(q))
-            return undefined;
-        const p = placed(from, q);
+            return { why: "home" };
+        const p = placedSource(from, q);
         if (p === UNKNOWN)
             continue;
         out.push(p);
-        if (!glob.expand || !hasGlob(p))
+        if (glob.match === false || !hasGlob(p))
             continue;
         const matches = globMatches(p, { names: glob.names });
         if (matches === undefined)
-            return undefined;
+            return { why: "over" };
         out.push(...matches.filter((m) => m !== p));
     }
-    return out;
+    return { paths: out };
 }
 /**
  * On Windows, `C:foo` is relative to drive C's own current folder, which only the process that
@@ -270,7 +297,9 @@ const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while",
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
-const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern });
+const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
+/** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
+const sourceOf = (a) => a.source ?? a.text;
 const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack] });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
@@ -301,7 +330,7 @@ function walkList(list, at, w, depth) {
                     return found;
             }
             // `(( ... ))` is arithmetic in this shell: seen as the command `((` with its text.
-            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false]) : undefined;
+            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)]) : undefined;
             if (arith)
                 return arith;
             if (item.kind === "case") {
@@ -366,9 +395,22 @@ function walkSubstitutions(word, at, w, depth) {
     }
     return undefined;
 }
+/**
+ * The one folder a word names, read from its glob source (#226 round 7): its quoted characters as
+ * written (`cd 'w[1]'`, `cd '~'` is the folder named `~`), `~` and `$HOME` expanded where bash does.
+ * UNKNOWN when it is not one known folder: a glob (any unquoted `[` too), braces, another variable,
+ * or a `~name` Orchid cannot look up.
+ */
+export function literalPlace(from, source) {
+    const q = homeSource(source);
+    if (hasGlob(q) || unmarked(q, "$") >= 0 || braceWords(q, 1)?.[0] !== q || TILDE.test(q))
+        return UNKNOWN;
+    const p = placedSource(from, q);
+    return p === UNKNOWN ? UNKNOWN : globUnescape(p);
+}
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
-    const target = (a) => (a === undefined ? homedir() : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text) ? UNKNOWN : expandPath(at.dir, a.text));
+    const target = (a) => (a === undefined ? homedir() : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text) ? UNKNOWN : a.source === undefined ? expandPath(at.dir, a.text) : literalPlace(at.dir, a.source));
     const rest = args.filter((a) => !/^-[LPe@]+$/.test(a.text));
     if (name === "cd") {
         const to = rest[0]?.text === "-" ? (at.prev ?? UNKNOWN) : target(rest[0]);
@@ -440,7 +482,7 @@ function walkCommand(cmd, at, w, depth) {
         }
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic), 
         // A word Orchid made (xargs' input) may be anything: counted as a glob.
-        words.map((x) => x.pattern ?? true));
+        words.map((x) => x.pattern ?? true), words.map(sourceOf));
         if (found)
             return found;
         const name = commandName(words[0].text);
