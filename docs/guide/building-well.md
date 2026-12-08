@@ -51,9 +51,10 @@ are instructions, not a gate: a check that refuses new checks would break the fi
 
 ## The done self-check
 
-At done, the worker maps each "Done when" line to the test or command that proves it, names
-the three likeliest ways the change fails with a test for each, and pins each changed guide's
-promises with a test (gate `selfcheck`; [details](honesty.md#the-done-self-check)). The
+At done, the worker maps each "Done when" line to the test or command that proves it (always
+required), names the likely ways the change fails with a test for each, as many as the change
+warrants (`none credible: <why>` for a trivial one), and pins with a test each promise a changed
+guide adds or changes (gate `selfcheck`; [details](honesty.md#the-done-self-check)). The
 reviewer reads it in `orchid task show`.
 
 ## The warn-mode standard

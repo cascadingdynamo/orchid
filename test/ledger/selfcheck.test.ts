@@ -49,10 +49,30 @@ describe("the done self-check", () => {
     const check = parseSelfCheck("## Done when\n- sums two numbers =>\n## Failure modes\n- overflow => t1\n");
     expect(selfCheckProblems(check, ["sums two numbers", "rejects strings"], ["docs/guide/sum.md"])).toEqual([
       'these "Done when" lines have no test or command: "sums two numbers", "rejects strings"',
-      "it names 1 of 3 likely ways the change fails, each with a test",
-      "these changed docs have no promise pinned by a test: docs/guide/sum.md",
+      'these changed docs have no promise pinned by a test (or "no promise changed: <why>"): docs/guide/sum.md',
     ]);
+    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- overflow =>\n"), [], [])).toEqual(['it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")']);
     expect(selfCheckProblems(undefined, [], [])).toEqual(["no self-check is recorded"]);
+  });
+
+  it("failure modes are proportionate: one is enough, and a trivial change may say none credible with a reason (#140)", () => {
+    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- overflow => t1\n"), [], [])).toEqual([]);
+    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- none credible: a typo in a log line\n"), [], [])).toEqual([]);
+    // The reason is required, and nothing at all is still a finding.
+    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- none credible:\n"), [], [])).toHaveLength(1);
+    expect(selfCheckProblems(parseSelfCheck("## Done when\n- x => t\n"), [], [])).toHaveLength(1);
+  });
+
+  it("a none credible self-check still blocks a Done when line with no proof (#140)", () => {
+    const check = parseSelfCheck("## Done when\n- sums two numbers =>\n## Failure modes\n- none credible: one-line change\n");
+    expect(selfCheckProblems(check, ["sums two numbers"], [])).toEqual(['these "Done when" lines have no test or command: "sums two numbers"']);
+  });
+
+  it("a changed doc needs a pinned promise only when its promises changed (#140)", () => {
+    const fixed = parseSelfCheck("## Failure modes\n- none credible: wording\n## Doc promises\n- docs/guide/sum.md: no promise changed: reworded one sentence\n");
+    expect(selfCheckProblems(fixed, [], ["docs/guide/sum.md"])).toEqual([]);
+    const bare = parseSelfCheck("## Failure modes\n- none credible: wording\n## Doc promises\n- docs/guide/sum.md: no promise changed:\n");
+    expect(selfCheckProblems(bare, [], ["docs/guide/sum.md"])).toHaveLength(1);
   });
 
   it("reads the task's Done when lines from its issue as the intake saved it; decision notes are not promise docs", () => {

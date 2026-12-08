@@ -58,13 +58,16 @@ Orchid reads agents' files only inside the project and its worktrees). `--templa
 ## Done when
 - <each Done when line> => <the test or command that proves it>
 ## Failure modes
-- <the three likeliest ways the change fails> => <the test that catches each>
+- <the likely ways the change fails, in proportion to it> => <the test that catches each>
+- (or, for a trivial change: none credible: <why>)
 ## Doc promises
-- docs/guide/x.md: <what it promises> => <the test that pins it>
+- docs/guide/x.md: <a promise it adds or changes> => <the test that pins it>
+- (or: docs/guide/y.md: no promise changed: <why>)
 ```
 
-An unmapped Done when line, fewer than three failure modes with tests, or a changed guide with
-no promise pinned is a finding (decision records, plugin prompts and the changelog are not
+An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
+(at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
+promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
 promise docs). `orchid task show` prints the self-check for the reviewer.
 
 `selfcheck` and `close_verify` block by default, in every project: the first self-run went past
