@@ -72,8 +72,8 @@ running; agents can't act." Your terminal, without the variable, works as before
 
 Answer questions; `--force` past a gate or the stream cap; promote inbox work; record a stream as
 merged by hand; Not now; Idle on or off; pause or resume Orchid; cut a release; apply adoption drafts; close a bug as
-won't fix; archive now; choose a sandbox; turn skills on or off; and change the owner keys of
-orchid.config.json. An agent asks for these with an action question, whose button runs the
+won't fix; archive now; choose a sandbox; turn skills on or off; get a one-time dashboard link
+(`orchid dashboard --link`, or `--open`, which no agent may run); and change the owner keys of orchid.config.json. An agent asks for these with an action question, whose button runs the
 command as you.
 
 ## Questions
@@ -110,6 +110,20 @@ files are refused whole: use the Edit tool for the rest of a config or roadmap.
 These are refused before they run, for the orchestrator and workers alike:
 
 - Answering, forcing, promoting and every other owner-only action, from any agent.
+- A Bash command or WebFetch that names a loopback address and the dashboard's port (the default
+  7420, or the port a running dashboard recorded) as a word: `127.x`, `localhost` (and
+  `localhost.`, `*.localhost`), `0.0.0.0`, `0:<port>`, `[::1]`, `[::]`, mapped IPv6, and the
+  decimal, hex and octal forms. This is defence in depth only: an interpreter (node, python) can
+  build the address at run time and still connect. The real barrier is the dashboard itself: the
+  page carries no secret, and its state button acts only for a browser holding the cookie from a
+  one-time link kept in a file only you can read ([the dashboard](dashboard.md#opening-it)).
+- Reading your logins and Orchid's own folder (the secrets file and the dashboard's link file):
+  a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
+  folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
+  `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)).
+- Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),
+  where the dashboard's entry lives, through Write, Edit or a Bash command that names it: an
+  entry's command runs as you when you click it.
 - Registering a blind reviewer (`orchid agent register --review`), from a worker: only you or the
   orchestrator do, and only for a fresh agent ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). Recording that review
   counts only from the reviewer's own worktree under its own session.
@@ -313,3 +327,13 @@ logins, or reach sites past the package registry. Acting through the daemon (abo
 first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
 no agents unless you choose restricted mode, and says so on every start.
 [The agent sandbox](sandbox.md) has what it covers and what it does not.
+
+### On native Windows
+
+Native Windows has no agent sandbox, so agents run in restricted mode: Orchid refuses tool calls
+before they run, but nothing at the operating system level stops a program. The refusals above
+still apply to agents' own tool calls, the reads of your logins and Orchid's folder included.
+Orchid's private files (the secrets file, the dashboard's link file) get an ACL for your account
+alone, which keeps other accounts out. Agents run as you, so it does not stop them, nor any other
+program running as you: such a program can read the link file. Native Windows is not the
+recommended setup; run Orchid under WSL2, which has the sandbox.
