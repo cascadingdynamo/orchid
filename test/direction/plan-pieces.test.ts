@@ -234,7 +234,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect(() => proposeGoal(ledger, { name: "Faster builds" }, "orchestrator")).toThrow(/already a release goal/);
     dropGoal(ledger, "Faster builds", { owner: true, actor: "owner" });
     // Its name is free again, but no task goes under it until the owner accepts it again.
-    expect(() => proposeTask(ledger, { task: "T9", title: "Cache", goal: "Faster builds" }, "orchestrator")).toThrow(/dropped the goal "Faster builds"/);
+    expect(() => proposeTask(ledger, { task: "T9", title: "Cache", goal: "Faster builds" }, "orchestrator")).toThrow(/dropped the goal "Faster builds" after accepting it; .*propose the goal again: orchid plan propose-goal "Faster builds"/);
     proposeGoal(ledger, { name: "Faster builds" }, "orchestrator");
     proposeGoal(ledger, { name: "Plugins" }, "orchestrator");
     const again = getPiece(ledger, goalPieceId("Faster builds"))!;

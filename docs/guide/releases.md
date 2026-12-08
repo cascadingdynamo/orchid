@@ -64,6 +64,11 @@ daemon's land pass (every 5 minutes) moves the release PR on:
   ([Where main really is](authority.md#where-main-really-is)).
 - Closed without merging: the release is cancelled, said once. Run `orchid release` again to
   start over.
+- Left by a run that stopped (an open PR, or a pushed `release/<tag>` branch with no PR): the
+  next `orchid release` takes it over only when its head is the release commit Orchid would make,
+  the same files on the same main. Otherwise it says how the head differs (an older main, more
+  than one parent, a parent not on main, other files) and to close the PR or delete the branch.
+  If it could not fetch the branch to compare, it says to rerun once the remote is reachable.
 
 The pending release is kept in the ledger, so a restart picks up where it stopped. Only one
 release waits at a time. Running `orchid release` while one waits moves that one on now

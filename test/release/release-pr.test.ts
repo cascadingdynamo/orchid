@@ -213,8 +213,8 @@ describe("a release through a PR where main is protected", () => {
     expect(tampered).not.toBe(tip);
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain(`PR #100 from release/v0.1.0 holds ${tampered.slice(0, 7)}, which changes other files than the release commit Orchid would make now on main (`);
-    expect(res.err).toContain("so Orchid won't take it over. Close the PR and delete the branch, then rerun.");
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${tampered.slice(0, 7)}, has different files from the release commit Orchid would make now on main (`);
+    expect(res.err).toContain("Close the PR and delete the branch, then rerun.");
     expect(pendingReleases(w.ledger())).toEqual([]);
     expect(w.pulls.prs).toHaveLength(1);
     expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tampered);
@@ -234,7 +234,7 @@ describe("a release through a PR where main is protected", () => {
     w.ci.set(head, "success");
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain(`PR #100 from release/v0.1.0 holds ${tip.slice(0, 7)}, built on an older main (${old.slice(0, 7)}); main has moved on to ${head.slice(0, 7)} since, so Orchid won't take it over. Close the PR and delete the branch, then rerun.`);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${tip.slice(0, 7)}, is built on an older main (${old.slice(0, 7)}); main has moved on to ${head.slice(0, 7)} since. Close the PR and delete the branch, then rerun.`);
     expect(res.err).not.toContain("didn't make");
     expect(pendingReleases(w.ledger())).toEqual([]);
     expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tip);
@@ -253,7 +253,7 @@ describe("a release through a PR where main is protected", () => {
     w.pulls.prs[0]!.headSha = merged;
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain(`PR #100 from release/v0.1.0 holds ${merged.slice(0, 7)}, a commit with 2 parents; the release commit Orchid makes has one, main at ${head.slice(0, 7)}, so Orchid won't take it over.`);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${merged.slice(0, 7)}, is a commit with 2 parents; the release commit Orchid makes has one, main at ${head.slice(0, 7)}.`);
     expect(pendingReleases(w.ledger())).toEqual([]);
   });
 
@@ -269,10 +269,24 @@ describe("a release through a PR where main is protected", () => {
     w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain(`origin already has a branch release/v0.1.0 with no PR whose commit holds `);
-    expect(res.err).toContain(`built on an older main (${old.slice(0, 7)})`);
-    expect(res.err).toContain("so Orchid won't reuse it. Delete the branch on the forge, then rerun.");
+    expect(res.err).toContain(`origin already has a branch release/v0.1.0 with no PR, and Orchid won't reuse it: its head, `);
+    expect(res.err).toContain(`is built on an older main (${old.slice(0, 7)})`);
+    expect(res.err).toContain("Delete the branch on the forge, then rerun.");
     expect(w.pulls.prs).toHaveLength(0);
+  });
+
+  it("when the release branch can't be fetched, says to rerun once the remote is reachable, not to delete anything (#195)", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // The PR's head can't be fetched: its branch is gone from the remote for now.
+    git(w.remote, "update-ref", "-d", "refs/heads/release/v0.1.0");
+    w.pulls.prs[0]!.headSha = "0123456789abcdef0123456789abcdef01234567";
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("Orchid could not fetch release/v0.1.0 from origin to compare PR #100's head, 0123456, with the release commit it would make. Rerun once origin is reachable.");
+    expect(res.err).not.toMatch(/delete the branch|Close the PR|0 parents/i);
+    expect(pendingReleases(w.ledger())).toEqual([]);
   });
 
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
