@@ -1,5 +1,5 @@
 ---
-description: Gate modes per stream and per task. Marc asked for gate modes per stream, set by the orchestrator, and settled on this shape.
+description: Gate modes per stream and per task, what high risk means, and one owner approval per high-risk plan (#286). Marc asked for gate modes per stream, set by the orchestrator, and settled on this shape.
 topic: gate modes per stream per
 status: active
 ---
@@ -42,4 +42,14 @@ on their own), a gate on the task was forced past after the yes, or no approval 
 Only then does landing ask, once per head commit, naming what departed. The adversarial review,
 the evidence on the final commit, the protected-file question and the release question are
 unchanged.
+
+## Amended 2026-12-08: what high risk means (#286 D4)
+
+The owner defined high risk proportionately. Work is high risk when it touches security,
+permissions or sandboxing; spending; data loss; publishing; the owner's config or protected
+files; or when it is a consequential, hard-to-reverse architecture change, a compatibility break
+or a data migration, where that is justified. Ordinary engineering work, such as refactors,
+internal changes and tests, is not high risk. The definition lives in one constant
+(`HIGH_RISK_MEANS` in src/ledger/gates.ts). The plan template and drafted plans carry it as a
+comment in ## Risk, so it never sets the tier itself, and the approval gate's message repeats it.
 

@@ -53,13 +53,23 @@ export function checkPlan(text: string): PlanCheck {
     }
   }
   const missing: string[] = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
-  const riskText = (sections.get("risk") ?? "").toLowerCase();
+  // The definition of high risk sits in a comment in drafts and the template; only the plan's own words set the tier.
+  const riskText = (sections.get("risk") ?? "").replace(/<!--[\s\S]*?-->/g, "").toLowerCase();
   const risk = (["high", "medium", "low"] as const).find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
   if (!missing.includes("Risk") && !risk) missing.push("Risk (say low, medium or high)");
   // Orchid's own draft (see plans.ts) needs reading first; the marker line is the proof.
   if (text.includes("<!-- draft:")) missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
   return { ok: missing.length === 0, missing, risk };
 }
+
+/**
+ * What high risk means, proportionately (#286 D4): the plan template, the drafted plan and the
+ * gates use this one definition. High risk is strict and waits for the owner's plan approval.
+ */
+export const HIGH_RISK_MEANS =
+  "High risk means it touches security, permissions or sandboxing; spending; data loss; publishing; the owner's config or protected files; " +
+  "or it is a consequential, hard-to-reverse architecture change, a compatibility break or a data migration. " +
+  "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
 
 export const PLAN_TEMPLATE = `# <task id>: <title>
 
@@ -68,6 +78,7 @@ What changes, and what is deliberately left out.
 
 ## Risk
 low | medium | high, and why. High-risk plans wait for the owner's approval.
+<!-- ${HIGH_RISK_MEANS} -->
 
 ## Test plan
 Which tests prove it works, run with \`orchid run test --task <id> -- <command>\`.
@@ -182,7 +193,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         if (spec && !/approves its spec/.test(spec.reason)) return { ...spec, patch };
         if (!planApproval(ctx.ledger, task.id)) {
           const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
-          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}. ${HIGH_RISK_MEANS}`, patch, gate: "approval" };
         }
       }
       // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.

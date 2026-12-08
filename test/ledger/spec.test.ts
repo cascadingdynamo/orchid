@@ -93,7 +93,7 @@ describe("specs", () => {
     l.close();
     plan(r, "H1", HIGH + SPEC);
     const asked = await orchid(r, ["task", "ready", "H1"]);
-    expect(asked.err).toMatch(/needs the owner's approval of its plan\. Asked the owner \(question #(\d+)\)/);
+    expect(asked.err).toMatch(/needs the owner's approval of its plan\..*Asked the owner \(question #(\d+)\)/);
     l = new Ledger(path.join(r, ".orchid", "orchid.db"));
     const [q] = l.listQuestions();
     expect(q!.text).toContain("This one answer approves the plan and its spec");

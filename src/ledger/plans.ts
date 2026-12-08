@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Task } from "./ledger.js";
-import { planPath } from "./gates.js";
+import { HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
 
 /**
@@ -109,6 +109,7 @@ export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "no
     "",
     "## Risk",
     "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",
+    `<!-- ${HIGH_RISK_MEANS} -->`,
     "",
     "## Test plan",
     ...(tests.length ? tests.map((t) => `- ${t}`) : []),

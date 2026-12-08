@@ -20,7 +20,10 @@ What changes, and what is deliberately left out.
 
 ## Risk
 low | medium | high, and why. Medium blocks on every gate; high is strict and waits for
-the owner's approval of this plan.
+the owner's approval of this plan. High risk means it touches security, permissions or
+sandboxing; spending; data loss; publishing; the owner's config or protected files; or it is a
+consequential, hard-to-reverse architecture change, a compatibility break or a data migration.
+Ordinary engineering (refactors, internal changes, tests) is not high risk.
 
 ## Test plan
 Which tests prove it works, run with `orchid run test --task <id> -- <command>`.
