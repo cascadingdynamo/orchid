@@ -18,7 +18,7 @@ import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
-import { blindReview } from "../streams/blind-review.js";
+import { activeReview, bindReviewer, evidenceLines } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { gitState, normalizePath, repoRelative } from "../git/worktrees.js";
@@ -55,7 +55,7 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
+import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
@@ -355,7 +355,7 @@ export async function runCli(argv, deps) {
         .option("--summary <text>", "short note on what the agent is doing")
         .option("--stream <id>", "stream the agent works in (default: its task's stream)")
         .addOption(new Option("--kind <kind>", "implementer edits; reviewer only reads").choices(["implementer", "reviewer"]).default("implementer"))
-        .option("--review <stream>", "a blind reviewer of this landed stream: Orchid makes its worktree, detached at the landed commit")
+        .option("--review <stream>", "a blind reviewer of this stream: Orchid makes its worktree, detached at the commit under review (the PR's head before merge, else the landed commit)")
         .option("--verify <task>", "a verifier of this task: Orchid makes its worktree, detached at the default branch")
         .option("--reproduce <task>", "a verifier reproducing this task's issue: Orchid makes its worktree, detached at the default branch, where it writes the failing test")
         .option("--json", "print the agent as JSON")
@@ -363,11 +363,13 @@ export async function runCli(argv, deps) {
         const p = open();
         // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
         if (opts.review || opts.verify || opts.reproduce) {
+            if (opts.review)
+                requireReviewRegistrar(whoHere(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
             const cfg = loadConfig(p.paths.root);
             const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
             if (!opts.review)
                 spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
-            const rev = opts.review ? (blindReview(p.ledger, opts.review)?.head ?? landed) : landed;
+            const rev = opts.review ? (activeReview(p.ledger, opts.review)?.head ?? landed) : landed;
             const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
             opts.worktree = checkWorktree(p.paths.root, name, rev);
             opts.kind = "reviewer";
@@ -383,6 +385,9 @@ export async function runCli(argv, deps) {
         const s = stream ? p.ledger.getStream(stream) : undefined;
         if (stream && !s)
             throw new Error(`No stream ${stream}`);
+        const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session) : undefined;
+        if (holder)
+            throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
         const created = p.ledger.registerAgent({
             stream_id: stream,
             kind: opts.kind,
@@ -396,6 +401,8 @@ export async function runCli(argv, deps) {
             status: opts.status,
             last_summary: opts.summary,
         });
+        if (opts.review)
+            bindReviewer(p.ledger, created.id, opts.review);
         refresh();
         if (opts.json)
             json(created);
@@ -414,6 +421,14 @@ export async function runCli(argv, deps) {
         .option("--summary <text>", "short note on progress or outcome")
         .option("--json", "print the agent as JSON")
         .action((id, opts) => {
+        const p = open();
+        // Session and worktree are who an agent is (src/authority/actor.ts): only the owner or the orchestrator moves them.
+        if (opts.session !== undefined || opts.worktree !== undefined) {
+            requireIdentityEdit(whoHere());
+            const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session, id) : undefined;
+            if (holder)
+                throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
+        }
         const patch = {
             status: opts.status,
             task_id: opts.task,
@@ -423,7 +438,7 @@ export async function runCli(argv, deps) {
             pid: opts.pid,
             last_summary: opts.summary,
         };
-        const updated = open().ledger.updateAgent(id, patch);
+        const updated = p.ledger.updateAgent(id, patch);
         refresh();
         if (opts.json)
             json(updated);
@@ -907,6 +922,7 @@ export async function runCli(argv, deps) {
             ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
             ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
             ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
+            ...evidenceLines(p.ledger, t.id).filter(Boolean),
         ]
             .filter(Boolean)
             .join("\n"));
