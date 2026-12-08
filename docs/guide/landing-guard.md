@@ -43,7 +43,8 @@ arithmetic, not a heredoc. It looks through `orchid run ... --` (including `node
 and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases too).
 
 It follows where each command runs: `cd`, `cd -`, `pushd` and `popd`, and a subshell's or a
-pipeline part's `cd` stays inside it. Paths with `~`, `$HOME` or `${HOME}` are expanded; a path
+pipeline part's `cd` stays inside it. Paths with `~`, `$HOME` or `${HOME}` are expanded, and a
+`..` is judged after the links before it are followed, as the OS walks it; a path
 with any other variable, a substitution or braces (`cd $SOMEWHERE`,
 `cd "$(git rev-parse --show-toplevel)"`) counts as possibly the main checkout, so a merge there
 is refused with a message asking for a literal path. A branch, ref or command named through an
