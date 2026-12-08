@@ -209,3 +209,36 @@ describe("draft plans for roadmap tasks", () => {
     expect((await orchid(repo, ["question", "ask", "Which colour for the board?", "--recommend", "approve", "--why", "Test reason."], ORCH)).out).toBe("2");
   });
 });
+
+describe("roadmap references match issue numbers as whole tokens (#113)", () => {
+  const roadmap = [
+    "# Plan",
+    "## Phase A",
+    "### Task 1: Ninety-four (#94)",
+    "Body of 94.",
+    "### Task 2: Ten (#10)",
+    "Body of 10.",
+    "## Phase B",
+    "### Task 3: Nine (#9)",
+    "Body of 9.",
+    "### Task 4: One (#1)",
+    "Body of 1.",
+    "",
+  ].join("\n");
+
+  it("resolves #9 and #94, #1 and #10, each to its own section and phase", () => {
+    expect(roadmapSection(roadmap, "#9")).toBe("Body of 9.");
+    expect(roadmapSection(roadmap, "#94")).toBe("Body of 94.");
+    expect(roadmapSection(roadmap, "#1")).toBe("Body of 1.");
+    expect(roadmapSection(roadmap, "#10")).toBe("Body of 10.");
+    expect(roadmapPhase(roadmap, "#9")).toBe("Phase B");
+    expect(roadmapPhase(roadmap, "#94")).toBe("Phase A");
+    expect(roadmapPhase(roadmap, "#1")).toBe("Phase B");
+    expect(roadmapPhase(roadmap, "#10")).toBe("Phase A");
+  });
+
+  it("a task for #9 does not cover #94's section in the gaps", () => {
+    const gaps = roadmapGaps(roadmap, [{ roadmap_ref: "#9", title: "x" }, { roadmap_ref: "#1", title: "y" }]);
+    expect(gaps).toEqual(["Task 1: Ninety-four (#94)", "Task 2: Ten (#10)"]);
+  });
+});

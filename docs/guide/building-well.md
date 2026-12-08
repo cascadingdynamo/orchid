@@ -30,7 +30,8 @@ leans on: an interface, a registry, a split. Its spec adds **Unblocks**. New-cod
 warn for it, but existing code must not get worse. The roadmap shows each task's kind.
 `orchid adopt` drafts foundation tasks for the worst spots of an existing codebase (giant
 files, copied logic, code that changes often), with characterization tests first where the
-code has none. A roadmap section titled `Foundation: ...` becomes a foundation task.
+code has none. A file counts as tested when a test imports it, directly or through a module
+that re-exports it; a test named after the file is the fallback where imports can't be read. A roadmap section titled `Foundation: ...` becomes a foundation task.
 
 ## How we build here
 

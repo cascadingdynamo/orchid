@@ -140,7 +140,9 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(run.code).toBe(0);
     expect(run.err).not.toMatch(/Set up stream/);
     await orchid(wt, t.jobs, "run", "test", "--", "true"); // started inside the worktree
-    await orchid(t.repo, t.jobs, "stream", "open", "ui-two", "--worktree", wt);
+    // A place is one live stream's at a time (#94): the first stream is dropped before the second opens there.
+    expect((await orchid(t.repo, t.jobs, "stream", "update", "ui", "--status", "dropped")).code).toBe(0);
+    expect((await orchid(t.repo, t.jobs, "stream", "open", "ui-two", "--worktree", wt)).code).toBe(0);
     expect(installs(wt)).toBe(1);
   });
 
@@ -215,11 +217,15 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(installs(t.repo)).toBe(0);
   });
 
-  it("never sets up the main checkout, even when a stream is opened on it", async () => {
+  it("never sets up the main checkout, even when a stream's record names it", async () => {
     const t = setup();
-    const opened = await orchid(t.repo, t.jobs, "stream", "open", "here", "--worktree", t.repo);
-    expect(opened.code).toBe(0);
-    expect(opened.err).not.toMatch(/Set up stream/);
+    // stream open refuses the main checkout (#94); a record from before that still names it.
+    const refused = await orchid(t.repo, t.jobs, "stream", "open", "here", "--worktree", t.repo);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/main checkout/);
+    const before = t.ledger();
+    before.addStream({ id: "here", worktree: t.repo });
+    before.close();
     expect(installs(t.repo)).toBe(0);
     expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "here", "--", "true")).code).toBe(0);
     expect(installs(t.repo)).toBe(0);
@@ -470,6 +476,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect((await orchid(t.repo, t.jobs, "stream", "setup", "again")).code).toBe(1);
     git(t.repo, "worktree", "remove", "--force", wt);
     git(t.repo, "worktree", "add", "-q", wt, "feat/wt-again");
+    expect((await orchid(t.repo, t.jobs, "stream", "update", "again", "--status", "dropped")).code).toBe(0);
     const reopened = await orchid(t.repo, t.jobs, "stream", "open", "again-two", "--worktree", wt);
     expect(reopened.err).toMatch(/Set up stream again-two's worktree/);
     expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "again-two", "--", "true")).code).toBe(0);

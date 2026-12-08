@@ -165,4 +165,19 @@ describe("orchid adopt", () => {
     expect(roadmap.indexOf("### Characterization tests: src/parser/huge.ts")).toBeLessThan(roadmap.indexOf("### Foundation: Split src/parser/huge.ts"));
     expect(roadmap).toContain("Depends on the characterization tests for src/parser/huge.ts.");
   });
+
+  it("counts a file as tested when a test imports it, directly or through a re-export, whatever the test is named", () => {
+    const repo = existing();
+    const big = (p: string) => Array.from({ length: 450 }, (_, i) => `export const ${p}${i} = ${i} * 2 + 1;`).join("\n");
+    write(repo, "src/cli/app.ts", big("a"));
+    write(repo, "src/hooks/handlers.ts", big("h"));
+    write(repo, "src/hooks/index.ts", 'export * from "./handlers.js";\n');
+    write(repo, "src/lonely.ts", big("l"));
+    write(repo, "test/cli/cli.test.ts", 'import { a0 } from "../../src/cli/app.js";\n');
+    write(repo, "test/hooks/hooks.test.ts", 'import { h0 } from "../../src/hooks/index.js";\n');
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "feat: more");
+    const tested = Object.fromEntries(surveyProject(repo).hotspots.map((h) => [h.file, h.tested]));
+    expect(tested).toEqual({ "src/cli/app.ts": true, "src/hooks/handlers.ts": true, "src/lonely.ts": false });
+  });
 });
