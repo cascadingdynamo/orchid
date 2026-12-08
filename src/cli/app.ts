@@ -1422,6 +1422,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   stream
+    .command("notes <name>")
+    .description("Print the stream's notes.")
+    .action((name: string) => {
+      const p = open();
+      if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}`);
+      const notes = streamNotesPath(p.paths.dir, name);
+      deps.out(existsSync(notes) ? readFileSync(notes, "utf8").trimEnd() : `Stream ${name} has no notes yet; add one with orchid stream note ${name} "..."`);
+    });
+
+  stream
     .command("list")
     .option("--json", "print JSON")
     .action((opts: { json?: boolean }) => {

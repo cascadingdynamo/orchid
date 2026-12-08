@@ -44,7 +44,8 @@ It writes `.orchid/adopt/`:
 - `orchid.config.json`: warn mode (gates log and warn, nothing is refused), as few streams
   as the lanes' guaranteed slots allow (3 with the default lanes), the issue sync on dry run,
   and versioning off. Every draft passes the same validation `orchid.config.json` gets at load;
-- `ROADMAP.md`: a first phase that adopts Orchid, then one phase per open milestone;
+- `ROADMAP.md`: a first phase that adopts Orchid, foundation tasks for the worst spots in the
+  code (docs/guide/building-well.md), then one phase per open milestone;
 - `docs/doc-map.json`: areas whose docs match them by name (docs/parser.md for a src/parser folder).
 
 Versioning starts off for an adopted project, since it already releases its own way: Orchid
