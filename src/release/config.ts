@@ -39,7 +39,7 @@ export interface ReleaseConfig {
   prerelease: PrereleaseConfig;
   /** Mark the GitHub release as a prerelease: "auto" for a channel or a 0.x version. */
   githubPrerelease: "auto" | "always" | "never";
-  /** "auto": package.json, pyproject.toml, Cargo.toml where they exist. [] keeps the version in tags only. */
+  /** "auto": package.json, package-lock.json, pyproject.toml, Cargo.toml where they exist. A list replaces it: name every file that holds the version. [] keeps the version in tags only. */
   files: "auto" | VersionFile[];
   changelog: ChangelogConfig | false;
   /** The branch releases are cut from. */
@@ -91,7 +91,7 @@ const BASE: ReleaseConfig = {
 
 /** Starting points. A project picks one with `preset` and overrides any key. */
 export const RELEASE_PRESETS: Record<string, Partial<ReleaseConfig>> = {
-  /** Semver from commits; the version lives in package.json (or pyproject.toml, Cargo.toml) and the tag. */
+  /** Semver from commits; the version lives in package.json and package-lock.json (or pyproject.toml, Cargo.toml) and the tag. */
   semver: {},
   /** The tag is the only version, files stay untouched, prereleases carry numbers only. */
   "tags-only": { files: [], prerelease: { suffix: "-{n}", channels: ["build"] } },

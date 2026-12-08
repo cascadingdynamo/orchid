@@ -1,11 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { withViaOrchid } from "../attribution/attribution.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { settleProposal } from "./propose.js";
+import { inReleaseTree } from "./tree.js";
 const KEY = "release.pending";
 export function pendingReleases(ledger) {
     try {
@@ -50,9 +48,11 @@ function must(shell, cwd, args) {
     return r.out;
 }
 /**
- * Commit the release on `release/<tag>` from the green commit at HEAD, in a scratch worktree so
- * the main checkout stays on main untouched, push that branch and open its PR. A PR already open
- * from that branch (a run that stopped before recording it) is taken over, not opened twice.
+ * Commit the release on `release/<tag>` from the green commit at HEAD, in a release tree
+ * (src/release/tree.ts) where release.checks run first, so the main checkout stays untouched;
+ * push that branch and open its PR. A PR already open from that branch (a run that stopped
+ * before recording it) is taken over, not opened twice, but only when its head is the commit
+ * Orchid would make: the same tree on the same parent.
  */
 export async function openReleasePr(o) {
     const { root, shell, config, plan, pulls, ledger } = o;
@@ -71,20 +71,27 @@ export async function openReleasePr(o) {
         throw new Error(`HEAD is at ${from.slice(0, 7)}, which is not on the forge's ${base} (${real.sha.slice(0, 7)}). Release from ${base} as it is on the forge.`);
     const found = await pulls.find(branch);
     let pr = found?.state === "open" && found.base === base && found.headSha ? found : undefined;
-    let headSha = pr?.headSha;
-    if (!pr) {
-        headSha = commitOnScratch(o, from);
+    // The release commit as Orchid makes it, the checks run on it. Whatever is already on the
+    // branch is used only if it is that commit: the same tree on the same parent.
+    const built = commitOnScratch(o, from);
+    let headSha = built;
+    if (pr) {
+        // An open PR left by a run that stopped before recording it is taken over, not opened twice.
+        if (!sameRelease(o, branch, built, pr.headSha, from))
+            throw new Error(`${branch} holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.`);
+        headSha = pr.headSha;
+    }
+    else {
         const tip = run(shell, root, ["ls-remote", config.remote, `refs/heads/${branch}`]).out.split(/\s/)[0];
-        if (tip && tip !== headSha) {
-            // Left by a run that pushed and stopped before opening the PR: the same release commit
-            // (same tree, same parent) is reused; anything else is not Orchid's to overwrite.
-            const same = run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok && run(shell, root, ["diff", "--quiet", headSha, tip]).ok && run(shell, root, ["rev-parse", `${tip}^`]).out === from;
-            if (!same)
+        if (tip && tip !== built) {
+            // Left by a run that pushed and stopped before opening the PR: the same release commit is
+            // reused; anything else is not Orchid's to overwrite.
+            if (!sameRelease(o, branch, built, tip, from))
                 throw new Error(`${config.remote} already has a branch ${branch} with other commits. Delete it on the forge, then rerun.`);
             headSha = tip;
         }
         else if (!tip) {
-            const pushed = run(shell, root, ["push", "-q", config.remote, `${headSha}:refs/heads/${branch}`]);
+            const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
             if (!pushed.ok)
                 throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split("\n").at(-1)}`);
         }
@@ -92,28 +99,30 @@ export async function openReleasePr(o) {
         pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
     }
     const list = pendingReleases(ledger);
-    list.push({ tag: plan.tag, version: plan.version, branch, base, from, pr: pr.number, url: pr.url, headSha: headSha, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, milestone: o.milestone, status: "open", at: (o.now ?? new Date()).toISOString() });
+    list.push({ tag: plan.tag, version: plan.version, branch, base, from, pr: pr.number, url: pr.url, headSha, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, milestone: o.milestone, status: "open", at: (o.now ?? new Date()).toISOString() });
     save(ledger, list);
     ledger.logEvent("release.pr_opened", { tag: plan.tag, pr: pr.number, url: pr.url, sha: headSha, milestone: o.milestone ?? null }, "supervisor");
-    return { ...pr, headSha: headSha };
+    return { ...pr, headSha };
+}
+/** Whether `candidate`, on the remote's `branch`, is the release commit `built`: the same tree on `from` as its only parent. */
+function sameRelease(o, branch, built, candidate, from) {
+    const { root, shell, config } = o;
+    if (candidate === built)
+        return true;
+    return run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok && run(shell, root, ["diff", "--quiet", built, candidate]).ok && run(shell, root, ["rev-parse", `${candidate}^@`]).out === from;
 }
 function commitOnScratch(o, from) {
     const { root, shell } = o;
-    const dir = path.join(mkdtempSync(path.join(tmpdir(), "orchid-release-")), "wt");
-    must(shell, root, ["worktree", "add", "-q", "--detach", dir, from]);
-    try {
-        const changed = o.write(dir);
+    return inReleaseTree({ shell, root, from, write: o.write }, (dir, changed) => {
         if (!changed.length)
             throw new Error("The release changes no files, so there is nothing to land through a PR.");
+        const failed = o.check?.(dir);
+        if (failed)
+            throw new Error(failed);
         must(shell, dir, ["add", "--", ...changed]);
         must(shell, dir, ["commit", "-q", "-m", o.commitMessage]);
         return must(shell, dir, ["rev-parse", "HEAD"]);
-    }
-    finally {
-        run(shell, root, ["worktree", "remove", "--force", dir]);
-        rmSync(path.dirname(dir), { recursive: true, force: true });
-        run(shell, root, ["worktree", "prune"]);
-    }
+    });
 }
 /**
  * Move each pending release on: merge its PR once the required checks are green on the release

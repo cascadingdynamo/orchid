@@ -15,6 +15,11 @@
   "release": {
     "enabled": true,
     "preset": "semver",
+    "files": [
+      "package.json",
+      "package-lock.json",
+      "plugin/.claude-plugin/plugin.json"
+    ],
     "checks": [
       "npm run typecheck",
       "npm test"

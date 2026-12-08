@@ -1,6 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { localRunRefused } from "../jobs/exec.js";
-import { posixShell, shellArgs } from "../shell/posix.js";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import type { Shell } from "../update/update.js";
@@ -10,6 +8,7 @@ import { protectedRejection, type PullRequests } from "../forge/pulls.js";
 import type { ForgeSetting } from "../forge/forge.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
+import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
 import {
@@ -45,7 +44,9 @@ function gitTry(shell: Shell, root: string, args: string[]): string | undefined 
 // ---------------------------------------------------------------------------------------------
 // Version files
 
-const AUTO_FILES = ["package.json", "pyproject.toml", "Cargo.toml"];
+/** npm's lockfile names the version too, in two places; a release that skips it leaves it behind. */
+const AUTO_FILES = ["package.json", "package-lock.json", "pyproject.toml", "Cargo.toml"];
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
 
 export function versionFiles(root: string, config: ReleaseConfig): VersionFile[] {
   return config.files === "auto" ? AUTO_FILES.filter((f) => existsSync(path.join(root, f))) : config.files;
@@ -59,24 +60,52 @@ function filePattern(f: VersionFile): RegExp {
   throw new Error(`${f}: Orchid reads the version from .json and .toml files; give {"path": "${f}", "pattern": "..."} with a capture group for others.`);
 }
 
-/** The top-level "version" of a JSON file, found by parsing it and then located in the text, so formatting is kept. */
-function jsonVersion(text: string): { value: string; index: number } | undefined {
-  let value: unknown;
-  try {
-    value = (JSON.parse(text) as { version?: unknown }).version;
-  } catch {
-    return undefined;
-  }
-  if (typeof value !== "string") return undefined;
-  const m = new RegExp(`"version"\\s*:\\s*"${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(text);
+interface Spot {
+  value: string;
+  index: number;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Where `"version": "<value>"` first appears in `text` at or after `from`. */
+function versionAt(text: string, value: string, from = 0): Spot | undefined {
+  const re = new RegExp(`"version"\\s*:\\s*"${escapeRe(value)}"`, "g");
+  re.lastIndex = from;
+  const m = re.exec(text);
   return m ? { value, index: m.index + m[0].length - 1 - value.length } : undefined;
 }
 
-function locate(f: VersionFile, text: string): { value: string; index: number } | undefined {
+/** The top-level "version" of a JSON file, found by parsing it and then located in the text, so formatting is kept. */
+function jsonVersion(text: string): Spot[] | undefined {
+  let parsed: { version?: unknown };
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed.version !== "string") return undefined;
+  const top = versionAt(text, parsed.version);
+  return top && [top];
+}
+
+/** An npm lockfile: the top-level "version" and the root package's, packages[""].version. */
+function lockVersions(text: string): Spot[] | undefined {
+  const top = jsonVersion(text);
+  if (!top) return undefined;
+  const root = (JSON.parse(text) as { packages?: Record<string, { version?: unknown }> }).packages?.[""]?.version;
+  if (typeof root !== "string") return top;
+  const entry = /"packages"\s*:\s*\{\s*""\s*:\s*\{/.exec(text);
+  const spot = entry && versionAt(text, root, entry.index + entry[0].length);
+  return spot ? [...top, spot] : undefined;
+}
+
+/** Every place the file holds the version, in text order; most files hold it once. */
+function locate(f: VersionFile, text: string): Spot[] | undefined {
+  if (typeof f === "string" && LOCKFILES.has(path.basename(f))) return lockVersions(text);
   if (typeof f === "string" && f.endsWith(".json")) return jsonVersion(text);
   const m = filePattern(f).exec(text);
   if (!m || m[1] === undefined) return undefined;
-  return { value: m[1], index: m.index + m[0].lastIndexOf(m[1]) };
+  return [{ value: m[1], index: m.index + m[0].lastIndexOf(m[1]) }];
 }
 
 export function readFileVersion(root: string, f: VersionFile): { file: string; version?: string; problem?: string } {
@@ -89,7 +118,10 @@ export function readFileVersion(root: string, f: VersionFile): { file: string; v
   } catch (err) {
     return { file, problem: (err as Error).message };
   }
-  return found ? { file, version: found.value } : { file, problem: `${file} holds no version Orchid can find` };
+  if (!found) return { file, problem: `${file} holds no version Orchid can find` };
+  const values = [...new Set(found.map((s) => s.value))];
+  if (values.length > 1) return { file, problem: `${file} holds more than one version (${values.join(", ")}). Versions are set by \`orchid release\`, not by hand.` };
+  return { file, version: values[0] };
 }
 
 export function writeFileVersion(root: string, f: VersionFile, version: string): boolean {
@@ -97,7 +129,8 @@ export function writeFileVersion(root: string, f: VersionFile, version: string):
   const text = readFileSync(full, "utf8");
   const found = locate(f, text);
   if (!found) throw new Error(`${filePath(f)} holds no version Orchid can find`);
-  const next = text.slice(0, found.index) + version + text.slice(found.index + found.value.length);
+  let next = text;
+  for (const s of [...found].sort((a, b) => b.index - a.index)) next = next.slice(0, s.index) + version + next.slice(s.index + s.value.length);
   if (next === text) return false;
   writeFileSync(full, next);
   return true;
@@ -370,6 +403,8 @@ export interface RunReleaseOptions {
   pulls?: () => PullRequests;
   /** The forge orchid.config.json names, where main's real head is read (src/authority/real-base.ts). */
   forgeConfig?: { github?: { repo: string }; forge?: ForgeSetting };
+  /** The project's worktreeSetup: run in the release tree before release.checks when the checkout has no node_modules to link. */
+  setup?: string[];
   /** Where a release waiting on its PR is recorded, so the land loop can finish it. */
   ledger?: Ledger;
   /** The milestone whose approved proposal this release is, settled when its PR finishes. */
@@ -385,14 +420,7 @@ export interface ReleaseResult {
   pr?: { number: number; url: string };
 }
 
-function runCheck(shell: Shell, root: string, command: string) {
-  // Project code: never in the daemon for an agent (src/jobs/exec.ts). A dry run there stops here.
-  const refused = localRunRefused();
-  if (refused) throw new Error(`${refused} Release checks run in the owner's own release, or preview with orchid release next.`);
-  return shell.run(posixShell(), shellArgs(command), root);
-}
-
-/** Write the version files and the changelog in `dir` (the checkout, or a scratch worktree); returns what changed. */
+/** Write the version files and the changelog in `dir` (the checkout, or a release tree); returns what changed. */
 function writeRelease(dir: string, config: ReleaseConfig, plan: ReleasePlan): string[] {
   const changed: string[] = [];
   for (const f of versionFiles(dir, config)) if (writeFileVersion(dir, f, plan.version)) changed.push(filePath(f));
@@ -402,6 +430,33 @@ function writeRelease(dir: string, config: ReleaseConfig, plan: ReleasePlan): st
     changed.push(config.changelog.file);
   }
   return changed;
+}
+
+/**
+ * The direct path: write the release into the checkout and commit it. If writing or committing
+ * fails, every file it may have touched is put back as it was (new ones removed, staged changes
+ * dropped) before the error goes on, so a failed release never leaves a half-written version.
+ */
+function commitInCheckout(o: RunReleaseOptions, plan: ReleasePlan, message: string): string[] {
+  const { root, config, shell } = o;
+  const touched = [...versionFiles(root, config).map(filePath), ...(config.changelog ? [config.changelog.file] : [])];
+  const before = new Map(touched.map((f) => [f, existsSync(path.join(root, f)) ? readFileSync(path.join(root, f)) : undefined]));
+  try {
+    const changed = writeRelease(root, config, plan);
+    if (changed.length) {
+      git(shell, root, ["add", "--", ...changed]);
+      git(shell, root, ["commit", "-q", "-m", message]);
+    }
+    return changed;
+  } catch (err) {
+    gitTry(shell, root, ["reset", "-q", "--", ...touched]);
+    for (const [f, content] of before) {
+      const full = path.join(root, f);
+      if (content === undefined) rmSync(full, { force: true });
+      else writeFileSync(full, content);
+    }
+    throw err;
+  }
 }
 
 export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
@@ -433,10 +488,15 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (problems.length) throw new Error(`Docs are broken, so no release (release.requireFreshDocs):\n${problems.slice(0, 10).map((p) => `- ${p.file}: ${p.message}`).join("\n")}${problems.length > 10 ? `\n- and ${problems.length - 10} more` : ""}\nRun orchid docs check.`);
     step("Docs are correct.");
   }
-  for (const command of config.checks) {
-    const r = runCheck(shell, root, command);
-    if (r.code !== 0) throw new Error(`\`${command}\` failed, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`);
-    step(`\`${command}\` passed.`);
+  const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
+  const viaPr = !!(o.landsThroughPr && config.push && bumps);
+  // release.checks run on the tree as the release commit will hold it (#187), in a release tree,
+  // never the checkout. A release PR runs them in the tree it commits from; anything else here.
+  const write = (dir: string) => writeRelease(dir, config, plan);
+  const check = (dir: string) => runChecks({ shell, root, dir, checks: config.checks, setup: o.setup ?? [], version: plan.version, step });
+  if (config.checks.length && !(viaPr && !o.dryRun)) {
+    const failed = inReleaseTree({ shell, root, from: git(shell, root, ["rev-parse", "HEAD"]).trim(), write }, (dir) => check(dir));
+    if (failed) throw new Error(failed);
   }
   if (o.ci) {
     const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
@@ -444,8 +504,6 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (notGreen) throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
     step(`CI on ${head.slice(0, 7)} is green on the forge.`);
   }
-  const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
-  const viaPr = !!(o.landsThroughPr && config.push && bumps);
   if (viaPr && !(o.pulls && o.ledger)) {
     const why =
       `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI, but no ledger was open to record a release PR. ` +
@@ -470,16 +528,12 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
 
   const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
   if (viaPr) {
-    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
+    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write, check, commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
     step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
     return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
   }
-  const changed = writeRelease(root, config, plan);
-  if (changed.length) {
-    git(shell, root, ["add", "--", ...changed]);
-    git(shell, root, ["commit", "-q", "-m", message]);
-    step(`Committed ${changed.join(", ")}.`);
-  }
+  const changed = commitInCheckout(o, plan, message);
+  if (changed.length) step(`Committed ${changed.join(", ")}.`);
   git(shell, root, ["tag", "-a", plan.tag, "-m", `Release ${plan.tag}`]);
   const target = git(shell, root, ["rev-parse", "HEAD"]).trim();
   step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);

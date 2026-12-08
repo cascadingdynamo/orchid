@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { HOOK_EVENTS } from "../../src/hooks/handlers.js";
+import { loadConfig } from "../../src/config.js";
+import { readFileVersion, versionFiles } from "../../src/release/release.js";
 import { initProject } from "../../src/init.js";
 import { pluginFingerprint, pluginHookDuplicate, settingsRunHook } from "../../src/plugin/plugin.js";
 import { orchidRoot } from "../../src/update/update.js";
@@ -24,6 +26,15 @@ describe("Orchid's Claude Code plugin", () => {
     expect(market).toMatchObject({ name: "orchid", owner: { name: expect.any(String) } });
     expect(market.plugins[0]).toMatchObject({ name: "orchid", source: "./plugin" });
     expect(manifest.version).toBe(JSON.parse(readFileSync(path.join(orchidRoot(), "package.json"), "utf8")).version);
+  });
+
+  it("is bumped by Orchid's own release with package.json and the lockfile (#187)", () => {
+    const config = loadConfig(orchidRoot()).release;
+    const files = versionFiles(orchidRoot(), config).map((f) => (typeof f === "string" ? f : f.path));
+    expect(files).toEqual(expect.arrayContaining(["package.json", "package-lock.json", "plugin/.claude-plugin/plugin.json"]));
+    const versions = versionFiles(orchidRoot(), config).map((f) => readFileVersion(orchidRoot(), f));
+    expect(versions.filter((v) => v.problem)).toEqual([]);
+    expect(new Set(versions.map((v) => v.version)).size).toBe(1);
   });
 
   it("carries every Orchid hook, marked as the plugin's", () => {

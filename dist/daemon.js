@@ -340,6 +340,7 @@ export async function startDaemon(options) {
                             now,
                             repo,
                             viaOrchid: cfg.attribution.orchid,
+                            setup: cfg.worktreeSetup,
                             compare: projectForge(root, cfg)?.compareUrl,
                             publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
                             docs: () => blockingDocFindings(checkDocs(root, cfg.docs)).map((f) => ({ file: f.file, message: f.message })),
