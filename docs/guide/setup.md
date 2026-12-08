@@ -56,3 +56,13 @@ is kept. The drafted config shows both `attribution` switches on; `--apply` writ
 Code's setting to match. Edit the drafts, then run `orchid adopt --apply`. It copies them into place and never
 over a file you already have. Then run `orchid setup`, `orchid health baseline` (so existing
 code is not flagged retroactively) and `orchid supervise`.
+
+## Claude login and billing
+
+By default Orchid uses your Claude Code subscription login: it removes `ANTHROPIC_API_KEY` and
+`ANTHROPIC_AUTH_TOKEN` from its sessions, and `orchid doctor` and the supervisor refuse a Claude
+Code login that bills an API account or a cloud provider (Bedrock, Vertex), so nothing is billed
+by accident. To run on API billing on purpose, set `"allowApiBilling": true` in
+`orchid.config.json`. Orchid is heavy on tokens, and it has no spending cap yet: its usage
+handling follows the subscription's limit windows, not API spend, so watch your API account's
+usage and limits yourself.

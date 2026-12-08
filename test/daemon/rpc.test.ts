@@ -81,6 +81,12 @@ describe("agents act through the daemon", () => {
       const idle = await t.agent(["idle", "on"], env);
       expect(idle.code).not.toBe(0);
       expect(idle.err).toMatch(/Only the owner turns Idle on or off/);
+      // orchid pause and orchid resume, the terminal's /orchid pause|resume (#120).
+      for (const verb of ["pause", "resume"]) {
+        const r = await t.agent([verb], env);
+        expect(r.code).not.toBe(0);
+        expect(r.err).toMatch(/Only the owner pauses or resumes Orchid/);
+      }
     }
     const ledger = t.ledger();
     const q = ledger.askQuestion({ text: "Ship it?", recommend: "approve", why: "Test." });

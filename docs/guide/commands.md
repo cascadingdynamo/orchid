@@ -163,6 +163,8 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid decisions apply`: Carry out approved merges now (the daemon does this every minute).
 - `orchid decisions backfill`: Give decisions written before topics existed a first topic and status (from the title). Review the topics after.
 - `orchid idle [state]`: Idle: the orchestrator keeps chatting with its context, and no new development starts. `orchid idle` turns it on, `orchid idle off` turns it off, `orchid idle status` shows it.
+- `orchid pause`: Stop all Claude use, as /orchid pause does: the orchestrator and its workers stop, running tasks are marked paused, and Orchid's own jobs hold until `orchid resume`. Owner only.
+- `orchid resume`: Lift a pause, as /orchid resume does: the orchestrator starts again, interrupted tasks first. Owner only.
 - `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.

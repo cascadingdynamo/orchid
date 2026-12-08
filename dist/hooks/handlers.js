@@ -626,9 +626,12 @@ export function preToolUse(payload, ctx) {
                 ctx.project.ledger.logEvent("gate.would_block", event, "hook");
             }
         }
-        // The agent's task must be ready to work on: planned, dependencies done.
+        // The agent's task must be ready to work on: planned, dependencies done. A reviewer of a task
+        // already past running (verifying or done) leaves it there (#37); `--kind` is self-declared,
+        // so on any other task a reviewer passes the same gate as an implementer.
         const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
-        if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
+        const reviewing = agent.kind === "reviewer" && (task?.status === "verifying" || task?.status === "done");
+        if (task && !reviewing && ctx.config.enforcement !== "off" && task.status !== "running") {
             const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
             const outcome = enforce(ctx.project.ledger, effectiveMode(ctx.project.ledger, ctx.config, gate.gate, task), task, "running", gate, { actor: "hook" });
             if (!outcome.applied)
