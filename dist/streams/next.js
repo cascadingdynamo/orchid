@@ -319,12 +319,11 @@ function globToRegExp(glob) {
         if (c === "*" && glob[i + 1] === "*") {
             i++;
             // `**/` spans whole folders only: `**/generated/**` does not match `src/regenerated/`.
-            if (glob[i + 1] === "/") {
-                re += "(?:.*/)?";
+            // A trailing `**/` is a plain `**`: it covers everything under it.
+            const slash = glob[i + 1] === "/";
+            if (slash)
                 i++;
-            }
-            else
-                re += ".*";
+            re += slash && i + 1 < glob.length ? "(?:.*/)?" : ".*";
         }
         else if (c === "*")
             re += "[^/]*";
