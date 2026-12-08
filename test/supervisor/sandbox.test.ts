@@ -106,6 +106,22 @@ describe("the agent sandbox in the supervisor", () => {
     expect(await start("1.0.0")).toHaveLength(1);
   });
 
+  it("a delivery confirmed after a normal start does not store the old halt again (#127)", async () => {
+    const t = setup();
+    let version = "1.0.0";
+    const sup = new Supervisor({ project: t.project, config: { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } }, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
+    const late: (() => void)[] = [];
+    sup.on({ alert: (_a, o) => void (o?.delivered && late.push(o.delivered)) });
+    await sup.start();
+    expect(sup.state).toBe("halted");
+    await sup.stop();
+    version = "2.0.0";
+    await sup.start(); // runs normally: the halt is cleared
+    late.forEach((d) => d());
+    expect(t.ledger.getSetting("halt.alerted")).toBeUndefined();
+    await sup.stop();
+  });
+
   it("runs unsandboxed in restricted mode only when the owner turned the requirement off", async () => {
     const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: ["npm test"] } } }, false);
     await t.supervisor.start();

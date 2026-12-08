@@ -323,6 +323,52 @@ describe("ControlBot", () => {
     expect(await run(false)).toHaveLength(0); // delivered: told once
   });
 
+  it("counts a halt the push fallback delivered as told, so restarts do not push it again (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const notifier = new MemoryNotifier();
+    for (let i = 0; i < 2; i++) {
+      const client = new FakeChatClient(CHANNELS, ["tasks"]);
+      client.failSends = true;
+      const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+      const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
+      await bot.start();
+      await supervisor.start();
+      await supervisor.stop();
+      await bot.stop();
+    }
+    expect(notifier.pushed.filter((p) => p.message.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+  });
+
+  it("waits for an alert post under way before it stops, so the ledger can close safely (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
+    await bot.start();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const send = client.send.bind(client);
+    client.send = async (...args) => {
+      await gate;
+      return send(...args);
+    };
+    await supervisor.start();
+    await supervisor.stop();
+    const stopping = bot.stop();
+    let stopped = false;
+    void stopping.then(() => (stopped = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stopped).toBe(false); // waits for the alert post
+    release();
+    await stopping;
+    expect(project.ledger.getSetting("halt.alerted")).toMatch(/^Not starting the orchestrator/);
+    project.close();
+  });
+
   it("posts as the stream, keeps one forum thread per stream, and puts handoffs and runs in it", async () => {
     const t = await setup();
     t.ledger.addStream({ id: "parser", display_name: "Parser", owned_paths: ["src/parser/**"] });
