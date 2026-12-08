@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyApproved, moveToArchive, requestArchive } from "../../src/archive/archive.js";
-import { CaseCollisionError, findCaseCollision, refuseCaseCollisions } from "../../src/archive/case-collision.js";
+import { CaseCollisionError, existsExactly, findCaseCollision, refuseCaseCollisions } from "../../src/archive/case-collision.js";
 import { OWNER } from "../../src/authority/index.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../../src/setup/adopt.js";
@@ -52,6 +52,22 @@ describe("case-only name collisions (#99)", () => {
 
     // Two files of one move that differ only in case.
     expect(() => refuseCaseCollisions(repo, [{ to: "out/A.md" }, { to: "out/a.md" }])).toThrow(/out\/a\.md and out\/A\.md differ only in letter case \(out\/A\.md is moving there too\)/);
+  });
+
+  // On macOS and Windows existsSync folds case, so "is this name taken?" must not ask it (#217).
+  it("asks whether a name is taken under its exact spelling, the same on every file system", () => {
+    const repo = tempRepo();
+    put(repo, "docs/Old.md");
+    expect(existsExactly(repo, "docs/Old.md")).toBe(true);
+    expect(existsExactly(repo, "docs/old.md")).toBe(false);
+    expect(existsExactly(repo, "Docs/Old.md")).toBe(false);
+    expect(existsExactly(repo, "docs/missing/x.md")).toBe(false);
+    put(repo, "docs/Cafe\u0301.md"); // NFD, as macOS may store it: one name there
+    expect(existsExactly(repo, "docs/Caf\u00e9.md")).toBe(true);
+    // A folder stored NFD, asked for in NFC: found, and looked into, on every system.
+    put(repo, "Re\u0301sume\u0301/cv.md");
+    expect(existsExactly(repo, "R\u00e9sum\u00e9/cv.md")).toBe(true);
+    expect(existsExactly(repo, "R\u00e9sum\u00e9/other.md")).toBe(false);
   });
 
   it("refuses an archive move onto a case-only twin on disk, naming both paths, and moves nothing", () => {

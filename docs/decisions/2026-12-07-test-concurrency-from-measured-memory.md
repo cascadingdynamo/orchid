@@ -1,5 +1,5 @@
 ---
-description: The job queue admits the next run of a kind only when its measured peak memory plus headroom is free while other jobs of its pool run (not on macOS); peaks come from the drop in system free memory during a run; doctor recommends pools.test by a stated heuristic; the pool stays the ceiling (#150).
+description: The job queue admits the next run of a kind only when its measured peak memory plus headroom is free while other jobs of its pool run; peaks come from the drop in available memory during a run (vm_stat on macOS, #217); doctor recommends pools.test by a stated heuristic; the pool stays the ceiling (#150).
 topic: test concurrency memory admission peak pools recommendation
 status: active
 areas: jobs, setup
@@ -22,13 +22,18 @@ only builds waited for memory.
   only: a running build does not hold tests (review of the branch; `minFreeMb` still covers the
   machine). With nothing of its pool running, a job starts as before, so a peak measured high (it counts concurrent jobs) slows the queue but never
   stalls it. A kind with no history behaves as today. Slots stay the ceiling.
-- Peak = free memory at the start minus the lowest reading during the run, read every second
-  with `os.freemem`. Considered: `process.resourceUsage()` covers only Orchid's own process, Node
+- Peak = available memory at the start minus the lowest reading during the run, read every
+  second with `os.freemem` (Linux, Windows) or `vm_stat` (macOS). Considered: `process.resourceUsage()` covers only Orchid's own process, Node
   exposes no child rusage, and walking the process tree needs /proc on Linux and a separate
-  command on Windows. The free-memory drop works on Linux, macOS and Windows with no extra code
-  per platform; its limits (counts other growth, nothing for sub-second runs) are in
-  docs/guide/quality.md. On macOS `os.freemem` counts only free pages, so measured admission
-  would serialise the queue: it is skipped there (a kind behaves as with no history).
+  command on Windows. The available-memory drop works on Linux, macOS and Windows with no
+  per-process lookup; its limits (counts other growth, nothing for sub-second runs) are in
+  docs/guide/quality.md.
+- Amended 2026-12-08 (#217): measured admission was first skipped on macOS, because `os.freemem`
+  there counts only free pages. That reading also held a kind's `minFreeMb` (2400 MB for builds)
+  against a Mac with plenty of cache to spare, until the run gave up. macOS now reads available
+  memory from `vm_stat` (free + inactive + speculative pages, as Linux's MemAvailable and Windows'
+  available memory count), falling back to `os.freemem` if it can't, and admission is the same on
+  every system.
 - `jobs.db` (and the ledger, account and Discord databases) set `busy_timeout` before switching
   to WAL and retry the switch until it, in the one opener (`src/db/sqlite.ts`; SQLite skips its
   busy wait for that lock upgrade), and the jobs.db columns are added in one

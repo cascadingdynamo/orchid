@@ -5,7 +5,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } f
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { CaseCollisionError, gitIndex, refuseCaseCollisions } from "./case-collision.js";
+import { CaseCollisionError, existsExactly, gitIndex, refuseCaseCollisions } from "./case-collision.js";
 import { findReferrers, referrersText, type Referrers } from "./referrers.js";
 
 /**
@@ -106,13 +106,17 @@ const tracked = (index: string[], rel: string) => index.some((f) => f === rel ||
 
 const archiveBase = (now: Date) => path.join(ARCHIVE_DIR, now.toISOString().slice(0, 10));
 
-/** Where each existing path would move: `.archive/<date>/<its path>`, numbered past a file already there. */
+/**
+ * Where each existing path would move: `.archive/<date>/<its path>`, numbered past a file already
+ * there under that exact name. A name taken only by a case-only twin is not numbered past: the
+ * case check refuses it, the same on every file system (#99, #217).
+ */
 function archiveTargets(root: string, paths: string[], now: Date): { from: string; to: string }[] {
   const base = archiveBase(now);
   return paths.flatMap((rel) => {
     if (!existsSync(path.join(root, rel))) return [];
     let to = path.join(base, rel);
-    for (let n = 2; existsSync(path.join(root, to)); n++) to = path.join(base, `${rel}.${n}`);
+    for (let n = 2; existsExactly(root, to); n++) to = path.join(base, `${rel}.${n}`);
     return [{ from: rel, to }];
   });
 }

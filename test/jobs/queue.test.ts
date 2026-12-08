@@ -1,9 +1,10 @@
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import Database from "../../src/db/sqlite.js";
-import { defaultJobsDbPath, JobQueue, type ProcessProbe } from "../../src/jobs/queue.js";
+import { defaultJobsDbPath, JobQueue, osProcessProbe, parseVmStat, type ProcessProbe } from "../../src/jobs/queue.js";
 import { tempDir, testQueue } from "../helpers.js";
 
 class FakeProbe implements ProcessProbe {
@@ -119,6 +120,29 @@ describe("JobQueue", () => {
       expect(q.get(b)?.wait_reason).toBeNull();
     });
 
+    // The memory reading may spawn a program (vm_stat on macOS): never while holding the
+    // machine-wide jobs.db write lock (#219 review).
+    it("reads free memory before taking the queue's write lock, never inside it", () => {
+      const probe = new FakeProbe();
+      const q = testQueue(path.join(tempDir(), "jobs.db"), { probe });
+      const inside: boolean[] = [];
+      const read = probe.freeMb.bind(probe);
+      probe.freeMb = () => {
+        inside.push(q.db.inTransaction);
+        return read();
+      };
+      recordPeak(q, "test", 1300);
+      const a = q.enqueue(job(101, { slots: 2 }));
+      expect(q.tryAcquire(a, { minFreeMb: 100 })).toBe(true);
+      const b = q.enqueue(job(102, { slots: 2 }));
+      probe.free = 1000;
+      expect(q.tryAcquire(b, { minFreeMb: 100 })).toBe(false);
+      probe.free = 5000;
+      expect(q.tryAcquire(b, { minFreeMb: 100 })).toBe(true);
+      expect(inside.length).toBeGreaterThan(0);
+      expect(inside.every((t) => !t)).toBe(true);
+    });
+
     it("uses the highest of the kind's recent peaks, and the default headroom when the kind sets none", () => {
       const { q, probe } = queue();
       recordPeak(q, "test", 800, 901);
@@ -213,15 +237,32 @@ describe("JobQueue", () => {
       expect(q.tryAcquire(t)).toBe(true);
     });
 
-    it("on macOS waits only for minFreeMb, since its free memory leaves out the cache", () => {
-      const probe = new FakeProbe();
-      const q = testQueue(path.join(tempDir(), "jobs.db"), { probe, platform: "darwin" });
-      recordPeak(q, "test", 3000);
-      const a = q.enqueue(job(101, { slots: 2 }));
-      expect(q.tryAcquire(a)).toBe(true);
-      probe.free = 500;
-      const b = q.enqueue(job(102, { slots: 2 }));
-      expect(q.tryAcquire(b)).toBe(true);
+    it("on macOS counts the reclaimable pages vm_stat reports as available, as Linux and Windows do (#217)", () => {
+      const vmStat = [
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+        "Pages free:                                5000.",
+        "Pages active:                            200000.",
+        "Pages inactive:                          120000.",
+        "Pages speculative:                         3000.",
+        "Pages throttled:                              0.",
+        "Pages wired down:                         90000.",
+        "Pages purgeable:                           2000.",
+        '"Translation faults":                 123456789.',
+        "File-backed pages:                       100000.",
+      ].join("\n");
+      expect(parseVmStat(vmStat)).toBe(Math.round(((5000 + 120000 + 3000) * 16384) / 1024 / 1024));
+      expect(parseVmStat("not vm_stat")).toBeUndefined();
+      expect(parseVmStat("Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 10.")).toBeUndefined();
+    });
+
+    // The real reading, where there is one: the Mac's file cache counts as available, so it is
+    // never below os.freemem (free pages only) and never above the machine's memory.
+    it.runIf(process.platform === "darwin")("reads macOS's available memory, not only its free pages (#217)", () => {
+      const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
+      const free = mb(os.freemem());
+      const available = osProcessProbe.freeMb();
+      expect(available).toBeGreaterThanOrEqual(free - 64);
+      expect(available).toBeLessThanOrEqual(mb(os.totalmem()));
     });
   });
 
