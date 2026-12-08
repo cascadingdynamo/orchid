@@ -4,7 +4,7 @@ import { draftPlan } from "../ledger/plans.js";
 import { getGoal, goalKey, NEXT_RELEASE, setGoal } from "./goals.js";
 import { getIntent } from "./intent.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
-import { laneFor } from "../streams/lane.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { recordServes, setFoundBy } from "./record.js";
 /** Open piece questions at once: few enough to answer in one sitting. */
 export const PIECE_BATCH = 5;
@@ -113,18 +113,16 @@ export function proposeGoal(ledger, input, by) {
     ledger.logEvent("piece.proposed", { id, kind: "goal", name, text: p.text }, by);
     return p;
 }
-/** Propose a task piece under a goal that is proposed or set. */
+/**
+ * Propose a task piece under a goal that is proposed or set. `lane` is the drafter's choice, checked
+ * against the built-in lanes and `lanes` (orchid.config.json's). Once accepted, its task's lane is fixed.
+ */
 export function proposeTask(ledger, input, by) {
     const task = input.task.trim();
     const title = input.title.trim();
     if (!task || !title)
         throw new Error("A task needs an id and a title.");
-    const accepted = getPiece(ledger, taskPieceId(task));
-    if (accepted?.status === "accepted" && ledger.getTask(task)) {
-        if (!input.lane?.trim())
-            throw new Error(`The task ${task} is already accepted; only its lane can change (--lane), while it has not started.`);
-        return setAcceptedLane(ledger, accepted, { title, goal: input.goal, lane: input.lane.trim() }, by);
-    }
+    const lane = input.lane?.trim() ? checkLane(input.lane, input.lanes) : undefined;
     if (ledger.getTask(task))
         throw new Error(`There is already a task ${task}.`);
     const goal = getGoal(ledger, input.goal);
@@ -149,7 +147,7 @@ export function proposeTask(ledger, input, by) {
         text: clean(input.text),
         goal: goal?.name ?? goalPiece.name,
         task,
-        ...(input.lane?.trim() ? { lane: input.lane.trim() } : {}),
+        ...(lane ? { lane } : {}),
         why: clean(input.why),
         status: "draft",
         by,
@@ -160,34 +158,6 @@ export function proposeTask(ledger, input, by) {
     const p = save(ledger, { ...draft, n: before?.n ?? nextN(ledger) });
     ledger.logEvent("piece.proposed", { id, kind: "task", task, title, goal: p.goal }, by);
     return p;
-}
-/** A task that has not started: no stream, and not past ready. Its lane can still change. */
-const NOT_STARTED = new Set(["inbox", "planned", "ready"]);
-/**
- * An accepted task piece proposed again with `--lane` (round 4): its task takes that lane, while it
- * has not started, and the owner is not asked again (the lane is the drafter's choice, as on a
- * draft). The only way an accepted feature task becomes the fix: `stream open --lane fix` does not,
- * since the task's own lane decides fix work (the roadmap-done Idle, usage pacing). The title and
- * goal must be the accepted ones, so nothing else about the task changes unasked.
- */
-function setAcceptedLane(ledger, p, input, by) {
-    const task = ledger.getTask(p.task);
-    if (task.status === "dropped")
-        throw new Error(`The task ${task.id} was accepted and dropped since; propose something else.`);
-    if (input.title !== task.title || goalKey(input.goal) !== goalKey(p.goal ?? "")) {
-        throw new Error(`The task ${task.id} was accepted as "${task.title}" for the goal "${p.goal}"; propose it again with that title and goal to change only its lane.`);
-    }
-    if (!NOT_STARTED.has(task.status) || task.stream_id) {
-        throw new Error(`${task.id} has started (${task.status}${task.stream_id ? `, in stream ${task.stream_id}` : ""}); its lane stays ${task.lane}.`);
-    }
-    if (task.lane === input.lane)
-        return p.lane === input.lane ? p : save(ledger, { ...p, lane: input.lane });
-    ledger.db.transaction(() => {
-        ledger.updateTask(task.id, { lane: input.lane });
-        save(ledger, { ...p, lane: input.lane });
-        ledger.logEvent("piece.lane_set", { id: p.id, task: task.id, from: task.lane, to: input.lane }, by);
-    })();
-    return getPiece(ledger, p.id);
 }
 const cut = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 /** The Accept / Change / Drop question's text for a piece. */

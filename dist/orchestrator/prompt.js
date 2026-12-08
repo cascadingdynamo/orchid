@@ -10,7 +10,7 @@ import { awaitedIntents, getIntent, intentTag, openSections } from "../direction
 import { ownerAnswered } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
-import { fixLaneActionable, fixLaneAdvice } from "./fix-lane.js";
+import { fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
@@ -121,13 +121,10 @@ export function firstPlanSection(ledger, cmd, openSections) {
     const goals = listGoals(ledger);
     const pieces = listPieces(ledger);
     const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
+    if (goals.length && !open.length)
+        return [];
     const release = getIntent(ledger, "release");
     const bugReport = !!release && isBugReport(release.text);
-    if (goals.length && !open.length) {
-        // The plan is settled, but the owner's bug may still sit in the feature lane: while the drafter
-        // can still move it (an accepted task not started, a failed fix piece), the guard stays.
-        return bugReport && fixLaneActionable(ledger, pieces) ? ["## The first plan", "", ...BUG_REPORT_LINES, ...fixLaneAdvice(ledger, pieces, cmd)] : [];
-    }
     const purpose = getPurpose(ledger);
     const out = getIntent(ledger, "out-of-scope");
     // Open, or answered and not applied yet: both are still coming (#211).
@@ -145,8 +142,8 @@ export function firstPlanSection(ledger, cmd, openSections) {
     // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
     if (bugReport) {
         lines.push(...BUG_REPORT_LINES);
-        // Which piece is the fix, and what to do about it: one decision from piece state and lane (fix-lane.ts).
-        lines.push(...fixLaneAdvice(ledger, pieces, cmd));
+        // Which piece of the first plan is the fix, and what to do about it: one decision from piece state and lane (fix-lane.ts).
+        lines.push(...fixLaneAdvice(ledger, pieces));
     }
     if (!release && awaited.some((q) => q.agent_id === intentTag("release"))) {
         const answered = awaited.filter(ownerAnswered);

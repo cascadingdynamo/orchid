@@ -50,7 +50,7 @@ import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree 
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
-import { laneFor } from "../streams/lane.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
@@ -706,7 +706,7 @@ export async function runCli(argv, deps) {
         if (agent && opts.status && opts.status !== "inbox")
             requireOwner(me(), "task.status");
         // With no --lane, a bug report is fix work (#241): its title, or --serves bug:<proof>.
-        const lane = laneFor({ lane: opts.lane, wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined });
+        const lane = laneFor({ lane: opts.lane ? checkLane(opts.lane, loadConfig(open().paths.root).lanes) : undefined, wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined });
         const idleInbox = agent && idleHolds(open().ledger, lane === "fix");
         let status = opts.status ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
         let stream = opts.stream;
@@ -1211,6 +1211,7 @@ export async function runCli(argv, deps) {
         .option("--force", "owner only: open even over the cap (logged)")
         .action(async (name, opts) => {
         const p = open();
+        opts.lane = checkLane(opts.lane, loadConfig(p.paths.root).lanes);
         // A fix stream still opens when the roadmap is done (#130): decided by its tasks alone, every
         // one of them fix work (the --lane flag says nothing about what the stream will do).
         const fixTask = (id) => {

@@ -65,3 +65,17 @@ export function laneFor(src) {
         return "fix";
     return "feature";
 }
+/** The lanes every project has: fix and feature (the default `lanes`), and the weekly sweep's maintenance. */
+export const BUILT_IN_LANES = ["fix", "feature", "maintenance"];
+/**
+ * A lane someone chose with `--lane`, checked: a built-in one or one in orchid.config.json's
+ * `lanes`. An unknown name is refused, so a typo cannot make a lane no slot or pacing rule knows.
+ */
+export function checkLane(lane, configured = {}) {
+    const name = lane.trim();
+    const known = [...new Set([...BUILT_IN_LANES, ...Object.keys(configured)])];
+    if (known.includes(name))
+        return name;
+    const list = known.length > 1 ? `${known.slice(0, -1).join(", ")} or ${known.at(-1)}` : known[0];
+    throw new Error(`There is no lane "${name}". Use ${list}.`);
+}
