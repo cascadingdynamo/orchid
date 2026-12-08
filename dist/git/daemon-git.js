@@ -2,20 +2,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { real } from "../authority/real-path.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
 ];
-function real(p) {
-    try {
-        return realpathSync(p);
-    }
-    catch {
-        // Not made yet: resolve the nearest folder that exists.
-        const parent = path.dirname(p);
-        return parent === p ? p : path.join(real(parent), path.basename(p));
-    }
-}
 function isRealDir(p) {
     try {
         return lstatSync(p).isDirectory();

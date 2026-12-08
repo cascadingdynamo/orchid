@@ -1,5 +1,7 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { real, UnresolvablePath } from "./real-path.js";
+export { real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * What an agent may not edit, for the orchestrator and workers alike: one list, read by the
  * supervisor's permission callback and the PreToolUse hook. Before, the orchestrator's limits
@@ -24,41 +26,6 @@ export const OWNER_CONFIG_KEYS = [
 export const AGENT_STATE = [".orchid/plans/", ".orchid/streams/", ".orchid/skills/drafts/", ".orchid/decisions/drafts/"];
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
-/**
- * `p` with `..` and every symlink resolved, also where the path does not exist yet: each component
- * that is a symlink is followed (a dangling one too, to where it points), and the components past
- * the last existing one are kept as written. Gives up after 40 links (a loop) and returns `p`
- * resolved as far as it got.
- */
-export function real(p) {
-    const todo = path.resolve(p).split(path.sep).filter(Boolean);
-    let done = path.parse(path.resolve(p)).root;
-    let hops = 0;
-    while (todo.length) {
-        const part = todo.shift();
-        if (part === "..") {
-            done = path.dirname(done);
-            continue;
-        }
-        const next = path.join(done, part);
-        let link;
-        try {
-            if (lstatSync(next).isSymbolicLink())
-                link = readlinkSync(next);
-        }
-        catch {
-            link = undefined;
-        }
-        if (link === undefined || ++hops > 40) {
-            done = next;
-            continue;
-        }
-        const target = path.resolve(done, link);
-        todo.unshift(...target.split(path.sep).filter(Boolean));
-        done = path.parse(target).root;
-    }
-    return done;
-}
 function inside(dir, file) {
     const rel = path.relative(real(dir), real(file));
     return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.split(path.sep).join("/") : undefined;
@@ -132,6 +99,20 @@ function relativeTo(file, root, worktree) {
  * is then judged by its name.
  */
 export function shellWriteProblem(file, scope) {
+    return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+}
+/** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
+function refuseUnresolvable(judge) {
+    try {
+        return judge();
+    }
+    catch (e) {
+        if (e instanceof UnresolvablePath)
+            return e.message;
+        throw e;
+    }
+}
+function shellWriteProblemIn(file, scope) {
     const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
     const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
     return hit ? hit.why(rel) : undefined;
@@ -162,6 +143,9 @@ export function protectedChange(rel, before, after) {
 }
 /** Why an agent may not make this edit, or undefined when it may. */
 export function editProblem(req) {
+    return refuseUnresolvable(() => editProblemIn(req));
+}
+function editProblemIn(req) {
     const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
     if (!file)
         return undefined;

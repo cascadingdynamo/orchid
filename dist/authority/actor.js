@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
-import { existsSync, realpathSync } from "node:fs";
-import path from "node:path";
+import { existsSync } from "node:fs";
+import { tryReal } from "./real-path.js";
 /** Set by the CLI for itself while a supervisor runs (src/cli/app.ts): never inherited as power, only as its lack. */
 export const UNCONFIRMED_VAR = "ORCHID_UNCONFIRMED";
 /** The owner, for code that acts for them (a Discord answer, the daemon running an owner action). */
@@ -11,15 +11,11 @@ export const AGENT_MARKERS = ["ORCHID_ROLE", "ORCHID_SESSION_ID", "ORCHID_SUPERV
 export function isAgentEnv(env) {
     return AGENT_MARKERS.some((k) => !!env[k]);
 }
-function real(p) {
-    try {
-        return realpathSync(p);
-    }
-    catch {
-        return path.resolve(p);
-    }
-}
-const same = (a, b) => real(a) === real(b);
+/** Two paths that lead to the same place, links followed; one that cannot be resolved matches nothing. */
+const same = (a, b) => {
+    const x = tryReal(a);
+    return x !== undefined && x === tryReal(b);
+};
 function toplevel(cwd) {
     if (!existsSync(cwd))
         return undefined;
