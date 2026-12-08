@@ -1,11 +1,5 @@
 import { accountFromEnv } from "./account.js";
-export const DEFAULT_USAGE = {
-    mode: "pace",
-    hardLimit: 0.9,
-    pace: { ignoreBelow: 0.5, fixOnlyBelow: 0.5, curve: 1, boostStreams: 0, boostAt: 1.5, boostWithinHours: 24 },
-    share: 1,
-    priority: 0,
-};
+export { DEFAULT_USAGE } from "./usage-config.js";
 const HOUR = 3_600_000;
 /** Window lengths by Claude Code's rateLimitType. */
 export const WINDOW_MS = {

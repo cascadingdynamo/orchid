@@ -3,11 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
-export const DEFAULT_BUGS = {
-    rootCauseAt: 2,
-    testPattern: String.raw `(^|/)(test|tests|__tests__|spec)/|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|_test\.(py|go)$`,
-    reportDays: 7,
-};
+export { DEFAULT_BUGS } from "./bugs-config.js";
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE = /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
 /** The line a runtime prints for the error itself ("TypeError: x is undefined"), the best title. */

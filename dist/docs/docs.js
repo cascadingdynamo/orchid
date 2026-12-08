@@ -4,24 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkStructure } from "./lean.js";
-export const DEFAULT_DOCS = {
-    map: [],
-    scan: ["README.md", "CLAUDE.md", "AGENTS.md", "ROADMAP.md", "docs/**/*.md", ".orchid/streams/*/NOTES.md", ".orchid/plans/*.md"],
-    history: ["docs/decisions.md", "docs/decisions/**", "docs/archive/**", "docs/superpowers/**", "CHANGELOG.md"],
-    hubs: ["README.md", "CLAUDE.md", "AGENTS.md", "docs/README.md"],
-    external: [".orchid/**", ".claude/**"],
-    staleAfterCommits: 10,
-    growth: 0.25,
-    growthMinLines: 20,
-    maxLines: {},
-    describe: ["docs/**/*.md"],
-    decisions: "docs/decisions",
-    sectionLines: 80,
-    readLines: 150,
-};
-export function docsConfig(raw) {
-    return { ...DEFAULT_DOCS, ...(raw ?? {}) };
-}
+export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
 export const formatDocFinding = (f) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
 export const IGNORE_LINE = "<!-- docs-check: ignore-next-line -->";
 /** Before a fenced example of another project's setup: skip the whole block. */
