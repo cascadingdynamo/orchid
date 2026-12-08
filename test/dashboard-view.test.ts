@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { enterIdle, setPaused } from "../src/actors/index.js";
+import { DEFAULT_CONFIG } from "../src/config.js";
+import { healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
+import { Project, projectPaths } from "../src/ledger/project.js";
+import type { JobRow } from "../src/jobs/queue.js";
+import { FakeSessionProbe, tempRepo } from "./helpers.js";
+
+const NOW = Date.parse("2026-12-07T12:00:00Z");
+const ledgerFor = () => new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe()).ledger;
+const base: HealthInput = { slots: 2, cap: 4, maxStreams: 4, windows: [], softLimit: 0.75, hardLimit: 0.9 };
+const sup = (state = "running", context = 0.1): SupervisorLike => ({ state, status: () => ({ context: { fraction: context }, limit: null }) });
+
+describe("dashboard health badges", () => {
+  it("shows context, slots and each usage window the account has", () => {
+    const b = healthBadges({ ...base, context: 0.1, windows: [{ window: "seven_day", used: 0.4 }, { window: "five_hour", used: 0.78 }] });
+    expect(b.map((x) => [x.text, x.tone])).toEqual([
+      ["Context 10%", "plain"],
+      ["Slots 2 of 4", "plain"],
+      ["5-hour limit 78%", "warn"],
+      ["Weekly limit 40%", "plain"],
+    ]);
+  });
+
+  it("shows no limit badge for an account without readings, and no context without an orchestrator", () => {
+    expect(healthBadges(base).map((x) => x.text)).toEqual(["Slots 2 of 4"]);
+  });
+
+  it("shows an API user's budget instead, amber while none is set (#142)", () => {
+    expect(healthBadges({ ...base, api: {} }).at(-1)).toMatchObject({ text: "API budget not set", tone: "warn" });
+    expect(healthBadges({ ...base, api: { budget: 20, spent: 3.2 } }).at(-1)).toMatchObject({ text: "API $3.20 of $20", tone: "plain" });
+    expect(healthBadges({ ...base, api: { budget: 20, spent: 21 } }).at(-1)!.tone).toBe("crit");
+  });
+
+  it("marks a lowered cap and a usage limit", () => {
+    const b = healthBadges({ ...base, cap: 2, capReason: "ahead of pace", limitResetAt: Date.parse("2026-12-07T14:00:00Z") });
+    expect(b[0]).toMatchObject({ text: "Usage limit, resumes 14:00 UTC", tone: "crit" });
+    expect(b[1]).toMatchObject({ text: "Slots 2 of 2", tone: "warn", title: "Your cap is 4; ahead of pace" });
+  });
+});
+
+describe("dashboard project view", () => {
+  it("lists open questions, merges and blocked tasks as waiting, critical first", () => {
+    const ledger = ledgerFor();
+    ledger.addStream({ id: "release", display_name: "Release flow", lane: "fix" });
+    ledger.addTask({ id: "T3", title: "Tag check fails on macOS", severity: "critical", stream_id: "release" });
+    ledger.updateTask("T3", { status: "blocked" });
+    const q = ledger.askQuestion({ text: "Tag v0.1.0 now?\nMore detail.", recommend: "approve", why: "CI is green." });
+    const v = projectView({ name: "orchid", ledger, config: DEFAULT_CONFIG, supervisor: sup() }, NOW);
+    expect(v.waiting.map((w) => [w.kind, w.critical, w.title, w.from, w.command])).toEqual([
+      ["blocked", true, "T3 Tag check fails on macOS", "Release flow", "orchid task show T3"],
+      ["question", false, "Tag v0.1.0 now?", "Orchid", `orchid question answer ${q.id} Approved`],
+    ]);
+  });
+
+  it("puts a halted orchestrator in Waiting on you with its reason", () => {
+    const halted: SupervisorLike = { state: "halted", haltReason: "Claude Code has no sandbox here.\nFix it.", status: () => ({ context: null, limit: null }) };
+    const v = projectView({ name: "app", ledger: ledgerFor(), config: DEFAULT_CONFIG, supervisor: halted }, NOW);
+    expect(v.waiting[0]).toMatchObject({ kind: "blocked", critical: true, title: "Claude Code has no sandbox here.", from: "Orchid" });
+  });
+
+  it("gives each stream its current task and that task's stage", () => {
+    const ledger = ledgerFor();
+    ledger.addStream({ id: "brand", display_name: "Dashboard brand", lane: "ui" });
+    ledger.addTask({ id: "T1", title: "Favicon", stream_id: "brand" });
+    ledger.addTask({ id: "T2", title: "Palette", stream_id: "brand" });
+    ledger.updateTask("T1", { status: "running" });
+    const [row] = projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams;
+    expect(row).toMatchObject({ key: "brand", name: "Dashboard brand", lane: "ui", task: { id: "T1", title: "Favicon" }, stage: 1, stageLabel: "running" });
+    expect(row!.stages.map((s) => [s.label, s.tasks.map((t) => t.id)])).toEqual([
+      ["ready", ["T2"]],
+      ["running", ["T1"]],
+      ["in review", []],
+      ["built", []],
+      ["landed", []],
+      ["verified", []],
+    ]);
+  });
+
+  it("shows the state button only with an orchestrator, paused over idle over active", () => {
+    const ledger = ledgerFor();
+    const view = (s?: SupervisorLike) => projectView({ name: "app", ledger, config: DEFAULT_CONFIG, supervisor: s }, NOW).control;
+    expect(view()).toBeNull();
+    expect(view(sup())).toBe("active");
+    enterIdle(ledger, "owner");
+    expect(view(sup())).toBe("idle");
+    setPaused(ledger, true);
+    expect(view(sup())).toBe("paused");
+  });
+
+  it("reads the usage windows saved for the account, and an API user's budget", () => {
+    const ledger = ledgerFor();
+    ledger.setSetting("usage.window.five_hour", JSON.stringify({ window: "five_hour", utilization: 0.5, resetsAt: NOW + 3_600_000, at: new Date(NOW - 60_000).toISOString() }));
+    const texts = (allowApiBilling: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling } }, NOW).health.map((b) => b.text);
+    expect(texts(false)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
+    expect(texts(true)).toContain("API budget not set");
+  });
+});
+
+describe("dashboard queue line", () => {
+  const job = (state: "running" | "waiting", task_id: string | null) => ({ state, task_id }) as JobRow;
+  it("says what runs and how many wait", () => {
+    expect(queueLine([])).toBe("Test queue: nothing running");
+    expect(queueLine([job("running", "T9"), job("waiting", null)])).toBe("Test queue: 1 running (T9), 1 waiting");
+  });
+});
