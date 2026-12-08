@@ -1,5 +1,5 @@
 import { execGit, spawnGit } from "../git/daemon-git.js";
-import { addStreamWorktree, baseStart, streamPlaceName } from "../git/admin.js";
+import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
@@ -159,14 +159,16 @@ function placeTarget(root, cwd, v) {
 }
 const PATH_ARGUMENTS = ["file", "files", "paths"];
 /**
- * A stream's place in <project>-worktrees/ (made now, or there already) is one live stream's at a
- * time, never the orchestrator's: checked by streamPlaceName. Undefined for a worktree elsewhere.
+ * A stream's worktree is never the main checkout, the orchestrator's place, or another live
+ * stream's place, nor inside one (placeTaken); a place Orchid makes is also checked by name
+ * (streamPlaceName). The stream's own place stays its own.
  */
 function streamPlaceCheck(ledger, root, stream, worktree, make) {
-    if (!make && path.resolve(path.dirname(worktree)) !== path.resolve(normalizePath(worktreesRoot(root))))
-        return undefined;
     const live = ledger.listStreams().filter((s) => s.id !== stream && s.status !== "merged" && s.status !== "dropped");
-    return streamPlaceName(root, worktree, live);
+    if (make)
+        return streamPlaceName(root, worktree, live);
+    const taken = placeTaken(root, worktree, live);
+    return taken ? { problem: taken } : {};
 }
 export async function runCli(argv, deps) {
     // While a supervisor runs here, a shell without an agent's variables may be an agent that
@@ -1096,7 +1098,7 @@ export async function runCli(argv, deps) {
     const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
     stream
         .command("open <name>")
-        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or on a place that is another live stream's or the orchestrator's.")
+        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place.")
         .option("--lane <lane>", "fix or feature", "feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
@@ -1144,12 +1146,12 @@ export async function runCli(argv, deps) {
         if (worktree) {
             // A place Orchid makes: agents choose only its name, and Orchid computes the path.
             const at = streamPlaceCheck(p.ledger, p.paths.root, name, worktree, make);
-            if (at && "problem" in at) {
+            if ("problem" in at) {
                 deps.err(`Refused: ${at.problem}.`);
                 taskExit = 1;
                 return;
             }
-            if (make && at)
+            if (make && at.name)
                 addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
         }
         const created = p.ledger.addStream({
@@ -1205,7 +1207,7 @@ export async function runCli(argv, deps) {
     });
     stream
         .command("update <name>")
-        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is another live stream's or the orchestrator's place is refused.")
+        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.")
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
         .option("--branch <branch>")
