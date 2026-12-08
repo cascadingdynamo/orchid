@@ -65,3 +65,7 @@ and his list of ways ratchets harm development.
   resolve, and backticked paths in the rules files and roadmap exist), `contract-kits`
   (`contracts`: every file in a registry has its kit's tests), and `risk-review`, which is
   review depth by risk. `orchid standards` runs them; wrap it to count as evidence.
+
+## Amendments
+
+- 2026-12-07: File size is a graduated indicator, not a 400-line expectation (#139, the owner). The 400 in `fileLines` stays a warn-only budget, but its message names the size tier as a hint; size alone is not a defect, and `orchid adopt` suggests a foundation task only when size, change frequency, copies and missing tests together justify it, with a Done when judged by review, never a line count. Tiers and factors: docs/guide/building-well.md#file-size.
