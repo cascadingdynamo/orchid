@@ -1130,15 +1130,19 @@ export async function runCli(argv, deps) {
         // Orchid makes the stream's place (agents' sandbox cannot): its own clone under
         // <project>-worktrees/ (src/git/admin.ts).
         const worktree = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
-        if (worktree && opts.branch && !existsSync(worktree)) {
+        const make = !!(worktree && opts.branch && !existsSync(worktree));
+        // A place in <project>-worktrees/, made now or there already, is one stream's at a time.
+        if (worktree && (make || path.resolve(path.dirname(worktree)) === path.resolve(normalizePath(worktreesRoot(p.paths.root))))) {
             // A place Orchid makes: agents choose only its name, and Orchid computes the path.
-            const at = streamPlaceName(p.paths.root, worktree);
+            const live = p.ledger.listStreams().filter((s) => s.id !== name && s.status !== "merged" && s.status !== "dropped");
+            const at = streamPlaceName(p.paths.root, worktree, live);
             if ("problem" in at) {
                 deps.err(`Refused: ${at.problem}.`);
                 taskExit = 1;
                 return;
             }
-            addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+            if (make)
+                addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
         }
         const created = p.ledger.addStream({
             id: name,

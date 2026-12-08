@@ -70,11 +70,20 @@ export function ensureOrchestratorPlace(root, base, remote) {
             writeFileSync(path.join(dir, f), empty);
     return dir;
 }
-/** The place name in `dir`, which must be `<project>-worktrees/<name>`; else why not. */
-export function streamPlaceName(root, dir) {
+/**
+ * The place name in `dir`, which must be `<project>-worktrees/<name>`, and not the orchestrator's
+ * place or that of another stream in `others` (live streams); else why not.
+ */
+export function streamPlaceName(root, dir, others = []) {
     const name = path.basename(dir);
-    if (path.resolve(path.dirname(dir)) !== path.resolve(worktreesRoot(root)) || !PLACE_NAME.test(name))
-        return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_"; Orchid makes it` };
+    const inArea = path.resolve(path.dirname(dir)) === path.resolve(worktreesRoot(root));
+    if (inArea && name === ORCHESTRATOR_DIR)
+        return { problem: `${dir} is the orchestrator's place` };
+    const owner = others.find((s) => s.worktree && realOr(s.worktree) === realOr(dir));
+    if (owner)
+        return { problem: `${dir} is stream ${owner.id}'s place` };
+    if (!inArea || !PLACE_NAME.test(name))
+        return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_" (not starting with "-"); Orchid makes it` };
     return { name };
 }
 /** Make a stream's clone `<project>-worktrees/<name>` on `branch` (new, from `from`). */
