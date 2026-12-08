@@ -207,7 +207,10 @@ export function longestTemp(platform: NodeJS.Platform = process.platform): numbe
  */
 export function suiteTemp(tmp: string, platform: NodeJS.Platform = process.platform, short = "/tmp"): string {
   if (platform === "win32") return tmp;
-  return Buffer.byteLength(canonical(tmp)) <= longestTemp(platform) ? tmp : short;
+  // A layout simulated for another platform is measured as written: canonical() would resolve it
+  // against this machine (on Windows, "/private/..." becomes "C:\\private\\...", two bytes longer).
+  const real = platform === process.platform ? canonical(tmp) : tmp;
+  return Buffer.byteLength(real) <= longestTemp(platform) ? tmp : short;
 }
 
 /** Where sandboxes go: the outermost run's temp folder, else this process's. */
