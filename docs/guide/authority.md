@@ -117,7 +117,10 @@ command can map it first. A device name (`NUL`, `CON`, `COM1`, `aux.txt`) is nev
 write to `/dev/null` instead. A command's write to a drive-relative path (`C:x`, which Windows
 resolves from drive C's own current folder) is refused on every OS. Git Bash reads an unquoted
 `\` as an escape, so an unquoted `C:\Users\x` reaches the program as `C:Usersx`: quote a
-backslash path, or write it with forward slashes. So a project on a network share is not supported for agents: opened by its UNC path, or
+backslash path, or write it with forward slashes. A `file://` URL git pushes to or fetches from
+is read as Git for Windows reads it, decoded whole: a host that starts with a drive is part of the
+path (`file://C:x` is C:x), and any other host, `localhost` too, is a network path and refused;
+write a local repository as `file:///C:/...`. So a project on a network share is not supported for agents: opened by its UNC path, or
 on a mapped drive the OS reports as one, every edit, write and delete there is refused or asked. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
