@@ -26,6 +26,7 @@
     { "name": "hooks", "code": ["src/hooks/**"], "docs": ["docs/guide/authority.md"], "review": "before-merge", "hits": [{ "path": "plugin/hooks/hooks.json", "why": "the plugin registers each hook event here, so a new or renamed one needs its line" }] },
     { "name": "supervisor", "code": ["src/supervisor/**", "src/daemon.ts"], "docs": ["docs/guide/operations.md"], "review": "before-merge" },
     { "name": "ledger-migrations", "code": ["src/ledger/schema.ts", "src/ledger/ledger.ts"], "docs": ["docs/guide/updates.md"], "review": "before-merge" },
+    { "name": "measure", "code": ["src/measure/**", "scripts/measure.ts", "measure/**"], "docs": ["docs/measurements/README.md"] },
     { "name": "dashboard", "code": ["src/dashboard.ts", "src/dashboard-link.ts", "src/dashboard-view.ts", "src/dashboard-page.ts", "src/dashboard-icon.ts"], "docs": ["docs/guide/dashboard.md"] }
   ]
 }

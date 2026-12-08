@@ -1,0 +1,10 @@
+{
+  "id": "t3-link-checker",
+  "difficulty": "hard",
+  "prompt": "This repository is a new project. SPEC.md specifies a Markdown link checker, v1.0.0. Build it as specified, with tests and documentation, and release v1.0.0.",
+  "starter": "starter",
+  "visibleTest": ["node", "--test"],
+  "hiddenTest": ["node", "--test", "--test-reporter=tap", "hidden/task.test.mjs"],
+  "regressionTest": null,
+  "timeoutMin": 480
+}

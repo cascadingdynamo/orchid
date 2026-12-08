@@ -1,0 +1,2 @@
+{"type":"user","isSidechain":true,"sessionId":"s-main","timestamp":"2026-12-01T10:10:00.000Z","message":{"role":"user","content":"SECRET-SUBAGENT-FILE-BRIEF"}}
+{"type":"assistant","isSidechain":true,"sessionId":"s-main","timestamp":"2026-12-01T10:11:00.000Z","requestId":"ar1","message":{"id":"amsg_1","model":"claude-haiku-5","role":"assistant","content":[{"type":"text","text":"SECRET"}],"usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4}}}
