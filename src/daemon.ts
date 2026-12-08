@@ -24,7 +24,8 @@ import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./da
 import { agentCliHandler } from "./daemon/agent-call.js";
 import { makeProcessGitSafe } from "./git/safe.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
-import { enterIdle } from "./actors/index.js";
+import { enterIdle, fixesAllowed } from "./actors/index.js";
+import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { IssueSource } from "./github/issues.js";
@@ -295,6 +296,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (changed || skipped !== lastSkipped) log(`[${entry.name}] ${formatRecordResult(r)}`);
           if (changed) trace(project.ledger, "githubSync", syncSummary(r));
           lastSkipped = skipped;
+          // The sync is where closed issues and new ROADMAP tasks arrive: check whether the roadmap is done (#130).
+          const done = await checkRoadmapDone(project.ledger, cfg, project.paths.dir, project.paths.root, (n) => source.get(n));
+          if (done.say) log(`[${entry.name}] ${done.say}`);
+          if (done.changed === "entered") log(`[${entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
+          if (done.changed === "left") log(`[${entry.name}] a new ROADMAP task is in: Idle (roadmap done) is off, and development continues.`);
+          if (done.changed) supervisor?.noticeIdle();
         } catch (err) {
           log(`[${entry.name}] GitHub sync failed: ${(err as Error).message}`);
         } finally {
@@ -311,6 +318,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
     else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
     else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
+    // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
+    if (fixesAllowed(project.ledger)) log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
   }
 
   // Live updates: announce what the last update did, and restart for a requested one at a task boundary.

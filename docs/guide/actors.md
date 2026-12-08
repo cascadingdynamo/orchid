@@ -70,6 +70,31 @@ shows one notice in #alerts when Idle begins, edited when it ends, and the bot's
 says Idle (beside the Waiting on you count when something waits). Idle is not `/orchid pause`
 (or `orchid pause` in your terminal), which stops all Claude use.
 
+### When the roadmap is done
+
+Orchid also goes idle by itself when the roadmap is done (#130), as the `roadmap done` variant of
+the same Idle. It enters when `orchid next` finds nothing left ("the roadmap may be done"), no
+stream or task is open, and the forge confirms every ROADMAP task's issue is closed (a task of a
+roadmap phase or section; fix-lane tasks are not roadmap work). If the forge can't be reached, or
+no forge is set up while a ROADMAP task has an issue, it does not enter and says so once. The
+check runs where Orchid already looks, never on a timer of its own: `orchid next` and each issue
+sync pass. You get the usual one Idle notice in #alerts, with the **Resume work** button, and the
+terminal says it when it enters and at each start while it lasts.
+
+Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after-the-roadmap.md),
+this variant still lets fixes through:
+
+- Reproduced bug and security fixes (the fix lane, and critical tasks) run: `orchid next` offers
+  them, and their streams, workers, task starts and fresh agents are allowed.
+- Open PRs still land and finished releases go out (auto-land and releases run).
+- The orchestrator keeps answering you.
+- New features, planning from roadmap gaps and upkeep for its own sake (the health sweep,
+  scheduled sweeps) are refused with the reason; a failing check with evidence is a bug.
+
+It ends when a new ROADMAP task (or an untasked roadmap section) appears, noticed at the next
+`orchid next` or sync, or when you resume. After you resume, the same roadmap does not put it back;
+it can enter again once new ROADMAP tasks exist and are done.
+
 ## Paused
 
 `/orchid pause` or `orchid pause` closes the orchestrator's session and its workers, marks running

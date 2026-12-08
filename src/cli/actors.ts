@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { actor as callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
-import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, setPaused, switchKey } from "../actors/index.js";
+import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, ROADMAP_DONE, setPaused, switchKey } from "../actors/index.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
 import { loadConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
@@ -30,7 +30,7 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
       const s = (state ?? "on").toLowerCase();
       if (s === "status") {
         const idle = idleState(p.ledger);
-        deps.out(idle ? `Idle since ${idle.since}, turned on by ${idle.by}.` : "Not idle.");
+        deps.out(idle ? `Idle since ${idle.since}, turned on by ${idle.by}${idle.by === ROADMAP_DONE ? " (bug and security fixes still run)" : ""}.` : "Not idle.");
         return;
       }
       if (s !== "on" && s !== "off") throw new Error("Use `orchid idle`, `orchid idle off` or `orchid idle status`.");

@@ -1,0 +1,169 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { actorRuns, idleState, isIdle, leaveIdle, ROADMAP_DONE } from "../../src/actors/index.js";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { ControlBot } from "../../src/discord/control.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { Project, projectPaths } from "../../src/ledger/project.js";
+import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
+import { nextWork } from "../../src/streams/next.js";
+import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+const OWNER = "owner-1";
+const AGENT = { ORCHID_ROLE: "orchestrator" };
+
+async function orchid(cwd: string, env: NodeJS.ProcessEnv, issues: FakeIssueSource | undefined, ...argv: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(argv, { cwd, env, issues, out: (t) => out.push(t), err: (t) => err.push(t) }).catch((e: Error) => {
+    err.push(e.message);
+    return 1;
+  });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+/** A project whose one ROADMAP task (T1, issue #5) is done, with a roadmap file that marks it done. */
+function doneProject(issueState: "open" | "closed" = "closed") {
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## Phase 1 ✅\n\nThe parser.\n");
+  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  project.ledger.addTask({ id: "T1", title: "Parser", milestone: "Phase 1", issue: 5, status: "done" });
+  const issues = new FakeIssueSource();
+  issues.add({ number: 5, title: "Parser", state: issueState });
+  const lookup: IssueLookup = (n) => issues.get(n);
+  // check() asks the fake forge; check(other) asks another lookup, or none.
+  const check = (...l: [IssueLookup | undefined] | []) => checkRoadmapDone(project.ledger, DEFAULT_CONFIG, project.paths.dir, repo, l.length ? l[0] : lookup);
+  return { repo, project, ledger: project.ledger, issues, check };
+}
+
+describe("Idle when the roadmap is done (#130)", () => {
+  it("an empty roadmap enters Idle as roadmap done, once", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const check = () => checkRoadmapDone(project.ledger, DEFAULT_CONFIG, project.paths.dir, repo, undefined);
+    expect(await check()).toEqual({ changed: "entered" });
+    expect(idleState(project.ledger)?.by).toBe(ROADMAP_DONE);
+    expect(await check()).toEqual({});
+    expect(project.ledger.listEvents({ kind: "idle.entered" })).toHaveLength(1);
+  });
+
+  it("enters only once the forge confirms every ROADMAP task's issue is closed", async () => {
+    const open = doneProject("open");
+    expect(await open.check()).toEqual({});
+    expect(isIdle(open.ledger)).toBe(false);
+    open.issues.issues.get(5)!.state = "closed";
+    expect(await open.check()).toEqual({ changed: "entered" });
+  });
+
+  it("does not enter while a stream or task is open", async () => {
+    const t = doneProject();
+    t.ledger.addTask({ id: "T2", title: "Lexer", milestone: "Phase 1", status: "planned" });
+    expect(await t.check()).toEqual({});
+    expect(isIdle(t.ledger)).toBe(false);
+  });
+
+  it("does not enter when the forge can't be reached, and says so once", async () => {
+    const t = doneProject();
+    const down: IssueLookup = async () => {
+      throw new Error("gh: could not connect to api.github.com\nmore");
+    };
+    const first = await t.check(down);
+    expect(first.changed).toBeUndefined();
+    expect(first.say).toBe("The roadmap looks done, but Orchid could not confirm every ROADMAP task's issue is closed (gh: could not connect to api.github.com), so it keeps working as usual.");
+    expect(await t.check(down)).toEqual({});
+    expect(await t.check(undefined)).toEqual({});
+    expect(isIdle(t.ledger)).toBe(false);
+    // Reachable again: it enters.
+    expect(await t.check()).toEqual({ changed: "entered" });
+  });
+
+  it("with no forge set up, a ROADMAP task with an issue can't be confirmed", async () => {
+    const t = doneProject();
+    expect((await t.check(undefined)).say).toMatch(/no forge is set up for this project/);
+    expect(isIdle(t.ledger)).toBe(false);
+  });
+
+  it("a bug report still becomes a fix", async () => {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "BUG-1", title: "Crash on empty input", lane: "fix", status: "ready" });
+    const next = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo);
+    expect(next).toMatchObject({ action: "open", lane: "fix", task: { id: "BUG-1" } });
+    const opened = await orchid(t.repo, AGENT, undefined, "stream", "open", "crash", "--lane", "fix", "--task", "BUG-1");
+    expect(opened.err).not.toMatch(/Refused/);
+    expect(opened.code).toBe(0);
+    // A planned fix is offered for planning (its reproduction first).
+    t.ledger.addTask({ id: "BUG-2", title: "Wrong total", lane: "fix", status: "planned" });
+    expect(isIdle(t.ledger)).toBe(true);
+    // Open PRs still land; upkeep for its own sake waits.
+    expect(actorRuns(t.ledger, DEFAULT_CONFIG, "autoLand")).toBe(true);
+    expect(actorRuns(t.ledger, DEFAULT_CONFIG, "healthSweep")).toBe(false);
+  });
+
+  it("a feature task is refused with a plain reason", async () => {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
+    const next = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo);
+    expect(next.action).toBe("wait");
+    expect(next.action === "wait" && next.reason).toMatch(/^The roadmap is done, so only bug and security fixes start \(1 other task\(s\) wait\)\./);
+    const opened = await orchid(t.repo, AGENT, undefined, "stream", "open", "dark", "--task", "F1");
+    expect(opened.code).toBe(1);
+    expect(opened.err).toMatch(/^Refused: the roadmap is done, so opening stream dark waits\. Only bug and security fixes run/);
+    const start = await orchid(t.repo, AGENT, undefined, "task", "update", "F1", "--status", "running");
+    expect(start.code).toBe(1);
+    expect(start.err).toMatch(/starting F1 waits/);
+  });
+
+  it("a new ROADMAP task resumes work; the owner's resume does not re-enter for the same roadmap", async () => {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "T2", title: "Formatter", milestone: "Phase 2", issue: 6, status: "ready" });
+    expect(await t.check()).toEqual({ changed: "left" });
+    expect(isIdle(t.ledger)).toBe(false);
+    expect(t.ledger.listEvents({ kind: "idle.left" }).at(-1)!.payload).toMatchObject({ by: "a new ROADMAP task (T2)" });
+
+    // The owner resumes a roadmap-done Idle: the same roadmap does not put it back.
+    const u = doneProject();
+    await u.check();
+    leaveIdle(u.ledger, "owner");
+    expect(await u.check()).toEqual({});
+    expect(isIdle(u.ledger)).toBe(false);
+  });
+
+  it("a fix filed under a milestone does not end it", async () => {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "BUG-3", title: "Leak", lane: "fix", milestone: "Next release", status: "ready" });
+    expect(await t.check()).toEqual({});
+    expect(isIdle(t.ledger)).toBe(true);
+  });
+
+  it("`orchid next` enters it, tells the terminal once, and then offers only fixes", async () => {
+    const t = doneProject();
+    const first = await orchid(t.repo, AGENT, t.issues, "next");
+    expect(first.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed, so Orchid is idle \(roadmap done\)\./);
+    expect(first.out).toMatch(/The roadmap is done, so only bug and security fixes start/);
+    const second = await orchid(t.repo, AGENT, t.issues, "next");
+    expect(second.err).toBe("");
+  });
+
+  it("posts one Discord notice with a Resume button", async () => {
+    const t = doneProject();
+    const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
+    const bot = new ControlBot(client, { ownerId: OWNER, project: t.project, pollMs: 0 });
+    await bot.start();
+    await t.check();
+    await t.check();
+    await bot.sync();
+    await bot.sync();
+    const notices = client.inChannel("alerts").filter((m) => m.content.includes("**Idle**"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.content).toMatch(/the roadmap is done, and every ROADMAP task's issue is closed\. Bug and security fixes still run/);
+    expect(notices[0]!.buttons?.map((b) => b.label)).toEqual(["Resume work"]);
+    await bot.stop();
+  });
+});

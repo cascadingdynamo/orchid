@@ -14,7 +14,7 @@ const FIRED_KEY = "idle.after.fired";
 export interface IdleState {
   /** ISO time it began. */
   since: string;
-  /** Who turned it on: "owner", "owner (Discord)", or "idle.after (v0.1.0)". */
+  /** Who turned it on: "owner", "owner (Discord)", "idle.after (v0.1.0)", or "roadmap done" (fixes still run). */
   by: string;
 }
 
@@ -63,8 +63,47 @@ export function idleAfter(ledger: Ledger, tag: string | undefined, tagExists: (t
   return enterIdle(ledger, `idle.after (${tag})`, now) ? tag : undefined;
 }
 
+/**
+ * The Idle variant Orchid enters by itself when the roadmap is done (#130): every ROADMAP task's
+ * issue is closed and nothing is open (src/streams/roadmap-done.ts). Unlike the owner's Idle,
+ * bug and security fixes still run, and open PRs still land and release; new features, planning
+ * from roadmap gaps and upkeep for its own sake wait. A new ROADMAP task or the owner resumes.
+ */
+export const ROADMAP_DONE = "roadmap done";
+
+/** Whether Orchid is idle because the roadmap is done, so fixes go through. */
+export function fixesAllowed(ledger: Ledger): boolean {
+  return idleState(ledger)?.by === ROADMAP_DONE;
+}
+
+/** Fix work: the fix lane (bug and security fixes; a critical task opens in it too). */
+export function isFixWork(task: { lane: string; severity?: string }): boolean {
+  return task.lane === "fix" || task.severity === "critical";
+}
+
+/**
+ * Whether Idle holds a development move. `fix` says the move serves fix work (a fix task, or a
+ * worker, which can only work on a task that was let start): in the roadmap-done variant it goes through.
+ */
+export function idleHolds(ledger: Ledger, fix = false): boolean {
+  const state = idleState(ledger);
+  if (!state) return false;
+  return !(fix && state.by === ROADMAP_DONE);
+}
+
+/** What the orchestrator is told in the roadmap-done variant: its prompt and the live notice say the same. */
+export function roadmapDoneBrief(cmd = "orchid"): string {
+  return (
+    "The roadmap is done: every ROADMAP task's issue is closed. Keep answering the owner. Reproduced bug and security fixes still run " +
+    `(fix-lane tasks: \`${cmd} next\` offers them), and open PRs still land. Start no new feature, no planning from roadmap gaps and no upkeep ` +
+    `for its own sake (a failing check with evidence is a bug): Orchid refuses them. File what the owner asks for with \`${cmd} task add\` ` +
+    "(it goes to the inbox). Work resumes when a new ROADMAP task is merged or the owner resumes."
+  );
+}
+
 /** Why a development move is refused in Idle, and what to do instead. */
-export function idleRefusal(what: string, cmd = "orchid"): string {
+export function idleRefusal(what: string, cmd = "orchid", roadmapDone = false): string {
+  if (roadmapDone) return `Refused: the roadmap is done, so ${what} waits. Only bug and security fixes run until a new ROADMAP task is merged or the owner resumes. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
   return `Refused: Orchid is idle, so ${what} waits until the owner resumes. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
 }
 
