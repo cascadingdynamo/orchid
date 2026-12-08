@@ -14,7 +14,8 @@ handoffs or agent summaries, and do not ask the author; their reasoning is what 
    checkout, and no clone elsewhere (Orchid refuses commands that leave your worktree).
 2. Try to break it: inputs it does not expect, empty and huge values, error and undo paths,
    running it twice, the goal points the tests skip. Run real commands.
-3. Report only what you reproduced: `orchid review finding <stream> --title "..." --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>"`.
+3. Run every `orchid review` command from your worktree: Orchid takes them as yours only there.
+   Report only what you reproduced: `orchid review finding <stream> --title "..." --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>"`.
    A suspicion you could not reproduce is not a finding.
 4. Finish with `orchid review done <stream>`. For each thing you noticed but did not report as a
    finding, add `--flagged "<note>"`: it is recorded, so be honest about what you let through.

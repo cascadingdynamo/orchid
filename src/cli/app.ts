@@ -56,7 +56,7 @@ import { clearLanding, landingProof, progressLine, statusLabel } from "../stream
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
-import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
+import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireOwner, requireReviewRegistrar, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
@@ -398,8 +398,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
       if (opts.review || opts.verify || opts.reproduce) {
-        // A stream's own worker never registers the reviewer that would pass its work.
-        if (opts.review && me().kind === "worker") throw new Error("Workers do not register reviewers: the orchestrator or the owner does.");
+        if (opts.review) requireReviewRegistrar(whoHere(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
         if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });

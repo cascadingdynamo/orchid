@@ -1,6 +1,8 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger, Task } from "../ledger/ledger.js";
+import type { Actor } from "../authority/actor.js";
+import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
@@ -92,16 +94,24 @@ export function bindReviewer(ledger: Ledger, agent: string, stream: string): voi
  * (`orchid agent register --role worker --kind reviewer --review <stream>`), bound to the head it
  * was registered for, or the owner (recorded as theirs). The stream's worker and the orchestrator
  * cannot pass their own PR.
+ *
+ * Knowing a reviewer's session or id is not enough: the caller must run in the reviewer's own
+ * worktree under the reviewer's exact session (`placed`, src/authority/actor.ts), the two signals
+ * `actor` has. A shell with no agent's variables while Orchid runs agents asks the owner in Discord.
  */
-export function reviewCaller(ledger: Ledger, stream: string, who: { kind: string; id: string; agent?: string }): ReviewBy {
-  if (who.kind === "owner") return { byOwner: true };
+export function reviewCaller(ledger: Ledger, stream: string, who: Actor): ReviewBy {
+  if (who.kind === "owner" || who.kind === "unconfirmed") {
+    requireOwner(who, "review.record");
+    return { byOwner: true };
+  }
+  const id = who.kind === "worker" && who.placed ? who.agent : undefined;
   let bound: { stream: string; head: string | null } | undefined;
   try {
-    bound = who.agent ? (JSON.parse(ledger.getSetting(bindKey(who.agent)) ?? "null") ?? undefined) : undefined;
+    bound = id ? (JSON.parse(ledger.getSetting(bindKey(id)) ?? "null") ?? undefined) : undefined;
   } catch {
     bound = undefined;
   }
-  const agent = who.agent ? ledger.listAgents().find((a) => a.id === who.agent) : undefined;
+  const agent = id ? ledger.listAgents().find((a) => a.id === id) : undefined;
   if (!bound || bound.stream !== stream || agent?.kind !== "reviewer")
     throw new Error(`Only a reviewer registered for ${stream} (orchid agent register --role worker --kind reviewer --review ${stream}) or the owner records its blind review; ${who.id} is not one.`);
   return { head: bound.head ?? undefined };
@@ -180,7 +190,7 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
     "",
     "## Your job",
     "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
-    "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it:",
+    "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it. Run these from your worktree: Orchid takes them as yours only there.",
     `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>"`,
     `Finish with \`${cmd} review done ${stream}\`; add \`--flagged "<note>"\` for each thing you noticed but did not report as a finding. Do not read the stream's notes, plans or handoffs: this review is blind on purpose.`,
   ].join("\n");
@@ -192,7 +202,10 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
  * and its PR waits; it is not filed as an issue.
  */
 export function recordFinding(ledger: Ledger, stream: string, f: { title: string; scenario: string; evidence: string }, actor: string, by?: ReviewBy): Task {
-  const r = activeReview(ledger, stream) ?? requestBlindReview(ledger, stream);
+  // Only a review that waits takes findings: a done one (a pre-merge pass, say) is not reopened,
+  // and no post-merge review is opened for a stream that has not landed.
+  const r = activeReview(ledger, stream);
+  if (r?.status !== "pending") throw new Error(`Stream ${stream} has no blind review waiting for findings${r ? ` (its ${r.when === "before-merge" ? "pre-merge " : ""}review is done)` : ""}.`);
   checkHead(r, by);
   if (!f.scenario.trim() || !f.evidence.trim()) throw new Error("A finding needs the failure scenario and the command and output that show it.");
   const pre = r.when === "before-merge";

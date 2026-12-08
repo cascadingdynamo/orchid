@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { OWNER } from "../../src/authority/index.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -9,6 +9,7 @@ import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { landReady } from "../../src/streams/land.js";
+import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
@@ -687,17 +688,25 @@ describe("review before merge for critical areas (#110)", () => {
     expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ before_merge: false, flagged_approved: true });
   });
 
-  const runAs = async (w: World, env: Record<string, string>, ...argv: string[]) => {
+  const runIn = async (w: World, cwd: string, env: Record<string, string>, ...argv: string[]) => {
     const err: string[] = [];
     const out: string[] = [];
     let code: number;
     try {
-      code = await runCli(argv, { cwd: w.repo, env, out: (t) => out.push(t), err: (t) => err.push(t), pulls: w.pulls, ci: w.ci });
+      code = await runCli(argv, { cwd, env, out: (t) => out.push(t), err: (t) => err.push(t), pulls: w.pulls, ci: w.ci, supervision: () => ({ running: false }) });
     } catch (e) {
       code = 1;
       err.push((e as Error).message);
     }
     return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  const runAs = (w: World, env: Record<string, string>, ...argv: string[]) => runIn(w, w.repo, env, ...argv);
+  /** The owner registers a reviewer of `stream` with `session`; its worktree, where it runs. */
+  const reviewer = async (w: World, stream: string, session: string) => {
+    const r = await w.orchid("agent", "register", "--role", "worker", "--kind", "reviewer", "--review", stream, "--session", session, "--json");
+    expect(r.code, r.err).toBe(0);
+    const a = JSON.parse(r.out) as { id: string; worktree_path: string };
+    return { id: a.id, place: a.worktree_path, as: (...argv: string[]) => runIn(w, a.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session }, ...argv) };
   };
   /** A critical PR held for its pre-merge review of the current head. */
   const heldForReview = async () => {
@@ -717,11 +726,10 @@ describe("review before merge for critical areas (#110)", () => {
     const orch = await runAs(w, { ORCHID_ROLE: "orchestrator" }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e");
     expect(orch).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
     // A worker can't register a reviewer for itself either.
-    expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "agent", "register", "--role", "worker", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Workers do not register reviewers") });
+    expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "agent", "register", "--role", "worker", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a blind reviewer") });
     expect(preMergeReview(env.ledger, "parser")!.status).toBe("pending");
-    // A reviewer registered for this head may.
-    expect((await w.orchid("agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", "--session", "rev-1")).code).toBe(0);
-    const rev = await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "rev-1" }, "review", "done", "parser", "--flagged", "naming");
+    // A reviewer registered for this head may, from its own worktree.
+    const rev = await (await reviewer(w, "parser", "rev-1")).as("review", "done", "parser", "--flagged", "naming");
     expect(rev).toMatchObject({ code: 0, out: expect.stringContaining("its PR may merge") });
     expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ by_owner: false, flagged_approved: true });
     expect((await landReady(env))[0]!.action).toBe("merged");
@@ -737,21 +745,134 @@ describe("review before merge for critical areas (#110)", () => {
   it("a reviewer of one head can't pass the next: a push while its review is pending needs a fresh reviewer", async () => {
     const { w, env } = await heldForReview();
     const first = w.head();
-    expect((await w.orchid("agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", "--session", "rev-1")).code).toBe(0);
+    const rev1 = await reviewer(w, "parser", "rev-1");
     w.commitOnBranch("feat: more grants");
     expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
     w.ci.set(w.head(), "success");
     await landReady(env);
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", head: w.head(), round: 2 });
-    const stale = await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "rev-1" }, "review", "done", "parser");
+    const stale = await rev1.as("review", "done", "parser");
     expect(stale).toMatchObject({ code: 1, err: expect.stringContaining(`registered for ${first.slice(0, 10)}`) });
-    const finding = await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "rev-1" }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e");
+    const finding = await rev1.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e");
     expect(finding.code).toBe(1);
     expect(preMergeReview(env.ledger, "parser")!.status).toBe("pending");
     expect(w.pulls.prs[0]!.merged).toBe(false);
-    expect((await w.orchid("agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", "--session", "rev-2")).code).toBe(0);
-    expect((await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "rev-2" }, "review", "done", "parser")).code).toBe(0);
+    expect((await (await reviewer(w, "parser", "rev-2")).as("review", "done", "parser")).code).toBe(0);
     expect((await landReady(env))[0]!.action).toBe("merged");
+  });
+
+  it("a shell with no agent's variables can't register a reviewer while Orchid runs agents: it asks the owner in Discord", async () => {
+    const { w, env } = await heldForReview();
+    const out: string[] = [];
+    const running = { running: true, pid: 1, token: null, discord: true, at: "" };
+    const code = await runCli(["agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", "--session", "X"], { cwd: w.repo, env: {}, out: (t) => out.push(t), err: (t) => out.push(t), pulls: w.pulls, ci: w.ci, supervision: () => running });
+    expect(code).toBe(0);
+    expect(out.join("\n")).toMatch(/^Confirm in Discord: question #\d+/);
+    expect(env.ledger.listAgents().filter((a) => a.kind === "reviewer")).toEqual([]);
+    // The stripped shell can't record the review either: it is not the owner, and not a reviewer.
+    const done: string[] = [];
+    await runCli(["review", "done", "parser"], { cwd: w.repo, env: { ORCHID_SESSION_ID: "X" }, out: (t) => done.push(t), err: (t) => done.push(t), pulls: w.pulls, ci: w.ci, supervision: () => running });
+    expect(preMergeReview(env.ledger, "parser")!.status).toBe("pending");
+  });
+
+  it("knowing a reviewer's session or id is not enough: the review is recorded only from the reviewer's own worktree and session", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await reviewer(w, "parser", "rev-1");
+    // Its session, from somewhere else (the main checkout).
+    expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "rev-1" }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    // Its id as the session, even in its worktree.
+    expect(await runIn(w, rev.place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: rev.id }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    expect(await runIn(w, rev.place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: rev.id }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1 });
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", findings: [] });
+    expect((await rev.as("review", "done", "parser")).code).toBe(0);
+  });
+
+  it("the orchestrator can't register a reviewer under its own session or another agent's, and a worker with the orchestrator's role is a worker", async () => {
+    const { w, env } = await heldForReview();
+    expect((await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--session", "wk-1")).code).toBe(0);
+    const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-s" };
+    const reg = (...extra: string[]) => runAs(w, orch, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", ...extra);
+    expect(await reg("--session", "orch-s")).toMatchObject({ code: 1, err: expect.stringContaining("your own session") });
+    expect(await reg("--session", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining("already belongs to") });
+    expect(await reg("--id", "wk-1")).toMatchObject({ code: 1, err: expect.stringContaining("already belongs to") });
+    expect(await reg("--id", "orch-s")).toMatchObject({ code: 1, err: expect.stringContaining("your own session") });
+    expect(env.ledger.listAgents().filter((a) => a.kind === "reviewer")).toEqual([]);
+    // A worker that inherited the orchestrator's role, running in its own worktree, is refused.
+    const place = path.join(tempDir(), "wt");
+    git(w.repo, "worktree", "add", "-q", "--detach", place, "orchid/parser");
+    expect((await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--worktree", place)).code).toBe(0);
+    expect(await runIn(w, place, { ORCHID_ROLE: "orchestrator" }, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a blind reviewer") });
+    // A fresh session is fine.
+    expect((await reg("--session", "rev-new")).code).toBe(0);
+  });
+
+  it("a reviewer of one stream can't record another stream's review", async () => {
+    const { w, env } = await heldForReview();
+    env.ledger.addStream({ id: "lexer", branch: "orchid/lexer" });
+    requestPreMergeReview(env.ledger, "lexer", { head: "c".repeat(40), areas: ["authority"] });
+    const rev = await reviewer(w, "parser", "rev-1");
+    expect(await rev.as("review", "done", "lexer")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for lexer") });
+    expect(await rev.as("review", "finding", "lexer", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for lexer") });
+    expect(preMergeReview(env.ledger, "lexer")).toMatchObject({ status: "pending", findings: [] });
+  });
+
+  it("refuses a finding once the pre-merge review is done, instead of opening a review of a stream that has not landed", async () => {
+    const { w, env } = await heldForReview();
+    expect((await w.orchid("review", "done", "parser")).code).toBe(0);
+    expect(() => recordFinding(env.ledger, "parser", { title: "late", scenario: "s", evidence: "e" }, "rev-1")).toThrow(/no blind review waiting/);
+    expect(await w.orchid("review", "finding", "parser", "--title", "late", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1, err: expect.stringContaining("no blind review waiting") });
+    expect(blindReview(env.ledger, "parser")).toBeUndefined();
+    expect(env.ledger.listTasks().map((t) => t.id)).not.toContain("REV-parser-1");
+  });
+
+  it("reads the base from the forge: moving the local base refs back past the doc map doesn't skip the review", async () => {
+    const w = await critical("src/authority/grant.ts");
+    // While the checks are read, an agent points both base refs at the commit before the map existed.
+    const before = git(w.repo, "rev-parse", "main~1");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    w.ci.onCheck = () => {
+      git(w.repo, "update-ref", "refs/remotes/origin/main", before);
+      git(w.repo, "update-ref", "refs/heads/main", before);
+    };
+    const r = await landReady(env);
+    expect(r[0]!.lines.join(" ")).toContain("changes critical areas (authority)");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("holds the PR when the base's doc map can't be read, not only when it doesn't parse", async () => {
+    const w = await critical("src/authority/grant.ts");
+    // The map's blob is gone from the object store: \`git show\` fails, but the path is there.
+    const blob = git(w.repo, "rev-parse", "main:docs/doc-map.json");
+    rmSync(path.join(w.repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    const r = await landReady(env);
+    expect(r[0]!.action).toBe("waiting");
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* can't be read/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("counts a change to a before-merge area's code as critical", async () => {
+    const w = await critical("docs/doc-map.json");
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    writeFileSync(path.join(w.repo, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/old/**"], docs: ["docs/authority.md"], review: "before-merge" }, { name: "parser", code: ["lexer.ts"], docs: ["README.md"] }] }));
+    git(w.repo, "commit", "-q", "-am", "docs: narrow the authority area");
+    git(w.repo, "checkout", "-q", "main");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.lines.join(" ")).toContain("critical areas (the review fields of docs/doc-map.json)");
+  });
+
+  it("keeps the files that enforce the review, and the forge and ledger code, in before-merge areas of Orchid's own doc map", () => {
+    const map = JSON.parse(readFileSync(new URL("../../docs/doc-map.json", import.meta.url), "utf8")) as { areas: { code: string[]; review?: string }[] };
+    const critical = map.areas.filter((a) => a.review === "before-merge").flatMap((a) => a.code);
+    for (const f of ["src/cli/honesty.ts", "src/authority/review-gate.ts", "src/docs/docs-config.ts", "src/streams/pre-merge.ts", "src/streams/blind-review.ts", "src/forge/pulls.ts", "src/forge/gitlab.ts", "src/ledger/ledger.ts", "src/ledger/schema.ts", "src/authority/actor.ts"]) {
+      expect(ownsPath(critical, f), f).toBe(true);
+    }
   });
 
   it("counts a change to the doc map's review fields as critical", async () => {

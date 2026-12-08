@@ -38,6 +38,11 @@ export interface Actor {
   session?: string;
   /** The ledger agent, when Orchid can tell which one it is. */
   agent?: string;
+  /**
+   * The call runs in that agent's own worktree and names it by its exact session (not its id):
+   * the two signals agree. A check that only a given agent may pass asks for this (review-gate.ts).
+   */
+  placed?: boolean;
 }
 
 /** The owner, for code that acts for them (a Discord answer, the daemon running an owner action). */
@@ -91,7 +96,8 @@ export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
   // Only an agent that names the orchestrator is it: no role or an unknown one is a worker (#105).
   if (env.ORCHID_ROLE !== "orchestrator" || bySession || elsewhere) {
     const agent = bySession ?? byPlace;
-    return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id };
+    const placed = !!bySession && !!top && bySession.session_id === session && !!bySession.worktree_path && same(bySession.worktree_path, top);
+    return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id, ...(placed ? { placed } : {}) };
   }
   return { kind: "orchestrator", id: env.ORCHID_ACTOR || "orchestrator", session };
 }

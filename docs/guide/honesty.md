@@ -138,8 +138,9 @@ Some areas are too costly to get wrong after the fact: permissions and authority
 (`src/ledger/schema.ts`, and `src/ledger/ledger.ts`, which runs them and backs the ledger up
 first), release machinery (`src/release`, `.github/workflows`), the supervisor and daemon
 (`src/supervisor`, `src/daemon.ts`, `src/daemon`), and the merging code that enforces this
-review (`src/streams/pre-merge.ts`, `land.ts`, `merge.ts`, `blind-review.ts`, `src/forge`; this
-last one goes beyond the issue's list, so the gate can't be weakened without a review). Their areas in
+review (`src/streams/pre-merge.ts`, `land.ts`, `merge.ts`, `blind-review.ts`, `src/forge`,
+`src/cli/honesty.ts`, `src/docs/docs-config.ts` and `src/authority/review-gate.ts`; these go beyond
+the issue's list, so the gate can't be weakened without a review). Their areas in
 `docs/doc-map.json` carry `"review": "before-merge"` (#110). When a stream's PR changes a file
 in one of them, the landing check ([Landing streams on main](merging.md#the-flow)) holds it,
 after every other check passes, until a fresh `orchid:blind-reviewer` passes the PR's diff at its
@@ -147,23 +148,29 @@ head. The hold applies to `orchid stream merge` run by you too.
 
 - `orchid next` asks the orchestrator for the reviewer. It registers it with
   `--review <stream>`, which makes the reviewer's worktree at the PR's head, and the brief says
-  the review comes before the merge.
+  the review comes before the merge. Only you or the orchestrator register a reviewer; a worker is
+  refused, and a shell with no agent's variables while Orchid runs agents asks you in Discord. The
+  reviewer is a fresh agent: a `--session` or `--id` that is the caller's own session or already
+  names another agent is refused.
 - Each finding becomes a fix task in the stream itself (`PRE-<stream>-<n>`, with the scenario and
   evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
   head goes up with `orchid stream pr`, and that head gets a fresh review.
 - A review with no findings passes the PR; the rest of the landing check goes on as before.
 - Only the reviewer registered for that stream records the review (`review finding` and
   `review done`), and only for the head it was registered for: a push while the review is
-  pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The owner
-  may record it themselves; it is kept as theirs (`by_owner` on the event).
+  pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The
+  reviewer runs these from its own worktree under its own session: knowing its session or id from
+  elsewhere is not enough. The owner may record it themselves; it is kept as theirs (`by_owner` on
+  the event). A finding needs a review that waits: once the review is done, it is refused.
 - A branch that changes a `review` field of `docs/doc-map.json` (or a before-merge area's code
   globs) touches a critical area itself.
 - It fails closed: when Orchid can't find the base branch, where the branch left it, or can't
-  parse the base's doc map, the PR waits and the reason is said once.
+  read or parse the base's doc map, the PR waits and the reason is said once. Only a base with no
+  doc map at all means no critical areas.
 - After three review rounds on one stream, the owner is told once in the stream's landing line;
   the reviews go on.
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.
 
-The areas are read from the doc map as the base branch has it, so a branch cannot drop the field
-for its own PR.
+The areas are read from the doc map at the base's head as the forge has it, not a local ref an
+agent could move, so neither a branch nor `git update-ref` can drop the field for its own PR.
