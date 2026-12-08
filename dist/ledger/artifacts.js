@@ -173,11 +173,35 @@ const LOCAL_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
  * The files in a zip, unpacked, by every end record in it; throws when there is none, too many, or
  * one that cannot be read and checked.
  */
-function zipEntries(zip, label, room) {
+function zipEntries(zip, label, room, layers) {
     const ends = zipEnds(zip);
     if (ends.length === 0 || ends.length > ZIP_ENDS_MAX)
         throw unreadableZip(label);
-    return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room));
+    return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room, layers));
+}
+/**
+ * The Info-ZIP Unicode Path (0x7075) and Unicode Comment (0x6375) fields in a header's extra
+ * data: unzip, 7z and bsdtar extract under that path instead of the header's name. Every field
+ * must fit inside the extra data; throws `bad()` when one does not or a Unicode field is malformed.
+ */
+function zipExtras(extra, bad) {
+    const paths = [];
+    const comments = [];
+    for (let at = 0; at < extra.length;) {
+        if (at + 4 > extra.length)
+            throw bad();
+        const id = extra.readUInt16LE(at);
+        const end = at + 4 + extra.readUInt16LE(at + 2);
+        if (end > extra.length)
+            throw bad();
+        if (id === 0x7075 || id === 0x6375) {
+            if (end - at < 9 || extra[at + 4] !== 1)
+                throw bad();
+            (id === 0x7075 ? paths : comments).push(extra.subarray(at + 9, end).toString("utf8"));
+        }
+        at = end;
+    }
+    return { paths, comments };
 }
 /**
  * The files in a zip by the end record at `eocd`, unpacked. Read strictly, so no other tool can
@@ -188,7 +212,7 @@ function zipEntries(zip, label, room) {
  * directory with no gaps, and no local header may sit in a stub in front; each file's CRC and size
  * must match once unpacked. Anything else throws.
  */
-function zipEntriesAt(zip, eocd, label, room) {
+function zipEntriesAt(zip, eocd, label, room, layers) {
     const bad = () => unreadableZip(label);
     if (eocd >= 20 && zip.readUInt32LE(eocd - 20) === 0x07064b50)
         throw zip64(label);
@@ -215,16 +239,20 @@ function zipEntriesAt(zip, eocd, label, room) {
         if (at + 46 > eocd || zip.readUInt32LE(at) !== 0x02014b50)
             throw bad();
         const nameLen = zip.readUInt16LE(at + 28);
-        const next = at + 46 + nameLen + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+        const extraLen = zip.readUInt16LE(at + 30);
+        const next = at + 46 + nameLen + extraLen + zip.readUInt16LE(at + 32);
         if (next > eocd || zip.readUInt16LE(at + 34) !== 0)
             throw bad();
         const nameRaw = zip.subarray(at + 46, at + 46 + nameLen);
+        const extras = zipExtras(zip.subarray(at + 46 + nameLen, at + 46 + nameLen + extraLen), bad);
+        for (const c of extras.comments)
+            layers.push(Buffer.from(c, "latin1"));
         const packed = zip.readUInt32LE(at + 20);
         const size = zip.readUInt32LE(at + 24);
         const offset = zip.readUInt32LE(at + 42);
         if (packed === 0xffffffff || size === 0xffffffff || offset === 0xffffffff)
             throw zip64(label);
-        listed.push({ name: nameRaw.toString("utf8"), nameRaw, flags: zip.readUInt16LE(at + 8), method: zip.readUInt16LE(at + 10), crc: zip.readUInt32LE(at + 16), packed, size, local: offset + shift, start: 0 });
+        listed.push({ name: nameRaw.toString("utf8"), names: [nameRaw.toString("utf8"), ...extras.paths], nameRaw, flags: zip.readUInt16LE(at + 8), method: zip.readUInt16LE(at + 10), crc: zip.readUInt32LE(at + 16), packed, size, local: offset + shift, start: 0 });
         at = next;
     }
     if (listed.length !== count)
@@ -235,12 +263,22 @@ function zipEntriesAt(zip, eocd, label, room) {
         if (e.local !== pos || pos + 30 > dirStart || zip.readUInt32LE(pos) !== 0x04034b50)
             throw bad();
         const nameLen = zip.readUInt16LE(pos + 26);
+        const extraLen = zip.readUInt16LE(pos + 28);
+        if (pos + 30 + nameLen + extraLen > dirStart)
+            throw bad();
+        const extras = zipExtras(zip.subarray(pos + 30 + nameLen, pos + 30 + nameLen + extraLen), bad);
+        e.names.push(...extras.paths);
+        for (const c of extras.comments)
+            layers.push(Buffer.from(c, "latin1"));
         if (zip.readUInt16LE(pos + 6) !== e.flags || zip.readUInt16LE(pos + 8) !== e.method || !zip.subarray(pos + 30, pos + 30 + nameLen).equals(e.nameRaw))
             throw bad();
         const described = (e.flags & 8) !== 0;
+        // A stored entry's end is only its size: with a descriptor, a streaming reader looks for one in the data.
+        if (described && e.method === 0)
+            throw bad();
         if (!described && (zip.readUInt32LE(pos + 14) !== e.crc || zip.readUInt32LE(pos + 18) !== e.packed || zip.readUInt32LE(pos + 22) !== e.size))
             throw bad();
-        e.start = pos + 30 + nameLen + zip.readUInt16LE(pos + 28);
+        e.start = pos + 30 + nameLen + extraLen;
         let end = e.start + e.packed;
         if (end > dirStart)
             throw bad();
@@ -256,8 +294,10 @@ function zipEntriesAt(zip, eocd, label, room) {
         throw bad();
     const out = [];
     for (const e of listed) {
-        if (e.name.endsWith("/")) {
-            if (e.packed !== 0 || e.size !== 0)
+        const names = [...new Set(e.names)];
+        const folders = names.filter((n) => n.endsWith("/")).length;
+        if (folders > 0) {
+            if (folders !== names.length || e.packed !== 0 || e.size !== 0)
                 throw bad();
             continue;
         }
@@ -267,13 +307,23 @@ function zipEntriesAt(zip, eocd, label, room) {
         let data;
         if (e.method === 0)
             data = room.take(Buffer.from(raw));
-        else if (e.method === 8)
-            data = room.inflate(inflateRawSync, raw);
+        else if (e.method === 8) {
+            // The deflate stream must use up exactly its packed bytes: nothing may hide after its end.
+            let used = -1;
+            data = room.inflate((b, o) => {
+                const r = inflateRawSync(b, { ...o, info: true });
+                used = r.engine.bytesWritten;
+                return r.buffer;
+            }, raw);
+            if (used !== raw.length)
+                throw bad();
+        }
         else
             throw new Error(`${label} stores ${e.name} in a way Orchid cannot read (method ${e.method}). Use ordinary zip compression.`);
         if (data.length !== e.size || crc32(data) !== e.crc)
             throw bad();
-        out.push({ name: e.name, data });
+        for (const name of names)
+            out.push({ name, data });
     }
     return out;
 }
@@ -329,7 +379,11 @@ function tarEntries(tar, label, layers) {
         // The text fields on their own lines (name, link target, owner, group, prefix): in the raw
         // header the type flag sits right before the link target, so a secret there has no word start.
         layers.push(Buffer.from([field(0, 100), field(157, 100), field(265, 32), field(297, 32), field(345, 155)].join("\n"), "latin1"));
-        const name = [field(345, 155), field(0, 100)].filter(Boolean).map((f) => Buffer.from(f, "latin1").toString("utf8")).join("/");
+        const utf8 = (f) => Buffer.from(f, "latin1").toString("utf8");
+        // The prefix field exists only under POSIX magic; under GNU magic (`ustar  \0`) those bytes are times.
+        const posix = head.subarray(257, 263).equals(Buffer.from("ustar\0", "latin1"));
+        const bare = utf8(field(0, 100));
+        const name = [posix ? field(345, 155) : "", field(0, 100)].filter(Boolean).map(utf8).join("/");
         const digits = field(124, 12).trim();
         if (!/^[0-7]+$/.test(digits))
             throw unreadable();
@@ -373,7 +427,7 @@ function tarEntries(tar, label, layers) {
                 throw unreadable();
             if (paxSize !== undefined && paxSize !== size)
                 throw unreadable();
-            for (const n of new Set([name, ...names]))
+            for (const n of new Set([name, bare, ...names]))
                 out.push({ name: n, data });
             names = [];
             paxSize = undefined;
@@ -404,7 +458,7 @@ function contents(name, data, label, room, layers, depth = 0) {
     layers.push(data);
     const inside = (e) => contents(e.name, e.data, label, room, layers, depth + 1);
     if (kind === "zip")
-        return zipEntries(data, label, room).flatMap(inside);
+        return zipEntries(data, label, room, layers).flatMap(inside);
     if (kind === "tar")
         return tarEntries(data, label, layers).flatMap(inside);
     const inner = room.inflate(gunzipSync, data);
@@ -457,9 +511,12 @@ export function artifactProblem(name, bytes, unpackLimit = UNPACK_MAX) {
 const SECRET_FILE = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.npmrc|\.pypirc|\.netrc|\.pgpass|\.git-credentials|\.htpasswd|known_hosts|authorized_keys)$/i;
 /** Whether a path (relative to its worktree or the project) must never be shared: credentials, git's and Orchid's own state. */
 export function secretFile(rel) {
-    // `.` and `..` resolved first, so `./.git/config` and `a/../.git/x` are judged as what they name.
+    // `.` and `..` resolved first, so `./.git/config` and `a/../.git/x` are judged as what they name;
+    // each part compared as a case-blind file system (Windows, macOS) and Windows store it: NFC,
+    // lower case, no trailing dots or spaces, nothing after a `:` (an NTFS stream name).
     const parts = [];
-    for (const p of rel.split(/[\\/]+/)) {
+    for (const raw of rel.split(/[\\/]+/)) {
+        const p = raw.normalize("NFC").toLowerCase().replace(/:.*$/s, "").replace(/[. ]+$/, (m) => (raw === "." || raw === ".." ? m : ""));
         if (p === "" || p === ".")
             continue;
         if (p === "..")
