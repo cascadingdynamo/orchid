@@ -10,7 +10,7 @@ import { Project, projectPaths } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { landReady } from "../../src/streams/land.js";
 import { ownsPath } from "../../src/streams/next.js";
-import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
+import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
@@ -863,6 +863,21 @@ describe("review before merge for critical areas (#110)", () => {
     expect((await w.orchid("agent", "update", "w2", "--session", "wk-2")).code).toBe(0);
   });
 
+  const BLIND = "orchid:blind-reviewer";
+  const ORCH = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-s" };
+  /** Claude Code's SubagentStart hook (or something posing as it) with `env`, while `sup` says whether a supervisor runs. */
+  const subagentStart = (w: World, env: Record<string, string>, payload: Record<string, unknown>, more: Partial<Parameters<typeof runCli>[1]> = {}) =>
+    runCli(["hook", "subagent-start"], { cwd: w.repo, env, out: () => {}, err: () => {}, stdin: async () => JSON.stringify(payload), pulls: w.pulls, ci: w.ci, supervision: () => ({ running: false }), ...more });
+  /** The orchestrator registers a reviewer of parser with no session, and asks to spawn it. */
+  const spawnedReviewer = async (w: World, ledger: Project["ledger"]) => {
+    const r = await runAs(w, ORCH, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser", "--json");
+    expect(r.code, r.err).toBe(0);
+    const rev = JSON.parse(r.out) as { id: string; worktree_path: string };
+    ledger.logEvent("agent.spawn_requested", { id: rev.id }, "hook");
+    return { ...rev, done: (session: string) => runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session }, "review", "done", "parser") };
+  };
+  const RUNNING = { running: true as const, pid: process.pid, token: null, discord: false, at: new Date().toISOString(), cgroup: null };
+
   it("takes a reviewer's session from its first command (the SubagentStart hook), and never from a worker's hook run", async () => {
     const { w, env } = await heldForReview();
     const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "orch-s" };
@@ -870,10 +885,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect(r.code, r.err).toBe(0);
     const rev = JSON.parse(r.out) as { id: string; worktree_path: string };
     env.ledger.logEvent("agent.spawn_requested", { id: rev.id }, "hook");
-    const hook = async (env2: Record<string, string>, agentId: string) => {
-      const out: string[] = [];
-      return runCli(["hook", "subagent-start"], { cwd: w.repo, env: env2, out: (t) => out.push(t), err: (t) => out.push(t), stdin: async () => JSON.stringify({ agent_id: agentId }), pulls: w.pulls, ci: w.ci, supervision: () => ({ running: false }) });
-    };
+    const hook = (env2: Record<string, string>, agentId: string) => subagentStart(w, env2, { agent_id: agentId, agent_type: BLIND });
     // A worker piping a made-up payload into the hook does not pick the reviewer's session.
     await hook({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "forged");
     expect(await runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "forged" }, "review", "done", "parser")).toMatchObject({ code: 1 });
@@ -884,6 +896,83 @@ describe("review before merge for critical areas (#110)", () => {
     expect((await runAs(w, orch, "agent", "update", rev.id, "--session", "chosen")).code).toBe(0);
     expect(await runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "chosen" }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
     expect((await runIn(w, rev.worktree_path, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "sub-1" }, "review", "done", "parser")).code).toBe(0);
+  });
+
+  it("a reviewer and a worker spawned together each claim their own row", async () => {
+    const { w, env } = await heldForReview();
+    // The reviewer is asked for first, so its row is the oldest when the worker starts.
+    const rev = await spawnedReviewer(w, env.ledger);
+    const wk = await runAs(w, ORCH, "agent", "register", "--role", "worker", "--stream", "parser", "--json");
+    expect(wk.code, wk.err).toBe(0);
+    const wkId = (JSON.parse(wk.out) as { id: string }).id;
+    env.ledger.logEvent("agent.spawn_requested", { id: wkId }, "hook");
+    await Promise.all([subagentStart(w, ORCH, { agent_id: "sub-w", agent_type: "orchid:implementer" }), subagentStart(w, ORCH, { agent_id: "sub-r", agent_type: BLIND })]);
+    expect(env.ledger.getAgent(wkId)!.session_id).toBe("sub-w");
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBe("sub-r");
+    expect(await rev.done("sub-w")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    expect((await rev.done("sub-r")).code).toBe(0);
+  });
+
+  it("only a blind-reviewer start claims a bound reviewer's row, and it claims nothing else", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    // Any other kind of subagent, or one Claude Code didn't name, is not the reviewer.
+    for (const [id, type] of [["sub-gp", "general-purpose"], ["sub-impl", "orchid:implementer"], ["sub-rv", "orchid:reviewer"], ["sub-none", undefined]] as const)
+      await subagentStart(w, ORCH, { agent_id: id, ...(type ? { agent_type: type } : {}) });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    expect(env.ledger.listEvents({ kind: "subagent.untracked" }).map((e) => e.payload.agent_id)).toEqual(["sub-gp", "sub-impl", "sub-rv", "sub-none"]);
+    // A blind-reviewer start with no bound reviewer waiting doesn't take a worker's row.
+    const wk = await runAs(w, ORCH, "agent", "register", "--role", "worker", "--stream", "parser", "--json");
+    const wkId = (JSON.parse(wk.out) as { id: string }).id;
+    env.ledger.logEvent("agent.spawn_requested", { id: wkId }, "hook");
+    await subagentStart(w, ORCH, { agent_id: "sub-r", agent_type: BLIND });
+    await subagentStart(w, ORCH, { agent_id: "sub-r2", agent_type: BLIND });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBe("sub-r");
+    expect(env.ledger.getAgent(wkId)!.session_id).toBeNull();
+    expect((await rev.done("sub-r")).code).toBe(0);
+  });
+
+  it("a reviewer's session is claimed once, whichever ledger connection gets there first", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    const other = new Project(projectPaths(w.repo, {}), new FakeSessionProbe()).ledger;
+    expect(claimReviewerSession(env.ledger, rev.id, "sub-1")).toBe(true);
+    expect(claimReviewerSession(other, rev.id, "sub-2")).toBe(false);
+    expect(claimReviewerSession(env.ledger, rev.id, "sub-3")).toBe(false);
+    other.close();
+    expect((await rev.done("sub-2")).code).toBe(1);
+    expect((await rev.done("sub-1")).code).toBe(0);
+  });
+
+  it("refuses the hook forged with a stripped env while a supervisor runs, or with any role but the orchestrator's", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    const forged = { agent_id: "forged", agent_type: BLIND };
+    // No agent variables at all while the supervisor runs: unconfirmed, not the orchestrator.
+    await subagentStart(w, {}, forged, { supervision: () => RUNNING });
+    // The OS places it in the daemon's tree: an agent, whatever its environment says.
+    await subagentStart(w, {}, forged, { supervision: () => RUNNING, processCheck: () => "agent" });
+    // A role that is not the orchestrator's, or only a session.
+    await subagentStart(w, { ORCHID_ROLE: "reviewer" }, forged);
+    await subagentStart(w, { ORCHID_SESSION_ID: "orch-s" }, forged);
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    expect(env.ledger.listEvents({ kind: "subagent.claim_refused" })).toHaveLength(4);
+    expect(await rev.done("forged")).toMatchObject({ code: 1 });
+    // Claude Code runs the hook with the orchestrator's environment.
+    await subagentStart(w, ORCH, { agent_id: "sub-1", agent_type: BLIND }, { supervision: () => RUNNING });
+    expect((await rev.done("sub-1")).code).toBe(0);
+  });
+
+  it("refuses a binding made before the frozen copy (no worktree key)", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await reviewer(w, "parser", "rev-1");
+    const key = `review.agent:${rev.id}`;
+    const { worktree: _w, ...old } = JSON.parse(env.ledger.getSetting(key)!) as Record<string, unknown>;
+    env.ledger.setSetting(key, JSON.stringify(old));
+    expect(old).toMatchObject({ stream: "parser", session: "rev-1" });
+    expect(await rev.as("review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
+    expect(await rev.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1 });
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", findings: [] });
   });
 
   it("a reviewer of one stream can't record another stream's review", async () => {

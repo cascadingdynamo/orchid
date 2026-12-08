@@ -180,9 +180,21 @@ head. The hold applies to `orchid stream merge` run by you too.
 The areas are read from the doc map at the base's head as the forge has it, not a local ref an
 agent could move, so neither a branch nor `git update-ref` can drop the field for its own PR.
 
-Known limit: the reviewer's session is whatever the SubagentStart hook is told. `orchid hook
-subagent-start` reads its payload from stdin, so an agent that runs it by hand can claim a queued
-reviewer for a session it chose. A worker's command is refused (it carries `ORCHID_ROLE=worker`),
-but the orchestrator's own shell can't be told apart from Claude Code running the hook: nothing
-Claude Code passes a hook is secret from the session it runs for. Closing it needs a signed
-spawn record from the supervisor, which is a larger change.
+How the reviewer's session is taken: SubagentStart's payload has no prompt, so it claims the
+oldest queued spawn that fits the subagent's type. A reviewer registered with `--review` is
+claimed only by an `orchid:blind-reviewer` start, and that type claims nothing else; Orchid's
+other role types (`orchid:implementer`, `orchid:reviewer`, `orchid:verifier`) claim only their own
+kind, so a reviewer and a worker spawned together each get their own row. The reviewer's session
+is written once, in one locked transaction, so two starts at the same moment can't both take it.
+
+Known limit: the reviewer's session is whatever the SubagentStart hook is told, and `orchid hook
+subagent-start` reads its payload from stdin. Orchid takes a reviewer's session only from a hook
+run with `ORCHID_ROLE=orchestrator` (what Claude Code passes the hook under the supervisor) or, when
+no supervisor runs, from a shell with no agent's variables (your own session). It refuses the cases
+where the environment is intact: a worker's command carries `ORCHID_ROLE=worker`, and a shell that
+dropped every variable while the supervisor runs counts as unconfirmed. A worker that can run node
+or python can still set `ORCHID_ROLE=orchestrator` itself and claim a queued reviewer for a session
+it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
+be told apart from Claude Code running the hook, since nothing Claude Code passes a hook is secret
+from the session it runs for. Closing this needs a signed spawn record from the supervisor, which
+is a larger change.
