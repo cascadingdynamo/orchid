@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authProblem, followLogin, loginKind, parseAuthStatus, type LoginKind } from "../../src/supervisor/auth.js";
+import { authProblem, billingKind, followLogin, loginKind, parseAuthStatus, type LoginKind } from "../../src/supervisor/auth.js";
 
 describe("auth checks", () => {
   it("accepts a Claude subscription login", () => {
@@ -48,5 +48,27 @@ describe("followLogin", () => {
     await new Promise((r) => setImmediate(r));
     expect(current()).toBe("api");
     expect(reads).toBe(2);
+  });
+});
+
+describe("billingKind (#142)", () => {
+  const sub = "subscription" as const;
+  it("is api only when API billing is allowed and an API login or an API key variable is there", () => {
+    expect(billingKind({ allowApiBilling: true }, "api", {})).toBe("api");
+    expect(billingKind({ allowApiBilling: true }, sub, { ANTHROPIC_API_KEY: "x" })).toBe("api");
+    expect(billingKind({ allowApiBilling: true }, undefined, { ANTHROPIC_AUTH_TOKEN: "x" })).toBe("api");
+    expect(billingKind({ allowApiBilling: true }, sub, {})).toBe("subscription");
+    // Not allowed: the key variables are removed from the session, so it bills the subscription.
+    expect(billingKind({ allowApiBilling: false }, sub, { ANTHROPIC_API_KEY: "x" })).toBe("subscription");
+    expect(billingKind({ allowApiBilling: false }, "api", {})).toBe("subscription");
+  });
+
+  it("checks the key variables by presence and never reads their values", () => {
+    const env = new Proxy({ ANTHROPIC_API_KEY: "secret" } as Record<string, string>, {
+      get: (_t, k) => {
+        throw new Error(`read ${String(k)}`);
+      },
+    });
+    expect(billingKind({ allowApiBilling: true }, sub, env)).toBe("api");
   });
 });

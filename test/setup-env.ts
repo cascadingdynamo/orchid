@@ -11,6 +11,9 @@ import { isProtected, prepare, PROTECTED_VAR } from "./global-setup.js";
  * tracks every database a test opens, so the test's temp folder can be removed (test/open-databases.ts).
  */
 prepare(process.env);
+// No test bills an API account: the API key variables are removed (never read), so whether a
+// developer has one set cannot change what billingKind decides in a test (#142).
+for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) delete process.env[k];
 
 vi.mock("../src/db/sqlite.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/db/sqlite.js")>();

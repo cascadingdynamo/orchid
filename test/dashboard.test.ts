@@ -222,7 +222,9 @@ describe("dashboard server", () => {
 
   it("follows a login change on each view it builds", async () => {
     let kind: "api" | "subscription" = "subscription";
-    const { base } = await serve({ cacheMs: 0, login: () => kind });
+    const { base, daemon } = await serve({ cacheMs: 0, login: () => kind });
+    // Only a project that allows API billing bills an API login (#142).
+    writeFileSync(path.join(daemon.projects[0]!.project.paths.root, "orchid.config.json"), JSON.stringify({ allowApiBilling: true }));
     const before = JSON.stringify(await (await fetch(`${base}/api/view`)).json());
     kind = "api";
     const after = JSON.stringify(await (await fetch(`${base}/api/view`)).json());

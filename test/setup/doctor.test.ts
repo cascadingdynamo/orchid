@@ -214,3 +214,21 @@ describe("orchid doctor's GitHub login check (#80)", () => {
     expect(line(runDoctor({ root: gitlab, env: withToken(), shell, home: tempDir() }))).toEqual([]);
   });
 });
+
+describe("orchid doctor's API budget check (#142)", () => {
+  const apiLogin = () => fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } });
+  const find = (config: object, shell = apiLogin(), extra: Record<string, string> = {}) => machineChecks({ root: repoWithConfig(config), env: { ...env(), ...extra }, shell });
+
+  it("reports API billing's budget, and warns when none is set", () => {
+    expect(find({ allowApiBilling: true }).find((c) => c.name === "API budget")).toMatchObject({ level: "warn", detail: "API billing is on and no budget is set, so Orchid spends nothing" });
+    expect(find({ allowApiBilling: true, apiBudget: { monthlyUsd: 50, accountMonthlyUsd: 100 } }).find((c) => c.name === "API budget")).toMatchObject({ level: "ok", detail: "$50 a month for this project, $100 for all projects together" });
+    expect(find({ allowApiBilling: true }).find((c) => c.name === "Claude login")?.detail).toBe("api_key (API billing)");
+    // An API key in the environment bills the API too, whatever the login.
+    expect(find({ allowApiBilling: true }, fakeShell(), { ANTHROPIC_API_KEY: "x" }).find((c) => c.name === "API budget")?.level).toBe("warn");
+  });
+
+  it("says nothing about a budget on a subscription", () => {
+    expect(find({ allowApiBilling: true }, fakeShell()).find((c) => c.name === "API budget")).toBeUndefined();
+    expect(find({}, fakeShell(), { ANTHROPIC_API_KEY: "x" }).find((c) => c.name === "API budget")).toBeUndefined();
+  });
+});

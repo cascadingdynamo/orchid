@@ -12,6 +12,9 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { LIMIT_RETRY_MS, readingBudget } from "../streams/usage.js";
 import { accountFor } from "../streams/account.js";
+import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
+import { spentKey } from "../ledger/ledger.js";
+import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { API_KEY_VARS } from "./auth.js";
@@ -47,6 +50,8 @@ export const WAIT_FOR_RESET = "Wait for the reset";
 const LIMIT_KEY = "usage.limit";
 /** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
 const HALT_KEY = "halt.alerted";
+/** The API budget stop chat was told, so a restart does not post it again (#142). */
+const BUDGET_KEY = "budget.alerted";
 /** A time for Discord: each reader sees it in their own time zone. Also the UTC time for logs and push. */
 /** Discord renders `<t:…>` as local time; a terminal shows the plain UTC time that follows it. */
 export function plainTimestamps(text) {
@@ -118,6 +123,10 @@ export class Supervisor {
     haltText;
     /** Inside resume(): a halt is the answer to the owner, not an alert. */
     answering = false;
+    /** The API budget as last read: from the config at start, again from disk at a manual resume (#142). */
+    apiBudget;
+    /** The last running total each session's process reported (src/streams/spend.ts). */
+    spendSeen = new Map();
     /** How the owner resumes a halt, on the surface they use. */
     get resumeHow() {
         return this.options.terminal ? "restart orchid supervise" : "send /orchid resume";
@@ -200,10 +209,113 @@ export class Supervisor {
     }
     /** The account database shared by the machine's projects, if Orchid runs with one: every account.db call goes through it (#216). */
     account;
+    /** Why the account database is out of use, when it is configured but failed to open. */
+    accountProblem;
+    /** When the account database was last tried, for the retry's backoff. */
+    accountTriedAt = 0;
+    /** How often API work retries an account database that failed to open. */
+    static ACCOUNT_RETRY_MS = 30_000;
     constructor(options) {
         this.options = options;
         this.now = options.now ?? Date.now;
-        this.account = accountFor(options);
+        this.apiBudget = options.config.apiBudget ?? { monthlyUsd: 0 };
+        this.openAccount();
+    }
+    /**
+     * Resolve the account handle once and keep it (#216). Opening never throws: a failure is kept in
+     * accountProblem, which stops API work (overBudget) and is alerted once otherwise (start).
+     */
+    openAccount() {
+        this.accountTriedAt = this.now();
+        try {
+            this.account = accountFor(this.options);
+            this.accountProblem = undefined;
+        }
+        catch (err) {
+            this.account = undefined;
+            this.accountProblem = `the account database could not be opened (${err.message})`;
+        }
+    }
+    /** Over the API budget now? Only for API billing; a budget of 0 is always over (#142). */
+    overBudget() {
+        if (this.options.billing !== "api")
+            return undefined;
+        const period = monthOf(this.now());
+        const b = this.apiBudget;
+        const stop = (cause) => ({ scope: "project", spent: Number.NaN, budget: b.monthlyUsd, period, cause });
+        if (this.accountProblem) {
+            if (this.now() - this.accountTriedAt >= Supervisor.ACCOUNT_RETRY_MS)
+                this.openAccount();
+            if (this.accountProblem)
+                return stop(this.accountProblem);
+        }
+        // A turn the ledger refused waits in the pending file: fold it in now if the ledger takes it, and count it either way.
+        let folded = {};
+        try {
+            folded = foldPendingSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, pending: this.pendingSpend });
+        }
+        catch {
+            // Still pending: counted below.
+        }
+        // As at a turn end: with an account budget, an account total that misses spend is no count.
+        if (folded.accountError && b.accountMonthlyUsd !== undefined)
+            return stop(`the account total could not be updated (${folded.accountError.message})`);
+        const pending = pendingSpent(this.pendingSpend, period, "api");
+        const pendingForAccount = pendingSpent(this.pendingSpend, period, "api", "account");
+        // Fail closed: spend that cannot be counted is treated as over the budget.
+        if (Number.isNaN(pending) || Number.isNaN(pendingForAccount))
+            return stop(`the pending spend file ${this.pendingSpend} cannot be read`);
+        const ledgerSpent = this.ledger.apiSpent(period);
+        if (Number.isNaN(ledgerSpent))
+            return stop(`the ledger setting ${spentKey(period, "api")} is not a number`);
+        const spent = ledgerSpent + pending;
+        if (spent >= b.monthlyUsd)
+            return { scope: "project", spent, budget: b.monthlyUsd, period };
+        if (b.accountMonthlyUsd !== undefined) {
+            let total;
+            try {
+                // Pending spend has not reached the account total yet: count it there too.
+                total = this.account ? this.account.spent(period) + pendingForAccount : spent;
+            }
+            catch (err) {
+                return stop(`the account's API total could not be read (${err.message})`);
+            }
+            if (total >= b.accountMonthlyUsd)
+                return { scope: "account", spent: total, budget: b.accountMonthlyUsd, period };
+        }
+        return undefined;
+    }
+    /** Where spend the ledger refused waits to be counted (#142). */
+    get pendingSpend() {
+        return pendingSpendFile(this.options.project.paths.dir);
+    }
+    /** Take `over` as the budget stop's reason, replacing the last one whole (a cleared cause goes too). */
+    setBudgetOver(over) {
+        const { scope: _scope, spent: _spent, budget: _budget, period: _period, cause: _cause, ...rest } = this.limit;
+        this.limit = { ...rest, ...over };
+    }
+    /** The config key that sets a budget stop's budget. */
+    static budgetKey(scope) {
+        return scope === "account" ? "apiBudget.accountMonthlyUsd" : "apiBudget.monthlyUsd";
+    }
+    /** The one notice for a budget stop. */
+    budgetText(l) {
+        if (l.cause)
+            return `Orchid stopped API work because ${l.cause}, so it cannot keep count of what it spends. Fix that, then ${this.resumeHow}.`;
+        const key = Supervisor.budgetKey(l.scope);
+        if (!l.budget)
+            return `API billing is on and no budget is set, so Orchid spends nothing. Set ${key} in orchid.config.json, then ${this.resumeHow}.`;
+        const what = l.scope === "account" ? `The account's API budget is reached: ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")} across all projects` : `API budget reached: ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")}`;
+        return `${what}. Orchid stopped and resumes at ${formatResetTime(l.resumeAt)}, or raise ${key} in orchid.config.json and ${this.resumeHow}.`;
+    }
+    /** While stopped for the API budget: why a resume does not start it, and what does (#142). */
+    get budgetReason() {
+        const l = this.limit;
+        if (this._state !== "limited" || l?.kind !== "budget")
+            return undefined;
+        if (l.cause || !l.budget)
+            return this.budgetText(l);
+        return `Still ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")}. Raise ${Supervisor.budgetKey(l.scope)} in orchid.config.json, then ${this.resumeHow}.`;
     }
     get state() {
         return this._state;
@@ -241,13 +353,20 @@ export class Supervisor {
             turnActive: this.turnActive,
             // The owner's pause wins over a usage limit held under it: every surface shows paused (#120).
             limit: this.limit && this._state !== "paused"
-                ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks }
+                ? { resumeAt: new Date(this.limit.resumeAt).toISOString(), window: this.limit.window ?? null, pausedTasks: this.limit.pausedTasks, kind: this.limit.kind ?? "usage" }
                 : null,
+            // API billing only (#142): this month's spend against the project's budget.
+            api: this.options.billing === "api" ? { spent: this.ledger.apiSpent(monthOf(this.now())), budget: this.apiBudget.monthlyUsd } : null,
         };
     }
     /** Start supervising. Recovers from a previous crash, then launches the orchestrator. */
     async start() {
         this.pauseSeen = isPaused(this.ledger);
+        // For `orchid status`, which runs apart from the supervisor (#142).
+        this.ledger.setSetting(BILLING_KEY, this.options.billing ?? "subscription");
+        // API billing stops on it at launch (overBudget); otherwise Orchid goes on without the account, and says so once.
+        if (this.accountProblem && this.options.billing !== "api")
+            this.alertOnce("account-open", `${this.accountProblem[0].toUpperCase()}${this.accountProblem.slice(1)}, so until Orchid restarts, usage pacing and stream slots see only this project.`);
         // A second start replaces the timers, never leaves the first ones running.
         this.stopTimers();
         // Every timer stops itself once the ledger is closed, whoever closed it (src/db/ticks.ts, #178).
@@ -296,6 +415,21 @@ export class Supervisor {
             this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
             return;
         }
+        if (this.limit?.kind === "budget") {
+            // The config may have changed while Orchid was stopped: a raised budget starts it.
+            const over = this.overBudget();
+            this.setState("limited");
+            if (!over) {
+                this.resumeFromLimit("manual");
+                return;
+            }
+            this.setBudgetOver(over);
+            this.saveLimit(false);
+            // Chat has it from the run that stopped; the terminal prints it again.
+            this.emit("alert", this.budgetText(this.limit), { told: true });
+            this.startLimitTimer();
+            return;
+        }
         if (this.limit) {
             this.setState("limited");
             this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try now")}`);
@@ -319,6 +453,13 @@ export class Supervisor {
             this.pauseSeen = true;
             this.setState("paused");
             this.holdWork(this.runningWork());
+            return;
+        }
+        // Over the API budget, or none set: no Claude starts (#142).
+        const over = this.overBudget();
+        if (over) {
+            this.session = undefined;
+            this.stopForBudget(over);
             return;
         }
         if (actorRuns(this.ledger, config, "reconcile")) {
@@ -468,7 +609,15 @@ export class Supervisor {
             // Events still arriving after stop(), or after the ledger closed, have nowhere to go (#178).
             if (session !== this.session || this._state === "stopped" || !this.ledger.isOpen)
                 continue;
-            this.handle(session, event);
+            // consume() runs unawaited: an error here would be an unhandled rejection that ends the loop.
+            try {
+                this.handle(session, event);
+            }
+            catch (err) {
+                if (isClosedDbError(err))
+                    continue;
+                this.eventFailed(event.type, err);
+            }
         }
     }
     handle(session, event) {
@@ -524,41 +673,10 @@ export class Supervisor {
                 if (event.limit.status === "rejected" && !this.turnActive)
                     void this.enterLimit(event.limit);
                 break;
-            case "turn_end": {
+            case "turn_end":
                 this.turnActive = false;
-                if (event.tokens)
-                    this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
-                const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
-                if (reply)
-                    this.emit("reply", reply);
-                const answered = this.current;
-                this.current = undefined;
-                // Orchid interrupted the owner's turn itself (to get a message through): it reads it again first.
-                if (answered && !reply && !event.ok && this.interrupting && answered.owner)
-                    this.outbox.unshift(answered);
-                else
-                    answered?.done({ ok: event.ok, reply });
-                this.replying = false;
-                this.replyText = "";
-                this.turnsThisSession++;
-                if (event.rateLimited || this.lastLimit?.status === "rejected") {
-                    for (const w of this.turnWaiters.splice(0))
-                        w(false);
-                    void this.enterLimit(this.lastLimit ?? { status: "rejected" });
-                    break;
-                }
-                if (event.ok)
-                    this.lastLimitAttempts = 0;
-                // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
-                if (!event.ok && !this.interrupting)
-                    this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
-                this.interrupting = false;
-                const waiters = this.turnWaiters.splice(0);
-                for (const w of waiters)
-                    w(event.ok);
-                void this.decide();
+                this.turnEnded(event);
                 break;
-            }
             case "exit":
                 this.turnActive = false;
                 this.current?.done({ ok: false });
@@ -573,6 +691,97 @@ export class Supervisor {
                     void this.onCrash(event.error);
                 break;
         }
+    }
+    /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
+    turnEnded(event) {
+        if (event.tokens)
+            this.ledger.setSetting("tokens.total", String(Number(this.ledger.getSetting("tokens.total") ?? 0) + event.tokens));
+        // Spend is recorded whatever the billing; only API billing checks it against a budget.
+        if (event.costUsd !== undefined && this.sessionId) {
+            const billing = this.options.billing ?? "subscription";
+            const r = recordSpend({ ledger: this.ledger, account: this.account, root: this.options.project.paths.root, sessionId: this.sessionId, cost: event.costUsd, last: this.spendSeen, now: this.now(), billing, pending: this.pendingSpend });
+            if (r.accountError && billing === "api") {
+                // With an account budget the total is now wrong: stop. Without one, only the record misses this turn.
+                if (this.apiBudget.accountMonthlyUsd !== undefined)
+                    throw new Error(`the account total could not be updated: ${r.accountError.message}`);
+                this.alertOnce("account-spend", `Orchid could not add this turn's API spend to the account total (${r.accountError.message}). This project's budget still applies.`);
+            }
+        }
+        const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
+        if (reply)
+            this.emit("reply", reply);
+        const answered = this.current;
+        this.current = undefined;
+        // Orchid interrupted the owner's turn itself (to get a message through): it reads it again first.
+        if (answered && !reply && !event.ok && this.interrupting && answered.owner)
+            this.outbox.unshift(answered);
+        else
+            answered?.done({ ok: event.ok, reply });
+        this.replying = false;
+        this.replyText = "";
+        this.turnsThisSession++;
+        if (event.rateLimited || this.lastLimit?.status === "rejected") {
+            for (const w of this.turnWaiters.splice(0))
+                w(false);
+            void this.enterLimit(this.lastLimit ?? { status: "rejected" });
+            return;
+        }
+        // The turn that went over the budget has finished; nothing more starts (it, and any workers it ran, may overshoot).
+        const over = this.overBudget();
+        if (over) {
+            for (const w of this.turnWaiters.splice(0))
+                w(false);
+            this.stopForBudget(over);
+            return;
+        }
+        if (event.ok)
+            this.lastLimitAttempts = 0;
+        // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
+        if (!event.ok && !this.interrupting)
+            this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+        this.interrupting = false;
+        const waiters = this.turnWaiters.splice(0);
+        for (const w of waiters)
+            w(event.ok);
+        void this.decide();
+    }
+    /**
+     * Handling an orchestrator event threw (#142). On API billing, fail closed: a budget stop that
+     * names the cause, so no next turn starts unchecked. On a subscription, alert once per kind of
+     * failure and carry on; only a failed turn end settles the turn (its owner's message, its waiters).
+     */
+    eventFailed(type, err) {
+        const settle = () => {
+            for (const w of this.turnWaiters.splice(0))
+                w(false);
+            this.current?.done({ ok: false });
+            this.current = undefined;
+        };
+        if (this.options.billing === "api") {
+            settle();
+            const cause = type === "turn_end" ? `ending a turn failed (${err.message})` : `handling the orchestrator's ${type} event failed (${err.message})`;
+            this.stopForBudget({ scope: "project", spent: Number.NaN, budget: this.apiBudget.monthlyUsd, period: monthOf(this.now()), cause });
+            return;
+        }
+        // Keyed by the kind of failure, not its numbers, so the keys stay few.
+        this.alertOnce(`event-${type}:${err.message.replace(/\d+/g, "#").slice(0, 200)}`, `Orchid failed while handling the orchestrator's ${type} event: ${err.message}`);
+        if (type !== "turn_end")
+            return;
+        settle();
+        void this.decide();
+    }
+    /** enterBudget, and if even that fails, halt with the session closed: nothing runs on. */
+    stopForBudget(over) {
+        this.enterBudget(over).catch((err) => {
+            if (isClosedDbError(err))
+                return;
+            const session = this.session;
+            if (session) {
+                this.intentionalClose.add(session);
+                session.close();
+            }
+            this.halt(`Orchid could not stop for the API budget (${err.message}), so it halted. ${this.resumeHow[0].toUpperCase()}${this.resumeHow.slice(1)} once it is fixed.`);
+        });
     }
     async onCrash(error) {
         if (this.sessionId)
@@ -704,6 +913,13 @@ export class Supervisor {
     deliver(msg) {
         if (!this.session)
             return;
+        // Every turn Orchid starts in a running session starts here: check the API budget first (#142).
+        const over = this.overBudget();
+        if (over) {
+            this.outbox.unshift(msg);
+            this.stopForBudget(over);
+            return;
+        }
         this.turnActive = true;
         this.replying = msg.owner;
         this.replyText = "";
@@ -752,6 +968,12 @@ export class Supervisor {
         const timeout = this.options.checkpointTimeoutMs ?? 10 * 60_000;
         let saved = false;
         for (let attempt = 1; attempt <= 2 && !saved; attempt++) {
+            // A checkpoint turn is paid too: over the API budget, stop instead (stopWork saves a checkpoint).
+            const over = this.overBudget();
+            if (over) {
+                this.stopForBudget(over);
+                return undefined;
+            }
             if (this.turnActive)
                 await this.interruptTurn(session);
             this.turnActive = true;
@@ -973,6 +1195,28 @@ export class Supervisor {
         const wasPaused = this._state === "paused";
         setPaused(this.ledger, false);
         this.pauseSeen = false;
+        if (this.limit?.kind === "budget") {
+            // The owner may have raised the budget: read it again. Still over: stay stopped, and the reply says why.
+            try {
+                this.apiBudget = loadConfig(this.options.project.paths.root).apiBudget;
+            }
+            catch {
+                // A config that does not load keeps the budget Orchid has.
+            }
+            const over = this.overBudget();
+            if (over) {
+                this.setBudgetOver(over);
+                this.saveLimit(false);
+                this.setState("limited");
+                if (wasPaused) {
+                    this.startLimitTimer();
+                    this.emit("alert", `Pause lifted. ${this.budgetReason}`);
+                }
+                return;
+            }
+            this.answer(() => this.resumeFromLimit("manual"));
+            return;
+        }
         if (this.limit) {
             // Lifting a pause during a usage limit that still holds goes back to waiting for the reset.
             if (wasPaused && this.limit.resumeAt > this.now()) {
@@ -1033,6 +1277,40 @@ export class Supervisor {
         const tasks = pausedTasks.length ? ` Paused ${pausedTasks.length} task(s): ${pausedTasks.join(", ")}.` : "";
         const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
         this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when}${this.tryNow("try sooner")}`);
+        this.startLimitTimer();
+    }
+    /**
+     * The API budget is reached (#142): stop as at the usage limit (stopWork), until the next month
+     * or the owner raises the budget. One alert, never repeated by a restart, and no question. The
+     * account's shared limit is not set: the budget belongs to this project's config.
+     */
+    async enterBudget(over) {
+        if (this.limit)
+            return;
+        const resumeAt = nextMonthStart(this.now());
+        const work = this.runningWork();
+        const { pausedTasks, pausedAgents } = work;
+        this.limit = { kind: "budget", ...over, resumeAt, attempts: 0, pausedTasks, pausedAgents };
+        this.setState("limited");
+        const record = () => this.ledger.logEvent("usage.limited", { kind: "budget", ...over, resumeAt, pausedTasks, pausedAgents }, "supervisor");
+        if (this.session) {
+            await this.stopWork(work, `${this.budgetText(this.limit)}`, record, "limit");
+        }
+        else {
+            this.ledger.transaction(() => {
+                for (const id of pausedTasks)
+                    this.ledger.updateTask(id, { status: "paused" });
+                for (const id of pausedAgents)
+                    this.ledger.updateAgent(id, { status: "paused" }, "supervisor");
+                record();
+            });
+        }
+        this.saveLimit(false);
+        const told = over.cause ? `cause:${over.cause}` : !over.budget ? `${over.scope}:unset` : `${over.scope}:${over.period}:${over.budget}`;
+        if (this.ledger.getSetting(BUDGET_KEY) !== told) {
+            this.ledger.setSetting(BUDGET_KEY, told);
+            this.emit("alert", this.budgetText(this.limit));
+        }
         this.startLimitTimer();
     }
     /** The tasks and agents running now. */
@@ -1115,9 +1393,11 @@ export class Supervisor {
         this.launch("startup", first);
     }
     lastLimitAttempts;
-    saveLimit() {
+    /** `account`: the subscription's limit is the account's; an API budget stop is this project's alone. */
+    saveLimit(account = true) {
         this.ledger.setSetting(LIMIT_KEY, this.limit ? JSON.stringify(this.limit) : undefined);
-        this.account?.setLimit(this.limit?.resumeAt);
+        if (account)
+            this.account?.setLimit(this.limit?.resumeAt);
     }
     startLimitTimer() {
         this.stopLimitTimer();
@@ -1150,38 +1430,44 @@ export class Supervisor {
         const limit = this.limit;
         if (!limit)
             return;
+        const budget = limit.kind === "budget";
+        const stop = budget ? "the API budget stop" : "the usage limit";
+        if (budget)
+            this.ledger.setSetting(BUDGET_KEY, undefined);
         // A pause the timer has not seen yet wins: the limit's work waits for the owner's resume (#120).
         if (isPaused(this.ledger)) {
             this.stopLimitTimer();
             this.limit = undefined;
-            this.saveLimit();
+            this.saveLimit(!budget);
             if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open")
                 this.ledger.cancelQuestion(limit.questionId);
             this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
             this.pauseSeen = true;
             this.setState("paused");
-            this.emit("alert", "The usage limit is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.");
+            this.emit("alert", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.`);
             return;
         }
         this.stopLimitTimer();
         this.lastLimitAttempts = limit.attempts;
         this.limit = undefined;
-        this.saveLimit();
+        this.saveLimit(!budget);
         if (limit.questionId !== undefined && this.ledger.getQuestion(limit.questionId)?.status === "open") {
             this.ledger.cancelQuestion(limit.questionId);
         }
-        this.resumeWork(limit, "Interrupted by the usage limit.", () => this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks }, "supervisor"));
+        this.resumeWork(limit, `Interrupted by ${stop}.`, () => this.ledger.logEvent("usage.resumed", { why, tasks: limit.pausedTasks, ...(budget ? { kind: "budget" } : {}) }, "supervisor"));
         if (why === "reset")
-            trace(this.ledger, "usageLimit", `resumed after the usage limit reset`);
+            trace(this.ledger, "usageLimit", `resumed after ${budget ? "a new month's API budget" : "the usage limit reset"}`);
         this.crashTimes = [];
+        const after = budget ? "a stop for the API budget" : "a usage limit";
         const first = limit.pausedTasks.length
-            ? `Orchid resumed you after a usage limit. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
-            : "Orchid resumed you after a usage limit. Your state is in the system prompt; continue from the last checkpoint's next steps.";
+            ? `Orchid resumed you after ${after}. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
+            : `Orchid resumed you after ${after}. Your state is in the system prompt; continue from the last checkpoint's next steps.`;
         this.launch("limit", first);
-        // A halt (claude version, no sandbox) said why instead.
-        if (this._state === "halted")
+        // A halt (claude version, no sandbox) or a new budget stop said why instead.
+        if (this._state === "halted" || this.limit)
             return;
-        this.emit("alert", `Resumed after the usage limit${why === "manual" ? " (asked to resume now)" : ""}: ${limit.pausedTasks.length} paused task(s) first.`);
+        const how = budget ? (why === "manual" ? " (budget raised)" : " (a new month)") : why === "manual" ? " (asked to resume now)" : "";
+        this.emit("alert", `Resumed after ${stop}${how}: ${limit.pausedTasks.length} paused task(s) first.`);
     }
     /**
      * An orchestrator waiting on an answer goes quiet. Once a question has been open for

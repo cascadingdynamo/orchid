@@ -43,11 +43,45 @@ export class Account {
   constructor(file: string) {
     mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file, { busyTimeoutMs: 5000 });
+    try {
+      this.prepare();
+    } catch (err) {
+      // No half-open handle: a failed open leaves no connection behind.
+      this.db.close();
+      throw err;
+    }
+  }
+
+  private prepare(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS readings (window TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS claims (root TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS spend (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
     `);
+    // A spend table from before the billing column (#142's first version): its rows were API spend.
+    const hasBilling = () => (this.db.prepare("PRAGMA table_info(spend)").all() as { name: string }[]).some((c) => c.name === "billing");
+    if (hasBilling()) return;
+    // Another project may migrate it at the same moment: take the write lock, then look again.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasBilling()) {
+        this.db.exec(`
+          CREATE TABLE spend_new (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
+          INSERT INTO spend_new (root, month, billing, usd) SELECT root, month, 'api', usd FROM spend;
+          DROP TABLE spend;
+          ALTER TABLE spend_new RENAME TO spend;
+        `);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Nothing to roll back: the error ended the transaction.
+      }
+      throw err;
+    }
   }
 
   saveReading(r: UsageReading): void {
@@ -68,6 +102,19 @@ export class Account {
   limitedUntil(now = Date.now()): string | undefined {
     const row = this.db.prepare("SELECT value FROM state WHERE key = 'limit'").get() as { value: string } | undefined;
     return row && Date.parse(row.value) > now ? row.value : undefined;
+  }
+
+  /** Add a project's estimated spend in `month` (YYYY-MM, UTC) for one kind of billing (#142). */
+  addSpend(root: string, month: string, usd: number, billing: "api" | "subscription" = "api"): void {
+    this.db.prepare("INSERT INTO spend (root, month, billing, usd) VALUES (?, ?, ?, ?) ON CONFLICT(root, month, billing) DO UPDATE SET usd = usd + excluded.usd").run(root, month, billing, usd);
+  }
+
+  /** The account's spend in `month` for one kind of billing (API by default), every project's added up; or one project's with `root`. */
+  spent(month: string, root?: string, billing: "api" | "subscription" = "api"): number {
+    const row = (root
+      ? this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ? AND billing = ? AND root = ?").get(month, billing, root)
+      : this.db.prepare("SELECT SUM(usd) AS usd FROM spend WHERE month = ? AND billing = ?").get(month, billing)) as { usd: number | null } | undefined;
+    return row?.usd ?? 0;
   }
 
   claim(c: Omit<ProjectClaim, "updated">, now = Date.now()): void {

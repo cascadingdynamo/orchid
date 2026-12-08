@@ -5,6 +5,8 @@ import { accountFromEnv } from "./streams/account.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard } from "./streams/board.js";
 import { awaitingMerge } from "./streams/next.js";
 import { staleReading, usageReadings } from "./streams/usage.js";
+import { billingKind } from "./supervisor/auth.js";
+import { monthOf } from "./streams/spend.js";
 const pct = (x) => `${Math.round(x * 100)}%`;
 const utc = (ms) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 const WINDOW_NAMES = {
@@ -28,7 +30,9 @@ export function healthBadges(h) {
     }
     if (h.api) {
         const { budget, spent = 0 } = h.api;
-        if (!budget)
+        if (!Number.isFinite(spent))
+            out.push({ text: "API spend unreadable", tone: "crit", title: "This month's API spend in the ledger is not a number; Orchid stopped until it is fixed" });
+        else if (!budget)
             out.push({ text: "API budget not set", tone: "warn", title: "API use has no spending limit: nothing pauses Orchid before a large bill" });
         else
             out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
@@ -103,15 +107,18 @@ export function projectView(src, now) {
     const status = src.supervisor?.status();
     const readings = usageReadings(ledger, accountFromEnv()).filter((r) => (!r.resetsAt || r.resetsAt > now) && !staleReading(r, config.usage, now));
     const windows = readings.flatMap((r) => (typeof r.utilization === "number" && r.window ? [{ window: r.window, used: r.utilization, resetsAt: r.resetsAt }] : []));
+    // Only API billing sees the budget, and only it: never a subscription's limits (#142).
+    const api = billingKind(config, src.login, src.env ?? process.env) === "api";
     const health = healthBadges({
         context: status?.context?.fraction,
         slots: board.slots,
         cap: board.budget.cap,
         maxStreams: board.maxStreams,
         capReason: board.budget.reason,
-        windows: src.login === "api" ? [] : windows,
-        api: src.login === "api" ? {} : undefined,
-        limitResetAt: status?.limit ? Date.parse(status.limit.resumeAt) : undefined,
+        windows: api ? [] : windows,
+        api: api ? { budget: config.apiBudget.monthlyUsd, spent: ledger.apiSpent(monthOf(now)) } : undefined,
+        // A stop at the API budget shows as the budget badge, red.
+        limitResetAt: status?.limit && status.limit.kind !== "budget" ? Date.parse(status.limit.resumeAt) : undefined,
         softLimit: config.usage.softLimit ?? 0.75,
         hardLimit: config.usage.hardLimit,
     });

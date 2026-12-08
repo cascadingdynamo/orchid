@@ -40,6 +40,7 @@ export const DEFAULT_CONFIG = {
     workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
     allowedTools: [],
     allowApiBilling: false,
+    apiBudget: { monthlyUsd: 0 },
     enforcement: "warn",
     gates: {},
     reuse: DEFAULT_REUSE,
@@ -264,6 +265,12 @@ export function loadConfig(root) {
     }
     catch {
         throw new Error(`${CONFIG_FILE}: bugs.testPattern is not a valid regular expression`);
+    }
+    config.apiBudget = { ...DEFAULT_CONFIG.apiBudget, ...(raw.apiBudget ?? {}) };
+    for (const key of ["monthlyUsd", "accountMonthlyUsd"]) {
+        const v = config.apiBudget[key];
+        if ((key === "monthlyUsd" || v !== undefined) && !(typeof v === "number" && Number.isFinite(v) && v >= 0))
+            throw new Error(`${CONFIG_FILE}: apiBudget.${key} must be a number of 0 or more`);
     }
     const rawUsage = (raw.usage ?? {});
     config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };

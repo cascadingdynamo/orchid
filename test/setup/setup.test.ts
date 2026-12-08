@@ -93,13 +93,17 @@ describe("orchid setup", () => {
     writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node --test" } }));
     const envFile = path.join(tempDir(), "orchid", ".env");
     const shell = fakeShell();
-    const a = answers("", "n", "", "y", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
+    const a = answers("", "n", "", "", "y", "y", "y", "123456789012345678", "234567890123456789", "345678901234567890", "the-token");
     const chat = new FakeChatClient({}, []);
     const out: string[] = [];
     const code = await runCli(["setup"], { cwd: repo, env: { ORCHID_ENV_FILE: envFile }, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: a.ask, chat, echoRuns: false });
     const text = out.join("\n");
     expect(code).toBe(0);
     expect(a.asked[0]).toContain("Preset [node]");
+    // The subscription is the default: no API billing, and no budget question.
+    expect(a.asked[3]).toMatch(/Claude subscription, or with an API account.*\[S\/a, S recommended\]/);
+    expect(a.asked.some((q) => q.includes("API budget"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).allowApiBilling).toBe(false);
     expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")).health.metrics.fileLines.on).toBe(true);
     // Credit lines: asked with yes recommended; Claude Code's off here, so its setting says none.
     expect(a.asked[1]).toMatch(/Claude Code's credit lines.*\[Y\/n, Y recommended\]/);
@@ -113,6 +117,31 @@ describe("orchid setup", () => {
     expect(text).not.toContain("the-token");
     expect(existsSync(path.join(repo, ".env"))).toBe(false);
     expect(text).toContain("Done. Start it here with: orchid supervise");
+  });
+
+  it("asks for a monthly budget when API billing is chosen, and for a config with API billing and no budget (#142)", async () => {
+    const repo = tempRepo();
+    const run = async (...list: string[]) => {
+      const a = answers(...list);
+      const out: string[] = [];
+      const code = await runCli(["setup", "--no-plugin-install", "--no-discord"], { cwd: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, out: (s) => out.push(s), err: (s) => out.push(s), shell: fakeShell(), ask: a.ask, echoRuns: false });
+      return { code, asked: a.asked, text: out.join("\n"), config: JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")) };
+    };
+    const first = await run("", "", "", "a", "25", "n");
+    expect(first.code).toBe(0);
+    expect(first.asked[4]).toMatch(/Monthly API budget for this project, in US dollars/);
+    expect(first.config).toMatchObject({ allowApiBilling: true, apiBudget: { monthlyUsd: 25 } });
+    expect(first.text).toContain("API billing is on, with a budget of $25 a month.");
+    // An API config with no budget is asked again; a set budget is left alone.
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ ...first.config, apiBudget: { monthlyUsd: 0 } }));
+    const again = await run("lots", "n");
+    expect(again.asked[0]).toMatch(/Monthly API budget/);
+    expect(again.text).toContain('"lots" is not an amount of 0 or more; the budget stays 0.');
+    expect(again.config.apiBudget).toEqual({ monthlyUsd: 0 });
+    const set = await run("40", "n");
+    expect(set.config.apiBudget).toEqual({ monthlyUsd: 40 });
+    const left = await run("n");
+    expect(left.asked.some((q) => q.includes("Monthly API budget"))).toBe(false);
   });
 
   it("--yes takes the defaults and skips Discord; it stops on a missing prerequisite", async () => {
