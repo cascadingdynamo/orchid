@@ -208,7 +208,7 @@ export interface OrchidConfig {
   /** The maintenance lane: its share of stream time, the weekly sweep and the candidate poll. */
   /** Modularity review at done: a run of this many meaningful added lines found elsewhere is duplicated logic. */
   modularity: { window: number };
-  /** Comment hygiene: the most of a new file that may be comments. Existing files' comments may not grow. */
+  /** Comment hygiene: the most of a new file that may be comments. Growth in an existing file alone is not a finding (#140). */
   comments: { maxRatio: number };
   /** Feature intake: plans that touch this many files (or more) need a spec, like features and foundations. */
   intake: { specFiles: number };

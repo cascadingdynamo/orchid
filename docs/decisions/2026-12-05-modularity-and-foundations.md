@@ -10,7 +10,8 @@ Marc likes work that makes future changes easier. Approved as proposed, plus the
 follow-up: adopt drafts foundation tasks for a messy codebase's worst spots.
 
 - **Duplicates.** Windows of `modularity.window` meaningful added lines (imports, braces and
-  comments skipped) that exist elsewhere. Two or more other copies make it a third copy: extract.
+  comments skipped) that exist elsewhere. Two or more other copies make it a third copy: consider
+  extracting; a reason is enough if the copies may diverge (amended 2026-12-07, #140).
 - **Cross-area imports.** Only when the target area has an entry file (index, mod, __init__, ...).
   Projects without entries are not flagged, so the check stays quiet until a project opts in by
   structure.

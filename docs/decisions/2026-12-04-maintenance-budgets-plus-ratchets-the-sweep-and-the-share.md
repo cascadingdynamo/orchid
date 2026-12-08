@@ -47,7 +47,9 @@ and his list of ways ratchets harm development.
   ones are kept in the baseline with their reason. Strict tasks get none.
 - **Redo-better candidates** are a section of every plan (the ready gate's `redo_better`) and
   of every handoff (a `gate.would_block` from the SubagentStop hook). Both warn by default,
-  even when the project's enforcement is block (`WARN_BY_DEFAULT`).
+  even when the project's enforcement is block (`WARN_BY_DEFAULT`). Amended 2026-12-07 (#140):
+  the section is optional, the gate is off by default (`OFF_BY_DEFAULT`), and the handoff
+  warning is gone.
 - **Scout rule** is a nudge in `orchid health`'s output, never a gate: it is easy to fake.
 - **The weekly sweep** (`orchid sweep`, and the daemon every `maintenance.sweepDays`) files
   candidates in the inbox, lane `maintenance`, routed to the owning stream, each with cost and

@@ -19,5 +19,5 @@ and a bug class that keeps recurring gets a root-cause task.
    (`orchid bug list`), then record what prevents it: `orchid bug lesson <id> "<the lesson>"`. It goes into the
    owning stream's notes.
 
-Do not fix out-of-scope bugs inside your task. File them, and file a follow-up if it matters:
-`orchid task add <new id> "<title>" --parent <task>`.
+Do not fix out-of-scope bugs inside your task. File a reproduced failure as above; anything
+else you notice goes in the stream's notes (`orchid stream note <stream> "..."`), not a new task.

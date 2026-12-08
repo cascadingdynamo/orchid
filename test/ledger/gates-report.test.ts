@@ -49,6 +49,9 @@ describe("orchid gates report", () => {
     expect((await orchid(repo, ["gates", "report"])).out).toMatch(/- promote \(warn\): keep warning: block mode would have refused 1 time/);
     expect(r.out).toContain("- deps (block): in block mode. Refused 1.");
     expect(r.out).toContain(`- patterns (warn): ready for block: nothing would have been refused in 7 days (set "gates": { "patterns": "block" })`);
+    // A gate that warns by default informs; a quiet week does not make it a block candidate (#140).
+    expect(r.out).toMatch(/- docs \(warn\): quiet for 7 days; it warns by default/);
+    expect(r.out).not.toMatch(/- docs \(warn\): ready for block/);
   });
 });
 

@@ -1,5 +1,5 @@
 ---
-description: A new check, warning, gate or guard needs a reproduced failure that cost something or an owner request; a fix to a mechanism under 14 days old asks the owner (simplify, remove, keep) with a recommended answer; one enforced boundary beats several parsers, and a new mechanism names what it replaces.
+description: A new check, warning, gate or guard needs a reproduced failure that cost something or an owner request; a fix to a mechanism under 14 days old asks the owner (simplify, remove, keep) with a recommended answer; one enforced boundary beats several parsers; metrics and thresholds inform, they don't dictate (#140).
 topic: mechanisms earn their place guard on guard upkeep
 status: active
 areas: all
@@ -25,7 +25,8 @@ outcomes, measure, and prefer ground truth from the environment over guesses.
 
 The owner approved these rules on 2026-12-07. They apply to all agent work now, through the
 orchestrator prompt (`src/orchestrator/prompt.ts`) and the implementer brief
-(`plugin/agents/implementer.md`), which carry the same three lines.
+(`plugin/agents/implementer.md`), which carry the same three lines (and, since #140, the
+principle below as a fourth).
 
 1. **A mechanism needs evidence.** No new check, warning, gate or guard without a reproduced
    failure that cost something, or an explicit owner request. This is the same bar as the
@@ -40,3 +41,33 @@ orchestrator prompt (`src/orchestrator/prompt.ts`) and the implementer brief
 The rules are instructions, not code: adding a check that enforces "no new checks" would break
 rule 1. Measuring Orchid's own upkeep (rule 4) and retiring mechanisms that never fire (rule 5)
 need ledger counts and come later; see #103.
+
+## Amended 2026-12-07: metrics inform, they don't dictate (#140)
+
+The owner's principle, approved with the #140 audit: metrics and thresholds inform decisions;
+they do not dictate them. Weigh impact, frequency, cost, risk, timing and proportion. Graduated
+scrutiny is fine where it helps, but not numeric tiers everywhere. A justified imperfection is
+fine with a one-line reason, and not everything noticed is filed: noticed work goes to
+`orchid stream note` unless a failure is reproduced. Correctness, security, explicit acceptance
+criteria and required verification are not relaxed.
+
+What changed with it:
+
+- `orchid docs check` (the test, CI, releases) fails only on correctness: broken references,
+  out-of-date generated sections, decision topics and frontmatter, missing descriptions, and a
+  project's own `docs.maxLines`. Size, staleness, orphans and touched-without-docs are advice.
+- The self-check still maps every Done when line to proof. Failure modes are in proportion to
+  the change (at least one, or `none credible: <why>`), and a changed doc pins only promises it
+  adds or changes (`no promise changed: <why>` otherwise).
+- The 20% maintenance floor no longer reorders `orchid next`. The upkeep share is one readout in
+  `orchid next` and the weekly report; rule 4 (#103) becomes: over the owner's limit, tell the
+  owner once or ask once, never block or reorder.
+- The plan's "Redo-better candidates" section is optional and the `redo_better` gate is off by
+  default; the handoff warning is gone.
+- A worse health number needs a one-line reason, not necessarily a fix; only the blocking
+  metrics (type and lint errors) need a fix or the owner's yes. A third copy says "consider
+  extracting"; growth in an existing file's comments alone is not a finding.
+- The skill cap (10) and the follow-up cap (3) stay.
+
+The orchestrator prompt and the implementer brief carry this principle as a fourth line next to
+rules 1 to 3. The other copies of the rules (building-well.md) now link here instead.

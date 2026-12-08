@@ -32,8 +32,9 @@ per file; `duplication`, `coverage`, `lintErrors`, `lintWarnings` and `typeError
 All are off by default; the node and python presets turn on `fileLines` with a budget of 400.
 
 - New code is judged against the budget.
-- Code that is already over budget gets a bar in the committed `orchid.health.json`. It
-  cannot get worse, and each improvement tightens the bar (`orchid health --write`).
+- Code that is already over budget gets a bar in the committed `orchid.health.json`. A worse
+  number needs a one-line reason, not necessarily a fix; only the blocking metrics (type and
+  lint errors) take no exception without you. Each improvement tightens the bar (`orchid health --write`).
 - The first run writes bars for what is over budget today, so nothing is flagged
   retroactively.
 - Bars tighten only when work lands on main: the tightened file reaches main with the branch.
@@ -101,8 +102,8 @@ without its doc, staleness, orphans, long sections and growth print as advice an
   (the note covers that commit's files only, not the rest of the branch). Workers get
   a nudge before they edit covered code, and the done gate warns.
 - **Staleness.** After `docs.staleAfterCommits` (10) commits to its code, a doc is stale until
-  it changes or `orchid docs verify <doc>` marks it checked. Stale docs become maintenance
-  candidates.
+  it changes or `orchid docs verify <doc>` marks it checked. Stale docs show in the weekly
+  report, as advice.
 - **References.** Backticked paths, links and anchors, `npm run` scripts, `orchid` commands,
   config keys and `name()` symbols must exist. History (docs/decisions/, and any docs/archive folder)
   is exempt. Put `<!-- docs-check: ignore-next-line -->` (or `ignore-next-block`) before an

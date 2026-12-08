@@ -26,8 +26,8 @@ Orchid's `orchid docs` carries this over, for any project:
   `<!-- orchid:covers globs -->` line in the doc itself.
 - **Staleness** counts commits to the area's code since the doc last changed, or since its
   `<!-- orchid:verified YYYY-MM-DD -->` marker (`orchid docs verify`), which that project lacks.
-  At `docs.staleAfterCommits` (10, that project's number) the doc is stale and becomes a
-  maintenance candidate.
+  At `docs.staleAfterCommits` (10, that project's number) the doc is stale and shows in the
+  weekly report.
 - **References** add `orchid` commands, config keys, and `name()` symbols checked against the
   reuse catalog when it was built with the TypeScript parser (the "LSP catalog"). Bare file
   names are not checked, since Orchid's docs name files in the reader's project;

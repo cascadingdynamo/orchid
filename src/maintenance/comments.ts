@@ -9,8 +9,9 @@ import { branchChanges, commentText, TEST_FILE, type FileChange } from "./diff.j
  *   code, and TODOs with no issue link, in lines a branch adds (and in the text an agent is
  *   about to write, at the moment it writes it);
  * - stale comments: a branch changes a function's body but not the comment right above it;
- * - growth: an existing file's comment lines may not grow, and new code keeps its comment share
- *   under `comments.maxRatio`.
+ * - growth: new code keeps its comment share under `comments.maxRatio`. An existing file's
+ *   comments growing is not a finding by itself (#140): each added comment is still read by the
+ *   checks above.
  */
 
 export interface CommentFinding {
@@ -122,15 +123,11 @@ const countComments = (lines: string[], file: string) => lines.filter((l) => com
 
 export function commentGrowth(c: FileChange, maxRatio: number): CommentFinding | undefined {
   if (TEST_FILE.test(c.file)) return undefined;
+  if (c.before) return undefined;
   const now = countComments(c.text, c.file);
-  if (c.before) {
-    const was = countComments(c.before, c.file);
-    if (now > was) return { kind: "growth", file: c.file, line: 1, message: `comments grew from ${was} to ${now} lines in an existing file; existing files only get leaner.`, fix: "keep the comments that say why, and cut the rest (what the code does is in the code).", spot: `${c.file}:${now}` };
-    return undefined;
-  }
   const code = c.text.filter((l) => l.trim() && commentText(l, c.file) === undefined).length;
   if (code >= 10 && now / (now + code) > maxRatio) {
-    return { kind: "growth", file: c.file, line: 1, message: `${now} of ${now + code} lines are comments, over the ${Math.round(maxRatio * 100)}% budget for new code.`, fix: "keep the comments that say why, and cut the rest.", spot: `${c.file}:${now}` };
+    return { kind: "growth", file: c.file, line: 1, message: `comments grew to ${now} of ${now + code} lines, over the ${Math.round(maxRatio * 100)}% budget for new code.`, fix: "check each says why; keep those, and cut the rest.", spot: `${c.file}:${now}` };
   }
   return undefined;
 }
