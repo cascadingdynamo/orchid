@@ -327,6 +327,40 @@ describe("refusing local landings on main", () => {
     expect(landsOnBase("git branch -f main", wt, "main", "origin")).toBeDefined();
   });
 
+  it("#73: FETCH_HEAD from main's upstream counts however the remote URL is written (user@, ssh://, scp-style, https)", () => {
+    const repo = tempRepo();
+    git(repo, "remote", "add", "origin", "https://github.com/owner/repo");
+    const sha = git(repo, "rev-parse", "HEAD").trim();
+    // git writes FETCH_HEAD's URL with user@ dropped and .git trimmed: an scp-style remote comes out as `github.com:owner/repo`.
+    const forms = ["https://github.com/owner/repo", "https://github.com/owner/repo.git", "git@github.com:owner/repo.git", "github.com:owner/repo", "ssh://git@github.com/owner/repo.git", "ssh://github.com/owner/repo"];
+    for (const remote of forms) {
+      git(repo, "remote", "set-url", "origin", remote);
+      for (const written of forms) {
+        writeFileSync(path.join(repo, ".git", "FETCH_HEAD"), `${sha}\t\tbranch 'main' of ${written}\n`);
+        expect(landsOnBase("git merge FETCH_HEAD", repo, "main", "origin"), `${remote} vs ${written}`).toBeUndefined();
+      }
+      // Another repository, owner or host, a local path that only looks like the URL
+      // (`git fetch github.com/owner/repo main`), or plain http or git:// is not main's upstream.
+      for (const other of ["github.com:owner/other", "git@github.com:someone/repo.git", "https://gitlab.com/owner/repo", "github.com/owner/repo", "./github.com/owner/repo", "http://github.com/owner/repo", "git://github.com/owner/repo"]) {
+        writeFileSync(path.join(repo, ".git", "FETCH_HEAD"), `${sha}\t\tbranch 'main' of ${other}\n`);
+        expect(landsOnBase("git merge FETCH_HEAD", repo, "main", "origin"), `${remote} vs ${other}`).toBe("git merge FETCH_HEAD");
+      }
+    }
+    // A port belongs to the host: ssh://host:2222/o/r is not scp-style host:2222/o/r (path 2222/o/r).
+    git(repo, "remote", "set-url", "origin", "ssh://git@GitHub.com:2222/owner/repo.git");
+    const merge = (written: string) => {
+      writeFileSync(path.join(repo, ".git", "FETCH_HEAD"), `${sha}\t\tbranch 'main' of ${written}\n`);
+      return landsOnBase("git merge FETCH_HEAD", repo, "main", "origin");
+    };
+    expect(merge("ssh://github.com:2222/owner/repo")).toBeUndefined();
+    expect(merge("github.com:2222/owner/repo")).toBe("git merge FETCH_HEAD");
+    expect(merge("ssh://github.com/owner/repo")).toBe("git merge FETCH_HEAD");
+    // A local remote is compared as written.
+    git(repo, "remote", "set-url", "origin", "/srv/git/repo.git");
+    expect(merge("/srv/git/repo")).toBeUndefined();
+    expect(merge("srv/git/repo")).toBe("git merge FETCH_HEAD");
+  });
+
   it("AC4: says when a directory could not be resolved, and suggests a literal path", async () => {
     const repo = repoWithCi();
     const wt = addWorktree(repo, "parser");

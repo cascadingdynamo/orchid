@@ -111,6 +111,28 @@ function commonDir(g: GitAt): string | undefined {
   return out ? path.resolve(out) : undefined;
 }
 
+/**
+ * A remote URL as FETCH_HEAD and remote config can both be compared (#73). git writes FETCH_HEAD's
+ * URL without `user@`, a trailing `/` or `.git`. The two network forms, `scheme://[user@]host[:port]/path`
+ * and scp-style `[user@]host:path` (no `/` before the colon), become host, port and path, so
+ * `git@github.com:o/r.git`, `ssh://git@github.com/o/r` and `https://github.com/o/r` match; plain
+ * http and git:// stay apart from them. Anything else is a local path, compared as written, so a
+ * relative path like `github.com/o/r` never equals a network URL.
+ */
+function remoteKey(url: string): string {
+  const u = url.replace(/\/+$/, "").replace(/\.git$/, "");
+  const key = (scheme: string, host: string, port: string | undefined, rest: string) => {
+    const kind = scheme === "http" || scheme === "git" ? scheme : "secure";
+    return `${kind}://${host.toLowerCase()}${port ? `:${port}` : ""}/${rest.replace(/^\/+/, "")}`;
+  };
+  const net = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]*@)?([^/:@]+)(?::(\d*))?(\/.*)?$/i.exec(u);
+  if (net && net[1]!.toLowerCase() !== "file") return key(net[1]!.toLowerCase(), net[2]!, net[3] || undefined, net[4] ?? "");
+  if (u.includes("://")) return u;
+  const scp = /^(?:[^/@:]*@)?([^/:@]{2,}):(.*)$/.exec(u);
+  if (scp) return key("ssh", scp[1]!, undefined, scp[2]!);
+  return u;
+}
+
 /** FETCH_HEAD holds only main's branch from the remote, so merging it brings main up to date. */
 function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
@@ -122,14 +144,12 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   } catch {
     return false;
   }
-  // git writes the URL shortened (no trailing / or .git), so compare both that way.
-  const norm = (u: string) => u.replace(/\/+$/, "").replace(/\.git$/, "");
   const forMerge = text.split("\n").filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
   return (
     forMerge.length > 0 &&
     forMerge.every((l) => {
       const m = /\tbranch '(.+)' of (.+)$/.exec(l);
-      return !!m && m[1] === base && norm(m[2]!) === norm(url);
+      return !!m && m[1] === base && remoteKey(m[2]!) === remoteKey(url);
     })
   );
 }
