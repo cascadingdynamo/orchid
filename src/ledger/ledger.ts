@@ -502,12 +502,12 @@ export class Ledger {
 
   getTask(id: string): Task | undefined {
     const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
-    return row ? taskFromRow(row) : undefined;
+    return row ? this.taskFromRow(row) : undefined;
   }
 
   /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
   listTasks(): Task[] {
-    return (this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as TaskRow[]).map(taskFromRow);
+    return (this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as TaskRow[]).map((r) => this.taskFromRow(r));
   }
 
   // ---- questions ----------------------------------------------------------
@@ -820,13 +820,13 @@ export class Ledger {
 
   getStream(id: string): Stream | undefined {
     const row = this.db.prepare("SELECT * FROM streams WHERE id = ?").get(id) as RawStream | undefined;
-    return row ? parseStream(row) : undefined;
+    return row ? this.streamFromRow(row) : undefined;
   }
 
   /** Every stream, or with `open` only those not merged or dropped (through the streams_status index). */
   listStreams(options: { open?: boolean } = {}): Stream[] {
     const where = options.open ? `WHERE status IN (${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "dropped").map((s) => `'${s}'`).join(", ")})` : "";
-    return (this.db.prepare(`SELECT * FROM streams ${where} ORDER BY created_at, id`).all() as RawStream[]).map(parseStream);
+    return (this.db.prepare(`SELECT * FROM streams ${where} ORDER BY created_at, id`).all() as RawStream[]).map((r) => this.streamFromRow(r));
   }
 
   // ---- runs ---------------------------------------------------------------
@@ -937,14 +937,55 @@ export class Ledger {
     this.db.prepare("DELETE FROM events WHERE id = ?").run(id);
   }
 
+  // ---- rows to objects ----------------------------------------------------
+
+  /**
+   * A tasks row as a Task: the one place depends_on is parsed (#299). Every reader of task rows
+   * goes through it (getTask, listTasks, streamTasks, context.ts, inbox.ts).
+   */
+  taskFromRow(row: TaskRow): Task {
+    return { ...row, depends_on: this.listField("task", row.id, "depends_on", row.depends_on) };
+  }
+
+  /** A streams row as a Stream, its JSON lists read the same careful way. */
+  streamFromRow(row: RawStream): Stream {
+    return { ...row, owned_paths: this.listField("stream", row.id, "owned_paths", row.owned_paths), depends_on: this.listField("stream", row.id, "depends_on", row.depends_on) };
+  }
+
+  private readonly malformedSeen = new Set<string>();
+
+  /**
+   * A JSON list column. A value that is not a list of strings (a hand edit, a bad import) reads as
+   * empty, so one bad row can't take down every view that lists tasks, and one event names the row
+   * (task.malformed or stream.malformed) so it can be found and fixed. Logged once per row and field,
+   * not on every read; a failure to log never fails the read.
+   */
+  private listField(table: "task" | "stream", id: string, field: string, text: string): string[] {
+    const list = jsonList(text);
+    if (list) return list;
+    const key = `${table}:${id}:${field}`;
+    if (!this.malformedSeen.has(key)) {
+      this.malformedSeen.add(key);
+      try {
+        const kind = `${table}.malformed`;
+        const logged = this.db
+          .prepare(`SELECT 1 FROM events WHERE kind = ? AND json_valid(payload) AND json_extract(payload, '$.${table}') = ? AND json_extract(payload, '$.field') = ? LIMIT 1`)
+          .get(kind, id, field);
+        if (!logged) this.event(kind, { [table]: id, field, value: String(text).slice(0, 200) }, "ledger");
+      } catch {
+        // Logging is a courtesy: the read goes on.
+      }
+    }
+    return [];
+  }
+
   // ---- lookups bounded by what they ask for (#248) -------------------------
   // Each answers one stream's, task's or prefix's question through an index, so a view that asks
   // it once per stream or per task stays linear in history, never quadratic.
 
   /** One stream's tasks, oldest first. */
   streamTasks(streamId: string): Task[] {
-    const rows = this.db.prepare("SELECT * FROM tasks WHERE stream_id = ? ORDER BY created_at, id").all(streamId) as (Omit<Task, "depends_on"> & { depends_on: string })[];
-    return rows.map((row) => ({ ...row, depends_on: JSON.parse(row.depends_on) }));
+    return (this.db.prepare("SELECT * FROM tasks WHERE stream_id = ? ORDER BY created_at, id").all(streamId) as TaskRow[]).map((r) => this.taskFromRow(r));
   }
 
   /** How many task ids start with `prefix` (case-sensitive), as a range on the primary key. */
@@ -1011,8 +1052,14 @@ export class Ledger {
 /** A tasks row as SQLite returns it: depends_on is still JSON text. */
 export type TaskRow = Omit<Task, "depends_on"> & { depends_on: string };
 
-export function taskFromRow(row: TaskRow): Task {
-  return { ...row, depends_on: JSON.parse(row.depends_on) };
+/** A JSON list of strings, or undefined when the text is not one (bad JSON, an object, numbers). */
+function jsonList(text: string | null): string[] | undefined {
+  try {
+    const v: unknown = JSON.parse(text ?? "");
+    return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
@@ -1037,9 +1084,6 @@ function takenFlag(q: Question, answer: string): number | null {
   return took === null ? null : took ? 1 : 0;
 }
 
-function parseStream(row: RawStream): Stream {
-  return { ...row, owned_paths: JSON.parse(row.owned_paths), depends_on: JSON.parse(row.depends_on) };
-}
 
 type RawCheckpoint = Omit<Checkpoint, "decisions" | "next_steps"> & { decisions: string; next_steps: string };
 
