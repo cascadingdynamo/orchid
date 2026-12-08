@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { localRunRefused } from "../jobs/exec.js";
@@ -10,8 +10,8 @@ import type { Shell } from "../update/update.js";
  * release's version files and changelog written in. release.checks run there and the release PR's
  * commit is made there, so the owner's checkout (which a running Orchid reads its own version
  * from) never holds an unreleased version, whatever happens to the run. A killed run leaves only
- * its temp folder, named for its process (orchid-release-<pid>-XXXXXX), which the next run removes
- * once that process is gone.
+ * its temp folder, named for its process (orchid-release-<pid>-XXXXXX), which the next release of
+ * the same repository removes once that process is gone.
  */
 
 const PREFIX = "orchid-release-";
@@ -46,15 +46,57 @@ export function removeReleaseTree(parent: string): void {
   }
 }
 
+/** One spelling of a path for comparing: symlinks resolved where it exists, case folded where the file system ignores case. */
+function canonical(p: string): string {
+  let out = path.resolve(p);
+  try {
+    out = realpathSync.native(out);
+  } catch {
+    // Gone (a pruned worktree record): compared as written.
+  }
+  return process.platform === "win32" || process.platform === "darwin" ? out.toLowerCase() : out;
+}
+
+/** True when `child` is inside `parent`. */
+function inside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
 /**
- * Remove the release trees of runs whose process is gone, then drop their worktree records. Only
- * folders of the release tree's exact shape are looked at, and only a dead pid in the name removes
- * one: a live run's tree, or anything else in the temp folder, is never touched.
+ * True when the release tree in `parent` is a worktree of the repository whose git folder is
+ * `commonDir`: its wt/.git file points into that folder's worktrees/. A tree with no such file
+ * (still being made, or not a worktree) belongs to no one we know, so it is never ours.
+ */
+function treeOf(parent: string, commonDir: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(path.join(parent, "wt", ".git"), "utf8");
+  } catch {
+    return false;
+  }
+  const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+  if (!gitdir) return false;
+  return inside(canonical(path.resolve(parent, "wt", gitdir)), path.join(commonDir, "worktrees"));
+}
+
+/**
+ * Remove this repository's release trees whose run is gone, then drop their worktree records. Only
+ * folders of the release tree's exact shape are looked at; only a dead pid in the name and a tree
+ * that is a worktree of `root`'s repository removes one. Every release on the machine shares the
+ * temp folder: a live run's tree, another repository's (#292: removing one under a `git worktree
+ * add` in progress broke it), a folder whose tree is not there yet, and anything else in the temp
+ * folder are never touched.
  */
 export function sweepReleaseTrees(shell: Shell, root: string): void {
-  for (const name of readdirSync(tmpdir())) {
-    const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
-    if (pid > 0 && !alive(pid)) removeReleaseTree(path.join(tmpdir(), name));
+  const common = shell.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
+  if (common.code === 0 && common.stdout.trim()) {
+    const commonDir = canonical(common.stdout.trim());
+    for (const name of readdirSync(tmpdir())) {
+      const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
+      const parent = path.join(tmpdir(), name);
+      if (pid > 0 && !alive(pid) && treeOf(parent, commonDir)) removeReleaseTree(parent);
+    }
   }
   shell.run("git", ["worktree", "prune"], root);
 }

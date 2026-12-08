@@ -30,11 +30,15 @@ function packages(): string {
 }
 const intact = (pkgs: string) => expect(readFileSync(path.join(pkgs, "dep", "index.js"), "utf8")).toContain("42");
 
-/** A folder in the temp folder named `name`, with a wt/node_modules junction to `pkgs` when given. */
-function folder(name: string, pkgs?: string): string {
+/**
+ * A folder in the temp folder named `name`. With `repo`, its wt is a worktree of that repository,
+ * as a release makes it; without, a plain folder. A wt/node_modules junction to `pkgs` when given.
+ */
+function folder(name: string, pkgs?: string, repo?: string): string {
   const dir = path.join(tmpdir(), name);
-  mkdirSync(path.join(dir, "wt"), { recursive: true });
   made.push(dir);
+  if (repo) git(repo, "worktree", "add", "-q", "--detach", path.join(dir, "wt"), "HEAD");
+  else mkdirSync(path.join(dir, "wt"), { recursive: true });
   if (pkgs) symlinkSync(pkgs, path.join(dir, "wt", "node_modules"), "junction");
   return dir;
 }
@@ -77,10 +81,40 @@ describe("removing a release tree", () => {
 describe("sweeping release trees left by killed runs", () => {
   it("removes a dead run's tree without reaching through its packages link", () => {
     const pkgs = packages();
-    const dead = folder(`orchid-release-${deadPid()}-${suffix()}`, pkgs);
-    sweepReleaseTrees(realShell, tempRepo());
+    const repo = tempRepo();
+    const dead = folder(`orchid-release-${deadPid()}-${suffix()}`, pkgs, repo);
+    sweepReleaseTrees(realShell, repo);
     expect(existsSync(dead)).toBe(false);
     intact(pkgs);
+    expect(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  it("removes a dead run's tree whose worktree record was already pruned", () => {
+    const repo = tempRepo();
+    const dead = folder(`orchid-release-${deadPid()}-${suffix()}`, undefined, repo);
+    rmSync(path.join(repo, ".git", "worktrees"), { recursive: true, force: true });
+    sweepReleaseTrees(realShell, repo);
+    expect(existsSync(dead)).toBe(false);
+  });
+
+  // #292: every release on the machine sweeps the one temp folder. Another repository's dead tree
+  // (another project's, or another test's, made a moment ago) is not this run's to remove: removing
+  // it under a `git worktree add` in progress failed that with "not a git repository".
+  it("leaves another repository's dead tree alone", () => {
+    const other = tempRepo();
+    const theirs = folder(`orchid-release-${deadPid()}-${suffix()}`, packages(), other);
+    sweepReleaseTrees(realShell, tempRepo());
+    expect(existsSync(path.join(theirs, "wt", ".git"))).toBe(true);
+    expect(git(path.join(theirs, "wt"), "rev-parse", "HEAD")).toBe(git(other, "rev-parse", "HEAD"));
+    // Its own repository's next release clears it.
+    sweepReleaseTrees(realShell, other);
+    expect(existsSync(theirs)).toBe(false);
+  });
+
+  it("leaves a dead run's folder alone while its tree is not there yet", () => {
+    const making = folder(`orchid-release-${deadPid()}-${suffix()}`);
+    sweepReleaseTrees(realShell, tempRepo());
+    expect(existsSync(path.join(making, "wt"))).toBe(true);
   });
 
   it("keeps a live run's tree", () => {
