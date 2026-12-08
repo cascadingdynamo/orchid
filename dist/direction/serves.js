@@ -103,6 +103,12 @@ function bugProof(ledger, ref) {
  * Where an agent's new task goes. `wanted` is the status it would have had (planned for roadmap
  * work, else inbox, or what it asked for). Follow-ups and tasks that serve nothing valid wait in
  * the inbox under Next release; a bug without a reproduced failure is a note.
+ *
+ * One kind of follow-up is admitted straight to planned work (#286 D2): a fix (lane fix, kind
+ * normal) that serves an accepted release goal which its parent task also serves. The owner
+ * approved that goal and the parent's work, so finishing it lies within that approval. Citing a
+ * parent is not enough on its own: a follow-up naming another goal, a feature, a spike, a
+ * foundation or anything else still waits for Promote.
  */
 export function admitAgentTask(ledger, input) {
     const verdict = judgeServes(ledger, input, false);
@@ -112,6 +118,11 @@ export function admitAgentTask(ledger, input) {
         return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
     if (verdict.unproven)
         return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A typed command and output are not proof: run it with orchid run (then --serves bug:run:<id>), or the verifier reproduces it.` };
+    if (input.followUp && input.parent && verdict.record.kind === "goal" && input.lane === "fix" && (input.kind ?? "normal") === "normal") {
+        const from = servesOf(ledger, input.parent);
+        if (from?.kind === "goal" && from.ref === verdict.record.ref)
+            return { status: "planned", milestone: verdict.record.ref, record: verdict.record, admitted: { goal: verdict.record.ref, parent: input.parent } };
+    }
     if (input.followUp)
         return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: "Follow-ups wait in Next release until the owner promotes them." };
     return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };

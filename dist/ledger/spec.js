@@ -2,6 +2,7 @@ import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { TEST_FILE } from "../maintenance/diff.js";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
@@ -42,6 +43,64 @@ first, say "Foundation: <title>" and add it as a foundation task this one depend
 `;
 export const FOUNDATION_SECTIONS = ["Unblocks"];
 export const specTag = (taskId) => `spec:${taskId}`;
+/** The plan-approval question for a high-risk task is tagged so it can be found again. */
+export const approvalTag = (taskId) => `plan:${taskId}`;
+/** The owner's yes to a high-risk plan (Approve, not just any yes), if they gave one. */
+export function planApproval(ledger, taskId) {
+    const q = latestOwnerDecision(ledger, approvalTag(taskId));
+    return q && isYes(q) && /^approved?$/i.test(q.answer ?? "") ? q : undefined;
+}
+/**
+ * What the owner approves in a high-risk plan, as a digest: every section but ## Files and
+ * ## Test plan, whitespace aside. A different set of touched files, or more tests, is not a
+ * departure from the plan on its own (#286 D3); a changed scope, risk or spec is.
+ */
+export function planFingerprint(text) {
+    const kept = [...planSections(text)]
+        .filter(([name]) => name !== "files" && name !== "test plan" && !name.startsWith("#"))
+        .map(([name, body]) => `${name}\n${body.replace(/\s+/g, " ").trim()}`)
+        .sort();
+    return createHash("sha256").update(kept.join("\n")).digest("hex").slice(0, 16);
+}
+const askedKey = (taskId) => `plan.asked:${taskId}`;
+/** Keep what the plan said when the owner was asked to approve it, so a later departure is seen. */
+export function recordPlanAsked(ledger, taskId, question, planText) {
+    ledger.setSetting(askedKey(taskId), JSON.stringify({ question, digest: planFingerprint(planText) }));
+}
+function askedRecord(ledger, taskId) {
+    try {
+        return JSON.parse(ledger.getSetting(askedKey(taskId)) ?? "null") ?? undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** The owner approved this plan as it reads now: what they were asked is what the file says. */
+export function approvedAsWritten(ledger, taskId, planText) {
+    const q = planApproval(ledger, taskId);
+    const asked = askedRecord(ledger, taskId);
+    return !!q && asked?.question === q.id && asked.digest === planFingerprint(planText);
+}
+/**
+ * Whether the owner's approval of a task's high-risk plan still covers its work (#286 D3):
+ * undefined when it does, else why not. It stops covering when the plan's scope, risk or spec
+ * changed since they were asked, or a gate on the task was forced past after their yes.
+ */
+export function planDeparture(ledger, task) {
+    const q = planApproval(ledger, task.id);
+    if (!q)
+        return `${task.id}'s plan has no approval from you`;
+    const asked = askedRecord(ledger, task.id);
+    const text = task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined;
+    if (!asked || asked.question !== q.id || text === undefined)
+        return `${task.id}'s plan as approved (#${q.id}) is not on record`;
+    if (planFingerprint(text) !== asked.digest)
+        return `${task.id}'s plan changed since you approved it (#${q.id})`;
+    const forced = ledger.listEvents({ kind: "gate.forced", limit: 100_000 }).find((e) => e.payload.task === task.id && e.ts >= (q.answered_at ?? ""));
+    if (forced)
+        return `${task.id} was forced past the ${String(forced.payload.gate ?? "")} gate after you approved its plan`;
+    return undefined;
+}
 /** The plan's sections, by lower-case heading. */
 export function planSections(text) {
     const out = new Map();
@@ -102,6 +161,9 @@ export function specGate(ledger, config, task, planFile, planText, risk) {
     if (spec.missing.length) {
         return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${spec.missing.join(", ")}. Add the sections to ${planFile} (template: \`orchid spec template\`).` };
     }
+    // A high-risk plan's approval approves its spec too, when the owner saw it: the same file, unchanged since they were asked (#286 D3).
+    if ((risk ?? task.risk) === "high" && approvedAsWritten(ledger, task.id, planText))
+        return undefined;
     if (effectiveMode(ledger, config, "spec", { ...task, risk: (risk ?? task.risk) }) === "strict") {
         const q = latestOwnerDecision(ledger, specTag(task.id));
         if (!q || !isYes(q)) {

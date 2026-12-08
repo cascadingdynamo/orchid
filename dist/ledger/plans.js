@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { planPath } from "./gates.js";
+import { HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE } from "./spec.js";
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
@@ -104,6 +104,7 @@ export function draftPlanText(task, roadmap, kind = "normal") {
         "",
         "## Risk",
         "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",
+        `<!-- ${HIGH_RISK_MEANS} -->`,
         "",
         "## Test plan",
         ...(tests.length ? tests.map((t) => `- ${t}`) : []),

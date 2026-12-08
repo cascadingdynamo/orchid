@@ -4,7 +4,7 @@ import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
 import { applyIntent } from "../direction/intent.js";
-import { applyPieces, askPieces, PIECE_BATCH, planView, proposeGoal, proposeTask } from "../direction/plan-pieces.js";
+import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, proposeGoal, proposeTask } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
@@ -68,13 +68,17 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         deps.out(message);
     });
     // The first plan, piece by piece (#97): anyone drafts a piece; only the owner's answer accepts it.
-    const plan = program.command("plan").description("The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner on its own.");
+    const plan = program.command("plan").description("The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.");
     const asked = (ledger, p, what) => {
         const now = askPieces(ledger).find((x) => x.id === p.id);
         if (now)
             return `Drafted ${what}. Asked the owner to accept, change or drop it (question #${now.question}).`;
-        if (p.kind === "task")
+        if (p.kind === "task") {
+            const goal = getPiece(ledger, goalPieceId(p.goal));
+            if (goal?.status === "asked" && goal.listed?.some((t) => t.task === p.task))
+                return `Drafted ${what}. It is listed on the goal's question (#${goal.question}): accepting the goal accepts it.`;
             return `Drafted ${what}. It is asked once the goal "${p.goal}" is accepted and fewer than ${PIECE_BATCH} plan questions are open.`;
+        }
         return `Drafted ${what}. It is asked once fewer than ${PIECE_BATCH} plan questions are open.`;
     };
     /** The orchestrator drafts the plan (and the owner may); workers file tasks, never plan pieces. */
@@ -128,7 +132,7 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         ctx.refresh();
         const lines = [
             ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question}).`),
-            ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome === "unclear" ? "asked again: the answer was not Accept, Change or Drop" : o.outcome}${o.reason ? ` (${o.reason})` : ""}.`),
+            ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome === "unclear" ? "asked again: the answer was not Accept, Change or Drop" : o.outcome}${o.tasks?.length ? `, with ${o.tasks.join(", ")}` : ""}${o.reason ? ` (${o.reason})` : ""}.`),
             ...(asked.length ? [`Asked about ${asked.length} more piece(s): ${asked.map((x) => `#${x.question}`).join(", ")}.`] : []),
         ];
         deps.out(lines.length ? lines.join("\n") : "Nothing answered to apply.");

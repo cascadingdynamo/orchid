@@ -12,7 +12,7 @@ import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
 import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
-import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
+import { recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
@@ -476,15 +476,17 @@ export async function runCli(argv, deps) {
         const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
         const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
         let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
-        // A high-risk plan asks the owner once; the answer is an ordinary ledger question.
-        if (!result.ok && to === "ready" && result.patch?.risk === "high" && !askedOwner(p.ledger, approvalTag(id))) {
+        // A high-risk plan asks the owner once, with its spec written, so one answer approves both;
+        // what it said is kept, so landing asks again only if the work departs from it (#286 D3).
+        if (!result.ok && to === "ready" && result.gate === "approval" && result.patch?.risk === "high" && /is high risk and needs/.test(result.reason ?? "") && !askedOwner(p.ledger, approvalTag(id))) {
             const q = p.ledger.askQuestion({
                 agent_id: approvalTag(id),
-                text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}.`,
+                text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}, with its spec (problem, acceptance criteria, non-goals). This one answer approves the plan and its spec, and covers landing the work unless its scope, risk or spec changes.`,
                 options: ["Approve", "Reject"],
                 recommend: "Approve",
-                why: "It passed the plan checks; reject it if the approach is wrong for a high-risk change.",
+                why: "It passed the plan and spec checks; reject it if the approach is wrong for a high-risk change.",
             });
+            recordPlanAsked(p.ledger, id, q.id, readFileSync(result.patch.plan_path, "utf8"));
             result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
         }
         // Planned regressions in a plan are approved by the owner at planning time, like a high-risk plan.
@@ -715,10 +717,11 @@ export async function runCli(argv, deps) {
         const parent = opts.parent ?? (me().kind !== "owner" && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
         let milestone = opts.milestone;
         let serves;
+        let admittedTo;
         if (agent) {
             const phase = milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined);
             const claim = opts.serves ?? (phase ? `goal:${phase}` : undefined);
-            const admitted = admitAgentTask(open().ledger, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent });
+            const admitted = admitAgentTask(open().ledger, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, lane: opts.lane, kind: opts.kind });
             if (admitted.note) {
                 const actor = deps.env.ORCHID_TASK_ID || whoHere().id;
                 deps.err(noteAgentFinding(open().ledger, title, actor, admitted.note));
@@ -726,6 +729,9 @@ export async function runCli(argv, deps) {
                 return;
             }
             status = idleInbox ? "inbox" : admitted.status;
+            if (idleInbox)
+                admitted.admitted = undefined;
+            admittedTo = admitted.admitted;
             milestone = admitted.milestone;
             serves = admitted.record;
             if (admitted.hint)
@@ -768,6 +774,11 @@ export async function runCli(argv, deps) {
             setTaskKind(open().ledger, id, kind);
         if (parent)
             checkFollowUpCap(parent);
+        // Admitted to planned work under its parent's goal: a notice with Drop, nothing to answer (#286 D2).
+        if (admittedTo && open().ledger.getTask(id)?.status === "planned") {
+            open().ledger.logEvent("task.admitted", { task: id, goal: admittedTo.goal, parent: admittedTo.parent }, me().id);
+            deps.err(`${id} is planned work for the goal "${admittedTo.goal}", like ${admittedTo.parent}. The owner gets a notice and can drop it.`);
+        }
         if (status === "planned")
             draftFor(id);
         // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
@@ -1640,7 +1651,7 @@ export async function runCli(argv, deps) {
                     deps.out([
                         `No release goals yet${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} are input to the first plan, not tasks:`,
                         ...next.sections.map((h) => `- ${h}`),
-                        `Propose what fits the owner's answers as pieces: ${cmd} plan propose-goal "<name>" ..., then ${cmd} plan propose-task <id> "<title>" --goal "<name>". The owner accepts each one on its own.`,
+                        `Propose what fits the owner's answers as pieces: ${cmd} plan propose-goal "<name>" ..., then ${cmd} plan propose-task <id> "<title>" --goal "<name>". The owner accepts each goal with the tasks its question lists; draft a goal's tasks right after it.`,
                     ].join("\n"));
                     break;
                 }
