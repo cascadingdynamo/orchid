@@ -1,6 +1,7 @@
 import { servesOf } from "../direction/record.js";
 import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
+import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
  * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
@@ -155,7 +156,7 @@ export function parseVerification(text) {
     let section = "";
     let proof = "";
     const points = [];
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             section = h[1].toLowerCase();

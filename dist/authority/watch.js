@@ -1,11 +1,12 @@
 import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
-import { takeProtectedWrite } from "./protected-write.js";
+import { restoreFile, takeProtectedWrite } from "./protected-write.js";
+import { GIT_LINE, readText } from "../text/lines.js";
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
 const UNDO = {
     release: "A release may have been cut: see the newest tag (`git tag --sort=-creatordate | head -1`); undo with `git push --delete origin <tag>`, `git tag -d <tag>`, and delete the release on the forge.",
@@ -33,6 +34,25 @@ export class OwnerWatch {
     granted = new Set();
     /** The main checkout's HEAD when last looked at. */
     head;
+    /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
+    stuck = new Set();
+    /** Put `text` back at a protected name (through a symlink); on failure alert once and keep the baseline so the next look tries again. */
+    putBack(file, text, found, at) {
+        try {
+            restoreFile(file, text);
+            this.stuck.delete(file);
+            return true;
+        }
+        catch (err) {
+            if (!this.stuck.has(file)) {
+                this.stuck.add(file);
+                const code = err.code;
+                const busy = code === "EPERM" || code === "EBUSY" || code === "EACCES";
+                found.push({ what: `${path.relative(this.root, file)} could not be put back: ${busy ? "the file is in use, and Orchid will put it back on its next look" : err.message}`, at });
+            }
+            return false;
+        }
+    }
     constructor(ledger, root, 
     /** The base branch on its remote: when HEAD moves to a commit on it, its protected files are the new baseline. */
     landedOn = { remote: "origin", base: "main" }) {
@@ -72,7 +92,7 @@ export class OwnerWatch {
                 // An unreadable config in the tree: keep the old baseline.
             }
         }
-        const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split("\n").map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
+        const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split(GIT_LINE).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
         for (const n of names) {
             const text = this.git(["show", `${head}:.claude/${n}`]);
             if (text !== undefined)
@@ -108,7 +128,7 @@ export class OwnerWatch {
             try {
                 // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
                 // where the committed baseline has LF, and line endings change no setting.
-                out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8").replace(/\r\n/g, "\n"));
+                out.set(n, readText(path.join(this.claudeDir, n)));
             }
             catch {
                 out.set(n, null);
@@ -261,8 +281,11 @@ export class OwnerWatch {
             const file = path.join(this.claudeDir, name);
             if (was === undefined || was === null)
                 rmSync(file, { force: true });
-            else
-                writeFileSync(file, was);
+            else if (!this.putBack(file, was, found, at)) {
+                // Still the owner's text to restore: keep it as the baseline so the next look tries again.
+                next.claude.set(name, was);
+                continue;
+            }
             found.push({ what: `.claude/${name} ${was === undefined ? "created" : is === undefined ? "deleted" : "changed"}`, at });
             if (was === undefined)
                 next.claude.delete(name);
@@ -287,8 +310,10 @@ export class OwnerWatch {
                 const was = configValue(base.config, k);
                 setConfigValue(restored, k, was === null ? undefined : was);
             }
-            writeFileSync(this.configFile, JSON.stringify(restored, null, 2) + "\n");
-            next.config = restored;
+            if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at))
+                next.config = restored;
+            else
+                next.config = base.config;
         }
         this.base = next;
         // What `after` writes (Idle, the alert's event) is noted, and the next check takes it as the daemon's.
