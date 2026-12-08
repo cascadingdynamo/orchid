@@ -135,12 +135,12 @@ export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig
 }
 
 /** Mark the stream merged and do what follows: free waiters, fetch main, clean up its branch. */
-export function finishMerge(env: LandEnv, stream: string): string[] {
+export async function finishMerge(env: LandEnv, stream: string): Promise<string[]> {
   const { ledger, root, config } = env;
   const s = ledger.getStream(stream)!;
   ledger.updateStream(stream, { status: "merged" });
   afterMerged(ledger, stream, root);
-  const after = [syncBase(root, config)];
+  const after = [await syncBase(root, config, env.pulls, ledger)];
   if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
     const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
     if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
@@ -176,7 +176,7 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
   });
   const out: LandOutcome = { ...r, warnings: [...spike.notes, ...r.warnings], asked, after: [] };
   if (!r.merged) return out;
-  out.after = finishMerge(env, stream);
+  out.after = await finishMerge(env, stream);
   return out;
 }
 

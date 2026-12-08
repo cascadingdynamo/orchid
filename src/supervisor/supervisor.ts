@@ -436,7 +436,7 @@ export class Supervisor {
       }
     }
     // The OS sandbox (#80): set up for it, or refuse to start agents without it (fail closed).
-    const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] });
+    const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, this.ledger);
     this.ledger.setSetting(MODE_SETTING, plan.mode);
     this.sandboxPlan = plan;
     this.rootEntries = new Set(readdirSync(project.paths.root));

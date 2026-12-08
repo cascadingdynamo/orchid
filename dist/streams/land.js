@@ -115,12 +115,12 @@ export function protectedHold(ledger, root, config, stream, pr) {
     return { hold: `The owner said no to landing its changes to protected files (${list}) (question #${saved.question}). Take them out of the branch.` };
 }
 /** Mark the stream merged and do what follows: free waiters, fetch main, clean up its branch. */
-export function finishMerge(env, stream) {
+export async function finishMerge(env, stream) {
     const { ledger, root, config } = env;
     const s = ledger.getStream(stream);
     ledger.updateStream(stream, { status: "merged" });
     afterMerged(ledger, stream, root);
-    const after = [syncBase(root, config)];
+    const after = [await syncBase(root, config, env.pulls, ledger)];
     if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
         const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
         if (r.done.length)
@@ -161,7 +161,7 @@ export async function landStream(env, stream, o = {}) {
     const out = { ...r, warnings: [...spike.notes, ...r.warnings], asked, after: [] };
     if (!r.merged)
         return out;
-    out.after = finishMerge(env, stream);
+    out.after = await finishMerge(env, stream);
     return out;
 }
 /**

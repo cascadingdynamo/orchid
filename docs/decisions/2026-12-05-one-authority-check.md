@@ -125,8 +125,12 @@ changes on a branch landing unchecked.
   plugin disabled after a retire, and an owner-approved PR fast-forwarded onto main, each of
   which would have turned Idle on). The baseline follows HEAD when it moves to a commit on
   origin/<base>; that is also why the orchestrator may run exactly `git merge --ff-only
-  origin/<base>` and `git pull --ff-only` in the main checkout, and the hook's advice quotes only
-  commands the shell policy allows (a test checks it).
+  origin/<base>` in the main checkout, and the hook's advice quotes only commands the shell
+  policy allows (a test checks it). *Superseded in part (2026-12-07, #89):* this allowed a bare
+  `git pull --ff-only` too, which follows main's upstream config wherever an agent points it. The
+  pull now names the base (`git pull --ff-only origin <base>`), and where main may be is decided by
+  the forge, not by any command check: see
+  [What main fast-forwards from stays put](2026-12-07-what-main-fast-forwards-from-stays-put.md).
 
 Limits, stated plainly: an agent runs as the owner's user. It can leave the process tree (double
 fork) and the service (`systemd-run --user`), and it can rewrite or delete the ledger rows and

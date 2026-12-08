@@ -119,3 +119,23 @@ export function forgeProblem(root, config) {
     const d = detectForge(originUrl(root), config.forge ?? {}, config.github?.repo);
     return "error" in d ? d.error : undefined;
 }
+/**
+ * Why the project's forge (projectForge) is not named by orchid.config.json alone, or undefined
+ * when it is. projectForge falls back on the origin remote's URL for the host and kind, and git
+ * config (url.insteadOf, an include) can change what that URL says, so the base's real head
+ * (src/authority/real-base.ts) is read only from a forge the config names: `github.repo`, plus
+ * `forge.kind` and `forge.host` where it is not github.com. The URL is read only to refuse.
+ */
+export function forgeNamingProblem(root, config) {
+    const named = detectForge(undefined, config.forge ?? {}, config.github?.repo);
+    if ("error" in named)
+        return named.error;
+    const used = detectForge(originUrl(root), config.forge ?? {}, config.github?.repo);
+    if ("error" in used)
+        return used.error;
+    // gh ignores the host (it follows its own login and GH_HOST); glab and tea are pointed at it.
+    if (used.kind !== named.kind || (used.kind !== "github" && used.host !== named.host)) {
+        return `orchid.config.json does not name the forge (the remote URL says ${used.kind} at ${used.host}). Set "forge": {"kind": "${used.kind}", "host": "${used.host}"} in orchid.config.json, so main's real head is read from the forge you named`;
+    }
+    return undefined;
+}

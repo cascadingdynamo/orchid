@@ -101,8 +101,15 @@ export const HARDENED_FETCH = [
     "gc.auto=0",
     "maintenance.auto=false",
 ].flatMap((c) => ["-c", c]);
+/**
+ * Replace refs (`git replace --graft`) and `.git/info/grafts` make one commit's history stand in for
+ * another's, so `merge-base --is-ancestor` and every other history check would answer about the
+ * fake history (#89 review). Orchid's git sees only real commits: both are needed, git has no one
+ * switch for the two.
+ */
+export const REAL_HISTORY_ENV = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: process.platform === "win32" ? "NUL" : "/dev/null" };
 function baseEnv(extra = {}) {
-    return { ...safeGitEnv({ ...process.env, ...extra }), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+    return { ...safeGitEnv({ ...process.env, ...extra }), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
 /** The env of git Orchid aims at its own repositories by explicit flags: no location inherited. */

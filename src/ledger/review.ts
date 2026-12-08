@@ -87,8 +87,7 @@ export function reviewGates(ledger: Ledger, config: OrchidConfig, task: Task, cw
 
 /**
  * Run the review checks again when the task's head moved since they last ran, so warnings for
- * findings fixed since then drop out before the done move lists what still needs a reason. The
- * done gate runs them itself only when the gates before them pass.
+ * findings fixed since then drop out before the done move lists what still needs a reason.
  */
 export function refreshReview(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string, head: string | undefined): void {
   if (!head || ledger.getSetting(REVIEWED(task.id)) === head) return;
