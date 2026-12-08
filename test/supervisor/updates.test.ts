@@ -195,4 +195,55 @@ describe("skills in supervised sessions", () => {
     expect(t.ledger.eventsSince(0, "permission.denied").at(-1)!.payload).toMatchObject({ skill: "release-notes", agent: "w1" });
     await t.supervisor.stop();
   });
+
+  // #263: Claude Code allows the Skill tool itself and never asks canUseTool about it; only its PreToolUse hook fires.
+  it("learns the active skill from the Skill PreToolUse hook, with no canUseTool call for it", async () => {
+    const t = setup({ skillBash: ["python3"], orchestratorBash: ["git"], workerBash: ["git"] }, { pluginDir: false });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const can = s.options.canUseTool!;
+    // Without a skill, python3 is not on either role's list.
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(false);
+    s.useSkill("release-notes", "w1");
+    expect(await can("Bash", { command: "python3 x.py" }, { agentId: "w1" })).toMatchObject({ allow: true });
+    // Another agent is not under that skill.
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(false);
+    // A refusal while the skill runs names the skill and skillBash, to the agent and in #alerts.
+    const refused = await can("Bash", { command: "ruby notes.rb" }, { agentId: "w1" });
+    expect(!refused.allow && refused.message).toMatch(/release-notes skill/);
+    expect(!refused.allow && refused.message).toContain("skillBash");
+    expect(t.alerts.some((a) => a.includes("While running the release-notes skill") && a.includes("skillBash"))).toBe(true);
+    await t.supervisor.stop();
+  });
+
+  it("ends the orchestrator's skill with its turn", async () => {
+    let skillTurn = false;
+    const t = setup({ skillBash: ["python3"], orchestratorBash: ["git"] }, { pluginDir: false });
+    t.runner.script = async (message, session) => {
+      if (!message.includes("use the skill")) return;
+      session.useSkill("release-notes");
+      skillTurn = (await session.options.canUseTool!("Bash", { command: "python3 x.py" }, {})).allow;
+    };
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.runner.current!.send("use the skill");
+    await waitFor(() => skillTurn, "the skill's turn");
+    await waitFor(() => !t.supervisor.status().turnActive, "the turn's end");
+    expect((await t.runner.current!.options.canUseTool!("Bash", { command: "python3 x.py" }, {})).allow).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("passes a PreToolUse hook for the Skill tool to the SDK, which reports the skill", async () => {
+    const seen: [string, string | undefined][] = [];
+    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, onSkill: (name, ctx) => seen.push([name, ctx.agentId]) });
+    const matchers = opts.hooks?.PreToolUse ?? [];
+    expect(matchers.map((m) => m.matcher)).toEqual(["Skill"]);
+    const base = { session_id: "s", transcript_path: "/t", cwd: "/r", hook_event_name: "PreToolUse" as const, tool_use_id: "u1" };
+    const signal = new AbortController().signal;
+    expect(await matchers[0]!.hooks[0]!({ ...base, tool_name: "Skill", tool_input: { skill: "probe-proj", args: "x" }, agent_id: "a1" }, "u1", { signal })).toEqual({ continue: true });
+    await matchers[0]!.hooks[0]!({ ...base, tool_name: "Skill", tool_input: { skill: "/superpowers:brainstorming now" } }, "u2", { signal });
+    await matchers[0]!.hooks[0]!({ ...base, tool_name: "Bash", tool_input: { command: "ls" } }, "u3", { signal });
+    expect(seen).toEqual([["probe-proj", "a1"], ["superpowers:brainstorming", undefined]]);
+  });
 });

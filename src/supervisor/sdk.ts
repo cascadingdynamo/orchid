@@ -1,5 +1,6 @@
-import { query, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type HookCallbackMatcher, type HookEvent, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { sandboxSupport, type SandboxSettings, type SandboxSupport } from "../authority/sandbox.js";
+import { skillNameOf } from "../skills/skills.js";
 import {
   AsyncQueue,
   type ContextUsage,
@@ -41,7 +42,37 @@ export function sdkOptions(options: StartOptions): Options {
   if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
   // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
   if (options.sandbox) sdkOptions.sandbox = options.sandbox;
+  const hooks = sessionHooks(options);
+  if (Object.keys(hooks).length) sdkOptions.hooks = hooks;
   return sdkOptions;
+}
+
+/**
+ * In-process hooks for what canUseTool never sees. Claude Code 2.1.339 allows the Skill tool itself
+ * (no canUseTool call), but fires PreToolUse for it: probed with SDK 0.3.336, a project skill's
+ * call logged \`Skill {"skill":...}\` in PreToolUse and nothing in canUseTool (#263). The hooks only
+ * watch; they never decide, so a failure in one changes nothing about what runs.
+ */
+function sessionHooks(options: StartOptions): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {};
+  const onSkill = options.onSkill;
+  if (onSkill) {
+    hooks.PreToolUse = [
+      {
+        matcher: "Skill",
+        hooks: [
+          async (input) => {
+            if (input.hook_event_name === "PreToolUse" && input.tool_name === "Skill") {
+              const name = skillNameOf((input.tool_input ?? {}) as Record<string, unknown>);
+              if (name) onSkill(name, { agentId: input.agent_id });
+            }
+            return { continue: true };
+          },
+        ],
+      },
+    ];
+  }
+  return hooks;
 }
 
 class SdkSession implements OrchestratorSession {

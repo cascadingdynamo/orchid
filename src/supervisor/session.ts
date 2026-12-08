@@ -82,6 +82,13 @@ export interface StartOptions {
    * servers load in supervised sessions just as in a plain \`claude\`.
    */
   settingSources?: ("user" | "project" | "local")[];
+  /**
+   * Told before every Skill tool call, from an in-process PreToolUse hook (the SDK's \`hooks\`).
+   * Claude Code allows the Skill tool itself and never asks canUseTool about it (checked against
+   * SDK 0.3.336 and Claude Code 2.1.339), so this is how the supervisor learns which skill a
+   * session, or one of its subagents (\`agentId\`), is running.
+   */
+  onSkill?: (skill: string, context: { agentId?: string }) => void;
   /** Answers every permission request the session would otherwise prompt for. */
   canUseTool?: (tool: string, input: Record<string, unknown>, context: { agentId?: string }) => Promise<ToolPermission>;
 }

@@ -31,6 +31,7 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleHolds, idleRefusal, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
+import { skillNameOf } from "../skills/skills.js";
 import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
@@ -132,7 +133,10 @@ export function checkpointInstruction(cmd: string): string {
   ].join("\n");
 }
 
-/** Bash calls within this long after a Skill call count as the skill's. */
+/**
+ * Bash calls within this long after a Skill call count as the skill's. The orchestrator's skill also
+ * ends with its turn; a worker's lasts the window, since a worker can outlive the turn that started it.
+ */
 const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual", "update"]);
 
@@ -672,6 +676,7 @@ export class Supervisor {
       plugins: pluginDir ? [pluginDir] : undefined,
       settingSources: ["user", "project", "local"],
       canUseTool: this.sessionPermissions({ role: "orchestrator" }),
+      onSkill: (name, ctx) => this.skillStarted(ctx.agentId ?? "orchestrator", name),
     });
     this.session = session;
     this.sessionId = id;
@@ -706,8 +711,9 @@ export class Supervisor {
         this.ledger.logEvent("idle.refused", { tool, agent: who }, "supervisor");
         return { allow: false, message: reason };
       }
-      // Remember which skill a session is using, so the commands it runs get skillBash and a refusal names the skill.
-      if (tool === "Skill") this.activeSkills.set(who, { name: String(input.skill ?? input.command ?? "?"), at: this.now() });
+      // Which skill a session is using comes from its Skill PreToolUse hook (onSkill): Claude Code does
+      // not ask canUseTool about the Skill tool today. Kept here too, in case a release starts asking.
+      if (tool === "Skill") this.skillStarted(who, skillNameOf(input) || "?");
       const active = this.activeSkills.get(who);
       const skill = active && this.now() - active.at < SKILL_WINDOW_MS ? active.name : undefined;
       // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
@@ -734,8 +740,13 @@ export class Supervisor {
         this.deniedKeys.add(key);
         this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason} If the skill needs it, add the program to skillBash in orchid.config.json.` : `${d.reason}`);
       }
-      return { allow: false, message: d.reason };
+      return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
     };
+  }
+
+  /** A session (or one of its subagents) started a skill: its commands get skillBash, and a refusal names the skill. */
+  private skillStarted(who: string, name: string): void {
+    this.activeSkills.set(who, { name, at: this.now() });
   }
 
   private async consume(session: OrchestratorSession): Promise<void> {
@@ -801,6 +812,8 @@ export class Supervisor {
         break;
       case "turn_end":
         this.turnActive = false;
+        // The orchestrator's skill was for this turn; its workers' skills run out with the window.
+        this.activeSkills.delete("orchestrator");
         this.turnEnded(event);
         break;
       case "exit":

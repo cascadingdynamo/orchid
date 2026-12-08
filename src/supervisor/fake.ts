@@ -66,6 +66,11 @@ export class FakeSession implements OrchestratorSession {
     this.emit({ type: "turn_end", ok, error, ...this.costField() });
   }
 
+  /** Claude Code running the Skill tool: its PreToolUse hook fires, canUseTool is not asked (#263). */
+  useSkill(name: string, agentId?: string): void {
+    this.options.onSkill?.(name, agentId ? { agentId } : {});
+  }
+
   /** Simulate the process dying. */
   crash(error = "process exited with code 1"): void {
     this.closed = true;

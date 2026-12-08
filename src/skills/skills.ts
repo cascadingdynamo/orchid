@@ -48,6 +48,11 @@ export interface SkillsOptions {
   filter?: string;
 }
 
+/** The skill a Skill tool call names (`skill`, or older `name`/`command`), without a leading / or arguments. */
+export function skillNameOf(input: Record<string, unknown>): string {
+  return String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0] ?? "";
+}
+
 /** name and description from a SKILL.md's frontmatter (the folder name when it has none). */
 export function readSkill(file: string, fallbackName: string): { name: string; description: string } {
   let text = "";
