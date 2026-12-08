@@ -1,6 +1,7 @@
 import { accessSync, constants, lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathKey, tryReal } from "./real-path.js";
+import { adminOf } from "../git/scratch.js";
 
 /**
  * Which git folder an agent's git would open, by reading the file system as git does (#228, PR #283
@@ -76,18 +77,16 @@ function isWithin(p: string, top: string): boolean {
 
 /**
  * The real folders a `.git` file or link of the agent's may lead into (gitFolderProblem): its own
- * checkout `top` (a repository git made inside it too) and the git folder `top`'s own `.git` names
- * (a linked worktree's record).
+ * checkout `top` (a repository git made inside it too), `top/.git`, and, for a linked worktree of
+ * the main repository at `root`, the admin folder the main repository's own records give `top`
+ * (`.git/worktrees/<name>`, whose `gitdir` names `top/.git`). Never the target of `top`'s `.git`
+ * file: an agent can rewrite that file to name any git folder (PR #283 round 4).
  */
-export function ownGitPlaces(top: string): string[] {
+export function ownGitPlaces(top: string, root?: string): string[] {
   const out = [tryReal(top), tryReal(path.join(top, ".git"))];
-  try {
-    if (statSync(path.join(top, ".git")).isFile()) {
-      const t = gitfileTarget(path.join(top, ".git"));
-      if (t !== undefined) out.push(tryReal(t));
-    }
-  } catch {
-    // No .git there.
+  if (root !== undefined && tryReal(root) !== tryReal(top)) {
+    const admin = adminOf(path.join(root, ".git"), top);
+    if (admin !== undefined) out.push(tryReal(admin));
   }
   return out.filter((p): p is string => p !== undefined);
 }

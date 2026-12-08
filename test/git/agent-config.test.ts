@@ -269,6 +269,22 @@ describe("the owner's global config is read with its includes, where git works (
     // Elsewhere the includeIf does not match.
     expect(hardened(["status"], env, tempRepo()).join(" ")).toContain("commit.gpgSign=false");
   });
+
+  it("reads the owner's values again once the global config or a file it includes changes (#317, class 3)", () => {
+    const repo = tempRepo();
+    const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i one\n", "");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const ssh = () => new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo }))).get("core.sshCommand");
+    expect(ssh()).toBe("ssh -i one");
+    // The included file changes (its size too, so a coarse clock cannot hide it).
+    writeFileSync(path.join(path.dirname(global), "plain"), "[core]\n\tsshCommand = ssh -i two-two\n");
+    expect(ssh()).toBe("ssh -i two-two");
+    // A file the conditional include names, empty until now.
+    writeFileSync(path.join(path.dirname(global), "work"), "[commit]\n\tgpgSign = true\n");
+    expect(new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo, gitDir: path.join(repo, ".git") }))).get("commit.gpgSign")).toBe("true");
+    writeFileSync(path.join(path.dirname(global), "work"), "");
+    expect(new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo, gitDir: path.join(repo, ".git") }))).get("commit.gpgSign")).toBe("false");
+  });
 });
 
 describe("git Orchid runs for an agent finds no bare repository on its own (#317)", () => {

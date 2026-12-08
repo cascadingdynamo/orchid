@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
@@ -352,6 +352,18 @@ describe("repositories an agent made (#228)", () => {
     writeFileSync(path.join(wt, "nf", ".git"), `gitdir: ${path.join(wt, "nest", ".git")}\n`);
     for (const c of ["git status", "git -C nest status", "git -C nf status"]) expect(work(c), c).toBeUndefined();
     expect(orch(`git -C ${bashPath(wt)}/rt status`)).toBeUndefined();
+  });
+
+  it("takes the agent's own git folder from the main repository's records, not from its .git file (PR #283 round 4)", () => {
+    // The agent rewrites its checkout's .git file to name the main repository's git folder: that
+    // must not make the main .git its "own", or a .git file of its naming the main .git would pass.
+    mkdirSync(path.join(wt, "rt"));
+    writeFileSync(path.join(wt, "rt", ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+    const own = readFileSync(path.join(wt, ".git"), "utf8");
+    writeFileSync(path.join(wt, ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+    expect(work("git -C rt remote set-url origin https://x/y")).toMatch(/not your own checkout's|Run git in your own checkout/);
+    writeFileSync(path.join(wt, ".git"), own);
+    expect(work("git status")).toBeUndefined();
   });
 
   it("walks past a .git folder git would not open, as git does, and judges where it leads (PR #283 review)", () => {

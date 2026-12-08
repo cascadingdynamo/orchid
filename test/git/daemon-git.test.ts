@@ -140,7 +140,8 @@ describe("git Orchid runs does not go into submodules (#317)", () => {
     execGit(["diff", "HEAD"], { cwd: t.place, encoding: "utf8" });
     execGit(["diff-files"], { cwd: t.place, encoding: "utf8" });
     execGit(["diff-index", "HEAD"], { cwd: t.place, encoding: "utf8" });
-    execGit(["log", "-p", "-1", "--submodule=diff"], { cwd: t.place, encoding: "utf8" });
+    // Asking for a submodule's insides in a place is refused outright (PR #283 round 4).
+    expect(() => execGit(["log", "-p", "-1", "--submodule=diff"], { cwd: t.place, encoding: "utf8" })).toThrow(/Orchid runs no git log in an agent's place/);
     execGit(["-c", "submodule.recurse=true", "-c", "status.submoduleSummary=true", "status"], { cwd: t.place, encoding: "utf8" });
     expect(existsSync(t.proof)).toBe(false);
   });

@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { ALTERNATE_REFS_NONE, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
+import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
@@ -171,7 +171,13 @@ export function agentRepoGit(args: string[], { exact, ...options }: ExecFileSync
 export const HARDENED_FETCH = [
   "core.hooksPath=/dev/null",
   "core.fsmonitor=false",
+  // Local only. Each transport by name too: the environment allows the usual ones by name
+  // (SAFE_PROTOCOLS in safe.ts), and a name beats `protocol.allow`.
   "protocol.allow=never",
+  "protocol.https.allow=never",
+  "protocol.http.allow=never",
+  "protocol.ssh.allow=never",
+  "protocol.git.allow=never",
   "protocol.file.allow=always",
   "transfer.fsckObjects=true",
   "fetch.recurseSubmodules=false",
@@ -277,7 +283,53 @@ export function systemConfigEnv(platform: NodeJS.Platform = process.platform, se
 
 /** The keys the overrides keep as the owner's global config sets them (SAFE_GIT_CONFIG). */
 const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsignature|merge\.verifysignatures|gpg\.(program|(openpgp|x509|ssh)\.program|ssh\.defaultkeycommand))$/;
-const ownerCache = new Map<string, Map<string, string>>();
+/**
+ * The owner's values per place git works, with the files they were read from (#317, class 3: a
+ * cache must not outlive what it describes). A value is used again only while every one of those
+ * files (the global config, each file it includes or names to include, the HEAD an `onbranch:`
+ * matches against) is as it was when read. The stamp-validated cache helper of #312
+ * (src/backup/stamp-cache.ts) is not on main yet; move this to it when it lands.
+ */
+const ownerCache = new Map<string, { values: Map<string, string>; files: string[]; stamp: string }>();
+
+/** What a file is now, for ownerCache: its times, size and inode, or that it is not there. */
+function fileStamp(files: readonly string[]): string {
+  return files
+    .map((f) => {
+      try {
+        const s = statSync(f);
+        return `${f}:${s.mtimeMs}:${s.ctimeMs}:${s.size}:${s.ino}`;
+      } catch {
+        return `${f}:-`;
+      }
+    })
+    .join("\0");
+}
+
+/**
+ * The files the owner's global config is read from where `at` says git works: the global config
+ * files git looks at, every file it includes (`--show-origin`), and every file an `include.path` or
+ * `includeIf.*.path` names, matched or not (one made or changed later counts too).
+ */
+function ownerConfigFiles(env: NodeJS.ProcessEnv, at?: GlobalAt): string[] {
+  const home = env.HOME ?? env.USERPROFILE ?? "";
+  const files = env.GIT_CONFIG_GLOBAL ? [env.GIT_CONFIG_GLOBAL] : [path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"), path.join(home, ".gitconfig")];
+  const out = (at ? readOwnerGlobal(["--show-origin", "--list"], env, at) : undefined) ?? readOwnerGlobal(["--show-origin", "--list"], env) ?? "";
+  const parts = out.split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const origin = parts[i]!.startsWith("file:") ? parts[i]!.slice("file:".length) : undefined;
+    if (origin === undefined) continue;
+    files.push(origin);
+    const nl = parts[i + 1]!.indexOf("\n");
+    const key = (nl < 0 ? parts[i + 1]! : parts[i + 1]!.slice(0, nl)).toLowerCase();
+    if (nl < 0 || !/^include(if\..*)?\.path$/.test(key)) continue;
+    const value = parts[i + 1]!.slice(nl + 1);
+    const named = value.startsWith("~/") ? path.join(home, value.slice(2)) : value;
+    files.push(path.isAbsolute(named) ? named : path.join(path.dirname(origin), named));
+  }
+  if (at?.gitDir) files.push(path.join(ownGitDir(at.gitDir), "HEAD"));
+  return [...new Set(files)];
+}
 
 /** Where git works, for reading the owner's global config as git would read it there. */
 export interface GlobalAt {
@@ -354,16 +406,19 @@ function readOwnerGlobal(read: string[], env: NodeJS.ProcessEnv, at?: GlobalAt):
 
 /**
  * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read as
- * data with its includes (readOwnerGlobal), once per global config location and per place git
- * works (`at`). Agents cannot write the global config (the protected paths), so its values are the
- * owner's. Nothing there is run here. (An `includeIf "onbranch:..."` is read for the branch
- * checked out when this place was first read in this process.)
+ * data with its includes (readOwnerGlobal), per global config location and per place git works
+ * (`at`), and again whenever one of the files it came from changes (ownerCache). Agents cannot write
+ * the global config (the protected paths), so its values are the owner's. Nothing there is run here.
  */
 export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: GlobalAt): OwnerConfig {
   const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME, at ? JSON.stringify([at.cwd, at.gitDir, locationOptions(at.args ?? [])]) : ""].join("\0");
-  let values = ownerCache.get(where);
+  const cached = ownerCache.get(where);
+  let values = cached && fileStamp(cached.files) === cached.stamp ? cached.values : undefined;
   if (!values) {
     values = new Map();
+    // Stamped before the read: a change while it runs makes the next call read again.
+    const files = env.GIT_CONFIG_GLOBAL === DEV_NULL ? [] : ownerConfigFiles(env, at);
+    const stamp = fileStamp(files);
     // agentRepoGit reads no global config: nothing to read.
     const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ((at ? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env, at) : undefined) ?? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env) ?? "");
     for (const e of out.split("\0").filter(Boolean)) {
@@ -372,7 +427,7 @@ export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: Glo
       if (nl < 0) values.set(e.toLowerCase(), "true");
       else values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
     }
-    ownerCache.set(where, values);
+    ownerCache.set(where, { values, files, stamp });
   }
   const found = values;
   return (key) => found.get(key);
@@ -666,7 +721,8 @@ function agentRemote(args: string[], cwd: string): string | undefined {
 
 /**
  * Every URL a transport subcommand may reach, asked of git itself with the invocation's own options
- * and config, so `-c remote.<n>.url`, insteadOf, pushurl and pushInsteadOf count (PR #283 round 3):
+ * and config, so `-c remote.<n>.url`, insteadOf and pushurl count (PR #283 round 3; pushInsteadOf,
+ * which none of these apply, is judged by hardenedTransport):
  * the remotes its words name (`--repo=` too), and every remote when it names none (git's choice
  * then depends on the branch's config: all of them are judged) or with `--all` or `remote update`.
  * A word that is no remote's name is a URL or a path, rewritten as git would. Only reads config:
@@ -717,6 +773,17 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
   let dir = cwd ?? process.cwd();
   for (let i = 0; i < global.length; i++) if (global[i] === "-C" && global[i + 1] !== undefined) dir = join(dir, global[++i]!);
   const urls = reachedUrls(global, sub, inv.args.slice(at + 1), cwd, inv.env);
+  if (sub === "push") {
+    // `ls-remote --get-url` and `remote get-url` apply insteadOf but not pushInsteadOf, so a push's
+    // rewritten URL is not among those asked (PR #283 round 4). Rather than model git's rewrite, a
+    // push with any pushInsteadOf that leads to this machine is refused.
+    const r = spawnSync("git", [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    for (const entry of (r.stdout ?? "").split("\0").filter(Boolean)) {
+      const key = entry.split("\n", 1)[0]!;
+      const base = key.slice("url.".length, -".pushinsteadof".length);
+      if (isLocalUrl(base)) throw new Error(`Orchid pushes with no url.<base>.pushInsteadOf that leads to this machine (${base}): git would push there, and Orchid could not judge it (#317).`);
+    }
+  }
   for (const u of urls) {
     if (!isLocalUrl(u)) continue;
     const p = localPath(u, dir);
@@ -744,10 +811,80 @@ function invocation(args: string[], cwd: string | undefined, env: NodeJS.Process
   let inv = { args: hardened(placed.args, placed.env, cwd), env: placed.env };
   const at = subcommandAt(inv.args);
   if (at < 0) return inv;
+  inv = noNestedRepos(inv, at, cwd);
   if (!agentRepo) inv = hardenedTransport(inv, cwd);
   const global = inv.args.slice(0, at);
   const creds = gitCredentialEnv(inv.args.slice(at), inv.env, (remote, push) => remoteUrl(global, remote, push, cwd, inv.env));
   return { args: inv.args, env: { ...inv.env, ...creds } };
+}
+
+/**
+ * Whether git run as `inv` from `cwd` works in an agents' area: its folder (`-C` applied), its
+ * `--work-tree` or its GIT_WORK_TREE (a place's pin, or a snapshot's) is there. Fails closed: a
+ * path Orchid cannot judge counts as one.
+ */
+function worksInArea(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: number, cwd: string | undefined): boolean {
+  let dir = cwd ?? process.cwd();
+  const trees: string[] = [];
+  for (let i = 0; i < at; i++) {
+    const a = inv.args[i]!;
+    if (a === "-C" && inv.args[i + 1] !== undefined) dir = join(dir, inv.args[++i]!);
+    else if (a === "-c" || a === "--git-dir" || a === "--config-env" || a === "--namespace") i++;
+    else if (a === "--work-tree" && inv.args[i + 1] !== undefined) trees.push(inv.args[++i]!);
+    else if (a.startsWith("--work-tree=")) trees.push(a.slice("--work-tree=".length));
+  }
+  if (inv.env.GIT_WORK_TREE) trees.push(inv.env.GIT_WORK_TREE);
+  return [dir, ...trees.map((t) => join(dir, t))].some((p) => {
+    try {
+      return agentAreaOf(p) !== undefined;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** Options of `add` that read pathspecs from elsewhere or start an editor or a prompt: Orchid's pathspecs could not be added. */
+const ADD_UNCHECKED = /^(--(pathspec-from-file|patch|interactive|edit)(=|$)|-[A-Za-z]*[pie])/;
+
+/**
+ * The one place that keeps git with an agent's place as its work tree out of nested repositories
+ * (PR #283 round 4; Part of #317, class 2): execGit, spawnGit, agentRepoGit and the snapshots'
+ * git all come through here. Only a subcommand of IN_PLACE (src/git/safe.ts) runs, with no option
+ * that asks for a submodule's insides; `add` leaves out every gitlink the index records; and no
+ * lazy fetch (GIT_NO_LAZY_FETCH), whose promisor remote the nested repository's config would name.
+ */
+function noNestedRepos(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: number, cwd: string | undefined): { args: string[]; env: NodeJS.ProcessEnv } {
+  if (!worksInArea(inv, at, cwd)) return inv;
+  const sub = inv.args[at]!;
+  const rest = inv.args.slice(at + 1);
+  const refuse = (why: string) => new Error(`Orchid runs no git ${sub} in an agent's place: ${why}, which would start git in a nested repository with that repository's own config (#317).`);
+  const rule = IN_PLACE[sub];
+  if (rule === undefined) throw refuse("it is not one of the subcommands checked against nested repositories");
+  const into = rest.find((a) => INTO_SUBMODULES.test(a) && !(NO_PROGRAMS[sub] ?? []).includes(a));
+  if (into) throw refuse(`${into} asks for a submodule's insides`);
+  if (typeof rule === "function") {
+    const why = rule(rest);
+    if (why) throw refuse(why);
+  }
+  const env = { ...inv.env, ...NO_LAZY_FETCH };
+  if (rule !== "skip-gitlinks") return { args: inv.args, env };
+  const dash = rest.indexOf("--");
+  const options = dash < 0 ? rest : rest.slice(0, dash);
+  const unchecked = options.find((a) => ADD_UNCHECKED.test(a));
+  if (unchecked) throw refuse(`${unchecked} takes pathspecs Orchid cannot add to`);
+  // With no pathspec and no -A or -u, add does nothing; exclusions alone would make it add everything.
+  const paths = [...options.filter((a) => !a.startsWith("-")), ...(dash < 0 ? [] : rest.slice(dash + 1))];
+  if (!paths.length && !options.some((a) => /^(-[A-Za-z]*[Au][A-Za-z]*|--all|--update|--no-ignore-removal)$/.test(a))) return { args: inv.args, env };
+  // The index git would use, read as data: `ls-files --stage` compares nothing.
+  const r = spawnSync("git", [...inv.args.slice(0, at), "ls-files", "-z", "--stage"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) throw refuse(`its index could not be read (${(r.stderr ?? "").trim() || r.error?.message})`);
+  const gitlinks = r.stdout
+    .split("\0")
+    .filter((e) => e.startsWith("160000 "))
+    .map((e) => e.slice(e.indexOf("\t") + 1));
+  if (!gitlinks.length) return { args: inv.args, env };
+  const excludes = gitlinks.map((g) => `:(exclude,literal)${g}`);
+  return { args: [...inv.args, ...(dash < 0 ? ["--"] : []), ...excludes], env };
 }
 
 /** Where `subcommand` is in `args` (`--version` and `--help` included), or -1: git's own options read as the shell check reads them (git-args.ts). */

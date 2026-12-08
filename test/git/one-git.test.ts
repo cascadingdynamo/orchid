@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { agentRepoGit, execGit, spawnGit } from "../../src/git/daemon-git.js";
+import { agentRepoGit, execGit, HARDENED_FETCH, spawnGit } from "../../src/git/daemon-git.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -173,6 +173,18 @@ describe("one hardened way into an agent's repository (#317)", () => {
     expect(readFileSync(path.join(SRC, "git", "agent-git.ts"), "utf8")).not.toMatch(/\b(execGit|spawnGit)\b/);
   });
 
+  it("lets git use only the usual transports, and HARDENED_FETCH only local ones (PR #283 round 4)", () => {
+    const root = tempRepo();
+    // A remote helper is a program git finds by the URL's scheme.
+    expect(() => execGit(["-C", root, "ls-remote", "orchidtest::x"], { stdio: "pipe" })).toThrow(/transport 'orchidtest' not allowed/);
+    expect(() => execGit(["-C", root, "fetch", "-q", "ext::sh -c true"], { stdio: "pipe" })).toThrow(/transport 'ext' not allowed/);
+    // Refused before any connection: no network.
+    expect(() => execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", "https://127.0.0.1:9/x.git"], { stdio: "pipe" })).toThrow(/transport 'https' not allowed/);
+    // A local fetch still works.
+    const other = tempRepo();
+    execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", other, "HEAD"], { stdio: "pipe" });
+  });
+
   it("refuses a remote named for an agents' area, however it is named (PR #283 round 3)", () => {
     const root = tempRepo();
     addStreamWorktree(root, "s3", "orchid/s3", "HEAD");
@@ -191,6 +203,13 @@ describe("one hardened way into an agent's repository (#317)", () => {
       ["-C", root, "remote", "update"],
     ]) {
       expect(() => execGit(args, { stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
+    }
+    // pushInsteadOf, which `ls-remote --get-url` does not apply (PR #283 round 4): refused when it leads to this machine.
+    for (const args of [
+      ["-C", root, "-c", `url.${clone}.pushInsteadOf=https://x.invalid/`, "push", "-q", "https://x.invalid/", "HEAD:refs/heads/x"],
+      ["-C", root, "-c", "remote.zz.url=https://x.invalid/", "-c", `url.${clone}.pushInsteadOf=https://x.invalid/`, "push", "-q", "zz", "HEAD:refs/heads/x"],
+    ]) {
+      expect(() => execGit(args, { stdio: "pipe" }), args.join(" ")).toThrow(/pushInsteadOf/);
     }
     // A push URL only: the fetch URL is elsewhere.
     git(root, "remote", "add", "split", path.join(tempDir(), "x.git"));

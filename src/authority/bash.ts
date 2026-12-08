@@ -271,7 +271,7 @@ function plantedRepoProblem(word: string, at: string, scope: ShellScope): string
 
 /** Where a `.git` file or link of the agent's may lead (git-repo.ts): its own worktree, or the main checkout for the orchestrator. */
 function ownPlaces(scope: ShellScope): string[] {
-  return ownGitPlaces(scope.kind === "worker" && scope.worktree ? scope.worktree : scope.root);
+  return ownGitPlaces(scope.kind === "worker" && scope.worktree ? scope.worktree : scope.root, scope.root);
 }
 
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
