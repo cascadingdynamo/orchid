@@ -1,7 +1,7 @@
 import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
+import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
 import { driveRelative, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
@@ -144,8 +144,8 @@ export function judgeBash(command, scope, worker = true) {
 export function bashAllowed(command, prefixes, scope = {}) {
     return judgeBash(command, { ...scope, prefixes }).ok;
 }
-/** A credential path a Bash command names (any word, or a redirect), refused in every mode. */
-function credentialInCommand(command, cwd, extra, allowed) {
+/** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
+function pathInCommand(command, cwd, judge) {
     let hit;
     walkCommands(command, cwd, (words, at) => {
         for (const w of words.slice(1)) {
@@ -154,17 +154,19 @@ function credentialInCommand(command, cwd, extra, allowed) {
                 continue;
             const p = expandPath(at.dir, v);
             if (p !== UNKNOWN)
-                hit ??= credentialPath(p, extra, undefined, allowed) ? p : undefined;
+                hit ??= judge(p) ? p : undefined;
         }
         return undefined;
     }, () => undefined, 0, (r, at) => {
         const p = expandPath(at.dir, r.target.text);
         if (p !== UNKNOWN)
-            hit ??= credentialPath(p, extra, undefined, allowed) ? p : undefined;
+            hit ??= judge(p) ? p : undefined;
         return undefined;
     });
     return hit;
 }
+/** Why a command or edit naming the app-menu folder is refused. */
+const APP_MENU_REASON = (p) => `Orchid denied this: ${p} is in the app menu's folder, whose entries run commands as the owner. No agent changes it.`;
 const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 export function decidePermission(tool, input, context, config) {
     const worker = Boolean(context.agentId);
@@ -203,6 +205,9 @@ export function decidePermission(tool, input, context, config) {
     // Edits: the protected paths (src/authority) for both roles, also when the hooks are not
     // installed; the PreToolUse hook keeps the orchestrator out of source files besides.
     if (EDIT.has(tool)) {
+        const target = String(input.file_path ?? input.notebook_path ?? "");
+        if (target && writeDeniedPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target))
+            return { allow: false, reason: APP_MENU_REASON(target) };
         const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined }) : undefined;
         return problem ? { allow: false, reason: `Orchid denied this edit: ${problem}` } : { allow: true };
     }
@@ -241,9 +246,13 @@ function beyondPolicy(command, worker, context, config) {
     const place = (worker ? context.worktree : undefined) ?? context.root;
     const cwd = context.cwd ?? place ?? ".";
     const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
-    const secret = credentialInCommand(command, cwd, config.agentSandbox?.extraDenyRead ?? [], allowedRead);
+    const extra = config.agentSandbox?.extraDenyRead ?? [];
+    const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead));
     if (secret)
         return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
+    const menu = pathInCommand(command, cwd, (p) => writeDeniedPath(p));
+    if (menu)
+        return { allow: false, reason: APP_MENU_REASON(menu) };
     if (context.root && context.state) {
         const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
         if (d?.class === "never")

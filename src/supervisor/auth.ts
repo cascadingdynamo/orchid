@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 
 /**
  * Orchid runs on your Claude Code login (your Pro or Max subscription), never on
@@ -29,6 +29,14 @@ export function parseAuthStatus(json: string): AuthStatus {
   };
 }
 
+/** How the login bills: an API account (an API key or a cloud provider) or a Claude subscription. */
+export type LoginKind = "api" | "subscription";
+
+export function loginKind(status: AuthStatus): LoginKind {
+  if (status.apiProvider && status.apiProvider !== "firstParty") return "api";
+  return status.authMethod && API_METHODS.has(status.authMethod) ? "api" : "subscription";
+}
+
 /** A problem that should stop the supervisor from starting, or undefined if the login is fine. */
 export function authProblem(status: AuthStatus, allowApiBilling: boolean): string | undefined {
   if (!status.loggedIn) return "Claude Code is not logged in. Run `claude` once and log in with your Claude account.";
@@ -50,6 +58,53 @@ export function readAuthStatus(claudePath = "claude"): AuthStatus {
   const env = { ...process.env };
   for (const k of API_KEY_VARS) delete env[k];
   return parseAuthStatus(execFileSync(claudePath, ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }));
+}
+
+/** readAuthStatus without blocking: the dashboard re-reads the login while it serves. */
+export function readAuthStatusAsync(claudePath = "claude"): Promise<AuthStatus> {
+  const env = { ...process.env };
+  for (const k of API_KEY_VARS) delete env[k];
+  return new Promise((resolve, reject) => {
+    execFile(claudePath, ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }, (err, stdout) => {
+      if (err) reject(err);
+      else {
+        try {
+          resolve(parseAuthStatus(stdout));
+        } catch (e) {
+          reject(e);
+        }
+      }
+    });
+  });
+}
+
+/** How often the dashboard re-reads how Claude Code is logged in. */
+export const LOGIN_TTL_MS = 5 * 60_000;
+
+/**
+ * The login kind, kept current: answers at once with what it knows and, once that is older than
+ * `ttlMs`, reads it again in the background, so the health badges follow a login change within
+ * minutes. A read that fails keeps the last answer.
+ */
+export function followLogin(initial: LoginKind | undefined, read: () => Promise<LoginKind | undefined>, ttlMs = LOGIN_TTL_MS, now: () => number = Date.now): () => LoginKind | undefined {
+  let kind = initial;
+  let at = now();
+  let reading = false;
+  return () => {
+    if (!reading && now() - at >= ttlMs) {
+      reading = true;
+      read()
+        .then((k) => {
+          kind = k ?? kind;
+        })
+        .catch(() => {})
+        .finally(() => {
+          at = now();
+          reading = false;
+        });
+    }
+    return kind;
+  };
 }
 
 /** The `claude` executable on PATH, so the SDK drives the CLI you installed and logged in with. */

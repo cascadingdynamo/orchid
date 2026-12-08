@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authProblem, parseAuthStatus } from "../../src/supervisor/auth.js";
+import { authProblem, followLogin, loginKind, parseAuthStatus, type LoginKind } from "../../src/supervisor/auth.js";
 
 describe("auth checks", () => {
   it("accepts a Claude subscription login", () => {
@@ -13,5 +13,40 @@ describe("auth checks", () => {
     expect(authProblem({ loggedIn: true, authMethod: "api_key" }, true)).toBeUndefined();
     expect(authProblem({ loggedIn: true, authMethod: "oauth_token", apiProvider: "bedrock" }, false)).toMatch(/bedrock/);
     expect(authProblem({ loggedIn: false }, true)).toMatch(/not logged in/);
+  });
+
+  it("tells an API login from a subscription login", () => {
+    expect(loginKind({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" })).toBe("subscription");
+    expect(loginKind({ loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" })).toBe("api");
+    expect(loginKind({ loggedIn: true, authMethod: "oauth_token", apiProvider: "bedrock" })).toBe("api");
+  });
+});
+
+describe("followLogin", () => {
+  it("re-reads the login once its answer is older than the TTL, in the background, keeping the last on a failed read", async () => {
+    let now = 0;
+    let reads = 0;
+    let next: LoginKind | Error = "api";
+    const current = followLogin("subscription", async () => {
+      reads++;
+      if (next instanceof Error) throw next;
+      return next;
+    }, 5 * 60_000, () => now);
+    expect(current()).toBe("subscription");
+    now += 4 * 60_000;
+    expect(current()).toBe("subscription");
+    expect(reads).toBe(0);
+    now += 60_000;
+    // Answers at once with what it knows; the new read lands a moment later.
+    expect(current()).toBe("subscription");
+    await new Promise((r) => setImmediate(r));
+    expect(current()).toBe("api");
+    expect(reads).toBe(1);
+    next = new Error("claude not found");
+    now += 5 * 60_000;
+    current();
+    await new Promise((r) => setImmediate(r));
+    expect(current()).toBe("api");
+    expect(reads).toBe(2);
   });
 });

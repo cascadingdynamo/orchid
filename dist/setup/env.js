@@ -1,6 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
+import { orchidUserDir } from "./user-paths.js";
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
  * or %APPDATA%\orchid on Windows), mode 0600. `orchid setup` writes it; `orchid supervise`,
@@ -10,12 +12,8 @@ import path from "node:path";
 /** Variables Orchid itself needs and agents never do. They are removed from every session's environment. */
 export const SECRET_VARS = ["DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "NTFY_URL", "DISCORD_WEBHOOK_URL"];
 export const ENV_KEYS = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_APP_ID", "NTFY_URL"];
-/** Orchid's user-level folder, outside every repository: ~/.config/orchid (XDG_CONFIG_HOME), or %APPDATA%\orchid on Windows. */
-export function orchidUserDir(env = process.env) {
-    if (process.platform === "win32" && env.APPDATA)
-        return path.join(env.APPDATA, "orchid");
-    return path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "orchid");
-}
+/** Orchid's user-level folder: defined in src/setup/user-paths.ts, which the deny side uses too. */
+export { orchidUserDir };
 export function orchidEnvFile(env = process.env) {
     return env.ORCHID_ENV_FILE || path.join(orchidUserDir(env), ".env");
 }
@@ -39,7 +37,6 @@ export function readEnvFile(file) {
 /** Merge values into the file (empty values remove a key), readable only by you. */
 export function writeEnvFile(file, values) {
     const merged = { ...readEnvFile(file), ...values };
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const body = [
         "# Orchid's secrets. Written by `orchid setup`; never commit or paste this file.",
         ...Object.entries(merged)
@@ -47,12 +44,87 @@ export function writeEnvFile(file, values) {
             .map(([k, v]) => `${k}=${v}`),
         "",
     ].join("\n");
-    writeFileSync(file, body, { mode: 0o600 });
+    writePrivateFile(file, body);
+}
+function runFile(cmd, args) {
     try {
-        chmodSync(file, 0o600);
+        const stdout = execFileSync(cmd, args, { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        return { status: 0, stdout, stderr: "" };
     }
-    catch {
-        // Windows: the folder's ACL applies.
+    catch (e) {
+        const err = e;
+        return { status: err.status ?? null, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? err.message ?? "") };
+    }
+}
+/** Who you are to Windows' ACLs: your SID from `whoami /user`, else %USERNAME%. */
+function windowsUser(o) {
+    const r = (o.run ?? runFile)("whoami", ["/user", "/fo", "csv", "/nh"]);
+    const sid = r.status === 0 ? /S-1-[0-9-]+/.exec(r.stdout)?.[0] : undefined;
+    if (sid)
+        return `*${sid}`;
+    const name = (o.env ?? process.env).USERNAME;
+    if (name)
+        return name;
+    throw new Error(`Orchid could not tell who you are to make a file private (whoami /user: ${(r.stderr || r.stdout).trim() || `exit ${r.status}`}).`);
+}
+/**
+ * Windows: make a file, or a folder and what it will hold, readable only by you. icacls removes
+ * the inherited entries and grants you alone full control. It stops other accounts, not programs
+ * running as you, agents included (docs/guide/authority.md#on-native-windows).
+ */
+function restrictToYou(target, folder, user, o) {
+    const r = (o.run ?? runFile)("icacls", [target, "/inheritance:r", "/grant:r", `${user}:${folder ? "(OI)(CI)F" : "F"}`]);
+    if (r.status !== 0)
+        throw new Error(`icacls could not make ${target} private to you (exit ${r.status}): ${(r.stderr || r.stdout).trim()}`);
+}
+/** The folder must be a real folder of yours, not a link to somewhere else; on Linux and macOS it is made 0700. */
+function checkPrivateFolder(dir, platform) {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink())
+        throw new Error(`${dir} is a symlink; Orchid writes private files only into a real folder. Replace it with a folder.`);
+    if (!st.isDirectory())
+        throw new Error(`${dir} is not a folder.`);
+    if (platform === "win32")
+        return;
+    if (process.getuid && st.uid !== process.getuid())
+        throw new Error(`${dir} belongs to another user; Orchid writes private files only into a folder of yours.`);
+    chmodSync(dir, 0o700);
+}
+/**
+ * Write a file only you can read, replaced whole: written under a random name opened exclusively
+ * (so a link planted beside it is never followed), made private, then renamed over the file (a
+ * link at the file itself is replaced, not written through). The folder must be a real folder of
+ * yours. On Linux and macOS the file is 0600 and the folder 0700, even a folder that was there.
+ * On Windows icacls restricts the file, and the folder when this makes it, to you; a failure
+ * there is an error, never ignored. The secrets file and the dashboard's one-time link
+ * (src/dashboard-link.ts) are written this way.
+ */
+export function writePrivateFile(file, body, o = {}) {
+    const platform = o.platform ?? process.platform;
+    const dir = path.dirname(file);
+    const made = mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined;
+    checkPrivateFolder(dir, platform);
+    const user = platform === "win32" ? windowsUser(o) : "";
+    if (made && platform === "win32")
+        restrictToYou(dir, true, user, o);
+    const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(12).toString("hex")}.tmp`);
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+        try {
+            writeSync(fd, body);
+        }
+        finally {
+            closeSync(fd);
+        }
+        if (platform === "win32")
+            restrictToYou(tmp, false, user, o);
+        else
+            chmodSync(tmp, 0o600);
+        renameSync(tmp, file);
+    }
+    catch (e) {
+        rmSync(tmp, { force: true });
+        throw e;
     }
 }
 /** The environment with Orchid's file filling what is unset. The process environment wins. */

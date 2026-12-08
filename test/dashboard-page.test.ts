@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+import { PAGE_SCRIPT, renderPage, renderRegions, waitedFor } from "../src/dashboard-page.js";
+import type { DashboardView, ProjectView } from "../src/dashboard-view.js";
+
+const project = (over: Partial<ProjectView> = {}): ProjectView => ({
+  key: "orchid",
+  name: "orchid",
+  control: "active",
+  health: [{ text: "Context 10%", tone: "plain" }, { text: "5-hour limit 78%", tone: "warn", title: "Resets 14:00 UTC" }],
+  waiting: [
+    { key: "t:T3", kind: "blocked", critical: true, title: "T3 Tag check <fails>", from: "Release flow", minutes: 40, command: "orchid task show T3" },
+    { key: "q:1", kind: "question", critical: false, title: "Tag v0.1.0 now?", from: "Orchid", minutes: 12, command: "orchid question answer 1 Approved" },
+  ],
+  streams: [
+    {
+      key: "brand",
+      name: "Dashboard brand",
+      lane: "ui",
+      task: { id: "T1", title: "Favicon", critical: false, blocked: false },
+      stage: 1,
+      stageLabel: "running",
+      stages: [
+        { label: "ready", tasks: [{ id: "T2", title: "Palette", critical: true, blocked: false }] },
+        { label: "running", tasks: [{ id: "T1", title: "Favicon", critical: false, blocked: false }] },
+      ],
+    },
+  ],
+  ...over,
+});
+const view = (p: ProjectView = project()): DashboardView => ({ projects: [p], queue: "Test queue: nothing running", waitingCount: p.waiting.length, title: p.waiting.length ? `(${p.waiting.length}) ${p.name}` : p.name, builtAt: 0 });
+
+describe("dashboard page", () => {
+  it("has one heading line: the icon and the project name, never a second 'Orchid' (#161)", () => {
+    const html = renderPage(view(), { access: "act", canStop: true });
+    expect(html.match(/<h1[^>]*>[\s\S]*?<\/h1>/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1 class="name"><svg class="logo"[\s\S]*<\/svg><span>orchid<\/span><\/h1>/);
+    expect(html).toContain("<title>(2) orchid</title>");
+  });
+
+  it("says critical in words and names each item's kind on its icon (#161)", () => {
+    const html = renderPage(view(), { access: "act", canStop: true });
+    expect(html).toContain('<span class="cw">critical</span>');
+    expect(html).toContain('title="Blocked" aria-label="Blocked, critical"');
+    expect(html).toContain('title="Question" aria-label="Question"');
+    expect(html).toContain("T3 Tag check &lt;fails&gt;");
+    expect(html).toContain("from Release flow · waiting 40 min");
+    expect(html).toContain(">orchid task show T3</code>");
+    // A critical task in a stream's list carries a text badge too.
+    expect(html).toMatch(/T2<\/b> Palette <span class="b crit">critical<\/span>/);
+  });
+
+  it("shows a calm state when nothing waits", () => {
+    const html = renderPage(view(project({ waiting: [] })), { access: "act", canStop: true });
+    expect(html).toContain("Nothing needs you.");
+    expect(html).toContain("<title>orchid</title>");
+  });
+
+  it("makes each stream a button that opens its tasks in place", () => {
+    const html = renderPage(view(), { access: "act", canStop: true });
+    expect(html).toMatch(/<div class="st" role="button" tabindex="0" aria-expanded="false" aria-controls="tasks-0-0" data-stream="brand">/);
+    expect(html).toMatch(/<div class="tasks" id="tasks-0-0" hidden>/);
+    expect(html.match(/<i class="on"><\/i>/g)).toHaveLength(2);
+  });
+
+  it("carries no secret, updates in place and loads nothing from elsewhere", () => {
+    const html = renderPage(view(), { access: "act", canStop: true });
+    expect(html).not.toContain("orchid-token");
+    expect(html).not.toContain('http-equiv="refresh"');
+    expect(html).not.toMatch(/(src|href)="https?:/);
+    expect(html).toContain('<a href="/api/status">Raw status (JSON)</a>');
+  });
+
+  it("offers Stop only when the server can stop, and no state button without an orchestrator", () => {
+    expect(renderPage(view(), { access: "act", canStop: true })).toContain("Stop Orchid…");
+    expect(renderPage(view(), { access: "act", canStop: false })).not.toContain("Stop Orchid…");
+    const watch = renderPage(view(project({ control: null })), { access: "act", canStop: true });
+    expect(watch).not.toContain('class="sb"');
+  });
+
+  it("serves the regions the page swaps in on each update", () => {
+    const r = renderRegions(view());
+    expect(r.title).toBe("(2) orchid");
+    expect(r.projects[0]).toMatchObject({ key: "orchid", control: "active" });
+    expect(r.projects[0]!.waiting).toContain("Tag v0.1.0 now?");
+    expect(r.queue).toBe("Test queue: nothing running");
+  });
+
+  it("words how long something has waited", () => {
+    expect(waitedFor(0)).toBe("waiting under a minute");
+    expect(waitedFor(12)).toBe("waiting 12 min");
+    expect(waitedFor(125)).toBe("waiting 2 h 5 min");
+    expect(waitedFor(60 * 50)).toBe("waiting 2 days");
+  });
+
+  it("read-only pages disable the button; one opened here says to open it from the app menu", () => {
+    const local = renderPage(view(), { access: "needs-link", canStop: true });
+    expect(local).toContain('data-state="active" disabled');
+    expect(local).not.toContain("Stop Orchid…");
+    expect(local).toContain("Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.");
+    const remote = renderPage(view(), { access: "read-only", canStop: true });
+    expect(remote).toContain('data-state="active" disabled');
+    expect(remote).not.toContain("Read-only: open the dashboard");
+  });
+
+  it("escapes quotes so no text breaks out of an attribute or into markup", () => {
+    const evil = `x" onmouseover="alert(1)' onfocus='alert(2)"><script>alert(3)</script>`;
+    const p = project({
+      key: evil,
+      name: evil,
+      health: [{ text: evil, tone: "plain", title: evil }],
+      waiting: [{ key: evil, kind: "question", critical: false, title: evil, from: evil, minutes: 1, command: evil }],
+      streams: [{ ...project().streams[0]!, key: evil, name: evil, lane: evil, task: { id: evil, title: evil, critical: false, blocked: false } }],
+    });
+    const html = renderPage(view(p), { access: "act", canStop: true });
+    const body = html.slice(html.indexOf("<body>"), html.indexOf("<script>"));
+    expect(body).not.toContain("<script>");
+    expect(body).not.toMatch(/["'] on(mouseover|focus)=/);
+    expect(body).toContain("x&quot; onmouseover=&quot;alert(1)&#39; onfocus=&#39;alert(2)&quot;&gt;&lt;script&gt;");
+    expect(html).toContain(`<title>(1) ${"x&quot; onmouseover"}`);
+  });
+});
+
+/**
+ * The page's script, run against a small stand-in for the browser: enough of document, fetch and
+ * timers to drive polling and the state button.
+ */
+function browser() {
+  const listeners: Record<string, ((e: unknown) => void)[]> = {};
+  const elem = (extra: Record<string, unknown> = {}) => {
+    const attrs: Record<string, string> = {};
+    return { textContent: "", innerHTML: "", hidden: true, dataset: {} as Record<string, string>, classList: { toggle() {} }, setAttribute: (k: string, v: string) => (attrs[k] = v), removeAttribute: (k: string) => delete attrs[k], getAttribute: (k: string) => attrs[k] ?? null, querySelector: () => null, closest: () => null, ...extra };
+  };
+  const upd = elem();
+  const note = elem();
+  const proj = elem({ dataset: { project: "app" } });
+  const state = elem({ dataset: { state: "active" } });
+  (proj as { querySelector: (s: string) => unknown }).querySelector = (s: string) => (s === ".note" ? note : null);
+  (state as { closest: (s: string) => unknown }).closest = (s: string) => (s === ".state" ? state : s === ".proj" ? proj : null);
+  const doc = {
+    hidden: false,
+    title: "",
+    activeElement: null,
+    querySelector: () => null,
+    querySelectorAll: (s: string) => (s === ".proj" ? [proj] : []),
+    getElementById: (id: string) => (id === "upd" ? upd : null),
+    addEventListener: (t: string, f: (e: unknown) => void) => (listeners[t] ??= []).push(f),
+  };
+  let nextId = 1;
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  const fetches: { url: string; resolve: (r: { ok: boolean; status: number; json: () => Promise<unknown> }) => void; reject: (e: Error) => void }[] = [];
+  const fetch = (url: string) => new Promise((resolve, reject) => fetches.push({ url, resolve, reject }));
+  const setTimeout = (fn: () => void, ms: number) => {
+    const id = nextId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  const clearTimeout = (id: number) => timers.delete(id);
+  const setInterval = () => 0;
+  new Function("document", "fetch", "setTimeout", "clearTimeout", "setInterval", PAGE_SCRIPT)(doc, fetch, setTimeout, clearTimeout, setInterval);
+  const polls = () => [...timers.entries()].filter(([, t]) => t.ms === 15000);
+  const fire = (id: number) => {
+    const t = timers.get(id)!;
+    timers.delete(id);
+    t.fn();
+  };
+  const emit = (type: string, e: unknown = {}) => listeners[type]?.forEach((f) => f(e));
+  const flush = () => new Promise((r) => globalThis.setTimeout(r, 0));
+  return { doc, polls, fire, emit, fetches, flush, note, state };
+}
+
+const view0 = { title: "app", queue: null, projects: [] };
+
+describe("dashboard page script", () => {
+  it("keeps one poll chain when the tab hides and shows during a request", async () => {
+    const b = browser();
+    expect(b.polls()).toHaveLength(1);
+    b.fire(b.polls()[0]![0]);
+    expect(b.fetches).toHaveLength(1);
+    // Hidden, then shown again while the first request is still out.
+    b.doc.hidden = true;
+    b.emit("visibilitychange");
+    b.doc.hidden = false;
+    b.emit("visibilitychange");
+    expect(b.fetches).toHaveLength(2);
+    for (const f of b.fetches) f.resolve({ ok: true, status: 200, json: async () => view0 });
+    await b.flush();
+    await b.flush();
+    expect(b.polls()).toHaveLength(1);
+  });
+
+  it("says to reload the page when an action is refused, in the button's notice", async () => {
+    const b = browser();
+    b.emit("click", { target: b.state });
+    const req = b.fetches.find((f) => f.url === "/api/action")!;
+    req.resolve({ ok: false, status: 403, json: async () => ({}) });
+    await b.flush();
+    await b.flush();
+    expect(b.note.hidden).toBe(false);
+    expect(b.note.textContent).toBe("That did not go through. Reload the page.");
+  });
+});

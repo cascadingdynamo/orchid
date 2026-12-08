@@ -1,4 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
+import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
 import { idleHolds, idleRefusal } from "../actors/index.js";
 import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
@@ -426,6 +427,7 @@ function withContext(text: string): HookResult {
 }
 
 /** A Discord API call or webhook, or the bot token, in a command or URL. */
+export { targetsDashboard } from "./dashboard-guard.js";
 export const DISCORD_DIRECT = /discord(?:app)?\.com\/api|discord\.com\/(?:api\/)?webhooks|\$\{?DISCORD_(?:TOKEN|BOT_TOKEN|WEBHOOK)/i;
 
 function deny(reason: string): HookResult {
@@ -588,6 +590,14 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       return deny(
         "Orchid: agents do not post to Discord directly. To ask the owner, use " +
           `\`${ctx.config.hookCommand} question ask "..." --type confirm|choose|text|poll\`; to show a picture, \`${ctx.config.hookCommand} image <file>\`.`,
+      );
+    }
+    // Every role: the dashboard's state button acts as the owner, so agents keep off its port (src/hooks/dashboard-guard.ts).
+    if (targetsDashboard(text, dashboardPorts(ctx.project.ledger.getSetting(DASHBOARD_PORT_SETTING)))) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "dashboard_direct" }, "hook");
+      return deny(
+        "Orchid: agents do not use the dashboard; it is the owner's. Read the state with " +
+          `\`${ctx.config.hookCommand} status\`, and ask the owner for Idle or Stop with \`${ctx.config.hookCommand} question ask "..."\`.`,
       );
     }
   }

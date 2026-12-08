@@ -129,6 +129,12 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
       });
       setExit(code);
+      if (code === 0 && process.platform === "linux") {
+        // The owner opens the dashboard from the app menu, not a terminal (docs/guide/dashboard.md).
+        const { installLauncher, orchidCommand } = await import("../dashboard-link.js");
+        const root = deps.orchidRoot ?? orchidRoot();
+        deps.out(`Added Orchid dashboard to your app menu (${installLauncher({ command: orchidCommand(root), orchidRoot: root, env: deps.env, home: deps.env.HOME })}).`);
+      }
       if (code === 0) {
         const offered = offerFoundPurpose(root, deps);
         if (offered) deps.out(offered);
