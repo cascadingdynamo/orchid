@@ -17,6 +17,8 @@ optional: without it the issue sync and PR links are off and everything else wor
 Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.kind` and
 `forge.host`): until then Orchid won't land, merge, sync, release or start streams, because it reads
 where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
+Doctor and setup also recommend `pools.test` from the machine's cores and memory, with the reason
+("8 cores, 16 GB: 3 test slots"); it is a heuristic ([Tests and memory](quality.md#tests-and-memory)).
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line
