@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { backupNow, latestSnapshot, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { backupNow, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
@@ -88,5 +88,71 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     backupNow(repo, wt, { now: new Date("2026-02-01T00:00:00Z") });
     expect(pruneBackups(repo, 14, new Date("2026-02-02T00:00:00Z"))).toBeGreaterThan(0);
     expect(latestSnapshot(repo, "w6")!.at).toBe(Date.parse("2026-02-01T00:00:00Z"));
+  });
+
+  // The caches that spare git (#284, #193) must never hide a change.
+  it("sees every change through its caches: a moved branch, a new tag, an edited file, a touch-only rewrite", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w7");
+    writeFileSync(path.join(wt, "a.txt"), "one\n");
+    const first = backupNow(repo, wt)!;
+    expect(first.stored).toBe(true);
+    // Unchanged: nothing stored, the same snapshot named.
+    expect(backupNow(repo, wt)!).toMatchObject({ stored: false, ref: first.ref });
+    // A commit moves the branch: its new tip is saved, and the next snapshot has it as parent.
+    git(wt, "add", "a.txt");
+    git(wt, "commit", "-qm", "a");
+    const moved = git(wt, "rev-parse", "HEAD");
+    backupNow(repo, wt, { now: new Date(Date.now() + 2000) });
+    expect(savedTips(repo, "refs/heads/feat/w7").map((t) => t.commit)).toContain(moved);
+    git(repo, "tag", "v1", moved);
+    backupNow(repo, wt, { now: new Date(Date.now() + 4000) });
+    expect(savedTips(repo, "refs/tags/v1").map((t) => t.commit)).toEqual([moved]);
+    // An edit of the same size is a new tree.
+    writeFileSync(path.join(wt, "a.txt"), "two\n");
+    const edited = backupNow(repo, wt, { now: new Date(Date.now() + 6000) })!;
+    expect(edited.stored).toBe(true);
+    expect(snapshotChanges(repo, edited.commit)).toEqual([{ path: "a.txt", status: "M" }]);
+    // Rewritten with the same bytes: the same tree, nothing stored.
+    writeFileSync(path.join(wt, "a.txt"), "two\n");
+    expect(backupNow(repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
+  });
+
+  it("takes the next name for a second snapshot in the same second, and finds it as the latest", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w8");
+    const now = new Date("2026-03-01T00:00:00Z");
+    const one = snapshotWorktree(repo, wt, { now, force: true })!;
+    const two = snapshotWorktree(repo, wt, { now, force: true })!;
+    expect(one.ref).toBe("refs/snapshots/w8/20260301T000000Z");
+    expect(two.ref).toBe("refs/snapshots/w8/20260301T000000Z-2");
+    expect(latestSnapshot(repo, "w8")!.ref).toBe(two.ref);
+    expect(latestSnapshots(repo).get("w8")!.ref).toBe(two.ref);
+  });
+
+  it("lists what a snapshot holds against its HEAD, and everything as new when it has none", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w9");
+    writeFileSync(path.join(wt, "new.md"), "n\n");
+    rmSync(path.join(wt, "README.md"));
+    const snap = backupNow(repo, wt)!;
+    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: "README.md", status: "D" },
+      { path: "new.md", status: "A" },
+    ]);
+    const orphan = git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "--git-dir", path.join(repo, ".orchid", "backup.git"), "commit-tree", snap.tree, "-m", "no parent");
+    expect(snapshotChanges(repo, orphan)).toEqual([{ path: "new.md", status: "A" }]);
+  });
+
+  it("snapshots again after a prune deleted every object the worktree's snapshot index named", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w10");
+    writeFileSync(path.join(wt, "x"), "x\n");
+    backupNow(repo, wt, { now: new Date("2026-01-01T00:00:00Z") });
+    expect(pruneBackups(repo, 14, new Date("2026-02-01T00:00:00Z"))).toBeGreaterThan(0);
+    const again = backupNow(repo, wt, { now: new Date("2026-02-01T00:00:00Z") })!;
+    expect(again.stored).toBe(true);
+    restoreFiles(repo, again.commit, path.join(path.dirname(repo), "w10-restored"));
+    expect(readFileSync(path.join(path.dirname(repo), "w10-restored", "x"), "utf8")).toBe("x\n");
   });
 });
