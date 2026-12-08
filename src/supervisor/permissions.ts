@@ -184,13 +184,16 @@ export interface PermissionContext {
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
 function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
   let hit: string | undefined;
+  const win = process.platform === "win32";
+  // A word that may name a path: a separator, `~`, or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
+  const pathLike = (v: string) => /[/~]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
   walkCommands<true>(
     command,
     cwd,
     (words, at) => {
       for (const w of words.slice(1)) {
         const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
-        if (!/[/~]/.test(v)) continue;
+        if (!pathLike(v)) continue;
         const p = expandPath(at.dir, v);
         if (p !== UNKNOWN) hit ??= judge(p) ? p : undefined;
       }
@@ -204,6 +207,10 @@ function pathInCommand(command: string, cwd: string, judge: (p: string) => strin
       return undefined;
     },
   );
+  // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative
+  // path it cannot place), yet the agent named C:\Users\x, and a program handed the text as written
+  // (cmd, PowerShell) reads that file. So each drive path in the text is judged as written too (#180).
+  if (win) for (const m of command.matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g)) hit ??= judge(m[0]) ? m[0] : undefined;
   return hit;
 }
 

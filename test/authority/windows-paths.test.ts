@@ -32,6 +32,8 @@ const { credentialPath } = await import("../../src/authority/sandbox.js");
 const { destructiveCommand } = await import("../../src/authority/destructive.js");
 const { driveRelative, expandPath, UNKNOWN } = await import("../../src/shell/walk.js");
 const { isOwnOrchid } = await import("../../src/shell/command-name.js");
+const { decidePermission } = await import("../../src/supervisor/permissions.js");
+const { DEFAULT_CONFIG } = await import("../../src/config.js");
 
 const root = "C:\\proj";
 const wt = "C:\\proj-worktrees\\w1";
@@ -259,6 +261,18 @@ describe("Orchid itself, on Windows (#183)", () => {
     expect(isOwnOrchid(shim, wt, {}, entries)).toBe(true);
     for (const w of [".\\evil\\orchid", "./evil/orchid", "sub\\orchid.exe", "evil/orchid.cmd", "C:\\x\\orchid.cmd", "C:\\proj\\node_modules\\.bin\\orchid.cmd", "\\\\127.1\\C$\\x\\orchid.cmd"]) {
       expect(isOwnOrchid(w, wt, {}, entries), w).toBe(false);
+    }
+  });
+});
+
+describe("a command naming a private Windows path, quoted or not (#180)", () => {
+  const config = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraDenyRead: ["C:\\Users\\me\\AppData\\Roaming\\orchid"] } };
+  const file = "C:\\Users\\me\\AppData\\Roaming\\orchid\\dashboard-link";
+  it("refuses it however Git Bash would read the backslashes", () => {
+    for (const command of [`cat ${file}`, `cat '${file}'`, `cat "${file}"`, `head -1 < ${file}`, `type ${file}`, `cat ${file.replace(/\\\\/g, "/")}`, `cat C:/users/ME/appdata/roaming/ORCHID/dashboard-link`]) {
+      const d = decidePermission("Bash", { command }, { root: wt, cwd: wt, restricted: true }, config);
+      expect(d, command).toMatchObject({ allow: false });
+      if (!command.startsWith("type")) expect((d as { reason?: string }).reason, command).toContain("credentials");
     }
   });
 });
