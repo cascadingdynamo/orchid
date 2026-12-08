@@ -100,9 +100,13 @@ const countComments = (lines, file) => lines.filter((l) => commentText(l, file) 
 export function commentGrowth(c, maxRatio) {
     if (TEST_FILE.test(c.file))
         return undefined;
-    if (c.before)
-        return undefined;
     const now = countComments(c.text, c.file);
+    if (c.before) {
+        const was = countComments(c.before, c.file);
+        if (now > was)
+            return { kind: "growth", file: c.file, line: 1, message: `comments grew from ${was} to ${now} lines: check each says why.`, fix: "keep the comments that say why, and cut the rest (what the code does is in the code).", spot: `${c.file}:${now}` };
+        return undefined;
+    }
     const code = c.text.filter((l) => l.trim() && commentText(l, c.file) === undefined).length;
     if (code >= 10 && now / (now + code) > maxRatio) {
         return { kind: "growth", file: c.file, line: 1, message: `comments grew to ${now} of ${now + code} lines, over the ${Math.round(maxRatio * 100)}% budget for new code.`, fix: "check each says why; keep those, and cut the rest.", spot: `${c.file}:${now}` };

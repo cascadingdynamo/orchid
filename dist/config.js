@@ -356,7 +356,7 @@ export function configPaths(config) {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
+export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
  * 2026-12-05); so does calling work done with an incomplete self-check, or closing an issue with
@@ -364,7 +364,7 @@ export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "docs", "identity", "d
  * Past these, only the owner decides, through a question; an agent's reason does not count.
  */
 export const BLOCK_BY_DEFAULT = new Set(["delete", "selfcheck", "close_verify"]);
-/** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). */
+/** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). Checked before WARN_BY_DEFAULT, so one a project turns on still stays advisory. */
 export const OFF_BY_DEFAULT = new Set(["redo_better"]);
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config, gate) {
