@@ -124,4 +124,12 @@ describe("which failed checks stop orchid setup (#40)", () => {
     const noClaude = machineChecks({ env: env(), shell: fakeShell({ "which claude": missing }) });
     expect(noClaude.find((c) => c.name === "Claude Code")).toMatchObject({ level: "fail", blocking: true });
   });
+
+  it("blocks on a Claude Code older than claudeCode.minVersion, and on a login problem", () => {
+    const old = machineChecks({ root: repoWithConfig({ claudeCode: { minVersion: "9.0.0" } }), env: env(), shell: fakeShell() });
+    expect(old.find((c) => c.name === "Claude Code")).toMatchObject({ level: "fail", blocking: true, detail: expect.stringContaining("older than the minimum 9.0.0") });
+    const apiKey = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } });
+    const login = machineChecks({ root: repoWithConfig({}), env: env(), shell: apiKey });
+    expect(login.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", blocking: true, detail: expect.stringContaining("API key") });
+  });
 });
