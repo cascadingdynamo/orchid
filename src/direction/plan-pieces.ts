@@ -383,13 +383,14 @@ function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): Piec
 }
 
 /**
- * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task's own
- * wording reads as a bug report, else feature. Neither its goal nor the owner's answer about the
+ * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task's
+ * title reads as a bug report, else feature. Only the title, as for every other task (task add, an
+ * issue, a recorded task): its text may mention bugs it does not fix ("report crashes to Sentry"). Neither its goal nor the owner's answer about the
  * next release decides it: either can ask for a fix and features at once, so the first-plan prompt
  * tells the drafter to pass `--lane fix` on the fix task instead (fix is opt-in).
  */
-export function pieceLane(p: Pick<Piece, "lane" | "name" | "text">): string {
-  return laneFor({ lane: p.lane, wording: [p.name, p.text] });
+export function pieceLane(p: Pick<Piece, "lane" | "name">): string {
+  return laneFor({ lane: p.lane, wording: [p.name] });
 }
 
 function drop(ledger: Ledger, p: Piece, q: Question, by: string): PieceOutcome {

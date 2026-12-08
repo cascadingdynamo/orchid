@@ -96,6 +96,44 @@ describe("the lane's wording test reads bug reports narrowly (#241)", () => {
     for (const t of ["Fix the crash-report uploader", "Fix crash reports page", "Hotfixes page in docs", "Bugfixes changelog page", "Bugfix release notes"]) expect(isBugReport(t), t).toBe(false);
   });
 
+  it("takes any punctuation after the bug word as the end of the fixed phrase, but not a hyphen or apostrophe joined to it (round 3)", () => {
+    const fixes = [
+      'Fix the bug "export"',
+      "Fix the crash “export fails”",
+      "Fix the bug — export fails",
+      "Fix the bug - export fails",
+      "Fix the bug – export fails",
+      "Fix the bug。",
+      "Fix the bug， export",
+      "Fix the bug： export",
+      "Fix the crash…",
+      "Fix the bug « export »",
+      "Fix the crash ¿por qué?",
+      "Fix the crash/hang on export",
+    ];
+    for (const t of fixes) expect(laneFor({ wording: [t] }), t).toBe("fix");
+    for (const t of ["Fix the bug-tracker link", "Fix the crash‑report uploader", "Fix the bug's root cause", "Fix the crash’s log viewer"]) expect(laneFor({ wording: [t] }), t).toBe("feature");
+  });
+
+  it("takes and, so, by, to, since, under, we, you and an issue number after the bug word as the head (round 3)", () => {
+    const fixes = [
+      "Fix the bug so export keeps rows",
+      "Fix the bug and add a test",
+      "Fix bugs and add dark mode",
+      "Fix the regression since v0.4",
+      "Fix the crash by clamping the index",
+      "Fix the bug to unblock release",
+      "Fix the bug under Windows",
+      "Fix the crash we saw",
+      "Fix the crash you reported",
+      "Fix the bug #12",
+      "Fix bug #12",
+      "Fix it: the crash",
+    ];
+    for (const t of fixes) expect(laneFor({ wording: [t] }), t).toBe("fix");
+    for (const t of ["Fix the bug bounty", "Fix bug report template", "Fix the crash screen", "Fix the regression suite", "Fix defect tracking", "Fix crash analytics for iOS", "Fix the bug 12"]) expect(laneFor({ wording: [t] }), t).toBe("feature");
+  });
+
   it("reads bug labels, including kind:bug, bugfix, defect and crash", () => {
     for (const l of ["bug", "Bug", "type: bug", "type:bug", "type/bug", "type::bug", "kind::bug", "kind/bug", "kind:bug", "bugfix", "hotfix", "defect", "crash", "regression", "security"]) expect(hasBugLabel([l]), l).toBe(true);
     for (const l of ["enhancement", "debug", "bug-tracker", "crash-reporter"]) expect(hasBugLabel([l]), l).toBe(false);

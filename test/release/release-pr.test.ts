@@ -308,6 +308,24 @@ describe("a release through a PR where main is protected", () => {
     expect(pendingReleases(w.ledger())).toEqual([]);
   });
 
+  it("when a PR-less release branch was fetched but its head is no commit Orchid can read, says it could not read it and to rerun, not to delete anything (#195)", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // The run pushed the branch and stopped before opening the PR; the branch now names an object that is no commit.
+    w.pulls.prs.length = 0;
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: w.remote, input: "not a commit\n" }).toString().trim();
+    // git update-ref refuses a non-commit on a branch; a broken push or a forge bug can still leave one.
+    writeFileSync(path.join(w.remote, "refs", "heads", "release", "v0.1.0"), `${blob}\n`);
+    expect(git(w.repo, "ls-remote", "origin", "refs/heads/release/v0.1.0")).toContain(blob);
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`Orchid fetched release/v0.1.0 from origin but could not read the branch's head, ${blob.slice(0, 7)}, to compare it with the release commit it would make. The branch may have moved since the head was read: rerun to compare again.`);
+    expect(res.err).not.toMatch(/could not fetch|delete the branch|won't reuse it|0 parents/i);
+    expect(w.pulls.prs).toHaveLength(0);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+  });
+
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
     const w = world();
     await w.orchid("release");

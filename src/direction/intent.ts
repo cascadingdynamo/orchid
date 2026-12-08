@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { roadmapLeaves } from "../ledger/plans.js";
@@ -144,12 +145,14 @@ export function askIntent(ledger: Ledger, name: string, found: FoundInRepo): Int
 /**
  * The intent questions whose answer is still to come into the plan: of a kind not applied yet, and
  * not cancelled. An open one waits for the owner; one the owner answered waits for the next
- * approvals pass (every minute) to apply it.
+ * approvals pass (every minute) to apply it. An answer counts as applyIntent reads it: one that is
+ * not the owner's leaves the question open, and one the owner left blank is never applied, so it is
+ * not awaited (waiting on it would stall the plan for good).
  */
 export function awaitedIntents(ledger: Ledger): Question[] {
   return INTENT_KINDS.filter((kind) => !getIntent(ledger, kind))
     .map((kind) => latest(ledger, kind))
-    .filter((q): q is Question => !!q);
+    .filter((q): q is Question => !!q && (!ownerAnswered(q) || !!q.answer?.trim()));
 }
 
 /** The owner's answer of a kind, once applied. */

@@ -11,20 +11,25 @@
  * heading or prefix ("Bug report:", "Bug:", "Bugfix:", "Hotfix:", "Hotfix for ...", "Regression:",
  * "Fix:", "fix(scope):", "Fixes #N", "Crash on/when ..."), "is a bug report", or fixing a bug,
  * crash, regression or defect. The bug word counts only as the head of what is fixed: it ends the
- * line or a clause, or a preposition or clause word follows it ("the crash when ...", "the bug it
- * describes"). One that modifies another noun ("bug bounty page", "crash logs UI", "regression
- * testing CI job", "bug report template") is a feature, as are "fixed bugs", "a 'fix crash'
- * button" and "Debug view". A head-word rule rather than a list of nouns, so a new noun after the
- * bug word is a feature without anyone adding it.
+ * line, any punctuation follows it (in any script: "the bug。", "the crash “export fails”", "the
+ * bug - export"), or a preposition, clause word or issue number does ("the crash when ...", "the
+ * bug it describes", "the bug and add a test", "bug #12"). One that modifies another noun ("bug
+ * bounty page", "crash logs UI", "regression testing CI job", "bug report template",
+ * "bug-tracker link") is a feature, as are "fixed bugs", "a 'fix crash' button" and "Debug view".
+ * A head-word rule rather than a list of nouns, so a new noun after the bug word is a feature
+ * without anyone adding it. Known miss: "of" counts as a head-word follower, so "Fix the bug of the
+ * week page" reads as a fix; telling that from "the crash of the editor" needs more than a word rule.
  */
 
 // A line's start, past heading, quote and list marks.
 const LINE = String.raw`^[\t >#*-]*`;
 // What may follow the bug word when it heads the fixed phrase: a preposition or clause word.
-const AFTER_HEAD = "on|in|when|while|after|at|with|from|that|which|where|if|during|for|of|caused|introduced|found|it|they|this";
+const AFTER_HEAD = "on|in|when|while|after|at|with|from|that|which|where|if|during|for|of|caused|introduced|found|it|they|this|and|so|by|to|since|under|we|you";
 // Bug, crash, regression or defect as the head of the thing fixed: followed by the end of the line,
-// punctuation, or AFTER_HEAD. Not as a modifier of another noun ("crash logs", "bug bounty").
-const FIXED_THING = String.raw`(?:bugs?|crash(?:es)?|regressions?|defects?)(?=[ \t]*$|[ \t]*[,.;:!?()]|\s+(?:${AFTER_HEAD})\b)`;
+// any Unicode punctuation, AFTER_HEAD, or an issue number. Punctuation joined to the word counts
+// unless it is a hyphen, apostrophe or underscore, which make a compound or possessive
+// ("bug-tracker", "crash's log"). Not as a modifier of another noun ("crash logs", "bug bounty"). Needs the u flag.
+const FIXED_THING = String.raw`(?:bugs?|crash(?:es)?|regressions?|defects?)(?=[ \t]*$|[ \t]+\p{P}|(?![-\u2010\u2011'\u2019_])\p{P}|\s+(?:${AFTER_HEAD})\b|\s+#\d)`;
 
 const BUG_WORDING: readonly RegExp[] = [
   // A heading or prefix: "Bug:", "Bug report:", "Bugfix:", "Regression:", "Fix:", "fix(scope):".
@@ -39,7 +44,8 @@ const BUG_WORDING: readonly RegExp[] = [
   /\bis\s+a\s+bug\s+report\b/i,
   // Fixing a bug, crash, regression or defect, up to three words between ("fix the counting bug").
   // Not "fixed bugs" (a noun phrase), and not a quoted label ("a 'fix crash' button").
-  new RegExp(String.raw`(?<!['"])\bfix(?:es|ing)?\b(?:\s+[\w'-]+){0,3}?\s+${FIXED_THING}`, "im"),
+  // "Fix it: the crash" names the thing fixed after a colon.
+  new RegExp(String.raw`(?<!['"])\bfix(?:es|ing)?\b(?:\s+it\s*:)?(?:\s+[\w'-]+){0,3}?\s+${FIXED_THING}`, "imu"),
 ];
 
 const BUG_LABELS = new Set(["bug", "type: bug", "type:bug", "type/bug", "type::bug", "kind/bug", "kind:bug", "kind::bug", "bugfix", "hotfix", "defect", "crash", "regression", "security"]);

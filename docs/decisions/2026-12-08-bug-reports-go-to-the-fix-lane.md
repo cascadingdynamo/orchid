@@ -24,8 +24,12 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
   "Crash on/when ..." at the start), "is a bug report", or fixing a bug, crash, regression or
   defect. The wording test is narrow on purpose, because a wrong fix jumps usage pacing while a
   missed one only waits in the feature lane until a label or `--lane fix` puts it right. The bug
-  word counts only as the head of what is fixed: the end of the line, punctuation, or a
-  preposition or clause word follows it ("Fix the crash when ...", "Fix the bug it describes").
+  word counts only as the head of what is fixed: the end of the line, any Unicode punctuation
+  (not a hyphen, apostrophe or underscore joined to the word: "bug-tracker" is a compound), a
+  preposition or clause word, or an issue number follows it ("Fix the crash when ...", "Fix the
+  bug it describes", "Fix the bug — export fails", "Fix the bug and add a test", "Fix bug #12").
+  Known miss: "Fix the bug of the week page" reads as a fix, since "of" also heads "the crash of
+  the editor".
   A head-word rule, not a list of nouns that may follow: round 2 of the review found eight false
   fixes a noun list missed ("Fix the bug bounty page", "Fixing crash logs UI", "Fix regression
   testing CI job"). A noun phrase that only names a bug stays a feature: "Add bug report
@@ -34,11 +38,15 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
 - **Every place that makes a task uses it**: `orchid task add` (no longer defaulting to feature),
   an accepted plan piece, an issue the sync takes in, and work Orchid files itself
   (`addFoundTask`).
-- **Plan pieces: fix is opt-in.** An accepted task piece is fix work when its own wording reads as
-  a bug report, or the drafter passed `orchid plan propose-task --lane fix`. Neither its goal nor
+- **Plan pieces: fix is opt-in.** An accepted task piece is fix work when its title reads as a bug
+  report (its title only, as for every other task: its text may mention bugs it does not fix), or
+  the drafter passed `orchid plan propose-task --lane fix`. Neither its goal nor
   the owner's answer about the next release decides it, since either can ask for a fix and
   features at once. When that answer is a bug report, the orchestrator's prompt says so, says
-  to pass `--lane fix` on the fix task only, and to put nothing before the fix.
+  to pass `--lane fix` on the fix task only, and to put nothing before the fix. If task pieces are
+  drafted and none will get the fix lane (chosen or from its title), the prompt says so: a draft
+  can be proposed again with `--lane fix`, while one already asked is the owner's to decide, so
+  the drafter waits for their answer rather than drafting a second fix piece and asking twice.
 - **Adopt's checks are not a gate.** Since [Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)
   adopt drafts no "Adopt Orchid" phase, so nothing turns its checks (doctor, tests, docs check,
   health baseline) into a task the owner's request depends on. The checks stay the owner's steps
