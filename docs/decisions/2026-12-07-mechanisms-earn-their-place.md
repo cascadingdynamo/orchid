@@ -41,7 +41,8 @@ principle below as a fourth).
 4. **The upkeep share is information, not a trigger.** `orchid next` and the weekly report show
    the share of stream-hours in maintenance as a trend (this window and the three before it),
    with the maintenance streams behind it. Nothing starts, stops, reorders or blocks because of
-   it; the owner's `maintenance.share` is shown beside it, nothing more.
+   it, and it has no limit: `maintenance.share` is gone, and an old config that sets it loads
+   with the key ignored.
 5. **Guards are reviewed, not retired by count.** `orchid gates report` says when each gate last
    caught something (all history) and lists each quiet block-mode gate with what it guards
    against; the weekly review slot names them. Quiet alone is no reason to remove one. A

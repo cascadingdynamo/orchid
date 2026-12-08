@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, gateMode, loadConfig, type OrchidConfig } from "../../src/config.js";
 import { checkMove } from "../../src/ledger/gates.js";
 import { effectiveMode } from "../../src/ledger/modes.js";
 import { recordBug } from "../../src/bugs/bugs.js";
@@ -104,9 +104,10 @@ describe("the weekly health sweep", () => {
     t.ledger.addStream({ id: "f3", lane: "feature" });
     const share = maintenanceShare(t.ledger, t.config, Date.now() + 3_600_000);
     expect(share.used).toBeCloseTo(0.25, 1);
-    expect(share.limit).toBe(0);
+    // The share has no limit to show beside it (#103 rule 4).
+    expect(share).not.toHaveProperty("limit");
     expect(formatShare(share)).toMatch(/^Upkeep share: 2\d% of \d+ stream-hour\(s\) in maintenance streams, for: m\. Information only/);
-    expect(formatShare({ ...share, limit: 0.2 })).toContain("; over your limit of 20%.");
+    expect(formatShare(share)).not.toMatch(/limit/);
     t.p.close();
   });
 
@@ -123,7 +124,7 @@ describe("the weekly health sweep", () => {
     at("deps", now - 13 * DAY, now - 12 * DAY, "merged");
     at("old", now - 13 * DAY, now - 12 * DAY, "merged");
     at("new", now - 2 * DAY, now - DAY, "merged");
-    const share = maintenanceShare(t.ledger, { ...t.config, maintenance: { ...t.config.maintenance, share: 0.1 } }, now);
+    const share = maintenanceShare(t.ledger, t.config, now);
     expect(share.used).toBe(0);
     expect(share.earlier).toEqual([null, null, 0.5]);
     const line = formatShare(share);
@@ -133,6 +134,19 @@ describe("the weekly health sweep", () => {
     expect(maintenanceShare(t.ledger, t.config, now - 7 * DAY).for).toEqual(["Dependency updates"]);
     expect(formatShare(maintenanceShare(t.ledger, t.config, now - 7 * DAY))).toContain("for: Dependency updates");
     t.p.close();
+  });
+});
+
+describe("old configs", () => {
+  it("still load with maintenance.share, which is ignored: the upkeep share has no limit (#103 rule 4)", () => {
+    const repo = tempRepo();
+    for (const share of [0.3, 2]) {
+      writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ maintenance: { share, windowDays: 14 } }));
+      const config = loadConfig(repo);
+      expect(config.maintenance).toEqual({ ...DEFAULT_CONFIG.maintenance, windowDays: 14 });
+      expect(config.maintenance).not.toHaveProperty("share");
+    }
+    expect(DEFAULT_CONFIG.maintenance).not.toHaveProperty("share");
   });
 });
 
