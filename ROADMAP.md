@@ -160,6 +160,21 @@ Done when: #142's Done when has tests and the issue is closed.
 Apply the brand kit to the repo assets, README, dashboard, Discord and plugin, so Orchid looks the same everywhere.
 Done when: #23's Done when is met and the issue is closed.
 
+### Dashboard redesign (#161)
+
+The dashboard answers, in order: is anything waiting on me, is everything healthy, what's moving. It updates in place instead of reloading (no jumps, no closed sections), pauses while the tab is hidden, and reserves a place beside each item waiting on the owner for the actions #167 adds, so adding them causes no re-layout. Folds in #161 (critical shown by colour alone, repeated heading). Stays one small page with no outside requests.
+Done when: #161's Done when is met, the owner approves the look, and the issue is closed.
+
+### Hosted dashboard with an off switch (#163)
+
+An optional setting, off by default, serves the dashboard on the home network with a login; a clear switch turns it off, and while on it stays cheap (status built once per interval for all viewers). HTTPS via a reverse proxy or Tailscale, documented.
+Done when: #163's Done when has tests and the issue is closed.
+
+### Dashboard controls (#167)
+
+The owner can act from the page (answer a question, approve, pause and resume) when Discord is off and they don't want the CLI. Actions go through the same layer as Discord's buttons, need a session secret and an origin check, and dangerous ones confirm first. Comes with or after #163, since both need login.
+Done when: #167's Done when has tests and the issue is closed.
+
 ### Windows and macOS CI blocking (#16, #118)
 
 The owner's deadline: by the end of this phase, the Windows and macOS jobs pass and are blocking.
