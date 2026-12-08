@@ -109,10 +109,16 @@ export function mainRepoRoot(cwd) {
     const place = agentPlaceOf(cwd);
     if (place)
         return normalizePath(place.root);
-    const commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-        cwd,
-        encoding: "utf8",
-    }).trim();
+    let commonDir;
+    try {
+        commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+    }
+    catch (err) {
+        // git ran and refused (it is not a repository); any other failure keeps its own message.
+        if (typeof err.status !== "number")
+            throw err;
+        throw new Error(`Not in a git repository: ${cwd}. Run \`orchid setup\` here; it offers to make one.`);
+    }
     return normalizePath(path.dirname(commonDir));
 }
 /** Branch, head commit and cleanliness of the tree at `cwd`. Fields are missing outside a repository. */
