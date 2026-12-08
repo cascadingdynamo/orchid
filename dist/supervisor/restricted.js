@@ -2,7 +2,8 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
-import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { commandName, isOrchid } from "../shell/command-name.js";
+import { UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 /**
@@ -18,7 +19,7 @@ export function runsProjectCode(words) {
     const prog = words[0] ?? "";
     if (prog.includes("/"))
         return true;
-    const name = path.basename(prog).replace(/\.(exe|cmd|bat|ps1)$/i, "");
+    const name = commandName(prog).replace(/\.ps1$/, "");
     if (/^python[0-9.]*$/.test(name))
         return true;
     return RUNNERS.test(name);
@@ -28,7 +29,7 @@ export function allowEntryProblem(entry) {
     const words = entry.trim().split(/\s+/);
     if (runsProjectCode(words))
         return `"${entry}" runs project code (scripts, tests, builds or an interpreter), which an agent can change before each run; without the sandbox such commands are asked every time and cannot be listed`;
-    if (path.basename(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(words.find((w, i) => i > 0 && !w.startsWith("-")) ?? ""))
+    if (commandName(words[0] ?? "") === "git" && !/^(status|log|diff|show|branch|rev-parse|ls-files)$/.test(words.find((w, i) => i > 0 && !w.startsWith("-")) ?? ""))
         return `"${entry}" runs git beyond reading; git can run hooks and programs the repository's config names, so it is asked each time`;
     return undefined;
 }
@@ -99,7 +100,7 @@ const GIT_LISTS = {
     config: (a) => a.some((x) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(x)),
 };
 function gitReads(words) {
-    if (path.basename(words[0] ?? "") !== "git")
+    if (commandName(words[0] ?? "") !== "git")
         return false;
     let i = 1;
     while (i < words.length && words[i].startsWith("-"))
@@ -161,7 +162,7 @@ export function restrictedTier(command, scope) {
     let never;
     let asks;
     walkCommands(command, scope.cwd, (words, at) => {
-        const name = path.basename(words[0] ?? "");
+        const name = commandName(words[0] ?? "");
         if (WRITERS.has(name)) {
             const ops = words.slice(1).filter((w) => !w.startsWith("-"));
             const t = words.findIndex((w) => w === "-t" || w.startsWith("--target-directory"));
@@ -169,14 +170,15 @@ export function restrictedTier(command, scope) {
             for (const target of targets)
                 never ??= outside(at.dir, target);
         }
-        if (ORCHID.test(words[0] ?? "") || words[0] === scope.hookCommand || name === "orchid")
+        if (isOrchid(words[0] ?? "") || words[0] === scope.hookCommand)
             return undefined;
-        if (name === "cd")
+        // The builtin only (see commandName): a program named CD is asked like any other.
+        if (words[0] === "cd")
             return undefined;
         // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
         if (gitReads(words) && !gitRunsPrograms(scope.place).length)
             return undefined;
-        if (path.basename(words[0] ?? "") !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
+        if (name !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
             return undefined;
         asks ??= risk(words, scope.place);
         return undefined;
