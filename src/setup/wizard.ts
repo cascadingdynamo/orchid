@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { writeProtected } from "../authority/protected-write.js";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
+import { ECOSYSTEMS } from "../ecosystems.js";
 import type { ChatClient } from "../discord/chat.js";
 import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
@@ -41,11 +42,9 @@ export interface WizardOptions {
   orchidPlugin?: string;
 }
 
-/** The preset that fits the files in the folder. */
+/** The preset that fits the files in the folder: the first ecosystem row whose preset markers are here (src/ecosystems.ts). */
 export function detectTemplate(root: string): TemplateName {
-  if (existsSync(path.join(root, "package.json")) || existsSync(path.join(root, "tsconfig.json"))) return "node";
-  if (["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"].some((f) => existsSync(path.join(root, f)))) return "python";
-  return "default";
+  return ECOSYSTEMS.find((e) => e.template?.markers.some((f) => existsSync(path.join(root, f))))?.template?.name ?? "default";
 }
 
 const yesNo = (answer: string, dflt: boolean) => (answer.trim() ? /^y(es)?$/i.test(answer.trim()) : dflt);

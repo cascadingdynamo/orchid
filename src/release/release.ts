@@ -11,6 +11,7 @@ import { inFlightProblem, openReleasePr } from "./through-pr.js";
 import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
+import { fromAll, TOML_VERSION, versionFileFact } from "../ecosystems.js";
 import {
   bumpFor,
   compareVersions,
@@ -44,9 +45,12 @@ function gitTry(shell: Shell, root: string, args: string[]): string | undefined 
 // ---------------------------------------------------------------------------------------------
 // Version files
 
-/** npm's lockfile names the version too, in two places; a release that skips it leaves it behind. */
-const AUTO_FILES = ["package.json", "package-lock.json", "pyproject.toml", "Cargo.toml"];
-const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
+/**
+ * The files `release.files: "auto"` reads and bumps where they exist, from the ecosystem table
+ * (src/ecosystems.ts). npm's lockfile names the version too, in two places; a release that skips
+ * it leaves it behind.
+ */
+export const AUTO_FILES: readonly string[] = fromAll((e) => e.versionFiles.filter((v) => v.auto).map((v) => v.file));
 
 export function versionFiles(root: string, config: Pick<ReleaseConfig, "files">): VersionFile[] {
   return config.files === "auto" ? AUTO_FILES.filter((f) => existsSync(path.join(root, f))) : config.files;
@@ -56,7 +60,7 @@ const filePath = (f: VersionFile) => (typeof f === "string" ? f : f.path);
 
 function filePattern(f: VersionFile): RegExp {
   if (typeof f !== "string") return new RegExp(f.pattern, "m");
-  if (f.endsWith(".toml")) return /^version\s*=\s*"([^"]*)"/m;
+  if (f.endsWith(".toml")) return TOML_VERSION;
   throw new Error(`${f}: Orchid reads the version from .json and .toml files; give {"path": "${f}", "pattern": "..."} with a capture group for others.`);
 }
 
@@ -101,7 +105,7 @@ function lockVersions(text: string): Spot[] | undefined {
 
 /** Every place the file holds the version, in text order; most files hold it once. */
 function locate(f: VersionFile, text: string): Spot[] | undefined {
-  if (typeof f === "string" && LOCKFILES.has(path.basename(f))) return lockVersions(text);
+  if (typeof f === "string" && versionFileFact(path.basename(f))?.format === "npm-lock") return lockVersions(text);
   if (typeof f === "string" && f.endsWith(".json")) return jsonVersion(text);
   const m = filePattern(f).exec(text);
   if (!m || m[1] === undefined) return undefined;

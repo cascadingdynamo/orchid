@@ -11,6 +11,7 @@ import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
+import { ecosystem } from "./ecosystems.js";
 import { applyClaudeAttribution, type AttributionConfig } from "./attribution/attribution.js";
 
 export interface InitOptions {
@@ -205,7 +206,7 @@ export function initProject(options: InitOptions): InitReport {
   let merged = mergeHooks(settings, command, hooksVia === "settings");
   // TypeScript and JavaScript projects get the TypeScript language server plugin, so agents can
   // look up definitions and references before writing their own version of something.
-  const usesTs = options.template === "node" || existsSync(path.join(root, "tsconfig.json")) || existsSync(path.join(root, "package.json"));
+  const usesTs = options.template === "node" || ecosystem("node").template!.markers.some((f) => existsSync(path.join(root, f)));
   // The project's own config wins once it exists (init never overwrites it).
   const effective = existsSync(path.join(root, CONFIG_FILE)) ? loadConfig(root) : config;
   const required = [...(effective.requiredPlugins ?? [])];

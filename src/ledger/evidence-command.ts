@@ -3,6 +3,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { unwrappedKind } from "../jobs/kinds.js";
 import { LOCKFILES } from "../setup/lockfile.js";
+import { ecosystem } from "../ecosystems.js";
 import type { GateResult } from "./gates.js";
 import type { Ledger, Task } from "./ledger.js";
 
@@ -35,7 +36,7 @@ const SCRIPT_RUNNERS = new Map<string, string[]>(
 );
 
 function testScript(cwd: string): string | undefined {
-  const pkg = path.join(cwd, "package.json");
+  const pkg = path.join(cwd, ecosystem("node").manifest!);
   if (!existsSync(pkg)) return undefined;
   try {
     const script = (JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, unknown> }).scripts?.test;

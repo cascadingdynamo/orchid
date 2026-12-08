@@ -5,6 +5,7 @@ import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
 import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
+import { fromAll } from "../ecosystems.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
 
@@ -36,9 +37,11 @@ export interface RestrictedScope {
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
  * the owner, code the agent may have just written (a test file, a script, node_modules/.bin), so
  * none of them is ever allowed ahead of time: each run asks, and agentSandbox.restricted.allow may
- * not name one.
+ * not name one. The names come from the ecosystem table (src/ecosystems.ts), so a new row only
+ * adds to what asks. Lower case, as commandName() folds names: the old list's `Rscript` never
+ * matched (#252).
  */
-const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace|find)$/;
+const RUNNERS = new Set(fromAll((e) => e.runners).map((n) => n.toLowerCase()));
 
 /**
  * A program named by a path, not found on PATH: `/` or `\` in it, or a drive (`C:\x`, `C:x`).
@@ -53,7 +56,7 @@ export function runsProjectCode(words: string[]): boolean {
   if (namesPath(prog)) return true;
   const name = commandName(prog).replace(/\.ps1$/, "");
   if (/^python[0-9.]*$/.test(name)) return true;
-  return RUNNERS.test(name);
+  return RUNNERS.has(name);
 }
 
 /** Why an agentSandbox.restricted.allow entry may not be listed, or undefined. */

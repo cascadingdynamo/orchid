@@ -8,6 +8,7 @@ import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
 import { lockfilesIn } from "../setup/lockfile.js";
+import { ECOSYSTEMS } from "../ecosystems.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 
 /**
@@ -65,7 +66,7 @@ export function agentSandboxConfig(raw: unknown, file: string): AgentSandboxConf
   if (!restricted || typeof restricted !== "object" || Array.isArray(restricted)) throw new Error(`${file}: agentSandbox.restricted must be an object`);
   return {
     required: r.required ?? true,
-    ...(r.allowedDomains !== undefined ? { allowedDomains: list("allowedDomains", r.allowedDomains, domain, "host names such as registry.npmjs.org (no bare *)") } : {}),
+    ...(r.allowedDomains !== undefined ? { allowedDomains: list("allowedDomains", r.allowedDomains, domain, `host names such as ${ECOSYSTEMS.flatMap((e) => e.manifestRegistries)[0]} (no bare *)`) } : {}),
     extraWrite: list("extraWrite", r.extraWrite, absolute, "absolute or ~/ paths"),
     extraDenyRead: list("extraDenyRead", r.extraDenyRead, absolute, "absolute or ~/ paths"),
     restricted: { allow: restrictedAllow(list("restricted.allow", (restricted as { allow?: unknown }).allow, (s) => s.trim() !== "", "exact commands"), file) },
@@ -221,14 +222,14 @@ export function socketDenies(env: NodeJS.ProcessEnv = process.env, uid: number |
 }
 
 /**
- * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
- * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
- * to set `allowedDomains` rather than letting a guess through (#250).
+ * The default allowlist: the registries the project's lockfiles name, else those its manifest alone
+ * allows (npm's for a package.json; src/ecosystems.ts). A project Orchid can't read gets none, and
+ * doctor says how to set `allowedDomains` rather than letting a guess through (#250, #252).
  */
 export function defaultDomains(root: string, exists: (p: string) => boolean = existsSync): string[] {
   const hosts = lockfilesIn(root, exists).flatMap((l) => l.hosts);
   if (hosts.length) return [...new Set(hosts)];
-  return exists(path.join(root, "package.json")) ? ["registry.npmjs.org"] : [];
+  return [...new Set(ECOSYSTEMS.filter((e) => e.manifest && exists(path.join(root, e.manifest))).flatMap((e) => e.manifestRegistries))];
 }
 
 /** What the sandbox needs on this machine. */

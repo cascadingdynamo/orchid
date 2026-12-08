@@ -17,6 +17,8 @@ import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } fr
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
+import { fromAll } from "./ecosystems.js";
+import { EXAMPLE_INSTALL } from "./setup/lockfile.js";
 
 /** A config error that knows its fix, for doctor's fix line. */
 export class ConfigError extends Error {
@@ -358,13 +360,9 @@ export const DEFAULT_CONFIG: OrchidConfig = {
     commit: { pool: "test", patterns: [], maxWaitMinutes: 20 },
     /** The project's own look tests (identity.lookTests), as evidence for UI work. */
     look: { pool: "test", patterns: [], maxWaitMinutes: 20 },
-    test: {
-      pool: "test",
-      patterns: ["npm test", "npm run test", "npx vitest", "vitest", "pnpm test", "yarn test", "pytest", "python -m pytest", "python3 -m pytest", "bun run test", "bun test", "make test", "make check"],
-      maxWaitMinutes: 20,
-    },
-    // Known make targets only: a bare "make" prefix made `make deploy` and `make clean` builds, and evidence (#250).
-    build: { pool: "heavy", patterns: ["npm run build", "pnpm build", "yarn build", "make build"], minFreeMb: 2400, maxWaitMinutes: 20 },
+    // Command prefixes from the ecosystem table (src/ecosystems.ts, #252).
+    test: { pool: "test", patterns: fromAll((e) => e.jobKinds.test ?? []), maxWaitMinutes: 20 },
+    build: { pool: "heavy", patterns: fromAll((e) => e.jobKinds.build ?? []), minFreeMb: 2400, maxWaitMinutes: 20 },
   },
 };
 
@@ -444,7 +442,7 @@ export function loadConfig(root: string): OrchidConfig {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
   if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
-    throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
+    throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["${EXAMPLE_INSTALL}"]`);
   }
   if (config.forge !== undefined) {
     const f = config.forge;

@@ -1,39 +1,33 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { ECOSYSTEMS } from "../ecosystems.js";
 
 /**
- * The lockfiles Orchid knows: the install that reproduces each exactly (where Orchid drafts one),
- * how its package scripts run, and the hosts its package manager downloads from. One list, read by
- * the worktree setup, adopt's test command and the sandbox's network allowlist, so the three can't
- * drift apart (#250; the full ecosystem table is #252).
+ * The lockfiles Orchid knows, from the ecosystem table (src/ecosystems.ts, #252): the install that
+ * reproduces each exactly (where Orchid drafts one), how its package scripts run, and the hosts
+ * its package manager downloads from. Read by the worktree setup, adopt's test command, the
+ * evidence gate and the sandbox's network allowlist.
  */
 export interface Lockfile {
   file: string;
-  /** The exact install, for `worktreeSetup`. */
+  /** The exact install, for `worktreeSetup`; none where the table says the lockfile doesn't settle it. */
   install?: string;
   /** The package's test script run with this package manager. JS package managers only. */
   testScript?: string;
   hosts: string[];
 }
 
-const NPM = ["registry.npmjs.org"];
-const PYPI = ["pypi.org", "files.pythonhosted.org"];
+export const LOCKFILES: readonly Lockfile[] = ECOSYSTEMS.flatMap((e) =>
+  e.lockfiles.map((l) => ({
+    file: l.file,
+    ...(typeof l.install === "string" ? { install: l.install } : {}),
+    ...(l.testScript ? { testScript: l.testScript } : {}),
+    hosts: l.registries,
+  })),
+);
 
-export const LOCKFILES: readonly Lockfile[] = [
-  { file: "package-lock.json", install: "npm ci", testScript: "npm test", hosts: NPM },
-  { file: "npm-shrinkwrap.json", install: "npm ci", testScript: "npm test", hosts: NPM },
-  { file: "pnpm-lock.yaml", install: "pnpm install --frozen-lockfile", testScript: "pnpm test", hosts: NPM },
-  { file: "yarn.lock", install: "yarn install --frozen-lockfile", testScript: "yarn test", hosts: ["registry.yarnpkg.com", "registry.npmjs.org", "repo.yarnpkg.com"] },
-  // `bun test` is bun's own test runner, not the package script.
-  { file: "bun.lockb", install: "bun install --frozen-lockfile", testScript: "bun run test", hosts: NPM },
-  { file: "bun.lock", install: "bun install --frozen-lockfile", testScript: "bun run test", hosts: NPM },
-  { file: "requirements.txt", hosts: PYPI },
-  { file: "poetry.lock", hosts: PYPI },
-  { file: "uv.lock", hosts: PYPI },
-  { file: "Pipfile.lock", hosts: PYPI },
-  { file: "Cargo.lock", hosts: ["crates.io", "index.crates.io", "static.crates.io"] },
-  { file: "go.sum", hosts: ["proxy.golang.org", "sum.golang.org"] },
-];
+/** An install command for messages that teach the `worktreeSetup` syntax. */
+export const EXAMPLE_INSTALL = LOCKFILES.find((l) => l.install)!.install!;
 
 /** The known lockfiles present in `root`, in the list's order. */
 export function lockfilesIn(root: string, exists: (p: string) => boolean = existsSync): Lockfile[] {

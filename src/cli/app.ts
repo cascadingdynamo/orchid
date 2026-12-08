@@ -88,6 +88,7 @@ import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
+import { EXAMPLE_INSTALL } from "../setup/lockfile.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
@@ -1316,7 +1317,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("setup <name>")
-    .description("Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.")
+    .description(`Run the project's worktreeSetup commands (such as ${EXAMPLE_INSTALL}) in the stream's worktree again, after a failure or a change.`)
     .action(async (name: string) => {
       const p = open();
       const config = loadConfig(p.paths.root);

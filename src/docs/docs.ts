@@ -8,6 +8,7 @@ import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import { checkWalk } from "./walk.js";
 import type { DocArea, DocsConfig } from "./docs-config.js";
+import { ecosystem } from "../ecosystems.js";
 
 export { DEFAULT_DOCS, docsConfig, type DocArea, type DocHit, type DocsConfig } from "./docs-config.js";
 
@@ -251,7 +252,8 @@ function looksLikePath(token: string): boolean {
 
 function scripts(root: string): Set<string> {
   const names = new Set<string>();
-  for (const p of git(root, "ls-files", "package.json", "*/package.json", "*/*/package.json").split("\n").filter(Boolean)) {
+  const manifest = ecosystem("node").manifest!;
+  for (const p of git(root, "ls-files", manifest, `*/${manifest}`, `*/*/${manifest}`).split("\n").filter(Boolean)) {
     try {
       for (const k of Object.keys((JSON.parse(readFileSync(path.join(root, p), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {})) names.add(k);
     } catch {
