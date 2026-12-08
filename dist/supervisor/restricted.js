@@ -153,6 +153,28 @@ const within = (dir, p) => {
     const rel = path.relative(top, at);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
+/** Builtins that set (or unset) a variable named by an argument: `export PATH=x`, `read PATH`, `printf -v PATH`, `declare -n p=PATH`. */
+const SETS_VARIABLE = new Set(["export", "declare", "typeset", "readonly", "local", "read", "unset", "printf", "mapfile", "readarray", "getopts"]);
+/**
+ * Whether anything on the line may set PATH (#183): a prefix (`PATH=x orchid`), a statement of its
+ * own (`PATH=./evil; orchid`), a builtin naming it (`export`, `read`, `printf -v`, `unset` ...), or
+ * one that names its variable through an expansion. Then a bare `orchid` may be any program, so it
+ * is asked about. On Windows the name is matched in any case (`Path`). The walker reports bare
+ * assignments without carrying them to later commands; this reads the whole line instead.
+ */
+function lineSetsPath(command, cwd) {
+    const isPath = (name) => (process.platform === "win32" ? name.toUpperCase() === "PATH" : name === "PATH");
+    const names = process.platform === "win32" ? /(^|[^\w$])path([^\w]|$)/i : /(^|[^\w$])PATH([^\w]|$)/;
+    let sets = false;
+    walkCommands(command, cwd, (words, at, _depth, dynamic) => {
+        if (Object.keys(at.env).some(isPath))
+            return (sets = true);
+        if (SETS_VARIABLE.has(words[0] ?? "") && words.slice(1).some((w, i) => dynamic[i + 1] || names.test(w)))
+            return (sets = true);
+        return undefined;
+    }, () => (sets = true), 0, undefined, (assigned) => (assigned.some(isPath) ? (sets = true) : undefined));
+    return sets;
+}
 export function restrictedTier(command, scope) {
     // A listed command never runs project code (allowEntryProblem refuses such entries at load), so
     // it runs without asking; one that slipped in anyway is asked like any other.
@@ -167,6 +189,7 @@ export function restrictedTier(command, scope) {
     };
     let never;
     let asks;
+    const setsPath = lineSetsPath(command, scope.cwd);
     walkCommands(command, scope.cwd, (words, at) => {
         const name = commandName(words[0] ?? "");
         if (WRITERS.has(name)) {
@@ -177,9 +200,10 @@ export function restrictedTier(command, scope) {
                 never ??= outside(at.dir, target);
         }
         // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
-        // The owner's hook command too, as long as the command does not set the PATH it is found on.
-        const ownPath = at.env.PATH === undefined && at.env.Path === undefined;
-        if (isOwnOrchid(words[0] ?? "", at.dir, at.env) || (words[0] === scope.hookCommand && ownPath))
+        // The owner's hook command too, as long as nothing on the line sets the PATH it is found on.
+        const env = setsPath ? { ...at.env, PATH: "" } : at.env;
+        const ownPath = env.PATH === undefined && env.Path === undefined;
+        if (isOwnOrchid(words[0] ?? "", at.dir, env) || (words[0] === scope.hookCommand && ownPath))
             return undefined;
         // The builtin only (see commandName): a program named CD is asked like any other.
         if (words[0] === "cd")

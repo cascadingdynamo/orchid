@@ -59,8 +59,8 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
  * `sh -c`, `eval`, `watch` and substitutions. Returns the first answer `visit` gives, or
  * `unsure(why)` where it cannot be sure.
  */
-export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect) {
-    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect }, depth);
+export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign) {
+    return walkScript(command, { dir: cwd, env: {}, stack: [] }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -148,12 +148,18 @@ function walkCommand(cmd, at, w, depth) {
     for (let guard = 0; words.length; guard++) {
         if (guard >= 20)
             return w.unsure("deep");
+        const names = [];
         while (words.length && /^[A-Za-z_]\w*=/.test(words[0].text)) {
             const [k, ...v] = words.shift().text.split("=");
             local.env[k] = v.join("=");
+            names.push(k);
         }
-        if (!words.length)
+        if (!words.length) {
+            const found = names.length ? w.assign?.(names, local) : undefined;
+            if (found)
+                return found;
             break;
+        }
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic));
         if (found)
             return found;
