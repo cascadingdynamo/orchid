@@ -322,7 +322,7 @@ const SEC = Buffer.from("token=" + FAKE.ghp + "\n");
 const GOOD = Buffer.from("hello world\n");
 
 /** Zip parts written field by field, so a test can make the local header and the directory disagree. */
-function zLocal(name: string, data: Buffer, method: number, crc: number, size: number, flags = 0): Buffer {
+function zLocal(name: string, data: Buffer, method: number, crc: number, size: number, flags = 0, extra: Buffer = Buffer.alloc(0)): Buffer {
   const n = Buffer.from(name);
   const h = Buffer.alloc(30);
   h.writeUInt32LE(0x04034b50, 0);
@@ -333,9 +333,10 @@ function zLocal(name: string, data: Buffer, method: number, crc: number, size: n
   h.writeUInt32LE(data.length, 18);
   h.writeUInt32LE(size, 22);
   h.writeUInt16LE(n.length, 26);
-  return Buffer.concat([h, n, data]);
+  h.writeUInt16LE(extra.length, 28);
+  return Buffer.concat([h, n, extra, data]);
 }
-function zCentral(name: string, method: number, crc: number, packed: number, size: number, offset: number, flags = 0): Buffer {
+function zCentral(name: string, method: number, crc: number, packed: number, size: number, offset: number, flags = 0, extra: Buffer = Buffer.alloc(0)): Buffer {
   const n = Buffer.from(name);
   const h = Buffer.alloc(46);
   h.writeUInt32LE(0x02014b50, 0);
@@ -347,8 +348,9 @@ function zCentral(name: string, method: number, crc: number, packed: number, siz
   h.writeUInt32LE(packed, 20);
   h.writeUInt32LE(size, 24);
   h.writeUInt16LE(n.length, 28);
+  h.writeUInt16LE(extra.length, 30);
   h.writeUInt32LE(offset, 42);
-  return Buffer.concat([h, n]);
+  return Buffer.concat([h, n, extra]);
 }
 function zEnd(count: number, dirSize: number, dirAt: number): Buffer {
   const e = Buffer.alloc(22);
@@ -504,5 +506,103 @@ describe("credential paths are judged after . and .. are resolved (#224 review)"
   it("catches ./.git/config, a/../.git/x and ./.env", () => {
     for (const p of ["./.git/config", "a/../.git/x", ".//.orchid/ledger.db", "./.env", "a/./b/../.npmrc", "x/../../.git/HEAD"]) expect(secretFile(p), p).toBe(true);
     for (const p of ["./docs/report.md", "a/../b/index.html"]) expect(secretFile(p), p).toBe(false);
+  });
+});
+
+
+/** An Info-ZIP Unicode extra field (0x7075 path, 0x6375 comment) naming `text` for the header field `orig`. */
+function unicodeExtra(id: number, orig: string, text: string): Buffer {
+  const t = Buffer.from(text);
+  const h = Buffer.alloc(9);
+  h.writeUInt16LE(id, 0);
+  h.writeUInt16LE(5 + t.length, 2);
+  h.writeUInt8(1, 4);
+  h.writeUInt32LE(crc32(Buffer.from(orig)), 5);
+  return Buffer.concat([h, t]);
+}
+/** A one-entry stored zip whose headers carry `extra` (local) and `centralExtra`. */
+function zipWithExtra(name: string, data: Buffer, extra: Buffer, centralExtra: Buffer = extra): Buffer {
+  const local = zLocal(name, data, 0, crc32(data), data.length, 0, extra);
+  const central = zCentral(name, 0, crc32(data), data.length, data.length, 0, 0, centralExtra);
+  return Buffer.concat([local, central, zEnd(1, central.length, local.length)]);
+}
+const desc = (crc: number, packed: number, size: number) => {
+  const d = Buffer.alloc(16);
+  d.writeUInt32LE(0x08074b50, 0);
+  d.writeUInt32LE(crc, 4);
+  d.writeUInt32LE(packed, 8);
+  d.writeUInt32LE(size, 12);
+  return d;
+};
+
+describe("names every extractor might use are checked (#224 second review)", () => {
+  const data = Buffer.from("[remote]\n url = x\n");
+
+  it("reads the Unicode Path extra field: a.txt that unzips as .git/config is refused (P3)", () => {
+    expect(artifactProblem("P3.zip", zipWithExtra("a.txt", data, unicodeExtra(0x7075, "a.txt", ".git/config")))).toMatch(/\.git\/config in P3\.zip looks like it holds secrets/);
+    expect(artifactProblem("u.zip", zipWithExtra("a.txt", data, unicodeExtra(0x7075, "a.txt", "notes/a.txt")))).toBeUndefined();
+    // Only in the central header, or only in the local one.
+    expect(artifactProblem("c.zip", zipWithExtra("a.txt", data, Buffer.alloc(0), unicodeExtra(0x7075, "a.txt", "keys/id_rsa")))).toMatch(/keys\/id_rsa in c\.zip looks like it holds secrets/);
+    expect(artifactProblem("l.zip", zipWithExtra("a.txt", data, unicodeExtra(0x7075, "a.txt", ".env"), Buffer.alloc(0)))).toMatch(/\.env in l\.zip looks like it holds secrets/);
+    expect(artifactProblem("n.zip", zipWithExtra("a.txt", data, unicodeExtra(0x7075, "a.txt", `${FAKE.ghp}.txt`)))).toMatch(/A file name in n\.zip contains what looks like a GitHub token/);
+    expect(artifactProblem("m.zip", zipWithExtra("a.txt", data, unicodeExtra(0x6375, "", `x ${FAKE.ghp}`)))).toMatch(/GitHub token/);
+  });
+
+  it("refuses extra fields that are malformed or run past their bounds", () => {
+    const over = Buffer.alloc(8);
+    over.writeUInt16LE(0xcafe, 0);
+    over.writeUInt16LE(40, 2);
+    expect(artifactProblem("x.zip", zipWithExtra("a.txt", data, over))).toMatch(/looks like a zip but Orchid can't read it/);
+    expect(artifactProblem("x.zip", zipWithExtra("a.txt", data, Buffer.from([0xfe, 0xca, 0])))).toMatch(/looks like a zip but Orchid can't read it/);
+    const shortPath = Buffer.alloc(7);
+    shortPath.writeUInt16LE(0x7075, 0);
+    shortPath.writeUInt16LE(3, 2);
+    expect(artifactProblem("x.zip", zipWithExtra("a.txt", data, shortPath))).toMatch(/looks like a zip but Orchid can't read it/);
+    const ok = Buffer.alloc(8);
+    ok.writeUInt16LE(0xcafe, 0);
+    ok.writeUInt16LE(4, 2);
+    expect(artifactProblem("x.zip", zipWithExtra("a.txt", data, ok))).toBeUndefined();
+  });
+
+  it("uses the ustar prefix only under POSIX magic: a GNU tar's time bytes there do not hide .git/config (P4)", () => {
+    const gnu = tarHead(".git/config", "0", data);
+    gnu.write("ustar  \0", 257, "latin1");
+    gnu.write("x", 345, "latin1");
+    expect(artifactProblem("P4.tar", tarOf(gnu))).toMatch(/\.git\/config in P4\.tar looks like it holds secrets/);
+    // Under POSIX magic the prefix joins, and the name without it is checked too.
+    const posix = tarHead(".env", "0", "A=1");
+    posix.write("app", 345, "latin1");
+    expect(artifactProblem("p.tar", tarOf(posix))).toMatch(/\.env in p\.tar looks like it holds secrets|app\/\.env in p\.tar/);
+  });
+
+  it("judges names case-blind and as Windows stores them (P5)", () => {
+    expect(artifactProblem("P5.tar", tarOf(tarHead(".GIT/config", "0", data)))).toMatch(/\.GIT\/config in P5\.tar looks like it holds secrets/);
+    for (const p of [".GIT/config", ".Orchid/ledger.db", ".ENV", "Keys/ID_RSA", ".git./config", ".git /config", "id_rsa.", "./.Git/HEAD"]) expect(secretFile(p), p).toBe(true);
+    expect(secretFile("docs/Readme.md")).toBe(false);
+  });
+
+  it("refuses a stored entry with a data descriptor, and deflate data that ends before its packed size (P1, P2)", () => {
+    const secretPlain = Buffer.from("token=" + FAKE.ghp + "\n");
+    const hd = deflateRawSync(secretPlain);
+    const hidden = zLocal("hidden.txt", hd, 8, crc32(secretPlain), secretPlain.length);
+    // P1: the deflate stream for a.txt ends early; the rest of the packed bytes hide a local header.
+    const vd = deflateRawSync(GOOD);
+    const packed = Buffer.concat([vd, desc(crc32(GOOD), vd.length, GOOD.length), hidden]);
+    const body1 = Buffer.concat([zLocal("a.txt", packed, 8, 0, 0, 8).subarray(0, 30 + 5), packed, desc(crc32(GOOD), packed.length, GOOD.length)]);
+    body1.writeUInt32LE(0, 18);
+    const cd1 = zCentral("a.txt", 8, crc32(GOOD), packed.length, GOOD.length, 0, 8);
+    expect(artifactProblem("P1.zip", Buffer.concat([body1, cd1, zEnd(1, cd1.length, body1.length)]))).toMatch(/looks like a zip but Orchid can't read it|GitHub token/);
+    // P2: stored with a data descriptor.
+    const inner = Buffer.concat([Buffer.from("plain text\n"), hidden]);
+    const local2 = zLocal("b.txt", inner, 0, 0, 0, 8);
+    local2.writeUInt32LE(0, 18);
+    const body2 = Buffer.concat([local2, desc(crc32(inner), inner.length, inner.length)]);
+    const cd2 = zCentral("b.txt", 0, crc32(inner), inner.length, inner.length, 0, 8);
+    expect(artifactProblem("P2.zip", Buffer.concat([body2, cd2, zEnd(1, cd2.length, body2.length)]))).toMatch(/looks like a zip but Orchid can't read it/);
+    // A deflated entry followed by stray bytes inside its packed size.
+    const tail = Buffer.concat([deflateRawSync(GOOD), Buffer.from("junk")]);
+    const l3 = zLocal("c.txt", tail, 8, crc32(GOOD), GOOD.length);
+    const c3 = zCentral("c.txt", 8, crc32(GOOD), tail.length, GOOD.length, 0);
+    expect(artifactProblem("t.zip", Buffer.concat([l3, c3, zEnd(1, c3.length, l3.length)]))).toMatch(/looks like a zip but Orchid can't read it/);
   });
 });
