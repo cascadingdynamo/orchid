@@ -67,12 +67,16 @@ export function readInsideOnce(file, roots, max, tooBig, outside = "Save it insi
             throw new Error(`${file} is outside the project and its worktrees. ${outside}`);
         if (st.size > max)
             throw tooBig(st.size);
-        const bytes = Buffer.alloc(max + 1);
+        // Room for what the file says it holds, plus one byte to notice it growing past the limit.
+        const bytes = Buffer.alloc(Math.min(st.size, max) + 1);
         let size = 0;
         for (let n; size < bytes.length && (n = readSync(fd, bytes, size, bytes.length - size, null)) > 0;)
             size += n;
         if (size > max)
             throw tooBig(size);
+        // More than it said it held: it is being written now, so what was read is not the whole file.
+        if (size > st.size)
+            throw new Error(`${file} changed while Orchid read it.`);
         return { real, bytes: Buffer.from(bytes.subarray(0, size)) };
     }
     finally {

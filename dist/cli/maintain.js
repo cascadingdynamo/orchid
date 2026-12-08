@@ -4,8 +4,8 @@ import path from "node:path";
 import { loadConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { formatFinding, healthRuns, initialBaseline, measure, projectAreas, readBaseline, writeBaseline } from "../maintenance/health.js";
-import { healthRecord, metricBlocks, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
-import { kindMix } from "../streams/spike.js";
+import { healthRecord, isSpike, metricBlocks, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
+import { kindMix, requireKindChange } from "../streams/spike.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation } from "./app.js";
@@ -126,6 +126,7 @@ export function registerMaintenanceCommands(program, ctx) {
         const t = p.ledger.getTask(id);
         if (!t)
             throw new Error(`No task with id ${id}`);
+        requireKindChange(p.ledger, callerOf(deps.env), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
         const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
         if (mixed)
             throw new Error(`Refused: ${mixed}`);

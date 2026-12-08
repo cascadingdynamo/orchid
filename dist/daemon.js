@@ -45,6 +45,7 @@ import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 import { actorRuns, idleAfter, trace } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
+import { spikeBranches } from "./streams/spike.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -661,7 +662,7 @@ export async function startDaemon(options) {
                 const owned = orchidBranches(r.project.ledger);
                 const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
                 const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
-                const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
+                const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
                 if (report.done.length || report.left.length) {
                     r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "branchTidy");
                     act(r, "branchTidy", `Branches: ${[...report.done, ...report.left].join("; ")}.`);

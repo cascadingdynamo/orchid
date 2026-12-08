@@ -217,7 +217,8 @@ export function tidyBranches(p, o) {
             report.done.push(`would archive ${name} (no commits for ${idle} days) as refs/archive/${name}`);
             continue;
         }
-        const archived = writeArchive(p, name, tip, remote);
+        const here = !!o.localOnly?.has(name);
+        const archived = writeArchive(p, name, tip, remote && !here);
         if (!archived.ok) {
             report.left.push(`${name}: ${archived.problem}, so kept${archived.wrote ? " the branch" : ""}.`);
             continue;
@@ -234,7 +235,7 @@ export function tidyBranches(p, o) {
             else
                 report.left.push(`${name}: archived, but could not delete it on ${p.remote}.`);
         }
-        report.done.push(`archived ${name} (no commits for ${idle} days) as ${archive}${remote ? ` on ${p.remote}` : ""}`);
+        report.done.push(`archived ${name} (no commits for ${idle} days) as ${archive}${remote && !here ? ` on ${p.remote}` : " here only"}`);
     }
     return report;
 }

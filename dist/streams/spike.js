@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { archiveBranch } from "../git/branches.js";
+import { ConfirmInDiscord, requireOwner } from "../authority/owner-only.js";
 /**
  * Spikes (#136): short exploration tasks whose code is thrown away. A stream holding a spike task
  * never lands: no push, no PR, no merge, and no record of a merge. This is the one predicate
@@ -27,6 +28,8 @@ export function spikeNeverLands(ledger, stream) {
     const which = spikes.map((t) => t.id).join(", ");
     return `Stream ${stream} is a spike (${which}): spike code never lands on main, so it gets no push, no PR and no merge. Record what it taught in the stream notes; its branch is kept.`;
 }
+/** Event logged when finishSpikeStream closes a spike stream. */
+export const SPIKE_FINISHED = "stream.spike_finished";
 /** The event `orchid task done --finding` records; the stream notes get the same line. */
 export const SPIKE_FINDING = "spike.finding";
 /** The notes line `orchid task done <id> --finding` writes, which the done gate looks for. */
@@ -71,7 +74,7 @@ export function finishSpikeStream(ledger, place, stream) {
         if (a.problem)
             out.problem = a.problem;
     }
-    ledger.logEvent("stream.spike_finished", { stream, tasks: tasks.map((t) => t.id), ...out });
+    ledger.logEvent(SPIKE_FINISHED, { stream, tasks: tasks.map((t) => t.id), ...out });
     return out;
 }
 /**
@@ -119,4 +122,43 @@ export function countSpikeCall(ledger, budget, agent, cmd = "orchid", now = Date
             `Record what it taught and stop: \`${cmd} task done ${task} --finding "<what you learned>"\`. If the question needs more, say so in the finding; the orchestrator asks the owner.`);
     })
         .immediate();
+}
+/**
+ * Why a task's kind is locked, or undefined. A kind is locked once the task has left
+ * inbox/planned/ready, once a spike has its finding, or once its spike stream was finished:
+ * flipping it then would let work skip gates (a spike done with a finding turned normal and
+ * landed, #136 review). One rule for every path that changes a kind.
+ */
+export function kindLockReason(ledger, task) {
+    if (!["inbox", "planned", "ready"].includes(task.status))
+        return `it is ${task.status}`;
+    if (ledger.eventsSince(0, SPIKE_FINDING).some((e) => e.payload.task === task.id))
+        return "it has a recorded spike finding";
+    if (ledger.eventsSince(0, SPIKE_FINISHED).some((e) => (e.payload.tasks ?? []).includes(task.id)))
+        return "its spike stream was finished";
+    return undefined;
+}
+/** Refuse a change of `task`'s kind to `to` by anyone but the owner while the kind is locked. Same kind: nothing to check. */
+export function requireKindChange(ledger, who, task, from, to) {
+    if (from === to)
+        return;
+    const why = kindLockReason(ledger, task);
+    if (!why)
+        return;
+    try {
+        requireOwner(who, "task.kind");
+    }
+    catch (err) {
+        if (err instanceof ConfirmInDiscord)
+            throw err;
+        throw new Error(`Refused: ${task.id}'s kind is locked (${why}). ${err.message}`);
+    }
+}
+/** A spike stream, or one a spike finished: reopening it is the owner's. */
+export function spikeStreamEver(ledger, stream) {
+    return isSpikeStream(ledger, stream) || ledger.eventsSince(0, SPIKE_FINISHED).some((e) => e.payload.stream === stream);
+}
+/** The branches of spike streams, live or finished: archived here only, never pushed (tidyBranches' localOnly). */
+export function spikeBranches(ledger) {
+    return new Set(ledger.listStreams().flatMap((s) => (s.branch && spikeStreamEver(ledger, s.id) ? [s.branch] : [])));
 }

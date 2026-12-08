@@ -13,8 +13,9 @@ import { readInsideOnce } from "./images.js";
  *   key and settings files such as .env, *.pem, id_rsa, .npmrc), or one in .git or .orchid;
  * - content with a secret in it: a private-key header or a common token prefix (ghp_, github_pat_,
  *   sk-, xox., glpat-, AKIA), in the file, inside a zip, or inside a gzip (and a tar in it);
- * - HTML or SVG that reaches outside itself: src/href/url() to another host, @import, <base>,
- *   a meta refresh, or a network call (fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon);
+ * - HTML or SVG that reaches other hosts in a common way (best effort, externalIn): src, href,
+ *   srcset or url() to another host, @import, <base>, a meta refresh, or a network call (fetch,
+ *   XMLHttpRequest, WebSocket, EventSource, sendBeacon);
  * - an archive Orchid cannot look inside (encrypted, zip64, an unknown method, nested, 7z, rar...).
  *
  * The copy lives in `.orchid/artifacts`, so it outlives the worktree; the Discord bot uploads it
@@ -23,7 +24,7 @@ import { readInsideOnce } from "./images.js";
 export const ARTIFACT_POSTED = "artifact.posted";
 /** Read and checked whole up to this size; a bigger file stays on this machine, posted by path and size. */
 export const ARTIFACT_READ_MAX = 100 * 1024 * 1024;
-/** What one archive may unpack to while it is checked, against zip bombs. */
+/** What one artifact may unpack to in all while it is checked, against zip bombs. */
 const UNPACK_MAX = 200 * 1024 * 1024;
 const SECRETS = [
     [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/, "a private key"],
@@ -51,15 +52,101 @@ const EXTERNAL = [
     [new RegExp(String.raw `\blocation(?:\.href)?\s*=\s*["'\`]\s*${SCHEME}`, "i"), "a redirect to another host"],
 ];
 const PAGE = /\.(?:html?|xhtml|svg)$/i;
-/** Why an HTML or SVG page is not self-contained, or undefined when it is. */
-export function externalIn(page) {
-    return EXTERNAL.find(([re]) => re.test(page))?.[1];
+const NAMED = { colon: ":", sol: "/", bsol: "\\", period: ".", lpar: "(", rpar: ")", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", tab: "\t", newline: "\n", nbsp: " " };
+/** The page with character references decoded (`&#x2F;`, `&#47`, `&colon;`...), as a browser reads attribute values. */
+function decodeEntities(text) {
+    return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));?/gi, (m, hex, dec, name) => {
+        if (hex || dec) {
+            const code = parseInt(hex ?? dec, hex ? 16 : 10);
+            return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+        }
+        return NAMED[name.toLowerCase()] ?? m;
+    });
 }
-/** Archives Orchid cannot look inside. */
-const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|jar|apk|dmg|iso)$/i;
-const ARCHIVE = /\.(?:zip|gz|tgz|tar)$/i;
+/** Quoted attribute values with whitespace and control characters taken out: browsers skip them in a URL (`h t\ttps://`). */
+function squeezeValues(text) {
+    return text.replace(/(=\s*)(["'])([\s\S]*?)\2/g, (_m, eq, q, v) => `${eq}${q}${v.replace(/[\s\u0000-\u001f]+/g, "")}${q}`);
+}
+/** A srcset with a candidate on another host, after the first one too (`a.png 1x, https://x/b.png 2x`). */
+function srcsetExternal(text) {
+    for (const m of text.matchAll(/\b(?:srcset|imagesrcset)\s*=\s*(["'])([\s\S]*?)\1/gi)) {
+        for (const candidate of m[2].split(",")) {
+            const url = candidate.trim().split(/\s+/)[0] ?? "";
+            if (new RegExp(`^${SCHEME}`, "i").test(url.replace(/[\u0000-\u001f]/g, "")))
+                return true;
+        }
+    }
+    return false;
+}
+/**
+ * Why an HTML or SVG page reaches another host, or undefined. Best effort: it catches the common
+ * ways (src/href/srcset/url()/@import to another host, <base>, a meta refresh, network calls),
+ * after decoding character references and taking whitespace out of attribute values. It is not a
+ * sandbox; a page written to hide a fetch can get past it.
+ */
+export function externalIn(page) {
+    const decoded = decodeEntities(page);
+    if (srcsetExternal(decoded))
+        return "a srcset image on another host";
+    for (const text of [decoded, squeezeValues(decoded)]) {
+        const hit = EXTERNAL.find(([re]) => re.test(text))?.[1];
+        if (hit)
+            return hit;
+    }
+    return undefined;
+}
+/** Archive formats Orchid cannot look inside, by name. */
+const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|dmg|iso)$/i;
+/** What the bytes are, by their magic numbers, not their name: a renamed archive, a .docx or an .svgz is still read. */
+function sniff(name, data) {
+    const at = (i, ...b) => b.every((x, k) => data[i + k] === x);
+    if (at(0, 0x50, 0x4b, 0x03, 0x04) || at(0, 0x50, 0x4b, 0x05, 0x06))
+        return "zip";
+    if (at(0, 0x1f, 0x8b))
+        return "gzip";
+    if (data.length >= 262 && data.subarray(257, 262).toString("latin1") === "ustar")
+        return "tar";
+    if (at(0, 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c) || data.subarray(0, 4).toString("latin1") === "Rar!" || at(0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00) || data.subarray(0, 3).toString("latin1") === "BZh" || at(0, 0x28, 0xb5, 0x2f, 0xfd))
+        return "opaque";
+    return OPAQUE.test(name) ? "opaque" : "file";
+}
+/** What one artifact may unpack to in all, counted on the bytes actually inflated, against zip bombs. */
+class Unpacked {
+    label;
+    limit;
+    left;
+    constructor(label, limit) {
+        this.label = label;
+        this.limit = limit;
+        this.left = limit;
+    }
+    over() {
+        return new Error(`${this.label} unpacks to more than ${+(this.limit / 1048576).toFixed(3)} MB, which Orchid will not check.`);
+    }
+    /** Inflate with the room left as the hard limit; the declared sizes in headers are not trusted. */
+    inflate(fn, raw) {
+        if (this.left <= 0)
+            throw this.over();
+        let out;
+        try {
+            out = fn(raw, { maxOutputLength: this.left });
+        }
+        catch (err) {
+            if (err instanceof RangeError || /maxOutputLength|larger than/i.test(err.message))
+                throw this.over();
+            throw new Error(`${this.label} could not be unpacked to check it: ${err.message}`);
+        }
+        return this.take(out);
+    }
+    take(data) {
+        this.left -= data.length;
+        if (this.left < 0)
+            throw this.over();
+        return data;
+    }
+}
 /** The files in a zip, unpacked; throws when one cannot be read and checked. */
-function zipEntries(zip, label) {
+function zipEntries(zip, label, room) {
     let eocd = -1;
     for (let i = zip.length - 22; i >= Math.max(0, zip.length - 65_557); i--) {
         if (zip.readUInt32LE(i) === 0x06054b50) {
@@ -74,7 +161,6 @@ function zipEntries(zip, label) {
     if (count === 0xffff || at === 0xffffffff)
         throw new Error(`${label} is a zip64 archive, which Orchid cannot check. Zip it without zip64.`);
     const out = [];
-    let total = 0;
     for (let n = 0; n < count; n++) {
         if (at + 46 > zip.length || zip.readUInt32LE(at) !== 0x02014b50)
             throw new Error(`${label} is not a zip Orchid can read.`);
@@ -98,14 +184,11 @@ function zipEntries(zip, label) {
             throw new Error(`${label} is not a zip Orchid can read.`);
         const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
         const raw = zip.subarray(start, start + packed);
-        total += size;
-        if (total > UNPACK_MAX)
-            throw new Error(`${label} unpacks to more than ${UNPACK_MAX / 1048576} MB, which Orchid will not check.`);
         let data;
         if (method === 0)
-            data = Buffer.from(raw);
+            data = room.take(Buffer.from(raw));
         else if (method === 8)
-            data = inflateRawSync(raw, { maxOutputLength: UNPACK_MAX });
+            data = room.inflate(inflateRawSync, raw);
         else
             throw new Error(`${label} stores ${name} in a way Orchid cannot read (method ${method}). Use ordinary zip compression.`);
         out.push({ name, data });
@@ -122,36 +205,40 @@ function tarEntries(tar) {
         const field = (from, len) => head.subarray(from, from + len).toString("utf8").replace(/\0.*$/s, "");
         const name = [field(345, 155), field(0, 100)].filter(Boolean).join("/");
         const size = parseInt(field(124, 12).trim() || "0", 8) || 0;
-        out.push({ name, data: tar.subarray(at + 512, at + 512 + size) });
+        // Only regular files carry content to check (type "0" or NUL); links and folders have none.
+        if (["0", "", "7"].includes(field(156, 1)))
+            out.push({ name, data: tar.subarray(at + 512, at + 512 + size) });
         at += 512 + Math.ceil(size / 512) * 512;
     }
     return out;
 }
 /** The files to check inside an archive, or the file itself. Nested archives are refused. */
-function contents(name, data, label, depth = 0) {
-    if (OPAQUE.test(name))
+function contents(name, data, label, room, depth = 0) {
+    const kind = sniff(name, data);
+    if (kind === "opaque")
         throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
-    if (!ARCHIVE.test(name))
+    if (kind === "file")
         return [{ name, data }];
     if (depth > 0)
         throw new Error(`${label} holds another archive (${name}), which Orchid does not unpack to check. Put its files in the zip directly.`);
-    if (/\.zip$/i.test(name))
-        return zipEntries(data, label).flatMap((e) => contents(e.name, e.data, label, depth + 1));
-    if (/\.tar$/i.test(name))
-        return tarEntries(data).flatMap((e) => contents(e.name, e.data, label, depth + 1));
-    const inner = gunzipSync(data, { maxOutputLength: UNPACK_MAX });
-    const unzipped = name.replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
-    return /\.tar$/i.test(unzipped) ? tarEntries(inner).flatMap((e) => contents(e.name, e.data, label, depth + 1)) : contents(unzipped, inner, label, depth + 1);
+    if (kind === "zip")
+        return zipEntries(data, label, room).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
+    if (kind === "tar")
+        return tarEntries(data).flatMap((e) => contents(e.name, e.data, label, room, depth + 1));
+    const inner = room.inflate(gunzipSync, data);
+    const unzipped = name.replace(/\.svgz$/i, ".svg").replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
+    // A gzip holds one file; a tar inside it is read as part of the same archive.
+    return sniff(unzipped, inner) === "tar" ? tarEntries(inner).flatMap((e) => contents(e.name, e.data, label, room, depth + 1)) : contents(unzipped, inner, label, room, depth + 1);
 }
 /**
  * Why `bytes` (a file called `name`) must not leave this machine, or undefined. Checks the name and
  * content of the file, and of every file inside a zip, gzip or tar.
  */
-export function artifactProblem(name, bytes) {
+export function artifactProblem(name, bytes, unpackLimit = UNPACK_MAX) {
     const label = path.basename(name);
     let entries;
     try {
-        entries = contents(name, bytes, label);
+        entries = contents(name, bytes, label, new Unpacked(label, unpackLimit));
     }
     catch (err) {
         return err.message;

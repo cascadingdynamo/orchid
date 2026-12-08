@@ -83,7 +83,7 @@ import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
 import { ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
-import { finishSpikeStream, findingLine, isSpikeTask, kindMix, SPIKE_FINDING, spikeNeverLands } from "../streams/spike.js";
+import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { describeStreamModes, effectiveMode, setStreamMode, setTaskMode } from "../ledger/modes.js";
@@ -593,6 +593,12 @@ export async function runCli(argv, deps) {
         return true;
     };
     let taskExit = 0;
+    /** An agent working on one task posts for that task only: a --task naming another is refused (the owner may name any). */
+    const ownTaskOnly = (named, command) => {
+        const own = deps.env.ORCHID_TASK_ID;
+        if (named && own && named !== own && me().kind !== "owner")
+            throw new Error(`Refused: you work on ${own}, so orchid ${command} posts for ${own} only, not ${named}.`);
+    };
     /** A spike stream with every task done or dropped is finished: dropped, branch archived here, slot free (#136). */
     const spikeFinished = (stream) => {
         if (!stream)
@@ -786,6 +792,7 @@ export async function runCli(argv, deps) {
         const t = p.ledger.getTask(id);
         if (!t)
             throw new Error(`No task with id ${id}`);
+        requireKindChange(p.ledger, me(), t, taskKind(p.ledger, id), kind);
         const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: kind === "spike" }]) : undefined;
         if (mixed)
             throw new Error(`Refused: ${mixed}`);
@@ -1344,6 +1351,10 @@ export async function runCli(argv, deps) {
             requireOwner(me(), "force");
         if (!p.ledger.getStream(name))
             throw new Error(`No stream with id ${name}`);
+        // A dropped spike stream was finished by design: reopening it is the owner's (#136).
+        const current = p.ledger.getStream(name);
+        if (opts.status && opts.status !== current.status && (current.status === "dropped" || current.status === "merged") && spikeStreamEver(p.ledger, name))
+            requireOwner(me(), "stream.reopen-spike");
         // A spike never lands, so it is never recorded as merged either; --force does not change that.
         const spike = opts.status === "merged" ? spikeNeverLands(p.ledger, name) : undefined;
         if (spike) {
@@ -1494,7 +1505,7 @@ export async function runCli(argv, deps) {
         catch {
             // No forge to ask: then nothing is known to have an open PR beyond what git shows.
         }
-        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, me().id) });
+        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), localOnly: spikeBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, me().id) });
         if (!r.done.length && !r.left.length)
             return deps.out("Nothing to tidy.");
         for (const l of r.done)
@@ -1979,6 +1990,7 @@ export async function runCli(argv, deps) {
         .option("--question <id>", "show it in #inbox with this question", parseIntStrict)
         .action((file, opts) => {
         const p = open();
+        ownTaskOnly(opts.task, "image");
         const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
         const task = taskId ? p.ledger.getTask(taskId) : undefined;
         if (taskId && !task)
@@ -2001,12 +2013,13 @@ export async function runCli(argv, deps) {
     });
     program
         .command("share <file>")
-        .description("Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML that loads anything from another host.")
+        .description("Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML using common ways a page reaches other hosts (best effort).")
         .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
         .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
         .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
         .action((file, opts) => {
         const p = open();
+        ownTaskOnly(opts.task, "share");
         const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
         if (!taskId)
             throw new Error("Which spike? Pass --task <id>.");
