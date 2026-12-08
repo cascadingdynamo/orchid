@@ -114,6 +114,12 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
 | Linux without them | Agents do not start. Orchid sends one alert and `orchid doctor` fails with the fix: `sudo pacman -S bubblewrap socat` (Arch-based), `sudo apt install bubblewrap socat` (Ubuntu-based). On Ubuntu 24.04 and later, AppArmor may also block bubblewrap; doctor prints the fix. |
 | macOS | Sandboxed (Seatbelt). |
 | Windows | No sandbox (Claude Code sandboxes only under WSL2). Agents do not start unless you set `agentSandbox.required` to `false`; then they run in restricted mode. |
+| WSL2 | Sandboxed, as Linux. `wsl -l -v` must show VERSION 2. Keep the project on WSL's own disk (not under /mnt/<drive>, e.g. /mnt/c or /mnt/d) and install Claude Code inside WSL. |
+
+A refused start prints its reason and both ways forward in the terminal on every `orchid supervise`
+(#alerts gets it once per reason), and the last line says nothing runs until you fix it and
+restart (with Discord: `/orchid resume`, which answers with the reason again while the cause still
+holds).
 
 ### Restricted mode (no operating system sandbox)
 

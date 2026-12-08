@@ -184,4 +184,6 @@ sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) close
 gap: agents' shell commands cannot write the ledger, the lock or the main checkout, read your
 logins, or reach sites past the package registry. Acting through the daemon (above) keeps every
 `orchid` command working inside it. In every mode, deleting work and rewriting history ask you
-first, with an undo point. [The agent sandbox](sandbox.md) has what it covers and what it does not.
+first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
+no agents unless you choose restricted mode, and says so on every start.
+[The agent sandbox](sandbox.md) has what it covers and what it does not.
