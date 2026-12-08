@@ -28,8 +28,10 @@ const KINDS = { "160000": "a submodule link", "040000": "a folder", "120000": "a
  * The entry at `file` in `rev`: absent only when git lists `rev` and confirms no such entry; a
  * regular file (mode 100644 or 100755) with its text; any other mode (a submodule link, a folder,
  * a symlink) by what it is, unread. Not ok when git can't list or show it, or it is too big to read.
+ * `side` says whether `rev` is the branch or the base it would land on: the advice for a file too
+ * big to read differs, since the branch can't shrink the base's copy.
  */
-export function blobAt(root, rev, file) {
+export function blobAt(root, rev, file, side = "branch") {
     const listed = run(root, ["ls-tree", "-z", "-l", `${rev}^{commit}`, "--", file]);
     if (listed === undefined)
         return failed(`git could not list ${short(rev)}`, REFETCH);
@@ -40,8 +42,12 @@ export function blobAt(root, rev, file) {
     const [mode, , oid, size] = line.slice(0, line.indexOf("\t")).split(/ +/);
     if (mode !== "100644" && mode !== "100755")
         return ok({ kind: "other", what: KINDS[mode ?? ""] ?? `an entry of mode ${mode}` });
-    if (Number(size) > GATE_READ_LIMIT)
-        return failed(`${file} at ${short(rev)} is larger than Orchid reads (64 MB)`, `Take ${file} out of the branch or make it smaller; Orchid tries again on its own.`);
+    if (Number(size) > GATE_READ_LIMIT) {
+        const fix = side === "base"
+            ? `${file} is that big on the base, so the branch can't change it: make it smaller on the base, or merge the PR yourself with \`orchid stream merge\`.`
+            : `Take ${file} out of the branch or make it smaller; Orchid tries again on its own.`;
+        return failed(`${file} at ${short(rev)} is larger than Orchid reads (64 MB)`, fix);
+    }
     // By the object id just listed: the name is never parsed again.
     const text = run(root, ["cat-file", "blob", oid]);
     if (text === undefined)

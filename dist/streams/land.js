@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
-import { isProtectedPath, protectedChange } from "../authority/index.js";
+import { isProtectedPath, protectedChange, protectedUnder } from "../authority/index.js";
 import { blobAt } from "../git/gate-read.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
@@ -60,8 +60,9 @@ function gitOut(root, args) {
 /**
  * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
  * is protected, and a digest of those changes. Empty when it changes none; `problem` says why
- * the changed files can't be known (#293) and `fix` what to do. With `baseSha` (the forge's head of the base) that is
- * the base, as in changedAgainstBase: the local refs are agent-writable.
+ * the changed files can't be known (#293) and `fix` what to do. `baseSha` is the forge's head of the
+ * base, never a local ref: those are agent-writable. A symlink or submodule link at a folder a
+ * protected path could lie under (`.claude`) holds too: what lands there is out of Orchid's sight.
  */
 export function protectedFilesChanged(root, config, headSha, baseSha) {
     const changed = changedAgainstBase(root, config, headSha, baseSha);
@@ -76,8 +77,21 @@ export function protectedFilesChanged(root, config, headSha, baseSha) {
     // unprotected submodule bump or large file never holds the PR.
     const cantShow = (paths) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}`, fix: REFETCH });
     const files = [];
-    for (const p of names.filter(isProtectedPath)) {
-        const before = blobAt(root, from, p);
+    for (const p of names) {
+        const under = protectedUnder(p);
+        if (under) {
+            // Only a link on the branch matters: one the branch takes away leaves the folder to the tree.
+            const after = blobAt(root, headSha, p);
+            if (!after.ok)
+                return { files: [], stat: "", digest: "", problem: after.why, fix: after.fix };
+            if (after.out.kind === "other") {
+                files.push({ path: p, why: `${p} is ${after.out.what} on the branch, so ${under} could be anything.` });
+                continue;
+            }
+        }
+        if (!isProtectedPath(p))
+            continue;
+        const before = blobAt(root, from, p, "base");
         if (!before.ok)
             return { files: [], stat: "", digest: "", problem: before.why, fix: before.fix };
         const after = blobAt(root, headSha, p);
@@ -95,6 +109,17 @@ export function protectedFilesChanged(root, config, headSha, baseSha) {
     if (diff === undefined || stat === undefined)
         return cantShow(paths);
     return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+}
+/**
+ * Whether a branch seems to change protected files, against the local base refs: for a notice
+ * only, never for a hold, since an agent can move those refs. When it can't tell, it says yes.
+ */
+export function seemsToChangeProtected(root, config, headSha) {
+    const changed = changedAgainstBase(root, config, headSha);
+    if (unknownChanges(config, headSha, changed) || !changed.base)
+        return true;
+    const found = protectedFilesChanged(root, config, headSha, changed.base);
+    return found.problem !== undefined || found.files.length > 0;
 }
 const textOf = (e) => (e.kind === "file" ? e.text : undefined);
 /**
