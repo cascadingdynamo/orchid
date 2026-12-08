@@ -77,6 +77,8 @@ export function supervisedSpawnProblem(input, role, cmd) {
 export class WorkerPool {
     o;
     running = new Map();
+    /** Stopped starts still waiting on their socket, per agent: a restart waits for them before it serves. */
+    unwinding = new Map();
     constructor(o) {
         this.o = o;
     }
@@ -96,39 +98,43 @@ export class WorkerPool {
         const { project, config, runner } = this.o;
         const { ledger } = project;
         const root = project.paths.root;
+        // Every refusal before the start is reserved is said the same way: the error, and a worker.refused event.
+        const refuse = (reason, place) => {
+            if (ledger.isOpen)
+                ledger.logEvent("worker.refused", { agent: req.agent, type: req.type, ...(place ? { place } : {}), reason }, "supervisor");
+            return new Error(reason);
+        };
         const agent = ledger.getAgent(req.agent);
         if (!agent)
-            throw new Error(`No agent ${req.agent}.`);
+            throw refuse(`No agent ${req.agent}.`);
         // A row from before ids were checked: its id becomes a folder and a socket name, so it must be a name.
         const badId = agentIdProblem(agent.id);
         if (badId)
-            throw new Error(`${badId} Register the worker again under a plain id.`);
+            throw refuse(`${badId} Register the worker again under a plain id.`);
         if (this.running.has(agent.id))
-            throw new Error(`${agent.id} already runs in a session of its own.`);
+            throw refuse(`${agent.id} already runs in a session of its own.`);
         const pluginDir = this.o.pluginDir();
         const type = workerType(pluginDir, req.type);
         if (!type)
-            throw new Error(`No worker type ${req.type}. Types: ${this.types().join(", ") || "none (Orchid's plugin is missing)"}.`);
+            throw refuse(`No worker type ${req.type}. Types: ${this.types().join(", ") || "none (Orchid's plugin is missing)"}.`);
         const kind = rowKind(ledger, agent);
         if (!rowKindsFor(type.type).includes(kind))
-            throw new Error(`${agent.id} is ${kind === "bound-reviewer" ? "a blind reviewer (orchid:blind-reviewer)" : `registered as ${kind === "reviewer" ? "a reviewer" : "an implementer"}`}, which ${type.type} does not run.`);
+            throw refuse(`${agent.id} is ${kind === "bound-reviewer" ? "a blind reviewer (orchid:blind-reviewer)" : `registered as ${kind === "reviewer" ? "a reviewer" : "an implementer"}`}, which ${type.type} does not run.`);
         const place = agent.worktree_path;
         if (!place || !isWorkerPlace(root, place))
-            throw new Error(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`);
+            throw refuse(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`, place);
         // One running agent per place: a second would write where the first works (a reviewer pointed at
         // a running stream's worktree, say), and one editor per stream is the rule.
         const busy = ledger.listAgents().find((a) => a.id !== agent.id && a.status === "running" && !!a.worktree_path && samePlace(a.worktree_path, place));
         if (busy)
-            throw new Error(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`);
+            throw refuse(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`, place);
         // The owner's local Claude Code settings (turned-off skills, local plugins) hold in a worker's place too (#265).
         let owner;
         try {
             owner = copyOwnerSessionFiles(root, place);
         }
         catch (err) {
-            const reason = err.message;
-            ledger.logEvent("worker.refused", { agent: agent.id, place, reason }, "supervisor");
-            throw new Error(`Not starting ${agent.id}: ${reason}`);
+            throw refuse(`Not starting ${agent.id}: ${err.message}`, place);
         }
         if (owner.excludeSkipped)
             ledger.logEvent("worker.git_exclude_skipped", { agent: agent.id, place, reason: owner.excludeSkipped }, "supervisor");
@@ -137,12 +143,20 @@ export class WorkerPool {
         const cache = sessionCacheDir(root, agent.id);
         const plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
         if (plan.mode === "refused")
-            throw new Error(`Not starting ${agent.id}: ${plan.reason}`);
-        const r = { info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() }, lastText: "", closing: false };
+            throw refuse(`Not starting ${agent.id}: ${plan.reason}`, place);
         // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
         const claimed = kind === "bound-reviewer";
         if (claimed && !claimReviewerSession(ledger, agent.id, session))
-            throw new Error(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`);
+            throw refuse(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`, place);
+        let started;
+        const r = {
+            info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() },
+            lastText: "",
+            closing: false,
+            before: agent,
+            claimed,
+            started: new Promise((resolve) => (started = resolve)),
+        };
         // Reserved before the first wait: a second start for this agent, another editor for its stream
         // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
         this.running.set(agent.id, r);
@@ -159,6 +173,11 @@ export class WorkerPool {
                 throw new Error(`Orchid stopped while ${agent.id} was starting.`);
         };
         try {
+            // A stopped start of this agent may still be serving its socket: its path is free once it has ended.
+            const previous = this.unwinding.get(agent.id);
+            if (previous)
+                await previous;
+            stillOurs();
             if (this.o.serve) {
                 r.server = await this.o.serve(socket, bound);
                 r.info.socket = r.server.path;
@@ -190,32 +209,39 @@ export class WorkerPool {
             });
         }
         catch (err) {
-            await this.abandonStart(r, agent, claimed);
+            await this.abandonStart(r);
+            started();
             throw err;
         }
+        started();
         ledger.logEvent("worker.started", { agent: agent.id, type: type.type, session, place, sandbox: r.info.sandbox }, "supervisor");
         void this.consume(r, r.session);
         return r.info;
     }
-    /**
-     * Undo a start that never got its session: its place in the pool (only while it is still this
-     * start's), its socket, a blind reviewer's session claim, and the row's session and status as they
-     * were. A row someone moved on meanwhile (the supervisor marks stopped work paused) keeps its status.
-     */
-    async abandonStart(r, before, claimed) {
+    /** Undo a start that never got its session: its place in the pool (only while it is still this start's), what it wrote, and its socket. */
+    async abandonStart(r) {
         r.closing = true;
-        if (this.running.get(before.id) === r)
-            this.running.delete(before.id);
+        if (this.running.get(r.info.agent) === r)
+            this.running.delete(r.info.agent);
+        this.unwrite(r);
         await r.server?.close();
+    }
+    /**
+     * Put back what a start that never got its session wrote: a blind reviewer's session claim, and the
+     * row's session and status as they were. Only while they are still this start's: a later start's
+     * claim and row are left alone, and a row someone moved on meanwhile (the supervisor marks stopped
+     * work paused) keeps its status. Synchronous, so a stop has undone it before anything else reads the row.
+     */
+    unwrite(r) {
         const { ledger } = this.o.project;
         if (!ledger.isOpen)
             return;
-        const session = r.info.session;
-        if (claimed)
-            releaseReviewerSession(ledger, before.id, session);
-        const now = ledger.getAgent(before.id);
+        const { agent, session } = r.info;
+        if (r.claimed)
+            releaseReviewerSession(ledger, agent, session);
+        const now = ledger.getAgent(agent);
         if (now?.session_id === session)
-            ledger.updateAgent(before.id, { session_id: before.session_id, ...(now.status === "running" ? { status: before.status } : {}) }, "supervisor");
+            ledger.updateAgent(agent, { session_id: r.before.session_id, ...(now.status === "running" ? { status: r.before.status } : {}) }, "supervisor");
     }
     /** Close one worker's session for Orchid's own reasons (a stop, a pause, a limit): not the worker's end. */
     async stop(agent) {
@@ -224,6 +250,16 @@ export class WorkerPool {
             return false;
         r.closing = true;
         this.running.delete(agent);
+        if (!r.session) {
+            // A start still waiting: the row goes back now, so a restart reads it as it was before this
+            // start, and a restart waits for this start's socket to close before it serves its own.
+            this.unwrite(r);
+            this.unwinding.set(agent, r.started);
+            void r.started.then(() => {
+                if (this.unwinding.get(agent) === r.started)
+                    this.unwinding.delete(agent);
+            });
+        }
         r.session?.close();
         await r.server?.close();
         return true;

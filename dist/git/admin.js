@@ -119,7 +119,7 @@ function copyInto(root, dir) {
     const dotGit = path.join(dir, ".git");
     const git = lstatSync(dotGit, { throwIfNoEntry: false });
     if (git?.isSymbolicLink())
-        throw new Error(`${dotGit} is a link; remove the link at ${dotGit}, or make the place again.`);
+        throw new Error(`${dotGit} is a link; remove it, or make the place again.`);
     if (git?.isFile()) {
         const lines = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).join(" and ");
         return { excludeSkipped: `${dotGit} is a file pointing at another git folder, which Orchid does not write, so git there is not told to ignore ${lines}. Add them to that repository's info/exclude, or a commit in ${dir} may take them.` };
@@ -143,7 +143,7 @@ function copyInto(root, dir) {
 function realFolder(dir) {
     const st = lstatSync(dir, { throwIfNoEntry: false });
     if (st?.isSymbolicLink())
-        throw new Error(`${dir} is a link; remove the link at ${dir}.`);
+        throw new Error(`${dir} is a link; remove it.`);
     if (st && !st.isDirectory())
         throw new Error(`${dir} is a file where a folder belongs; remove it.`);
     if (!st)
