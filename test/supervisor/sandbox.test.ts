@@ -71,7 +71,7 @@ describe("the agent sandbox in the supervisor", () => {
       const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, claudeVersion: () => version });
       const chat: string[] = [];
       const terminal: string[] = [];
-      sup.on({ alert: (a, o) => (terminal.push(a), o?.told ? undefined : chat.push(a)) });
+      sup.on({ alert: (a, o) => (terminal.push(a), o?.told ? undefined : (chat.push(a), o?.delivered?.())) });
       await sup.start();
       await sup.stop();
       return { chat, terminal, state: sup.state };
@@ -88,6 +88,22 @@ describe("the agent sandbox in the supervisor", () => {
     await start("2.0.0");
     const fifth = await start("1.0.0");
     expect(fifth.chat.filter((a) => a.startsWith("Not starting the orchestrator"))).toHaveLength(1);
+  });
+
+  it("a normal run without Discord clears the told halt, so chat gets the same halt again later (#127)", async () => {
+    const t = setup();
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const start = async (version: string, terminal = false) => {
+      const sup = new Supervisor({ project: t.project, config, runner: t.runner, idleCheckMs: 50, terminal, claudeVersion: () => version });
+      const chat: string[] = [];
+      sup.on({ alert: (a, o) => (o?.told ? undefined : (chat.push(a), o?.delivered?.())) });
+      await sup.start();
+      await sup.stop();
+      return chat.filter((a) => a.startsWith("Not starting the orchestrator"));
+    };
+    expect(await start("1.0.0")).toHaveLength(1);
+    await start("2.0.0", true); // runs normally, terminal only
+    expect(await start("1.0.0")).toHaveLength(1);
   });
 
   it("runs unsandboxed in restricted mode only when the owner turned the requirement off", async () => {

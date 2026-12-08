@@ -38,8 +38,11 @@ export interface SupervisorListener {
   text?(text: string): void;
   /** The orchestrator's answer to the owner: the last text of a turn that a message from the owner started (for #orchestrator). */
   reply?(text: string): void;
-  /** Something needs attention (for #alerts). `told`: chat had it in an earlier run; the terminal still prints it. */
-  alert?(text: string, o?: { told?: boolean }): void;
+  /**
+   * Something needs attention (for #alerts). `told`: chat had it in an earlier run; the terminal still prints it.
+   * `delivered`: call once chat has the post, so a later run counts it as told.
+   */
+  alert?(text: string, o?: { told?: boolean; delivered?: () => void }): void;
   /** The orchestrator was cleared and reloaded. */
   cleared?(info: { reason: ClearReason; from: string; to: string; checkpoint: "agent" | "auto" }): void;
   state?(state: SupervisorState): void;
@@ -240,8 +243,9 @@ export class Supervisor {
     const repeat = this.haltTold === text;
     this.haltTold = text;
     const told = !this.options.terminal && this.ledger.getSetting(HALT_KEY) === text;
-    if (!this.options.terminal) this.ledger.setSetting(HALT_KEY, text);
-    if (!repeat && !this.answering) this.emit("alert", text, { told });
+    // Stored only once chat has it, so a failed send posts again on the next start.
+    const delivered = () => this.ledger.setSetting(HALT_KEY, text);
+    if (!repeat && !this.answering) this.emit("alert", text, { told, delivered });
   }
 
   /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
@@ -439,7 +443,7 @@ export class Supervisor {
     }
     // Running normally again: the next halt is news, whatever it says.
     this.haltTold = undefined;
-    if (!this.options.terminal) this.ledger.setSetting(HALT_KEY, undefined);
+    this.ledger.setSetting(HALT_KEY, undefined);
     const pluginDir = this.pluginDir();
     this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
     this.pluginHeldNoted = false;

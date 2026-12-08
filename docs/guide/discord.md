@@ -51,7 +51,8 @@ it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resu
 `answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
 stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
 holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #alerts gets each
-halt once; a restart with the same reason prints it only in the terminal. `/orchid pause` stops all
+halt once; a restart with the same reason prints it only in the terminal, unless the post failed
+to reach Discord, which posts it again. `/orchid pause` stops all
 Claude use: as at the usage limit, the orchestrator's session closes with its workers, running
 tasks are marked paused with a checkpoint, and Orchid's own jobs hold ([Paused](actors.md#paused));
 only `/orchid resume` starts it again, with the interrupted tasks first; lifted while a usage limit
