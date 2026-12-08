@@ -75,6 +75,23 @@ describe("orchid doctor and the project config", () => {
     expect(machineChecks({ root: repoWithConfig({ allowApiBilling: true }), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("ok");
     expect(machineChecks({ root: repoWithConfig({}), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
   });
+
+  it("with allowApiBilling and an API key in the environment, no subscription login is needed (#223)", () => {
+    const shell = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: false }) } });
+    // A fake key: only its presence counts.
+    const withKey = { ...env(), ANTHROPIC_API_KEY: "fake-key" };
+    const ok = machineChecks({ root: repoWithConfig({ allowApiBilling: true, apiBudget: { monthlyUsd: 10 } }), env: withKey, shell }).find((c) => c.name === "Claude login");
+    expect(ok).toMatchObject({ level: "ok", detail: expect.stringContaining("API billing") });
+    expect(ok!.detail).not.toContain("fake-key");
+    expect(machineChecks({ root: repoWithConfig({ allowApiBilling: true }), env: env(), shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
+    expect(machineChecks({ root: repoWithConfig({}), env: withKey, shell }).find((c) => c.name === "Claude login")?.level).toBe("fail");
+    // An empty variable is no key: the login check fails and never says the sessions use it.
+    for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) {
+      const empty = machineChecks({ root: repoWithConfig({ allowApiBilling: true, apiBudget: { monthlyUsd: 10 } }), env: { ...env(), [k]: "" }, shell }).find((c) => c.name === "Claude login");
+      expect(empty, k).toMatchObject({ level: "fail", detail: expect.stringContaining("not logged in") });
+      expect(empty!.detail, k).not.toContain("sessions use the API key");
+    }
+  });
 });
 
 describe("orchid doctor's login check", () => {

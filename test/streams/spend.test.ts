@@ -160,6 +160,109 @@ describe("API spend (#142)", () => {
     expect(existsSync(pending)).toBe(false);
   });
 
+  it("writes the turn to the pending file before the ledger: a kill after the ledger commit counts it twice at worst, never loses it (#223)", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const pending = path.join(tempDir(), "spend-pending.json");
+    const real = ledger.transaction.bind(ledger);
+    vi.spyOn(ledger, "transaction").mockImplementationOnce((fn) => {
+      // At the ledger write, the turn is already on disk.
+      expect(pendingSpent(pending, "2026-12", "api")).toBe(2);
+      real(fn);
+      // The process dies right after the ledger commit, before the account write.
+      throw new Error("killed");
+    });
+    expect(() => recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 2, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api", pending })).toThrow("killed");
+    expect(account.spent("2026-12")).toBe(0);
+    // The next run folds the file: the account gets the turn once; the ledger counts it a second time.
+    foldPendingSpend({ ledger, account, root: paths.root, pending });
+    expect(account.spent("2026-12")).toBe(2);
+    expect(ledger.apiSpent("2026-12")).toBe(4);
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("a turn the account refuses at turn end waits for the account alone, and reaches it on the next fold (#223)", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const pending = path.join(tempDir(), "spend-pending.json");
+    vi.spyOn(account, "addSpend").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    });
+    const r = recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 2, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api", pending });
+    expect(r).toMatchObject({ delta: 2, apiHeldForAccount: true });
+    expect(r.accountError?.message).toMatch(/SQLITE_BUSY/);
+    expect(ledger.apiSpent("2026-12")).toBe(2);
+    expect(account.spent("2026-12")).toBe(0);
+    expect(pendingSpent(pending, "2026-12", "api")).toBe(0);
+    expect(pendingSpent(pending, "2026-12", "api", "account")).toBe(2);
+    expect(foldPendingSpend({ ledger, account, root: paths.root, pending })).toEqual({ delta: 2 });
+    expect(ledger.apiSpent("2026-12")).toBe(2);
+    expect(account.spent("2026-12")).toBe(2);
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("an account refusal partway through a batch keeps only the rest: entries the account took are not sent again (#223)", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const pending = path.join(tempDir(), "spend-pending.json");
+    writeFileSync(
+      pending,
+      JSON.stringify([
+        { sessionId: "s0", month: "2026-12", billing: "api", usd: 1 },
+        { sessionId: "s0", month: "2026-12", billing: "api", usd: 2 },
+      ]),
+    );
+    const real = account.addSpend.bind(account);
+    let calls = 0;
+    const add = vi.spyOn(account, "addSpend").mockImplementation((...a) => {
+      if (++calls === 2) throw new Error("SQLITE_BUSY: database is locked");
+      real(...a);
+    });
+    const r = recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 4, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api", pending });
+    expect(r.accountError?.message).toMatch(/SQLITE_BUSY/);
+    // The first entry reached the account; the second and the turn wait for it.
+    expect(account.spent("2026-12")).toBe(1);
+    expect(ledger.apiSpent("2026-12")).toBe(7);
+    expect(pendingSpent(pending, "2026-12", "api")).toBe(0);
+    expect(pendingSpent(pending, "2026-12", "api", "account")).toBe(6);
+    add.mockClear();
+    foldPendingSpend({ ledger, account, root: paths.root, pending });
+    expect(add.mock.calls.map((c) => c[2])).toEqual([2, 4]);
+    expect(account.spent("2026-12")).toBe(7);
+    expect(ledger.apiSpent("2026-12")).toBe(7);
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("a turn end with entries the ledger has already adds them to the account only (#223)", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const pending = path.join(tempDir(), "spend-pending.json");
+    writeFileSync(pending, JSON.stringify([{ sessionId: "s0", month: "2026-12", billing: "api", usd: 3, inLedger: true }]));
+    const r = recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 2, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api", pending });
+    expect(r).toEqual({ delta: 2 });
+    expect(ledger.apiSpent("2026-12")).toBe(2);
+    expect(account.spent("2026-12")).toBe(5);
+    expect(existsSync(pending)).toBe(false);
+  });
+
+  it("sends API spend to the account before subscription spend, so a refused subscription entry holds no API spend (#223)", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const account = openAccount();
+    const pending = path.join(tempDir(), "spend-pending.json");
+    writeFileSync(pending, JSON.stringify([{ sessionId: "s0", month: "2026-12", billing: "subscription", usd: 5 }]));
+    const real = account.addSpend.bind(account);
+    vi.spyOn(account, "addSpend").mockImplementation((root, month, usd, billing) => {
+      if (billing === "subscription") throw new Error("SQLITE_BUSY: database is locked");
+      real(root, month, usd, billing);
+    });
+    const r = recordSpend({ ledger, account, root: paths.root, sessionId: "s1", cost: 2, last: new Map(), now: Date.parse("2026-12-08T10:00:00Z"), billing: "api", pending });
+    expect(r.accountError?.message).toMatch(/SQLITE_BUSY/);
+    expect(r.apiHeldForAccount).toBe(false);
+    expect(account.spent("2026-12")).toBe(2);
+    expect(pendingSpent(pending, "2026-12", "api", "account")).toBe(0);
+    expect(pendingSpent(pending, "2026-12", "subscription", "account")).toBe(5);
+  });
+
   it("an account database from before the billing column keeps its rows as API spend", () => {
     const file = path.join(tempDir(), "account.db");
     const old = new Database(file);

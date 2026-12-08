@@ -2403,11 +2403,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!claude) throw new Error("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
         const status = readAuthStatus(claude);
         for (const p of supervised) {
-          const problem = authProblem(status, loadConfig(p.root).allowApiBilling);
+          // The environment sessions start with: with allowApiBilling, an API key there stands in for a login.
+          const problem = authProblem(status, loadConfig(p.root).allowApiBilling, process.env);
           if (problem) throw new Error(`${p.name}: ${problem}`);
         }
         login = loginKind(status);
-        deps.out(`Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.`);
+        deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
       }
 
       let restart: (() => void) | undefined;

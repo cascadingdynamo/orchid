@@ -91,7 +91,8 @@ by accident.
 To run on API billing on purpose, answer `a` when `orchid setup` asks how you pay for Claude, or
 set `"allowApiBilling": true` in `orchid.config.json`. Sessions then keep the API key variables,
 and Orchid counts as API billing when Claude Code is logged in with an API account or one of those
-variables is set. API billing needs a monthly budget in US dollars, `apiBudget.monthlyUsd`; setup
+variables is set. With one of those variables set, Claude Code needs no login of its own: the
+sessions use the key. API billing needs a monthly budget in US dollars, `apiBudget.monthlyUsd`; setup
 asks for it, and `orchid doctor` reports it. The default is 0, and with 0 Orchid spends nothing:
 it does not start the orchestrator and says so once.
 
@@ -113,7 +114,8 @@ it does not start the orchestrator and says so once.
   the account database refused waits in `.orchid/spend-pending.json` and still counts toward the
   budgets; it leaves that file once both have taken it. With
   `apiBudget.accountMonthlyUsd` set, a failed write to the account total stops work too; without
-  it, one alert says the account total missed that turn.
+  it, one alert says the account total couldn't be updated, and Orchid adds that spend once the
+  account database takes it.
 - **When it starts again.** At the start of the next month (UTC), or when you raise the budget in
   `orchid.config.json` and send `/orchid resume` (or restart `orchid supervise`). A resume while
   still over the budget answers with the amount and the setting to raise, and starts nothing.

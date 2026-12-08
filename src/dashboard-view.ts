@@ -145,7 +145,7 @@ export interface ViewSource {
    * usage limits; API billing sees only its budget badge. Unknown: the limits it has readings for.
    */
   login?: LoginKind;
-  /** The environment sessions start with, for the API key variables' presence. Default: this process's. */
+  /** The environment sessions start with, for whether an API key variable is set. Default: this process's. */
   env?: Record<string, string | undefined>;
 }
 
