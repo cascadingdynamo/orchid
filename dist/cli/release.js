@@ -4,7 +4,7 @@ import { actor as callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
-import { checkDocs } from "../docs/docs.js";
+import { blockingDocFindings, checkDocs } from "../docs/docs.js";
 import { checkVersioning, planRelease, runRelease } from "../release/release.js";
 import { completeReleases, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
@@ -42,17 +42,15 @@ function releaseLedger(ctx) {
         return undefined;
     }
 }
-/** The release gate's doc check: staleness, broken references and generated sections, not size or orphans. */
+/** The release gate's doc check: correctness findings only, never advice (#140). */
 export function releaseDocProblems(program, root, config) {
     const catalog = loadCatalog(path.join(root, ".orchid"));
-    return checkDocs(root, config.docs, {
+    return blockingDocFindings(checkDocs(root, config.docs, {
         commands: new Set(commandPaths(program).map((c) => c.path)),
         configKeys: configKeys(),
         symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
         generators: generators(program, () => root),
-    })
-        .filter((f) => f.check === "stale" || f.check === "reference" || f.check === "generated")
-        .map((f) => ({ file: f.file, message: f.message }));
+    })).map((f) => ({ file: f.file, message: f.message }));
 }
 function override(opts) {
     if (opts.bump && (!BUMPS.includes(opts.bump) || opts.bump === "none"))

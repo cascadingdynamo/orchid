@@ -324,8 +324,8 @@ export async function runRelease(o) {
     if (config.requireFreshDocs && o.docs) {
         const problems = o.docs();
         if (problems.length)
-            throw new Error(`Docs are stale or broken, so no release (release.requireFreshDocs):\n${problems.slice(0, 10).map((p) => `- ${p.file}: ${p.message}`).join("\n")}${problems.length > 10 ? `\n- and ${problems.length - 10} more` : ""}\nRun orchid docs check.`);
-        step("Docs are fresh.");
+            throw new Error(`Docs are broken, so no release (release.requireFreshDocs):\n${problems.slice(0, 10).map((p) => `- ${p.file}: ${p.message}`).join("\n")}${problems.length > 10 ? `\n- and ${problems.length - 10} more` : ""}\nRun orchid docs check.`);
+        step("Docs are correct.");
     }
     for (const command of config.checks) {
         const r = runCheck(shell, root, command);

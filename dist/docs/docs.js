@@ -5,6 +5,12 @@ import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkStructure } from "./lean.js";
 export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
+/**
+ * Only correctness fails: broken references, out-of-date generated sections, decision frontmatter
+ * and topics, missing descriptions, and a project's own `docs.maxLines` caps. Size growth, long
+ * sections, staleness, orphans and code touched without its docs are advice (#140).
+ */
+export const blockingDocFindings = (found) => found.filter((f) => !f.advice);
 export const formatDocFinding = (f) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
 export const IGNORE_LINE = "<!-- docs-check: ignore-next-line -->";
 /** Before a fenced example of another project's setup: skip the whole block. */
@@ -104,6 +110,7 @@ export function touchedWithoutDocs(root, areas, base) {
             continue;
         out.push({
             check: "touched",
+            advice: true,
             file: area.docs[0] ?? area.name,
             message: `"${area.name}" code changed (${code.slice(0, 3).join(", ")}${code.length > 3 ? ", ..." : ""}) but none of its docs (${area.docs.join(", ")}). Update one, or add a commit trailer "Docs: unaffected — <reason>".`,
         });
@@ -132,7 +139,7 @@ export function staleDocs(root, areas, config) {
                 .filter(Boolean)
                 .filter((t) => Number(t) > verifiedAt).length;
             if (commits >= config.staleAfterCommits) {
-                out.push({ check: "stale", file: doc, area: area.name, commits, message: `${commits} commits to "${area.name}" code since this doc last changed or was verified. Update it, then \`orchid docs verify ${doc}\`.` });
+                out.push({ check: "stale", advice: true, file: doc, area: area.name, commits, message: `${commits} commits to "${area.name}" code since this doc last changed or was verified. Update it, then \`orchid docs verify ${doc}\`.` });
             }
         }
     }
@@ -321,6 +328,7 @@ export function checkSizes(root, config, base) {
             const pct = Math.round(((g.now - g.before) / g.before) * 100);
             out.push({
                 check: "size",
+                advice: true,
                 file: doc,
                 message: ownsPath(config.hubs, doc)
                     ? `grew ${pct}% on this branch (${g.before} → ${g.now} lines). It is a hub: hubs link, they do not grow. Move the new part into a topic file (docs/guide/<topic>.md), link it from here and map it.`
@@ -364,9 +372,9 @@ export function checkOrphans(root, config, areas) {
         if (ownsPath(config.hubs, doc) || ownsPath(config.history, doc) || doc.startsWith("docs/generated/"))
             continue;
         if (!reached.has(doc))
-            out.push({ check: "orphan", file: doc, message: "no hub links to it. Link it from a hub, merge it into another doc, or delete it." });
+            out.push({ check: "orphan", advice: true, file: doc, message: "no hub links to it. Link it from a hub, merge it into another doc, or delete it." });
         else if (areas.length && !ownsPath(mapped, doc))
-            out.push({ check: "orphan", file: doc, message: "no area maps it (docs.map or docs/doc-map.json). Map it, merge it, or delete it." });
+            out.push({ check: "orphan", advice: true, file: doc, message: "no area maps it (docs.map or docs/doc-map.json). Map it, merge it, or delete it." });
     }
     return out;
 }
@@ -429,7 +437,7 @@ export function checkDocs(root, config, ctx = {}) {
     const areas = docAreas(root, config);
     return [
         ...touchedWithoutDocs(root, areas, ctx.base),
-        ...staleDocs(root, areas, config).map(({ check, file, message }) => ({ check, file, message })),
+        ...staleDocs(root, areas, config).map(({ check, file, message, advice }) => ({ check, file, message, advice })),
         ...checkReferences(root, config, ctx),
         ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
         ...checkOrphans(root, config, areas),

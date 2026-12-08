@@ -123,7 +123,7 @@ function pending(ledger) {
  * Ask for an exception: a deliberate step backwards with a reason. The owner's own request
  * applies at once. An agent's for a warn-only metric is recorded with its reason and applies at
  * once too (owner, 2026-12-05: questions should be rare); only a metric that blocks (type and
- * lint errors) asks the owner. Strict tasks get none.
+ * lint errors) asks the owner. Strict tasks, which the owner chose for one task, get none.
  */
 export function requestException(ledger, input, who) {
     if (input.strict)
@@ -277,7 +277,7 @@ export function ratchetGate(ledger, config, task, head) {
         return { ok: false, reason: `${task.id} ${NO_CHECK} on ${head.slice(0, 10)}. Run \`orchid health --task ${task.id} --write\` and commit the baseline if it changed.`, gate: behaviouralOn ? "ratchet" : "ratchet_vanity" };
     }
     // A foundation builds the structure later work leans on: new-code budgets warn only, but
-    // existing code must not get worse (its ratchets still hold).
+    // existing code's ratchets still hold (a worse number needs a reason, not necessarily a fix).
     const foundation = taskKind(ledger, task.id) === "foundation";
     const open = record.findings.filter((f) => !f.allowedBy && !(foundation && f.kind === "over-budget"));
     const behavioural = open.filter((f) => f.behavioural);

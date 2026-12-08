@@ -143,7 +143,7 @@ export function applyPoll(ledger, config) {
     }
     return promoted;
 }
-/** Fraction of the window's stream-hours spent in maintenance streams, and the target. */
+/** Fraction of the window's stream-hours spent in maintenance streams, and the owner's limit. Information only: it never reorders or blocks work (#140). */
 export function maintenanceShare(ledger, config, now = Date.now()) {
     const start = now - config.maintenance.windowDays * DAY;
     let total = 0;
@@ -158,7 +158,13 @@ export function maintenanceShare(ledger, config, now = Date.now()) {
         if (s.lane === MAINTENANCE_LANE)
             maint += h;
     }
-    return { used: total ? maint / total : 0, target: config.maintenance.share, hours: total };
+    return { used: total ? maint / total : 0, limit: config.maintenance.share, hours: total };
+}
+/** The upkeep share as one line, for `orchid next` and the weekly report. */
+export function formatShare(s) {
+    const pct = (n) => `${Math.round(n * 100)}%`;
+    const limit = s.limit > 0 ? (s.used > s.limit ? `; over your limit of ${pct(s.limit)}` : `; your limit ${pct(s.limit)}`) : "";
+    return `Upkeep share: ${pct(s.used)} of ${Math.round(s.hours)} stream-hour(s) in maintenance streams${limit}. Information only: it never reorders or blocks work.`;
 }
 /** Whether the weekly sweep is due (maintenance.sweepDays since the last one; 0 turns it off). */
 export function sweepDue(ledger, config, now = Date.now()) {
@@ -191,7 +197,7 @@ export function formatSweep(r) {
         all.length > REPORT_LINES ? `- and ${all.length - REPORT_LINES} more (orchid sweep --dry-run lists the metric ones).` : "",
         r.added.length ? `Bugs that keep coming back, in the inbox under Next release: ${r.added.map((t) => t.id).join(", ")}.` : "",
         r.promoted.length ? `Promoted from your earlier poll: ${r.promoted.join(", ")}.` : "",
-        `Maintenance share: ${Math.round(r.share.used * 100)}% of ${Math.round(r.share.hours)} stream-hour(s); target ${Math.round(r.share.target * 100)}%.`,
+        formatShare(r.share),
     ]
         .filter(Boolean)
         .join("\n");

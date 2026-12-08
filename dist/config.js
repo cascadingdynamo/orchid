@@ -57,7 +57,7 @@ export const DEFAULT_CONFIG = {
     actors: {},
     idle: {},
     comments: { maxRatio: 0.35 },
-    maintenance: { share: 0.2, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+    maintenance: { share: 0, windowDays: 7, sweepDays: 7, pollWinners: 2 },
     standards: ["risk-review"],
     contracts: [],
     release: DEFAULT_RELEASE,
@@ -356,7 +356,7 @@ export function configPaths(config) {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
+export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution"]);
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
  * 2026-12-05); so does calling work done with an incomplete self-check, or closing an issue with
@@ -364,6 +364,8 @@ export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs",
  * Past these, only the owner decides, through a question; an agent's reason does not count.
  */
 export const BLOCK_BY_DEFAULT = new Set(["delete", "selfcheck", "close_verify"]);
+/** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). */
+export const OFF_BY_DEFAULT = new Set(["redo_better"]);
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
 export function gateMode(config, gate) {
     const own = gate && config.gates?.[gate];
@@ -371,6 +373,8 @@ export function gateMode(config, gate) {
         return own;
     if (gate && BLOCK_BY_DEFAULT.has(gate))
         return "block";
+    if (gate && OFF_BY_DEFAULT.has(gate))
+        return "off";
     if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block")
         return "warn";
     return config.enforcement;
