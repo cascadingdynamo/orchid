@@ -174,7 +174,7 @@ export function machineChecks(o) {
 /** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */
 export function dashboardCheck(env) {
     const s = readDashboardSettings(dashboardSettingsFile(env));
-    const refused = s.on && listenAddress(s).refused;
+    const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
     return refused
         ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
         : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };

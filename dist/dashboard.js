@@ -10,8 +10,8 @@ import { buildView } from "./dashboard-view.js";
 import { DASHBOARD_PORT_SETTING } from "./hooks/dashboard-guard.js";
 import { existsSync } from "node:fs";
 import { LINK_MS, linkRequestFile, readLiveLink, removeFile, writeLinkFile } from "./dashboard-link.js";
-import { clearedCookie, cookieValue, keyMatches, localRequest, LoginLimiter, overHttps, readableHost, sameOrigin, sameSecret, sessionCookie, Sessions, } from "./dashboard-access.js";
-import { renderLoginPage } from "./dashboard-login.js";
+import { clearedCookie, cookieValue, keyMatches, localRequest, overHttps, readableHost, sameOrigin, sameSecret, sessionCookie, Sessions, WrongKeys, } from "./dashboard-access.js";
+import { LOGIN_NOTICES, renderLoginPage } from "./dashboard-login.js";
 import { loopbackBind, NO_KEY_REFUSAL } from "./dashboard-settings.js";
 export { LINK_MS };
 export { localRequest, loopbackHost, readableHost } from "./dashboard-access.js";
@@ -75,7 +75,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
     /** The unused one-time code, if any, and when it stops working: one at a time, as the file holds one. */
     let pending;
     const sessions = new Sessions(now);
-    const limiter = new LoginLimiter(now);
+    const wrongKeys = new WrongKeys(now, options.wrongKeyDelayMs);
     let requestTimer;
     let cookieName = "orchid_dashboard";
     let address = "";
@@ -133,7 +133,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
         if (!readableHost(req.headers.host, allowed, network))
             return send(res, 403, TEXT, "This page answers only at 127.0.0.1 on this machine, or at a name it was set up with.");
         if (url === "/favicon.svg" || url === "/favicon.ico") {
-            res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "max-age=86400", "x-content-type-options": "nosniff" });
+            res.writeHead(200, { ...BASE_HEADERS, "content-type": "image/svg+xml", "cache-control": "max-age=86400", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
             res.end(ORCHID_FAVICON_SVG);
             return;
         }
@@ -165,7 +165,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
         const code = new URLSearchParams(query).get("t");
         if (code !== null) {
             // A one-time link: trade the code for a session cookie, then drop the code from the address.
-            const headers = { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer" };
+            const headers = { ...BASE_HEADERS, location: "/", "cache-control": "no-store" };
             if (local && pending && pending.until > now() && sameSecret(code, pending.code)) {
                 // Used, the code and its file go.
                 dropLink();
@@ -178,11 +178,11 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
         const access = !local ? "read-only" : signedIn(req) ? "act" : "needs-link";
         const page = renderPage(view(), { access, canStop: !!options.onStop, signOut: keySession });
         res.writeHead(200, {
+            ...PAGE_HEADERS,
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store",
             // No other site may frame the page and trick a click on the state button.
             "content-security-policy": PAGE_CSP,
-            ...PAGE_HEADERS,
         });
         res.end(page);
     }
@@ -190,16 +190,13 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
     async function loginRoute(req, res, query) {
         if (req.method === "GET" || req.method === "HEAD") {
             const n = new URLSearchParams(query).get("n");
-            return loginPage(res, 200, n === "ended" || n === "signed-out" ? n : undefined);
+            return loginPage(res, n && LOGIN_NOTICES.includes(n) ? n : undefined);
         }
         if (req.method !== "POST")
             return send(res, 405, TEXT, "Method not allowed");
+        // Every answer to a post is a redirect (post/redirect/get): reloading the page never posts the key again.
         if (!sameOrigin(req))
-            return loginPage(res, 403, "bad-request");
-        const from = req.socket.remoteAddress ?? "";
-        const wait = limiter.wait(from);
-        if (wait > 0)
-            return loginPage(res, 429, "wait", Math.ceil(wait / 60_000), { "retry-after": String(Math.ceil(wait / 1000)) });
+            return redirect(res, "/login?n=bad-request");
         let text;
         try {
             text = await readBody(req, MAX_LOGIN_BODY);
@@ -211,13 +208,15 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
         }
         const typed = new URLSearchParams(text).get("key") ?? "";
         if (!typed || !keyMatches(typed, accessKey)) {
-            limiter.fail(from);
-            return loginPage(res, 401, "wrong");
+            // A wrong key waits, longer each time from the same address; a right one never does (src/dashboard-access.ts).
+            const hold = wrongKeys.fail(req.socket.remoteAddress ?? "");
+            if (hold > 0)
+                await new Promise((r) => setTimeout(r, hold));
+            return redirect(res, "/login?n=wrong");
         }
         // Only a session a one-time link opens may act; a key session reads (#167 adds its actions).
         const opened = sessions.open("key");
-        res.writeHead(303, { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": sessionCookie(cookieName, opened.value, overHttps(req)) });
-        res.end();
+        redirect(res, "/", { "set-cookie": sessionCookie(cookieName, opened.value, overHttps(req)) });
     }
     /** Sign out: end the session, clear the cookie, back to the sign-in page. */
     async function logout(req, res) {
@@ -228,12 +227,11 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
         const given = cookieValue(req.headers.cookie, cookieName);
         if (given !== undefined)
             sessions.end(given);
-        res.writeHead(303, { location: "/login?n=signed-out", "cache-control": "no-store", "set-cookie": clearedCookie(cookieName) });
-        res.end();
+        redirect(res, "/login?n=signed-out", { "set-cookie": clearedCookie(cookieName) });
     }
-    function loginPage(res, code, notice, waitMinutes, extra = {}) {
-        res.writeHead(code, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": LOGIN_CSP, ...PAGE_HEADERS, ...extra });
-        res.end(renderLoginPage({ notice, waitMinutes }));
+    function loginPage(res, notice) {
+        res.writeHead(200, { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": LOGIN_CSP });
+        res.end(renderLoginPage({ notice }));
     }
     async function act(req, res) {
         if (req.method !== "POST")
@@ -287,8 +285,10 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
     }
     const server = createServer((req, res) => {
         route(req, res).catch((err) => {
+            // The reason goes to Orchid's own output, never to whoever asked.
+            log(`Dashboard error on ${req.method ?? "?"} ${(req.url ?? "/").split("?")[0]}: ${err.message}`);
             if (!res.headersSent)
-                send(res, 500, TEXT, `Dashboard error: ${err.message}`);
+                send(res, 500, TEXT, "The dashboard hit an error. Orchid's output says what went wrong.");
             else
                 res.end();
         });
@@ -326,7 +326,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
     });
 }
 function send(res, status, type, body, extra = {}) {
-    res.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra });
+    res.writeHead(status, { ...BASE_HEADERS, "content-type": type, "cache-control": "no-store", ...extra });
     res.end(body);
 }
 /** Why an action request is refused before its cookie is checked, or undefined when it may go on. */
@@ -357,8 +357,8 @@ function cachedEvery(ms, build) {
         },
     });
 }
-function redirect(res, location) {
-    res.writeHead(303, { location, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+function redirect(res, location, extra = {}) {
+    res.writeHead(303, { ...BASE_HEADERS, location, "cache-control": "no-store", ...extra });
     res.end();
 }
 /**
@@ -368,7 +368,15 @@ function redirect(res, location) {
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 /** The sign-in page runs no script at all. */
 const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const PAGE_HEADERS = { "x-frame-options": "DENY", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin" };
+/** On every answer, errors and redirects included: nothing is sniffed, framed, or allowed to load anything. */
+const BASE_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+};
+/** The pages add their own policy (PAGE_CSP, LOGIN_CSP) and same-origin isolation. */
+const PAGE_HEADERS = { ...BASE_HEADERS, "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin" };
 class TooLarge extends Error {
 }
 function readBody(req, max) {

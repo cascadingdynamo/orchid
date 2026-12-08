@@ -1,4 +1,4 @@
-import { randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 /**
  * Who may use the dashboard (docs/guide/dashboard.md#sharing-it-on-your-network): the access key
@@ -14,7 +14,10 @@ import { isIP } from "node:net";
 /** A session ends 12 hours after it began, or after 2 hours without an action or a page load. */
 export const SESSION_MS = 12 * 60 * 60_000;
 export const SESSION_IDLE_MS = 2 * 60 * 60_000;
-/** The most sessions kept; one more drops the oldest. */
+/**
+ * The most sessions kept of each kind; one more drops that kind's oldest. Counted per kind, so
+ * signing in with the key from many devices never ends the owner's own link session.
+ */
 export const MAX_SESSIONS = 8;
 /** The sessions one dashboard start hands out, in memory only: a restart signs everyone out. */
 export class Sessions {
@@ -29,8 +32,11 @@ export class Sessions {
         const t = this.now();
         const session = { kind, value: Buffer.from(value), csrf: randomBytes(24).toString("base64url"), started: t, used: t };
         this.list.push(session);
-        if (this.list.length > MAX_SESSIONS)
-            this.list.splice(0, this.list.length - MAX_SESSIONS);
+        const same = this.list.filter((x) => x.kind === kind);
+        if (same.length > MAX_SESSIONS) {
+            const drop = new Set(same.slice(0, same.length - MAX_SESSIONS));
+            this.list = this.list.filter((x) => !drop.has(x));
+        }
         return { value, session };
     }
     /** The session a cookie value names, marked used; "ended" when it names none (it had one once, or never). */
@@ -79,7 +85,7 @@ function normalizeKey(typed) {
     return typed.toLowerCase().replace(/[\s-]/g, "");
 }
 function hashKey(key, salt) {
-    return scryptSync(normalizeKey(key), salt, 32, { N: 1 << 14, r: 8, p: 1 }).toString("base64url");
+    return createHash("sha256").update(`${salt}:${normalizeKey(key)}`).digest("base64url");
 }
 /** Whether a typed key is the stored one, compared in constant time. */
 export function keyMatches(typed, stored) {
@@ -90,30 +96,38 @@ export function keyMatches(typed, stored) {
     return got.length === want.length && timingSafeEqual(got, want);
 }
 // ---- Wrong keys -------------------------------------------------------------------------------
-/** Wrong keys allowed per address, and from everywhere together, within LOGIN_WINDOW_MS. */
-export const LOGIN_TRIES_PER_ADDRESS = 5;
-export const LOGIN_TRIES_ALL = 30;
-export const LOGIN_WINDOW_MS = 15 * 60_000;
+/** How long the first wrong key from an address waits for its answer; each more doubles it, up to WRONG_KEY_MAX_MS. */
+export const WRONG_KEY_DELAY_MS = 500;
+export const WRONG_KEY_MAX_MS = 8_000;
+/** Wrong keys older than this no longer count. */
+export const WRONG_KEY_WINDOW_MS = 15 * 60_000;
 /**
- * Counts wrong keys. Behind a proxy every request comes from the proxy's address, so the limit
- * for all addresses together is what holds there; X-Forwarded-For is never trusted for it.
+ * Slows wrong keys down without ever refusing a right one. A wrong key is answered only after a
+ * delay that grows with that address's recent wrong keys; a right key is answered at once,
+ * whatever anyone else tried. A lockout would let anyone on the network (or, behind a proxy,
+ * anyone at all, since every request then comes from the proxy's address) keep the owner out.
+ * X-Forwarded-For is never trusted here.
  */
-export class LoginLimiter {
+export class WrongKeys {
     now;
-    fails = [];
-    constructor(now = Date.now) {
+    baseMs;
+    fails = new Map();
+    constructor(now = Date.now, baseMs = WRONG_KEY_DELAY_MS) {
         this.now = now;
+        this.baseMs = baseMs;
     }
-    /** Milliseconds until this address may try again, or 0 when it may now. */
-    wait(from) {
-        const t = this.now();
-        this.fails = this.fails.filter((f) => t - f.at < LOGIN_WINDOW_MS);
-        const mine = this.fails.filter((f) => f.from === from);
-        const over = mine.length >= LOGIN_TRIES_PER_ADDRESS ? mine : this.fails.length >= LOGIN_TRIES_ALL ? this.fails : undefined;
-        return over ? LOGIN_WINDOW_MS - (t - over[0].at) : 0;
-    }
+    /** Record a wrong key from this address; returns how long to hold its answer. */
     fail(from) {
-        this.fails.push({ at: this.now(), from });
+        const t = this.now();
+        const recent = (this.fails.get(from) ?? []).filter((at) => t - at < WRONG_KEY_WINDOW_MS);
+        recent.push(t);
+        this.fails.set(from, recent);
+        // Forget quiet addresses, so the map stays small.
+        if (this.fails.size > 1000)
+            for (const [k, v] of this.fails)
+                if (t - v[v.length - 1] >= WRONG_KEY_WINDOW_MS)
+                    this.fails.delete(k);
+        return Math.min(this.baseMs * 2 ** (recent.length - 1), WRONG_KEY_MAX_MS);
     }
 }
 // ---- Requests ---------------------------------------------------------------------------------

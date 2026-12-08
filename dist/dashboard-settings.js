@@ -58,9 +58,18 @@ export function listenAddress(s) {
         return { host: "127.0.0.1", refused: NO_KEY_REFUSAL };
     return { host: NETWORK_BIND };
 }
-/** The names the page answers to besides 127.0.0.1: the set ones, and on the network this machine's own name. */
+/**
+ * Why names for a proxy can't be saved, or undefined when they can. Whoever reaches such a name
+ * comes through the proxy, maybe from far beyond your network (Tailscale Funnel makes a name
+ * public on the internet), so the setting serves those names only behind the sign-in. The one-run
+ * `orchid supervise --dashboard-host` keeps serving them read-only without one.
+ */
+export const HOSTS_NEED_KEY = "Orchid won't answer at other names without an access key: whoever reaches the name through your proxy could read the page. Run `orchid dashboard key` to make one.";
+/** The names the page answers to besides 127.0.0.1: the set ones and, on the network, this machine's own name. None without a key. */
 export function servedHosts(s, hostname = os.hostname()) {
-    const own = s.network && s.key ? [hostname.toLowerCase(), `${hostname.toLowerCase()}.local`] : [];
+    if (!s.key)
+        return [];
+    const own = s.network ? [hostname.toLowerCase(), `${hostname.toLowerCase()}.local`] : [];
     return [...new Set([...s.hosts, ...own])];
 }
 /**
@@ -71,7 +80,11 @@ export function whoCanSee(s) {
     if (!s.on)
         return "Off: Orchid serves no dashboard (unless `orchid supervise` is started with --dashboard).";
     const at = `port ${s.port}`;
-    const names = s.hosts.length ? ` It also answers at ${s.hosts.join(", ")} through a proxy, ${s.key ? "after signing in with the access key" : "read-only, to anyone who can reach that name"}.` : "";
+    const names = !s.hosts.length
+        ? ""
+        : s.key
+            ? ` It also answers at ${s.hosts.join(", ")} through your proxy, after signing in with the access key; with Tailscale Funnel rather than serve, anyone on the internet can reach that sign-in page.`
+            : ` The names ${s.hosts.join(", ")} are not answered until there is an access key.`;
     const { host, refused } = listenAddress(s);
     if (refused)
         return `On, ${at}, this computer only: network sharing is on but there is no access key yet.${names}`;
