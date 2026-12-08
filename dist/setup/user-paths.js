@@ -2,7 +2,8 @@ import os from "node:os";
 import path from "node:path";
 /**
  * Orchid's places in the owner's home, defined once for both sides: the side that writes there
- * (src/setup/env.ts, src/dashboard-link.ts, src/release/omit.ts, src/streams/account.ts, src/jobs/queue.ts) and the side that keeps agents
+ * (src/setup/env.ts, src/dashboard-link.ts, src/release/omit.ts, src/streams/account.ts, src/jobs/queue.ts,
+ * src/setup/empty-dir.ts) and the side that keeps agents
  * out (src/authority/sandbox.ts: the sandbox's denyRead/denyWrite and the restricted-mode and
  * Read-tool refusals). A path worked out in only one of the two is a hole.
  */
@@ -36,6 +37,14 @@ export function orchidStateDir(env = process.env, platform = process.platform, h
     if (platform === "win32" && env.LOCALAPPDATA)
         return path.join(env.LOCALAPPDATA, "orchid");
     return path.join(env.XDG_STATE_HOME || path.join(home, ".local", "state"), "orchid");
+}
+/**
+ * An empty folder in the machine-state folder, which no agent writes or reads (#184): git's hooks
+ * folder on Windows and the working folder of tools Orchid runs outside any project. Made and
+ * checked by src/setup/empty-dir.ts.
+ */
+export function orchidEmptyDir(env = process.env, platform = process.platform, home = os.homedir()) {
+    return path.join(orchidStateDir(env, platform, home), "empty");
 }
 /** Every folder that may be the machine-state folder, for the deny side (as orchidPrivateDirs). orchidStateDir is always one of them. */
 export function orchidStateDirs(env = process.env, home = os.homedir()) {

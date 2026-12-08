@@ -110,9 +110,13 @@ function withTargets(list) {
         return r !== undefined && r !== p ? [p, r] : [p];
     });
 }
-/** Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu, where an entry's Exec runs as the owner. */
+/**
+ * Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu,
+ * where an entry's Exec runs as the owner, and Orchid's machine state, which holds the empty folder
+ * git takes hooks from on Windows and tools run in (src/setup/empty-dir.ts, #184).
+ */
 export function writeDeniedPaths(env = process.env, home = os.homedir()) {
-    return appMenuDirs(env, home);
+    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home)])];
 }
 /**
  * A path in both the forms a rule judges it by: where it really leads (links followed, `link/..`
