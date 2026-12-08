@@ -1,4 +1,5 @@
 import { consumeAnswer } from "../ledger/answers.js";
+import { asksToRunCommand } from "../ledger/questions.js";
 import { draftPlan } from "../ledger/plans.js";
 import { getGoal, goalKey, NEXT_RELEASE, setGoal } from "./goals.js";
 import { getIntent } from "./intent.js";
@@ -6,9 +7,14 @@ import { getPurpose, shortPurpose } from "./purpose.js";
 import { recordServes, setFoundBy } from "./record.js";
 /** Open piece questions at once: few enough to answer in one sitting. */
 export const PIECE_BATCH = 5;
+/** Pieces drafted or asked and not yet settled: a plan the owner can still read through. */
+export const MAX_OPEN_PIECES = 30;
 export const ACCEPT = "Accept";
 export const CHANGE = "Change";
 export const DROP = "Drop";
+const ACCEPTS = /^(accept|accepted|yes|y|ok)$/i;
+const DROPS = /^(drop|dropped)$/i;
+const CHANGES = /^(change|changed)$/i;
 const KEY = (id) => `piece:${id}`;
 const SEQ = "piece.seq";
 export const pieceTag = (id) => `piece:${id}`;
@@ -22,6 +28,10 @@ export function getPiece(ledger, id) {
     const raw = ledger.getSetting(KEY(id));
     return raw ? JSON.parse(raw) : undefined;
 }
+/** Store a piece as it is. For callers that already checked it (and tests). */
+export function savePiece(ledger, p) {
+    return save(ledger, p);
+}
 function save(ledger, p) {
     ledger.setSetting(KEY(p.id), JSON.stringify(p));
     return p;
@@ -32,6 +42,25 @@ function nextN(ledger) {
     return n;
 }
 const clean = (s) => s?.replace(/\s+/g, " ").trim() || null;
+/** Pieces the owner has not settled yet. */
+const openPieces = (ledger) => listPieces(ledger).filter((p) => p.status === "draft" || p.status === "asked");
+function refuseCap(ledger, before) {
+    if (before && (before.status === "draft" || before.status === "asked"))
+        return;
+    if (openPieces(ledger).length >= MAX_OPEN_PIECES)
+        throw new Error(`${MAX_OPEN_PIECES} plan pieces already wait for the owner. Wait for their answers before drafting more.`);
+}
+/**
+ * Refuse wording its questions would refuse: the same check every question gets (questions.ts),
+ * here before the draft is saved, so the drafter hears it and no draft is left that can't be asked.
+ */
+function refuseCommandWording(p) {
+    for (const text of [pieceQuestionText(p), changeQuestionText(p)]) {
+        const command = asksToRunCommand(text);
+        if (command)
+            throw new Error(`Refused: the piece's wording asks the owner to run a command (${command.slice(0, 80)}). The owner runs none; reword it without the command.`);
+    }
+}
 function refuseTaken(p, what) {
     if (!p)
         return;
@@ -57,7 +86,8 @@ export function proposeGoal(ledger, input, by) {
     const id = goalPieceId(name);
     const before = getPiece(ledger, id);
     refuseTaken(before, `the goal "${name}"`);
-    const p = save(ledger, {
+    refuseCap(ledger, before);
+    const draft = {
         id,
         kind: "goal",
         name,
@@ -67,8 +97,10 @@ export function proposeGoal(ledger, input, by) {
         status: "draft",
         by,
         at: new Date().toISOString(),
-        n: before?.n ?? nextN(ledger),
-    });
+        n: before?.n ?? 0,
+    };
+    refuseCommandWording(draft);
+    const p = save(ledger, { ...draft, n: before?.n ?? nextN(ledger) });
     ledger.logEvent("piece.proposed", { id, kind: "goal", name, text: p.text }, by);
     return p;
 }
@@ -91,7 +123,8 @@ export function proposeTask(ledger, input, by) {
     const id = taskPieceId(task);
     const before = getPiece(ledger, id);
     refuseTaken(before, `the task ${task}`);
-    const p = save(ledger, {
+    refuseCap(ledger, before);
+    const draft = {
         id,
         kind: "task",
         name: title,
@@ -102,14 +135,20 @@ export function proposeTask(ledger, input, by) {
         status: "draft",
         by,
         at: new Date().toISOString(),
-        n: before?.n ?? nextN(ledger),
-    });
+        n: before?.n ?? 0,
+    };
+    refuseCommandWording(draft);
+    const p = save(ledger, { ...draft, n: before?.n ?? nextN(ledger) });
     ledger.logEvent("piece.proposed", { id, kind: "task", task, title, goal: p.goal }, by);
     return p;
 }
 const cut = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 /** The Accept / Change / Drop question's text for a piece. */
 export function pieceQuestionText(p) {
+    const again = p.unclear ? `Your answer "${cut(p.unclear, 80)}" is not Accept, Change or Drop. ` : "";
+    return again + pieceAsk(p);
+}
+function pieceAsk(p) {
     if (p.kind === "goal") {
         return [
             `Accept the goal "${p.name}"${p.text ? `: ${p.text}` : ""}?${p.serves_purpose ? ` It serves the purpose by: ${p.serves_purpose}.` : ""}`,
@@ -156,17 +195,27 @@ export function askPieces(ledger, max = PIECE_BATCH) {
             break;
         if (!askable(ledger, p))
             continue;
-        const q = ledger.askQuestion({
-            agent_id: pieceTag(p.id),
-            subject: pieceTag(p.id),
-            kind: "choose",
-            text: pieceQuestionText(p),
-            options: [ACCEPT, CHANGE, DROP],
-            recommend: ACCEPT,
-            why: cut(p.why ?? defaultWhy(ledger, p), 200),
-            unblocks: p.kind === "goal" ? `the goal "${p.name}" and its tasks` : `task ${p.task} for "${p.goal}"`,
-        });
-        const next = save(ledger, { ...p, status: "asked", question: q.id, change: undefined });
+        let q;
+        try {
+            q = ledger.askQuestion({
+                agent_id: pieceTag(p.id),
+                subject: pieceTag(p.id),
+                kind: "choose",
+                text: pieceQuestionText(p),
+                options: [ACCEPT, CHANGE, DROP],
+                recommend: ACCEPT,
+                why: cut(p.why ?? defaultWhy(ledger, p), 200),
+                unblocks: p.kind === "goal" ? `the goal "${p.name}" and its tasks` : `task ${p.task} for "${p.goal}"`,
+            });
+        }
+        catch (err) {
+            // One piece that can't be asked must not hold up the rest: it fails, once, with the reason.
+            const reason = err.message;
+            save(ledger, { ...p, status: "failed", reason });
+            ledger.logEvent("piece.failed", { id: p.id, reason }, "plan");
+            continue;
+        }
+        const next = save(ledger, { ...p, status: "asked", question: q.id, change: undefined, unclear: undefined });
         ledger.logEvent("piece.asked", { id: p.id, question: q.id }, "plan");
         asked.push(next);
         free--;
@@ -177,14 +226,17 @@ export function askPieces(ledger, max = PIECE_BATCH) {
 export function draftWording(p) {
     return p.kind === "goal" ? `${p.name}${p.text ? `: ${p.text}` : ""}` : p.name;
 }
+function changeQuestionText(p) {
+    return p.kind === "goal"
+        ? `How should the goal "${p.name}" read? Write it as "name: what it is for". Your wording is accepted as it stands.`
+        : `How should the task ${p.task} "${p.name}" read? Write its title. Your wording is accepted as it stands.`;
+}
 function askChange(ledger, p) {
     const q = ledger.askQuestion({
         agent_id: `${pieceTag(p.id)}:change`,
         subject: `${pieceTag(p.id)}:change`,
         kind: "text",
-        text: p.kind === "goal"
-            ? `How should the goal "${p.name}" read? Write it as "name: what it is for". Your wording is accepted as it stands.`
-            : `How should the task ${p.task} "${p.name}" read? Write its title. Your wording is accepted as it stands.`,
+        text: changeQuestionText(p),
         recommend: cut(draftWording(p), 300),
         why: "The draft as it stands; edit it.",
         unblocks: p.kind === "goal" ? `the goal "${p.name}"` : `task ${p.task}`,
@@ -200,10 +252,25 @@ function reworded(p, wording) {
     const m = /^([^:]{1,80}):\s*(.+)$/s.exec(w);
     return m ? { ...p, name: m[1].trim(), text: m[2].replace(/\s+/g, " ").trim() } : { ...p, name: w, text: null };
 }
+/**
+ * Accept one piece. The goal or task and the piece's state are written in one transaction, so a
+ * crash cannot leave a task without its accepted piece (which the next pass would mark dropped).
+ * The task's plan file is drafted after it.
+ */
 function accept(ledger, p, q, paths, by) {
+    const out = ledger.db.transaction(() => acceptInLedger(ledger, p, q, by))();
+    if (out.outcome === "accepted" && p.kind === "task") {
+        const task = ledger.getTask(p.task);
+        const plan = draftPlan(paths.orchidDir, paths.root, paths.roadmap, task);
+        if (plan.created)
+            ledger.logEvent("plan.drafted", { task: task.id, path: plan.path }, by);
+    }
+    return out;
+}
+function acceptInLedger(ledger, p, q, by) {
     if (p.kind === "goal") {
-        // A purpose set after the goal was asked: say so rather than invent how it serves it.
-        const serves = p.serves_purpose ?? (getPurpose(ledger) ? "accepted before the purpose was set" : undefined);
+        // Proposed before the purpose was set, so it names no way it serves it: say so rather than invent one.
+        const serves = p.serves_purpose ?? (getPurpose(ledger) ? "proposed before the purpose was set" : undefined);
         const r = setGoal(ledger, p.name, { text: p.text ?? undefined, servesPurpose: serves }, { owner: true, actor: by });
         if (!r.set)
             throw new Error("unreachable: the owner's goal applies at once");
@@ -228,9 +295,6 @@ function accept(ledger, p, q, paths, by) {
     const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name });
     setFoundBy(ledger, task.id, "owner");
     recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
-    const plan = draftPlan(paths.orchidDir, paths.root, paths.roadmap, task);
-    if (plan.created)
-        ledger.logEvent("plan.drafted", { task: task.id, path: plan.path }, by);
     const next = save(ledger, { ...p, status: "accepted" });
     ledger.logEvent("piece.accepted", { id: p.id, kind: "task", task: task.id, goal: goal.name, question: q.id, answered_at: q.answered_at }, by);
     return { piece: next, outcome: "accepted", question: q.id };
@@ -270,15 +334,18 @@ export function applyPieces(ledger, paths, by) {
         try {
             if (p.change !== undefined)
                 out.push(accept(ledger, reworded(p, answer), q, paths, by));
-            else if (answer.toLowerCase() === ACCEPT.toLowerCase())
+            else if (ACCEPTS.test(answer))
                 out.push(accept(ledger, p, q, paths, by));
-            else if (answer.toLowerCase() === DROP.toLowerCase())
+            else if (DROPS.test(answer))
                 out.push(drop(ledger, p, q, by));
-            else if (answer.toLowerCase() === CHANGE.toLowerCase())
+            else if (CHANGES.test(answer))
                 out.push({ piece: askChange(ledger, p), outcome: "change-asked", question: q.id });
-            // Their own words instead of a button: the change, accepted as it stands.
-            else
-                out.push(accept(ledger, reworded(p, answer), q, paths, by));
+            else {
+                // Not a button: asked again, quoting the answer, rather than guessing what it meant.
+                const next = save(ledger, { ...p, status: "draft", question: undefined, change: undefined, unclear: answer });
+                ledger.logEvent("piece.unclear", { id: p.id, question: q.id, answer }, by);
+                out.push({ piece: next, outcome: "unclear", question: q.id });
+            }
         }
         catch (err) {
             // Back to draft, so it is asked again instead of failing on every pass.
@@ -293,7 +360,7 @@ export function planView(ledger) {
     const pieces = listPieces(ledger);
     if (!pieces.length)
         return "No plan pieces yet. The orchestrator drafts them from your answers: goals first, then the tasks under each.";
-    const state = (p) => (p.status === "asked" ? `asked, question #${p.change ?? p.question}` : p.status);
+    const state = (p) => (p.status === "asked" ? `asked, question #${p.change ?? p.question}` : p.status === "failed" ? `failed: ${p.reason ?? "unknown"}` : p.status);
     const lines = [];
     const goals = pieces.filter((p) => p.kind === "goal");
     const goalNames = new Set(goals.map((g) => goalKey(g.name)));

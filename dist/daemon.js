@@ -560,8 +560,10 @@ export async function startDaemon(options) {
                         if (o.outcome === "dropped" || o.outcome === "change-asked")
                             continue;
                         const p = o.piece;
+                        if (o.outcome === "unclear")
+                            continue; // asked again, quoting their answer: that question is the notice
                         if (o.outcome === "skipped")
-                            act(r, "approvals", `Task ${p.task} was not added after your yes to #${o.question}: ${o.reason}`);
+                            act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`);
                         else
                             act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
                     }
