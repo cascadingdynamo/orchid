@@ -376,6 +376,38 @@ export class Ledger {
             return this.getSession(id);
         })();
     }
+    /** The session's estimated spend so far, in USD (src/streams/spend.ts). */
+    setSessionCost(id, usd) {
+        if (!this.getSession(id))
+            this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+        this.db.prepare("UPDATE sessions SET cost_usd = ? WHERE id = ?").run(usd, id);
+    }
+    /**
+     * The project's estimated spend in `month` (YYYY-MM, UTC), in USD, for one kind of billing (#142):
+     * API and subscription spend are kept apart, so only API-billed turns count toward an API budget.
+     * NaN when the stored value is not a number of 0 or more: callers fail closed on it.
+     */
+    spent(month, billing) {
+        const raw = this.getSetting(spentKey(month, billing));
+        if (raw === undefined)
+            return 0;
+        const n = Number(raw);
+        return raw.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : Number.NaN;
+    }
+    /** Add to the month's spend; an unreadable value is left as it is (spent() reports it). */
+    addSpent(month, billing, usd) {
+        const now = this.spent(month, billing);
+        if (Number.isNaN(now))
+            return;
+        this.setSetting(spentKey(month, billing), String(now + usd));
+    }
+    /** The month's API-billed spend (spent(month, "api")). */
+    apiSpent(month) {
+        return this.spent(month, "api");
+    }
+    addApiSpent(month, usd) {
+        this.addSpent(month, "api", usd);
+    }
     getSession(id) {
         return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id);
     }
@@ -583,4 +615,8 @@ export function backupLedger(db, file, from) {
     catch (err) {
         throw new Error(`Could not back up the ledger before migrating it (${err.message}); nothing was changed.`);
     }
+}
+/** The kv key of a month's spend for one kind of billing (#142). */
+export function spentKey(month, billing) {
+    return `${billing}.spent.${month}`;
 }

@@ -1,5 +1,6 @@
 import { PRINCIPLES_FILE, writePrinciples } from "./principles.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { writeProtected } from "../authority/protected-write.js";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
 import type { ChatClient } from "../discord/chat.js";
@@ -83,13 +84,17 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   }
   // Credit lines, asked once for a new config; yes (the default) is recommended.
   let attribution: AttributionConfig | undefined;
+  let api = false;
   if (!existsSync(path.join(o.root, CONFIG_FILE))) {
     attribution = {
       claude: yesNo(await ask('Keep Claude Code\'s credit lines (Co-Authored-By, "Generated with Claude Code") in commits and PRs? [Y/n, Y recommended] ', { default: "y" }), true),
       orchid: yesNo(await ask('Add a "via Orchid" line to the PRs and releases Orchid creates? [Y/n, Y recommended] ', { default: "y" }), true),
     };
+    // How Claude use is paid for, asked once for a new config (#142); the subscription is recommended.
+    api = /^a(pi)?$/i.test((await ask("Pay for Claude with your Claude subscription, or with an API account billed per token? [S/a, S recommended] ", { default: "s" })).trim());
   }
   const report = initProject({ root: o.root, template, attribution });
+  await apiBudgetStep(o, ask, api);
   if (report.created.length) o.out(`Created: ${report.created.join(", ")}`);
   if (report.updated.length) o.out(`Updated: ${report.updated.join(", ")}`);
   if (!existsSync(path.join(o.root, PRINCIPLES_FILE)) && yesNo(await ask(`Add ${PRINCIPLES_FILE}, a short "how we build here" (small modules, clear interfaces, comments that say why) that workers are pointed at? [Y/n] `, { default: "y" }), true)) {
@@ -129,6 +134,29 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin })));
   o.out(`\nDone. Start it here with: orchid supervise${wantDiscord || configured ? "" : " --no-discord"}\nCheck everything again any time with: orchid doctor`);
   return 0;
+}
+
+/**
+ * With API billing (chosen now, or already on in the config with no budget): ask for the monthly
+ * budget (#142). Orchid spends nothing on the API until it is above 0.
+ */
+async function apiBudgetStep(o: WizardOptions, ask: Ask, chosen: boolean): Promise<void> {
+  const file = path.join(o.root, CONFIG_FILE);
+  let raw: { allowApiBilling?: boolean; apiBudget?: { monthlyUsd?: number; accountMonthlyUsd?: number } };
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8")) as typeof raw;
+  } catch {
+    return;
+  }
+  if (!chosen && (!raw.allowApiBilling || (raw.apiBudget?.monthlyUsd ?? 0) > 0)) return;
+  const answer = (await ask("Monthly API budget for this project, in US dollars (Orchid stops when this month's spend reaches it; 0 spends nothing) [0]: ", { default: "0" })).trim() || "0";
+  let monthlyUsd = Number(answer);
+  if (!Number.isFinite(monthlyUsd) || monthlyUsd < 0) {
+    o.out(`"${answer}" is not an amount of 0 or more; the budget stays 0. Set apiBudget.monthlyUsd in ${CONFIG_FILE} later.`);
+    monthlyUsd = 0;
+  }
+  writeProtected(file, JSON.stringify({ ...raw, allowApiBilling: true, apiBudget: { ...raw.apiBudget, monthlyUsd } }, null, 2) + "\n");
+  o.out(monthlyUsd > 0 ? `API billing is on, with a budget of $${monthlyUsd} a month.` : `API billing is on with no budget, so Orchid spends nothing until you set apiBudget.monthlyUsd in ${CONFIG_FILE}.`);
 }
 
 async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<number> {

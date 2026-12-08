@@ -161,6 +161,39 @@ describe("ControlBot", () => {
     expect(resumed).toBe(1);
   });
 
+  it("shows API spend in /status for API billing only, and a budget stop in its own words (#142)", async () => {
+    const project = testProject(tempRepo());
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    let api: { spent: number; budget: number } | null = { spent: 12.4, budget: 50 };
+    let limit: { resumeAt: string; window: string | null; pausedTasks: string[]; kind?: "usage" | "budget" } | null = null;
+    let state: "running" | "limited" = "running";
+    const supervisor = {
+      get state() {
+        return state;
+      },
+      status: () => ({ state, context: null, compactions: 0, queuedMessages: 0, limit, api }),
+      budgetReason: "Still $12.40 of $10 this month. Raise apiBudget.monthlyUsd in orchid.config.json, then send /orchid resume.",
+      on: () => {},
+      sendFromHuman: () => {},
+      requestClear: () => {},
+      pause: async () => {},
+      resume: async () => {},
+    };
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
+    await bot.start();
+    expect((await client.command("status", OWNER))[0]).toContain("API $12.40 of $50 this month.");
+    api = null;
+    expect((await client.command("status", OWNER))[0]).not.toContain("API");
+
+    api = { spent: 12.4, budget: 10 };
+    state = "limited";
+    limit = { resumeAt: "2027-01-01T00:00:00.000Z", window: null, pausedTasks: [], kind: "budget" };
+    const [status] = await client.command("status", OWNER);
+    expect(status).toContain("stopped at the API budget");
+    expect(status).not.toContain("usage limit");
+    expect((await client.command("resume", OWNER))[0]).toBe(supervisor.budgetReason);
+  });
+
   it("does not relay answers to the supervisor's own questions to the orchestrator", async () => {
     const t = await setup({ supervised: true });
     const q = t.ledger.askQuestion({ text: "Weekly limit: wait?", agent_id: "supervisor", options: ["Wait for the reset"], recommend: "Wait for the reset", why: "Test reason." });

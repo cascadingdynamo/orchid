@@ -30,6 +30,7 @@ describe("dashboard health badges", () => {
     expect(healthBadges({ ...base, api: {} }).at(-1)).toMatchObject({ text: "API budget not set", tone: "warn" });
     expect(healthBadges({ ...base, api: { budget: 20, spent: 3.2 } }).at(-1)).toMatchObject({ text: "API $3.20 of $20", tone: "plain" });
     expect(healthBadges({ ...base, api: { budget: 20, spent: 21 } }).at(-1)!.tone).toBe("crit");
+    expect(healthBadges({ ...base, api: { budget: 20, spent: Number.NaN } }).at(-1)).toMatchObject({ text: "API spend unreadable", tone: "crit" });
   });
 
   it("marks a lowered cap and a usage limit", () => {
@@ -91,7 +92,7 @@ describe("dashboard project view", () => {
   it("shows a subscription login only its usage limits, even with API billing allowed", () => {
     const ledger = ledgerFor();
     ledger.setSetting("usage.window.five_hour", JSON.stringify({ window: "five_hour", utilization: 0.5, resetsAt: NOW + 3_600_000, at: new Date(NOW - 60_000).toISOString() }));
-    const texts = (allowApiBilling: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling }, login: "subscription" }, NOW).health.map((b) => b.text);
+    const texts = (allowApiBilling: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling }, login: "subscription", env: {} }, NOW).health.map((b) => b.text);
     expect(texts(false)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
     expect(texts(true)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
   });
@@ -99,13 +100,38 @@ describe("dashboard project view", () => {
   it("shows an API login only its budget badge, never the subscription's limits", () => {
     const ledger = ledgerFor();
     ledger.setSetting("usage.window.five_hour", JSON.stringify({ window: "five_hour", utilization: 0.5, resetsAt: NOW + 3_600_000, at: new Date(NOW - 60_000).toISOString() }));
-    const texts = projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling: true }, login: "api" }, NOW).health.map((b) => b.text);
+    const texts = projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling: true }, login: "api", env: {} }, NOW).health.map((b) => b.text);
     expect(texts).toEqual(["Slots 0 of 4", "API budget not set"]);
   });
 
   it("shows no budget badge when the login is unknown", () => {
-    const texts = projectView({ name: "app", ledger: ledgerFor(), config: { ...DEFAULT_CONFIG, allowApiBilling: true } }, NOW).health.map((b) => b.text);
+    const texts = projectView({ name: "app", ledger: ledgerFor(), config: { ...DEFAULT_CONFIG, allowApiBilling: true }, env: {} }, NOW).health.map((b) => b.text);
     expect(texts).not.toContain("API budget not set");
+  });
+
+  it("shows API billing its spend this month against its budget (#142)", () => {
+    const ledger = ledgerFor();
+    ledger.addApiSpent(new Date(NOW).toISOString().slice(0, 7), 3.2);
+    const config = { ...DEFAULT_CONFIG, allowApiBilling: true, apiBudget: { monthlyUsd: 20 } };
+    expect(projectView({ name: "app", ledger, config, login: "api", env: {} }, NOW).health.map((b) => b.text)).toEqual(["Slots 0 of 4", "API $3.20 of $20"]);
+    // An API key variable in the environment bills the API even when the login is a subscription.
+    expect(projectView({ name: "app", ledger, config, login: "subscription", env: { ANTHROPIC_API_KEY: "x" } }, NOW).health.map((b) => b.text)).toContain("API $3.20 of $20");
+  });
+
+  it("never shows a subscription the API badge, whatever the environment holds (#142)", () => {
+    const ledger = ledgerFor();
+    const texts = projectView({ name: "app", ledger, config: DEFAULT_CONFIG, login: "api", env: { ANTHROPIC_API_KEY: "x" } }, NOW).health.map((b) => b.text);
+    expect(texts.some((t) => t.startsWith("API"))).toBe(false);
+  });
+
+  it("shows a budget stop as the API badge, not as a usage limit (#142)", () => {
+    const ledger = ledgerFor();
+    ledger.addApiSpent(new Date(NOW).toISOString().slice(0, 7), 12);
+    const config = { ...DEFAULT_CONFIG, allowApiBilling: true, apiBudget: { monthlyUsd: 10 } };
+    const supervisor: SupervisorLike = { state: "limited", status: () => ({ context: null, limit: { resumeAt: "2027-01-01T00:00:00.000Z", kind: "budget" } }) };
+    const health = projectView({ name: "app", ledger, config, supervisor, login: "api", env: {} }, NOW).health;
+    expect(health.map((b) => b.text)).toEqual(["Slots 0 of 4", "API $12.00 of $10"]);
+    expect(health.at(-1)!.tone).toBe("crit");
   });
 
   it("keeps gate warning counts, precision, recommendations and rework off the page (they stay in orchid status)", () => {

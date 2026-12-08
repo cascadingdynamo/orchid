@@ -191,6 +191,8 @@ export interface SessionRow {
   tokens_at_end: number | null;
   compactions: number;
   source: string | null;
+  /** The session's estimated API spend so far (#142), whatever the billing; null before its first turn. */
+  cost_usd: number | null;
 }
 
 export interface RegisterAgentInput {
@@ -706,6 +708,40 @@ export class Ledger {
     })();
   }
 
+  /** The session's estimated spend so far, in USD (src/streams/spend.ts). */
+  setSessionCost(id: string, usd: number): void {
+    if (!this.getSession(id)) this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+    this.db.prepare("UPDATE sessions SET cost_usd = ? WHERE id = ?").run(usd, id);
+  }
+
+  /**
+   * The project's estimated spend in `month` (YYYY-MM, UTC), in USD, for one kind of billing (#142):
+   * API and subscription spend are kept apart, so only API-billed turns count toward an API budget.
+   * NaN when the stored value is not a number of 0 or more: callers fail closed on it.
+   */
+  spent(month: string, billing: "api" | "subscription"): number {
+    const raw = this.getSetting(spentKey(month, billing));
+    if (raw === undefined) return 0;
+    const n = Number(raw);
+    return raw.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : Number.NaN;
+  }
+
+  /** Add to the month's spend; an unreadable value is left as it is (spent() reports it). */
+  addSpent(month: string, billing: "api" | "subscription", usd: number): void {
+    const now = this.spent(month, billing);
+    if (Number.isNaN(now)) return;
+    this.setSetting(spentKey(month, billing), String(now + usd));
+  }
+
+  /** The month's API-billed spend (spent(month, "api")). */
+  apiSpent(month: string): number {
+    return this.spent(month, "api");
+  }
+
+  addApiSpent(month: string, usd: number): void {
+    this.addSpent(month, "api", usd);
+  }
+
   getSession(id: string): SessionRow | undefined {
     return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as SessionRow | undefined;
   }
@@ -971,4 +1007,9 @@ export function backupLedger(db: Database, file: string, from: number): string |
   } catch (err) {
     throw new Error(`Could not back up the ledger before migrating it (${(err as Error).message}); nothing was changed.`);
   }
+}
+
+/** The kv key of a month's spend for one kind of billing (#142). */
+export function spentKey(month: string, billing: "api" | "subscription"): string {
+  return `${billing}.spent.${month}`;
 }

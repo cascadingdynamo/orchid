@@ -5,7 +5,8 @@ import { CONFIG_FILE, loadConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
-import { authProblem, parseAuthStatus } from "../supervisor/auth.js";
+import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
+import { usd } from "../streams/spend.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { lockfileIn } from "./lockfile.js";
@@ -90,6 +91,14 @@ function readConfig(root) {
         return { check: { name: "Config", level: "fail", blocking: true, detail: err.message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
     }
 }
+/** API billing's spending budget (#142): what it is, or that none is set, so Orchid spends nothing. */
+function apiBudgetCheck(config) {
+    const { monthlyUsd, accountMonthlyUsd } = config.apiBudget;
+    const account = accountMonthlyUsd !== undefined ? `, ${usd(accountMonthlyUsd)} for all projects together` : "";
+    return monthlyUsd > 0
+        ? { name: "API budget", level: "ok", detail: `${usd(monthlyUsd)} a month for this project${account}` }
+        : { name: "API budget", level: "warn", detail: "API billing is on and no budget is set, so Orchid spends nothing", fix: "Set apiBudget.monthlyUsd in orchid.config.json (US dollars a month), or run orchid setup." };
+}
 export function machineChecks(o) {
     const out = [];
     // Read the project config once, in its own try: a bad config is its own line, never a login or version problem.
@@ -128,11 +137,15 @@ export function machineChecks(o) {
             status = undefined;
         }
         const p = status && authProblem(status, config?.allowApiBilling ?? false);
+        // API billing: an API login, or an API key in the environment sessions start with (presence only, #142).
+        const billing = status ? billingKind({ allowApiBilling: config?.allowApiBilling ?? false }, loginKind(status), o.env) : "subscription";
         out.push(!status
             ? { name: "Claude login", level: "fail", blocking: true, detail: "could not read `claude auth status`", fix: "Run `claude` once and log in with your Claude account." }
             : p
                 ? { name: "Claude login", level: "fail", blocking: true, detail: p }
-                : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (your subscription)` });
+                : { name: "Claude login", level: "ok", detail: `${status.authMethod ?? "logged in"} (${billing === "api" ? "API billing" : "your subscription"})` });
+        if (status && !p && billing === "api" && config)
+            out.push(apiBudgetCheck(config));
     }
     out.push(...sandboxCheck(o, config));
     out.push(testSlotsCheck(o, config));

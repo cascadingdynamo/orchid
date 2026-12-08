@@ -1,3 +1,4 @@
+import { billingKind, type LoginKind } from "./supervisor/auth.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { verifiedBase } from "./authority/real-base.js";
 import type { PullRequests } from "./forge/pulls.js";
@@ -101,6 +102,8 @@ export interface DaemonOptions {
   log?: (text: string) => void;
   /** The `claude` CLI supervised sessions run. */
   claudeExecutable?: string;
+  /** How Claude Code is logged in (loginKind); with each project's config it decides that project's billing (#142). */
+  login?: LoginKind;
   /** GitHub issues for a project's configured repo. Default: the `gh` CLI. */
   issues?: (repo: string) => IssueSource;
   /** A Projects board, for tests; the real one comes from github.project. */
@@ -224,7 +227,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const supervisor =
       entry.supervise === false
         ? undefined
-        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) }, terminal: !options.chat });
+        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) }, terminal: !options.chat, billing: billingKind(config, options.login, process.env) });
     let bot: ControlBot | undefined;
     if (options.chat) {
       // The bot finds its channels by saved id, and creates or recreates what is missing, with

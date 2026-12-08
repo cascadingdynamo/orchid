@@ -48,6 +48,8 @@ export function configKeys(): Set<string> {
     keys.add(k);
     keys.add(`${k}.*`);
   }
+  // Optional keys with no default, so DEFAULT_CONFIG does not hold them.
+  for (const k of ["apiBudget.accountMonthlyUsd"]) keys.add(k);
   return keys;
 }
 

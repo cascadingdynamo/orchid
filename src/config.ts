@@ -47,6 +47,11 @@ export interface CompactionsAllowed {
 export type Enforcement = "off" | "warn" | "block" | "strict";
 
 /** Project settings, read from `orchid.config.json` at the repository root. */
+export interface ApiBudget {
+  monthlyUsd: number;
+  accountMonthlyUsd?: number;
+}
+
 export interface OrchidConfig {
   /** Roadmap file the orchestrator works from, relative to the root. */
   roadmap: string;
@@ -171,6 +176,13 @@ export interface OrchidConfig {
    * API key variables are removed from its environment. True allows API billing.
    */
   allowApiBilling: boolean;
+  /**
+   * The monthly API spending budget in USD (#142), for API billing only. `monthlyUsd` is this
+   * project's (0, the default: Orchid spends nothing on the API until it is set);
+   * `accountMonthlyUsd`, when set, caps every project on this machine together. Calendar months,
+   * UTC. Spend is Claude Code's estimate, not the invoice.
+   */
+  apiBudget: ApiBudget;
   /** Path to the `claude` CLI. Default: the one on PATH. */
   claudePath?: string;
   /** off, warn (log what would have been refused) or block. Default warn. */
@@ -302,6 +314,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
   allowedTools: [],
   allowApiBilling: false,
+  apiBudget: { monthlyUsd: 0 },
   enforcement: "warn",
   gates: {},
   reuse: DEFAULT_REUSE,
@@ -496,6 +509,11 @@ export function loadConfig(root: string): OrchidConfig {
     new RegExp(config.bugs.testPattern);
   } catch {
     throw new Error(`${CONFIG_FILE}: bugs.testPattern is not a valid regular expression`);
+  }
+  config.apiBudget = { ...DEFAULT_CONFIG.apiBudget, ...((raw as Partial<OrchidConfig>).apiBudget ?? {}) };
+  for (const key of ["monthlyUsd", "accountMonthlyUsd"] as const) {
+    const v = config.apiBudget[key];
+    if ((key === "monthlyUsd" || v !== undefined) && !(typeof v === "number" && Number.isFinite(v) && v >= 0)) throw new Error(`${CONFIG_FILE}: apiBudget.${key} must be a number of 0 or more`);
   }
   const rawUsage = ((raw as Partial<OrchidConfig>).usage ?? {}) as Partial<UsageConfig>;
   config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
