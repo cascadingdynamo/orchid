@@ -1,4 +1,4 @@
-import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -296,15 +296,58 @@ describe("Orchid's folder in this shell and in the running Orchid", () => {
 
 // #303: in a shared folder only the secrets file is denied, not its folder.
 describe("where ORCHID_ENV_FILE is", () => {
+  // The test folders are in the temp folder, which agents write: these places leave it out.
+  const none = { reach: [], writeAreas: [] };
+
   it("warns when its folder is not its own, and says nothing for a folder of its own or the default", () => {
     const home = tempDir();
-    expect(envFileCheck({}, home)).toBeUndefined();
-    expect(envFileCheck({ ORCHID_ENV_FILE: path.join(tempDir(), "secrets", "orchid.env") }, home)).toBeUndefined();
-    for (const file of [path.join(home, "orchid.env"), "/etc/orchid.env"]) {
-      const c = envFileCheck({ ORCHID_ENV_FILE: file }, home)!;
+    expect(envFileCheck({}, home, none)).toBeUndefined();
+    expect(envFileCheck({ ORCHID_ENV_FILE: path.join(tempDir(), "secrets", "orchid.env") }, home, none)).toBeUndefined();
+    const populated = tempDir();
+    writeFileSync(path.join(populated, "notes.txt"), "mine\n");
+    // /etc is a Unix folder: on Windows it would name a folder on the current drive that is not there.
+    const shared = [path.join(home, "orchid.env"), path.join(populated, "orchid.env"), ...(process.platform === "win32" ? [] : ["/etc/orchid.env"])];
+    for (const file of shared) {
+      const c = envFileCheck({ ORCHID_ENV_FILE: file }, home, none)!;
       expect(c, file).toMatchObject({ name: "Secrets file", level: "warn" });
       expect(c.detail).toContain(file);
       expect(c.fix).toBe("Put ORCHID_ENV_FILE in a folder of its own.");
+    }
+  });
+
+  // #303 review (N2): the doctor asks the rule the deny side asks, with the places the sandbox uses.
+  it("warns exactly when the sandbox denies the file by name, not its folder", async () => {
+    const { envFileDenies } = await import("../../src/setup/user-paths.js");
+    const { agentPlaces } = await import("../../src/setup/doctor.js");
+    const home = tempDir();
+    const projects = tempDir();
+    const root = path.join(projects, "p");
+    mkdirSync(root);
+    const places = { ...agentPlaces(root, undefined, home, path.join(tempDir(), "tmp")), writeAreas: [] };
+    const config = path.join(home, ".config");
+    mkdirSync(path.join(config, "git"), { recursive: true });
+    const own = path.join(tempDir(), "own");
+    for (const file of [path.join(projects, "orchid.env"), path.join(config, "orchid.env"), path.join(own, "orchid.env"), path.join(home, "orchid.env")]) {
+      const env = { ORCHID_ENV_FILE: file };
+      const folderDenied = envFileDenies(env, home, places.reach).includes(path.dirname(file));
+      expect(Boolean(envFileCheck(env, home, places)), file).toBe(!folderDenied);
+    }
+  });
+
+  // #303 review (N3): a rename of a folder above it carries the file out from under a name-only mask.
+  it("warns when it is inside the worktrees, the temp folder or an extraWrite area", async () => {
+    const { agentPlaces } = await import("../../src/setup/doctor.js");
+    const { worktreesRoot } = await import("../../src/authority/sandbox.js");
+    const home = tempDir();
+    const root = path.join(tempDir(), "p");
+    mkdirSync(root);
+    const tmp = tempDir();
+    const extra = tempDir();
+    const places = agentPlaces(root, { agentSandbox: { extraWrite: [extra] } } as never, home, tmp);
+    for (const file of [path.join(worktreesRoot(root), "s1", "keys", "orchid.env"), path.join(tmp, "x", "orchid.env"), path.join(extra, "orchid.env")]) {
+      const c = envFileCheck({ ORCHID_ENV_FILE: file }, home, places)!;
+      expect(c, file).toMatchObject({ name: "Secrets file", level: "warn" });
+      expect(c.detail).toContain("rename");
     }
   });
 });

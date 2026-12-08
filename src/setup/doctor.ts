@@ -14,8 +14,8 @@ import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
-import { dedicatedFolder, envDir, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord } from "./user-paths.js";
-import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderIsOrchids } from "./user-paths.js";
+import { agentReach, agentWriteAreas, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 
@@ -228,7 +228,8 @@ export function machineChecks(o: DoctorOptions): Check[] {
   else out.push({ name: "Discord", level: "ok", detail: `token, owner and server set (${o.env.DISCORD_TOKEN ? "from the environment" : file})` });
   const folder = userDirCheck(o.env, o.platform, o.home);
   if (folder) out.push(folder);
-  const secrets = envFileCheck(o.env, o.home, o.root ? [o.root] : []);
+  const home = o.home ?? os.homedir();
+  const secrets = envFileCheck(o.env, home, o.root ? agentPlaces(o.root, config, home) : undefined);
   if (secrets) out.push(secrets);
   out.push(dashboardCheck(o.env, o.home));
   return out;
@@ -270,15 +271,41 @@ export function userDirCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform =
   };
 }
 
+/** Where a project's agents reach and write, for envFileCheck: the same lists the sandbox plan uses. */
+export interface AgentPlaces {
+  /** What must stay reachable (agentReach): the deny side denies a secrets file there by name. */
+  reach: string[];
+  /** The areas agents write in (agentWriteAreas). */
+  writeAreas: string[];
+}
+
+/** The project's AgentPlaces, as its sandbox plan works them out (src/authority/sandbox.ts). */
+export function agentPlaces(root: string, config: OrchidConfig | undefined, home: string = os.homedir(), tmp: string = os.tmpdir()): AgentPlaces {
+  const extraWrite = config?.agentSandbox?.extraWrite ?? [];
+  return { reach: agentReach(root, projectWritable(root, extraWrite, home, tmp)), writeAreas: agentWriteAreas(root, extraWrite, home, tmp) };
+}
+
 /**
- * A warning when ORCHID_ENV_FILE is in a folder it shares (#303): your home, /etc, a folder of
- * projects. Agents are kept from the file there, but not the folder, and Orchid
- * leaves the folder open as it is.
+ * A warning about where ORCHID_ENV_FILE puts the secrets file (#303). Inside a place agents write
+ * (the worktrees or checks area, the temp folder, an extraWrite entry): an agent can rename a
+ * folder above it, and on Linux that carries the file out from under the sandbox's mask. Else in a
+ * folder it shares (your home, a populated ~/.config, /etc, a folder of projects), by the one rule
+ * the deny side and the writer use (secretsFolderIsOrchids): agents are kept from the file, not
+ * the folder, and Orchid leaves the folder open as it is. `places` are the project's (agentPlaces).
  */
-export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir(), places: string[] = []): Check | undefined {
+export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir(), places: AgentPlaces = { reach: [], writeAreas: [os.tmpdir()] }): Check | undefined {
   if (!envDir(env.ORCHID_ENV_FILE)) return undefined;
-  const file = orchidEnvFile(env);
-  if (dedicatedFolder(path.dirname(file), home, places)) return undefined;
+  const file = orchidEnvFile(env, process.platform, home);
+  const area = places.writeAreas.find((a) => holds(a, file));
+  if (area) {
+    return {
+      name: "Secrets file",
+      level: "warn",
+      detail: `${file} is inside ${area}, where agents write: an agent can rename a folder above it and read it from the new path`,
+      fix: "Put ORCHID_ENV_FILE outside the project's worktrees and checks, the temp folder and agentSandbox.extraWrite, in a folder of its own.",
+    };
+  }
+  if (secretsFolderIsOrchids(file, env, home, places.reach)) return undefined;
   return {
     name: "Secrets file",
     level: "warn",

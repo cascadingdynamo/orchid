@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { tryReal } from "../authority/real-path.js";
-import { expandHome } from "../authority/sandbox.js";
+import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
@@ -295,8 +295,10 @@ const WRITE_DENIED_REASON = (p: string, hit: string, env?: NodeJS.ProcessEnv) =>
 
 /** The folders an agent's work must keep reaching, so a secrets file beside them is denied by name, not its whole folder (#303). */
 function reachable(context: PermissionContext, config: OrchidConfig): string[] {
-  const extraWrite = (config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p));
-  return [context.root, context.worktree, context.cwd, ...extraWrite].filter((p): p is string => !!p);
+  const extraWrite = config.agentSandbox?.extraWrite ?? [];
+  // The places the sandbox plan keeps reachable (agentReach), plus this agent's own.
+  const project = context.root ? agentReach(context.root, projectWritable(context.root, extraWrite)) : extraWrite.map((p) => expandHome(p));
+  return [...project, context.worktree, context.cwd].filter((p): p is string => !!p);
 }
 
 const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);

@@ -59,7 +59,9 @@ The settings are built in `src/authority/sandbox.ts`:
     file elsewhere, its folder is refused when the folder is the file's own; in a folder it shares
     (your home, `/etc`, a folder holding the project or the temp folder) only the file is refused,
     so the rest stays readable, and
-    `orchid doctor` warns you to give the file a folder of its own;
+    `orchid doctor` warns you to give the file a folder of its own (a folder holding anything else, a
+    populated `~/.config` too, is shared). It also warns when the file is inside the worktrees, the
+    temp folder or an `extraWrite` entry, where an agent could rename a folder above it;
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or

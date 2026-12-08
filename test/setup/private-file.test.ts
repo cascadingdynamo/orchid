@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { envFolderIsOrchids, writeEnvFile, writePrivateFile, type CommandResult } from "../../src/setup/env.js";
+import { writeEnvFile, writePrivateFile, type CommandResult } from "../../src/setup/env.js";
+import { secretsFolderIsOrchids } from "../../src/setup/user-paths.js";
 import { windowsProgram } from "../../src/shell/system-program.js";
 import { tempDir } from "../helpers.js";
 
@@ -186,7 +187,7 @@ describe.runIf(posix)("the secrets file in a folder it shares", () => {
     chmodSync(home, 0o755);
     writeFileSync(path.join(home, "notes.txt"), "mine\n");
     const file = path.join(home, "orchid.env");
-    expect(envFolderIsOrchids(file, {}, home)).toBe(false);
+    expect(secretsFolderIsOrchids(file, {}, home)).toBe(false);
     writeEnvFile(file, { DISCORD_TOKEN: "x" }, { HOME: home });
     expect(statSync(home).mode & 0o777).toBe(0o755);
     expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -197,7 +198,7 @@ describe.runIf(posix)("the secrets file in a folder it shares", () => {
   it("still makes a folder of the file's own private", () => {
     const home = tempDir();
     const file = path.join(tempDir(), "secrets", "orchid.env");
-    expect(envFolderIsOrchids(file, {}, home)).toBe(true);
+    expect(secretsFolderIsOrchids(file, {}, home)).toBe(true);
     writeEnvFile(file, { DISCORD_TOKEN: "x" }, {});
     expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
   });

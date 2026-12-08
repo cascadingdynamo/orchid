@@ -1,8 +1,7 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import path from "node:path";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
-import { dedicatedFolder, orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, type RunningRecord } from "./user-paths.js";
+import { orchidEnvFile, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
 import { makePrivateFolder, writePrivateFile } from "./private-file.js";
 
 /** The one writer of Orchid's private files: src/setup/private-file.ts. */
@@ -78,24 +77,6 @@ export function readEnvFile(file: string): Record<string, string> {
   return existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
 }
 
-/**
- * Whether the secrets file's folder is Orchid's to make 0700: one of Orchid's own folders, or a
- * folder of the file's own (dedicatedFolder) that holds nothing else yet. A folder it shares with
- * other things (ORCHID_ENV_FILE=~/orchid.env, or /etc/orchid.env) is left as it is (#303).
- */
-export function envFolderIsOrchids(file: string, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): boolean {
-  const dir = path.dirname(path.resolve(file));
-  if (orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir)) return true;
-  if (!dedicatedFolder(dir, home)) return false;
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return true; // Not there yet: Orchid makes it, private.
-  }
-  return names.every((n) => n === path.basename(file));
-}
-
 /** Merge values into the file (empty values remove a key), readable only by you. */
 export function writeEnvFile(file: string, values: Record<string, string | undefined>, env: NodeJS.ProcessEnv = process.env): void {
   const merged: Record<string, string | undefined> = { ...readEnvFile(file), ...values };
@@ -106,7 +87,8 @@ export function writeEnvFile(file: string, values: Record<string, string | undef
       .map(([k, v]) => `${k}=${v}`),
     "",
   ].join("\n");
-  writePrivateFile(file, body, { folder: envFolderIsOrchids(file, env) ? "private" : "as-is" });
+  // The same rule the deny side and the doctor use: only a folder that holds nothing but Orchid's files is made 0700.
+  writePrivateFile(file, body, { folder: secretsFolderIsOrchids(file, env) ? "private" : "as-is" });
 }
 
 /** The environment with Orchid's file filling what is unset. The process environment wins. */

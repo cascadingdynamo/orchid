@@ -39,16 +39,26 @@ bad state.
   a record whose Orchid is gone is ignored, a clean stop removes it (only the Orchid that wrote it
   does), and `orchid doctor` says when it is stale or not trusted. Anything else falls back to the
   shell's own folder.
-- **The folder of `ORCHID_ENV_FILE` is denied only when it is the file's own** (amended after the
-  #303 review; first it was always denied). `ORCHID_ENV_FILE=~/orchid.env` denied all of home, the
-  project with it. A folder is the file's own (`dedicatedFolder`) when it is not `/`, not home or
-  a folder above it, holds neither the project, its worktrees and checks, the temp folder nor any
-  allowWrite entry, and, when it exists, is a real folder of yours (so not `/etc`). Then the
-  folder is denied and made 0700 as before. In any other folder only the file is denied, the
-  folder is never chmodded, and `orchid doctor` warns. `orchidEnvFile` returns the path normalised
-  (`path.resolve`) so the writer and the deny side spell it the same. Restricting the variable to
-  inside Orchid's folder was the alternative, but tests and owners use it to point at a separate
-  folder.
+- **The folder of `ORCHID_ENV_FILE` is denied only when it holds nothing but Orchid's files**
+  (amended twice after the #303 review; first it was always denied). `ORCHID_ENV_FILE=~/orchid.env`
+  denied all of home, the project with it. One function decides it, `secretsFolderIsOrchids` in
+  src/setup/user-paths.ts, and the deny side (`envFileDenies`), the writer (`writeEnvFile`) and
+  `orchid doctor` (`envFileCheck`) all call it; before, each had its own version and they
+  disagreed (a populated `~/.config` was denied whole by the sandbox but left open by the writer).
+  The folder is Orchid's when it is one of Orchid's own folders, or when it holds the secrets file
+  and nothing else (or is not there yet), is not `/`, not home or a folder above it, holds neither
+  the project, its worktrees and checks, the temp folder nor any allowWrite entry, and is a real
+  folder of yours (so not `/etc`). The places are the ones the sandbox plan keeps reachable
+  (`agentReach` in src/authority/sandbox.ts), and the doctor and the tool checks pass the same
+  list. Only such a folder is denied to agents whole; when Orchid writes the file there it also
+  makes the folder 0700. Any other folder, a populated `~/.config` included, is shared: only the
+  file is denied, by name, the folder is never chmodded, and `orchid doctor` warns.
+  `orchid doctor` also warns when the file is inside an area agents write (the worktrees or checks
+  area, the temp folder, an `extraWrite` entry): an agent may rename a folder above it, and on
+  Linux the mask by name follows the old path, not the file. `orchidEnvFile` returns the path
+  normalised (`path.resolve`) so the writer and the deny side spell it the same. Restricting the
+  variable to inside Orchid's folder was the alternative, but tests and owners use it to point at
+  a separate folder.
 - **One writer, in place** (#303 review, B3; #317). On Linux the sandbox hides a single file by
   mounting /dev/null over it. The first writer made a temp file and renamed it onto the secrets
   file; a rename replaces the file's directory entry, and the kernel detaches every mount on the

@@ -6,7 +6,7 @@ import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan, writeDeniedPath } f
 import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission, pathInCommand } from "../../src/supervisor/permissions.js";
-import { appMenuDir, appMenuDirs, dedicatedFolder, orchidPrivateDirs, orchidStateDir, orchidStateDirs, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDir, runningUserDirRecord } from "../../src/setup/user-paths.js";
+import { appMenuDir, appMenuDirs, envFileDenies, orchidPrivateDirs, orchidStateDir, orchidStateDirs, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDir, runningUserDirRecord, secretsFolderIsOrchids } from "../../src/setup/user-paths.js";
 import { defaultAccountDbPath } from "../../src/streams/account.js";
 import { defaultJobsDbPath, osProcessProbe } from "../../src/jobs/queue.js";
 import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
@@ -358,10 +358,33 @@ describe("a secrets file at a custom path (#80)", () => {
     expect(plan.settings!.filesystem.denyRead).not.toContain(projects);
     const extra = sandboxPlan({ root: path.join(tempDir(), "q"), config: { ...DEFAULT_AGENT_SANDBOX, extraWrite: [path.join(projects, "cache")] }, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env });
     expect(extra.settings!.filesystem.denyRead).not.toContain(projects);
-    expect(dedicatedFolder("/", home)).toBe(false);
-    expect(dedicatedFolder(path.dirname(home), home)).toBe(false);
-    expect(dedicatedFolder(os.tmpdir(), home)).toBe(false);
-    expect(dedicatedFolder(path.join(home, "secrets"), home, [root])).toBe(true);
+    const at = (dir: string) => path.join(dir, "orchid.env");
+    expect(secretsFolderIsOrchids(at(path.parse(home).root), {}, home)).toBe(false);
+    expect(secretsFolderIsOrchids(at(path.dirname(home)), {}, home)).toBe(false);
+    expect(secretsFolderIsOrchids(at(os.tmpdir()), {}, home)).toBe(false);
+    expect(secretsFolderIsOrchids(at(path.join(home, "secrets")), {}, home, [root])).toBe(true);
+  });
+
+  // #303 review (N2): a folder that holds anything but the secrets file is shared, ~/.config included.
+  it("in a populated ~/.config denies the file by name, never all of ~/.config", () => {
+    const home = tempDir();
+    const config = path.join(home, ".config");
+    mkdirSync(path.join(config, "git"), { recursive: true });
+    writeFileSync(path.join(config, "user-dirs.dirs"), "x\n");
+    const file = path.join(config, "orchid.env");
+    const env = { ORCHID_ENV_FILE: file };
+    expect(secretsFolderIsOrchids(file, env, home)).toBe(false);
+    expect(envFileDenies(env, home)).toEqual([file]);
+    const root = path.join(home, "Projects", "p");
+    mkdirSync(root, { recursive: true });
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env });
+    expect(plan.settings!.filesystem.denyRead).toContain(file);
+    expect(plan.settings!.filesystem.denyRead).not.toContain(config);
+    // Its own folder, empty but for the file, is Orchid's.
+    const own = path.join(tempDir(), "secrets", "orchid.env");
+    mkdirSync(path.dirname(own));
+    writeFileSync(own, "A=1\n");
+    expect(envFileDenies({ ORCHID_ENV_FILE: own }, home)).toEqual([own, path.dirname(own)]);
   });
 
   it("normalises the path as the deny side resolves it", () => {

@@ -187,6 +187,33 @@ export function checksRoot(root: string): string {
   return path.join(path.dirname(root), `${path.basename(root)}-checks`);
 }
 
+/**
+ * What agents of one project may write, without a session's narrowing: every place in the
+ * project's two areas, their package caches, the temp folder and the owner's extraWrite. The
+ * doctor and the tool checks use it; a session's sandbox writes only its own place and cache.
+ */
+export function projectWritable(root: string, extraWrite: string[], home = os.homedir(), tmp = os.tmpdir()): string[] {
+  return [...placesIn(root, "worktrees"), ...placesIn(root, "checks"), agentCacheDir(root), tmp, ...extraWrite.map((p) => expandHome(p, home))];
+}
+
+/**
+ * What must stay reachable to a project's agents, so a secrets file beside it is denied by name,
+ * never its whole folder (#303): the project, its worktrees and checks areas, and `writable` (what
+ * agents write). The sandbox plan, the tool checks and the doctor all pass this to the deny side.
+ */
+export function agentReach(root: string, writable: string[]): string[] {
+  return [root, worktreesRoot(root), checksRoot(root), ...writable];
+}
+
+/**
+ * The areas agents can write in, wholes: the worktrees and checks areas (every place is in one),
+ * the temp folder and the owner's extraWrite. A secrets file inside one is open to a rename of a
+ * folder above it, which on Linux carries the file out from under a mask by name (#303 review).
+ */
+export function agentWriteAreas(root: string, extraWrite: string[], home = os.homedir(), tmp = os.tmpdir()): string[] {
+  return [worktreesRoot(root), checksRoot(root), tmp, ...extraWrite.map((p) => expandHome(p, home))];
+}
+
 /** Agents' own package caches, so a poisoned cache never reaches the owner's own npm or tools. */
 export function agentCacheDir(root: string): string {
   return path.join(worktreesRoot(root), ".agent-cache");
@@ -404,7 +431,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const place = orchestratorPlace(root);
   const planEnv = input.env ?? process.env;
   // What must stay reachable, so a secrets file beside it is denied by name, not its folder (#303).
-  const reach = [root, wt, checksRoot(root), ...allowWrite];
+  const reach = agentReach(root, allowWrite);
   const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home, reach)];
   // Other projects next to this one stay unread; this project, its worktrees and checks do not.
   const parent = path.dirname(root);

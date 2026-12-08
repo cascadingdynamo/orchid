@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
@@ -160,7 +160,7 @@ function realOrResolved(p: string): string {
 }
 
 /** True when `dir` is `p` or holds it, as written or where links lead. */
-function holds(dir: string, p: string): boolean {
+export function holds(dir: string, p: string): boolean {
   return [path.resolve(p), realOrResolved(p)].some((at) => [path.resolve(dir), realOrResolved(dir)].some((d) => {
     const rel = path.relative(d, at);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -168,18 +168,15 @@ function holds(dir: string, p: string): boolean {
 }
 
 /**
- * Whether `dir` is a folder of the secrets file's own (#303): not the file system's root, not your
- * home or a folder holding it, holding none of `places` (the project, its worktrees, what agents
- * may write) or the temp folder, and, when it is there, a real folder of yours (not /etc). Only such a folder is denied whole and made 0700; in any
- * other the secrets file alone is denied by name and the folder is left as it is.
+ * The folder's own checks for secretsFolderIsOrchids: not the file system's root, not your home or
+ * a folder holding it, holding none of `places` or the temp folder, and, when it is there, a real
+ * folder of yours (not /etc).
  */
-export function dedicatedFolder(dir: string, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): boolean {
-  const abs = path.resolve(dir);
-  if (path.parse(abs).root === abs) return false;
-  if ([home, tmp, ...places].some((p) => holds(abs, p))) return false;
-  // A system folder (/etc) is not the file's own either: one that is there must be a real folder of yours.
+function couldBeOrchids(dir: string, home: string, places: string[], tmp: string): boolean {
+  if (path.parse(dir).root === dir) return false;
+  if ([home, tmp, ...places].some((p) => holds(dir, p))) return false;
   try {
-    const st = lstatSync(abs);
+    const st = lstatSync(dir);
     if (st.isSymbolicLink() || !st.isDirectory()) return false;
     const uid = process.getuid?.();
     if (process.platform !== "win32" && uid !== undefined && st.uid !== uid) return false;
@@ -190,15 +187,37 @@ export function dedicatedFolder(dir: string, home: string = os.homedir(), places
 }
 
 /**
+ * The one rule (#303, #317) for whether the secrets file's folder holds nothing but Orchid's files:
+ * one of Orchid's own folders (orchidPrivateDirs), or a folder that holds the secrets file and
+ * nothing else (or is not there yet) and passes couldBeOrchids: not `/`, not your home or above it,
+ * holding none of `places` (the project, its worktrees and checks, what agents may write) or the
+ * temp folder, and a real folder of yours. Such a folder is denied to agents whole and made 0700;
+ * any other (a populated ~/.config, your home, /etc) is shared: only the file is denied, by name, the
+ * folder is left as it is, and `orchid doctor` warns. The deny side (envFileDenies), the writer
+ * (writeEnvFile in src/setup/env.ts) and the doctor (envFileCheck) all ask this.
+ */
+export function secretsFolderIsOrchids(file: string, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): boolean {
+  const dir = path.dirname(path.resolve(file));
+  if (orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir)) return true;
+  if (!couldBeOrchids(dir, home, places, tmp)) return false;
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return true; // Not there yet: Orchid makes it, private.
+  }
+  return names.every((n) => n === path.basename(file));
+}
+
+/**
  * What the sandbox and Orchid's checks deny for the secrets file: the file and its folder when the
- * folder is its own (dedicatedFolder), else the file alone, so the project and
- * the rest of a shared folder stay readable. Orchid's own folder holds every private file and is
- * denied whole anyway (orchidPrivateDirs).
+ * folder holds nothing but Orchid's files (secretsFolderIsOrchids), else the file alone, so the
+ * project and the rest of a shared folder stay readable. Orchid's own folder holds every private
+ * file and is denied whole anyway (orchidPrivateDirs).
  */
 export function envFileDenies(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = [], tmp: string = os.tmpdir()): string[] {
   const file = orchidEnvFile(env, process.platform, home);
-  const dir = path.dirname(file);
-  return dedicatedFolder(dir, home, places, tmp) ? [file, dir] : [file];
+  return secretsFolderIsOrchids(file, env, home, places, tmp) ? [file, path.dirname(file)] : [file];
 }
 
 /**
