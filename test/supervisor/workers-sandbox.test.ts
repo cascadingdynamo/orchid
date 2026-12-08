@@ -15,15 +15,18 @@ import { tempRepo, testProject } from "../helpers.js";
  * Worker A's sandbox, as the pool starts it, run for real by @anthropic-ai/sandbox-runtime: the
  * library behind Claude Code's own sandbox (bubblewrap on Linux, Seatbelt on macOS). A's command
  * writes A's clone and its temp folder, and reaches A's socket; B's clone and B's socket are out of
- * reach at the OS level (#106). Skipped, with the reason, where the sandbox cannot run.
+ * reach at the OS level (#106). Skipped, with the reason, where the sandbox cannot run; with
+ * VITEST_ORCHID_REQUIRE_REAL_SANDBOX=1 (CI on Linux and macOS) it fails instead, so it never goes
+ * quiet. Not an ORCHID_ name: the suite clears those (test/global-setup.ts).
  */
 
 type Runtime = typeof import("@anthropic-ai/sandbox-runtime");
 
 function runtimeMissing(): string | undefined {
   if (process.platform === "linux") {
-    const need = ["bwrap", "socat"].filter((p) => !onPath(p));
-    return need.length ? `${need.join(" and ")} not installed (Arch-based: pacman -S bubblewrap socat; Ubuntu-based: apt install bubblewrap socat)` : undefined;
+    // sandbox-runtime finds the nested files it must protect with ripgrep on Linux.
+    const need = ["bwrap", "socat", "rg"].filter((p) => !onPath(p));
+    return need.length ? `${need.join(", ")} not installed (Arch-based: pacman -S bubblewrap socat ripgrep; Ubuntu-based: apt install bubblewrap socat ripgrep)` : undefined;
   }
   if (process.platform === "darwin") return undefined;
   return `sandbox-runtime has no sandbox for ${process.platform} here; Windows runs agents in restricted mode or under WSL2`;
@@ -54,6 +57,13 @@ const connect = (p) => new Promise((r) => { const s = net.connect(p); s.once("co
 })))();
 `;
 
+/** Skip with the reason, or fail with it where a real sandbox run is required. */
+function noRealRun(ctx: { skip: (note: string) => void }, reason: string): void {
+  const note = `No real sandbox run: ${reason}.`;
+  if (process.env.VITEST_ORCHID_REQUIRE_REAL_SANDBOX === "1") throw new Error(`${note} VITEST_ORCHID_REQUIRE_REAL_SANDBOX=1 is set, so this fails instead of skipping.`);
+  ctx.skip(note);
+}
+
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
@@ -64,7 +74,7 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
   });
 
   it("keeps worker A out of worker B's clone and socket, and lets it write its own place", async (ctx) => {
-    if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
+    if (missing) return noRealRun(ctx, missing);
     const repo = tempRepo();
     const project = testProject(repo);
     const runner = new FakeSessionRunner(() => new Promise(() => {}));
@@ -97,7 +107,7 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       try {
         await runtime.SandboxManager.initialize(runtimeConfig(options.sandbox!));
       } catch (err) {
-        return ctx.skip(`No real sandbox run: sandbox-runtime could not start a sandbox here (${(err as Error).message}).`);
+        return noRealRun(ctx, `sandbox-runtime could not start a sandbox here: ${err instanceof Error ? err.message : String(err)}`);
       }
       const args = {
         own: a.place, tmp: options.env.TMPDIR!, other: b.place, orchestrator: orchestratorPlace(repo), main: repo, orchid: path.join(repo, ".orchid"),
