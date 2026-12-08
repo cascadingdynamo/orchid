@@ -128,6 +128,8 @@ export const WAIT_FOR_RESET = "Wait for the reset";
 
 /** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
 const LIMIT_KEY = "usage.limit";
+/** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
+const HALT_KEY = "halt.alerted";
 
 interface LimitState {
   /** When to resume, ms since the epoch. */
@@ -207,8 +209,8 @@ export class Supervisor {
   private sandboxPlan?: SandboxPlan;
   private backupTimer?: ReturnType<typeof setInterval>;
   private readonly alerted = new Set<string>();
-  /** The refused-sandbox reason already told in this run (a fresh start tells it again, #111). */
-  private sandboxTold?: string;
+  /** The halt already told in this run (a fresh start prints it again, #111). */
+  private haltTold?: string;
   /** Why the supervisor is halted and how to fix it, for an owner's resume that cannot run. */
   private haltText?: string;
   /** Inside resume(): a halt is the answer to the owner, not an alert. */
@@ -224,12 +226,20 @@ export class Supervisor {
     return this._state === "halted" ? this.haltText : undefined;
   }
 
-  /** Stop with a reason; alert it unless it was told already or answers the owner's resume. */
-  private halt(text: string, alert = true, told = false): void {
+  /**
+   * Stop with a reason. Told once per run; a fresh start prints it again, and chat gets it only when
+   * it differs from the last halt chat had (HALT_KEY), so restarts do not re-post it. Inside the
+   * owner's resume the reply carries it instead.
+   */
+  private halt(text: string): void {
     this.session = undefined;
     this.haltText = text;
     this.setState("halted");
-    if (alert && !this.answering) this.emit("alert", text, { told });
+    const repeat = this.haltTold === text;
+    this.haltTold = text;
+    const told = !this.options.terminal && this.ledger.getSetting(HALT_KEY) === text;
+    if (!this.options.terminal) this.ledger.setSetting(HALT_KEY, text);
+    if (!repeat && !this.answering) this.emit("alert", text, { told });
   }
 
   /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
@@ -401,15 +411,12 @@ export class Supervisor {
     this.sandboxPlan = plan;
     this.rootEntries = new Set(readdirSync(project.paths.root));
     if (plan.mode === "refused") {
-      // Every fresh start prints it; #alerts gets it once per reason (sandbox.alerted), not on every restart.
-      const told = !this.options.terminal && this.ledger.getSetting("sandbox.alerted") === plan.reason;
-      this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`, this.sandboxTold !== plan.reason, told);
-      this.sandboxTold = plan.reason;
-      if (!this.options.terminal) this.ledger.setSetting("sandbox.alerted", plan.reason);
+      this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`);
       return;
     }
-    this.sandboxTold = undefined;
-    if (!this.options.terminal) this.ledger.setSetting("sandbox.alerted", undefined);
+    // Running normally again: the next halt is news, whatever it says.
+    this.haltTold = undefined;
+    if (!this.options.terminal) this.ledger.setSetting(HALT_KEY, undefined);
     const pluginDir = this.pluginDir();
     this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
     this.pluginHeldNoted = false;

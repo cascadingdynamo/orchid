@@ -50,7 +50,8 @@ there ends with one line of warning counts per gate. In Discord, every command i
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
 stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
-holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. Talk to the orchestrator
+holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #alerts gets each
+halt once; a restart with the same reason prints it only in the terminal. Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for. It
