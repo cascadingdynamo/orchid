@@ -112,9 +112,12 @@ These are refused before they run, for the orchestrator and workers alike:
 - Answering, forcing, promoting and every other owner-only action, from any agent.
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
-  `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program` and similar
-  keys, and `GIT_*` variables.
-- Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `VAR=value`.
+  `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program`,
+  `init.templateDir` and similar keys (also through `clone -c`), and `GIT_*` variables, whether
+  set before a command or exported (`export`, `declare -x`, `typeset -x`, `local -x`). `set -a`
+  is refused: it exports every variable set after it.
+- Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
+  `declare +x`, `VAR=value`.
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree.
@@ -133,8 +136,9 @@ These are refused before they run, for the orchestrator and workers alike:
   `format-patch -o` / `--output-directory`, `bundle create <file>`, `--export-marks`,
   `--separate-git-dir`, `--object-dir`, `--config-file`, `checkout-index --prefix`, `merge-file`,
   `index-pack`, `pack-objects`, `mailinfo`, `mailsplit -o`, `bugreport -o`, `diagnose -o`, and the
-  folder of `init`, `clone` and `worktree add|move`. Each is a write to that path.
-- A local repository as a remote (#164): `git push|fetch|pull <path or file://...>`, `push --repo`,
+  folder of `init`, `clone`, `worktree add|move` and `submodule add`. Each is a write to that path.
+- A local repository as a remote (#164): `git push|fetch|pull <path or file://...>` (a `file://`
+  URL read as git reads it: any host, percent-decoded), `push --repo`,
   `remote add|set-url`, and `remote.<n>.url` or `url.<base>.insteadOf` through `-c` or `git config`.
   Git works inside that repository, so it is judged like `-C` into it. Remote names and network
   URLs pass.
@@ -147,6 +151,12 @@ These are refused before they run, for the orchestrator and workers alike:
   `grep -O`, `clone -u`, `ext::` remotes, `bisect run`, `submodule foreach`, `filter-branch`,
   `difftool`, `mergetool`, `daemon`, `instaweb`. `--no-pager`, `--filter` and `--diff-filter` are
   fine.
+- Git's arguments are read the way git reads them (one reader, src/authority/git-args.ts): a long
+  option's unique prefix (`init --sepa=<dir>`, `clone --upload-p=...`), bundled short flags
+  (`format-patch -qo <dir>`), attached values (`clone -ccore.fsmonitor=...`), `--x=v` and `--x v`,
+  `--` and `--end-of-options`, and which options take a value in which subcommand (`--track` takes
+  one in `remote add`, none in `worktree add`). A prefix that could be a watched option is read as
+  it, and an option the reader does not know takes no value, so the next word is still judged.
 - The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
   reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
   update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
