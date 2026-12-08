@@ -10,7 +10,12 @@ import path from "node:path";
 export function posixShell(env = process.env) {
     if (process.platform !== "win32")
         return "/bin/sh";
-    return gitBash(env) ?? "bash";
+    const bash = gitBash(env);
+    if (!bash) {
+        throw new Error("Orchid runs project commands in Git for Windows' bash and found none: no bash.exe beside a git.exe on PATH. " +
+            "Install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe (as Claude Code needs too).");
+    }
+    return bash;
 }
 /** Arguments that run `command` in posixShell(). */
 export function shellArgs(command) {
@@ -18,26 +23,41 @@ export function shellArgs(command) {
 }
 let found;
 /**
- * Git for Windows' bash.exe: where Claude Code is told to look (CLAUDE_CODE_GIT_BASH_PATH), else
- * beside the git.exe on PATH (<Git>\cmd\git.exe or <Git>\bin\git.exe, bash in <Git>\bin). Never a
- * bare `bash` found first on PATH: C:\Windows\System32\bash.exe is WSL's, another machine.
+ * Git for Windows' bash.exe: where Claude Code is told to look (CLAUDE_CODE_GIT_BASH_PATH), else in
+ * the Git install whose git.exe is on PATH. Never a bare `bash`: on PATH that can be WSL's
+ * C:\Windows\System32\bash.exe (another machine), and Windows also looks in the current folder,
+ * where anyone could put one. Only the install's own layouts count (<Git>\cmd\git.exe,
+ * <Git>\bin\git.exe, <Git>\mingw64\bin\git.exe, bash in <Git>\bin), so a git.exe elsewhere (a
+ * scoop shim in ~\scoop\shims) never leads to a bash.exe outside the install. Relative PATH
+ * entries are skipped.
  */
 function gitBash(env) {
     const named = env.CLAUDE_CODE_GIT_BASH_PATH;
-    if (named && existsSync(named))
+    if (named && path.isAbsolute(named) && existsSync(named))
         return named;
     if (found !== undefined)
         return found ?? undefined;
     found = null;
-    const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean);
+    const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((d) => d && path.isAbsolute(d));
     for (const dir of dirs) {
         if (!existsSync(path.join(dir, "git.exe")))
             continue;
-        for (const root of [path.dirname(dir), path.dirname(path.dirname(dir))]) {
-            const bash = path.join(root, "bin", "bash.exe");
-            if (existsSync(bash))
-                return (found = bash);
-        }
+        const root = installRoot(dir);
+        // Git for Windows always has <Git>\usr\bin (its POSIX tools): a folder without it is not the install.
+        const bash = root && existsSync(path.join(root, "usr", "bin")) ? path.join(root, "bin", "bash.exe") : undefined;
+        if (bash && existsSync(bash))
+            return (found = bash);
+    }
+    return undefined;
+}
+/** The Git install a folder holding git.exe belongs to, by Git for Windows' own layout; else undefined. */
+function installRoot(dir) {
+    const name = path.basename(dir).toLowerCase();
+    const up = path.dirname(dir);
+    if (name === "cmd" || name === "bin") {
+        if (path.basename(up).toLowerCase() === "mingw64")
+            return path.dirname(up);
+        return up;
     }
     return undefined;
 }

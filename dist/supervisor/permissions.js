@@ -2,7 +2,7 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
-import { expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { driveRelative, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
@@ -46,6 +46,8 @@ const startsWith = (words, prefix) => {
 /** A path a redirect writes to, made absolute (`..` kept for real()), or undefined when Orchid cannot tell where it is. */
 function resolveTarget(target, cwd) {
     if (/[*?[\]{}$`]/.test(target))
+        return undefined;
+    if (driveRelative(target))
         return undefined;
     const t = windowsPath(target === "~" || target.startsWith("~/") ? homedir() + target.slice(1) : target);
     if (path.isAbsolute(t))
