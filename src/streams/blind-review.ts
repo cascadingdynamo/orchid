@@ -12,31 +12,78 @@ import { taskChecklist } from "./verify.js";
  * change by running it in a worktree of its own (src/git/check-worktree.ts), and reports only findings it reproduced, each with a
  * failure scenario and the command that shows it. Each finding becomes an inbox task carrying that
  * evidence, which the record files as an issue.
+ *
+ * A stream whose PR touches a `"review": "before-merge"` area of docs/doc-map.json is also
+ * reviewed the same way before it merges (src/streams/pre-merge.ts, #110). That review's findings
+ * go back to the stream as fix tasks, not issues, and the PR waits until a review of its head
+ * passes. Every review records what the reviewer flagged and approved anyway (#107).
  */
 
 export interface BlindReview {
   stream: string;
-  /** Where the stream began and its head when it landed: the diff under review. */
+  /** Set on the review of the PR before it merges; unset on the review of the landed stream. */
+  when?: "before-merge";
+  /** Where the stream began and its head when it landed (or the PR's head): the diff under review. */
   start?: string;
   head?: string;
   status: "pending" | "done";
   findings: string[];
   verdict?: "clean" | "issues";
+  /** What the reviewer noticed but did not block on (`orchid review done --flagged`). */
+  flagged?: string[];
+  /** It flagged something and approved anyway (no findings): the reviewer-quality signal for #107. */
+  flaggedApproved?: boolean;
 }
 
 const key = (stream: string) => `review.blind:${stream}`;
+const preKey = (stream: string) => `review.premerge:${stream}`;
 export const evidenceKey = (task: string) => `task.evidence:${task}`;
 
-export function blindReview(ledger: Ledger, stream: string): BlindReview | undefined {
+function read(ledger: Ledger, k: string): BlindReview | undefined {
   try {
-    return (JSON.parse(ledger.getSetting(key(stream)) ?? "null") as BlindReview | null) ?? undefined;
+    return (JSON.parse(ledger.getSetting(k) ?? "null") as BlindReview | null) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
+/** The review of the landed stream. */
+export function blindReview(ledger: Ledger, stream: string): BlindReview | undefined {
+  return read(ledger, key(stream));
+}
+
+/** The latest review of the stream's PR before it merges, if it touched a before-merge area. */
+export function preMergeReview(ledger: Ledger, stream: string): BlindReview | undefined {
+  return read(ledger, preKey(stream));
+}
+
+/** A pre-merge review counts only while its stream has not landed (or been dropped). */
+const preMergeLive = (ledger: Ledger, r: BlindReview | undefined) => {
+  const s = r ? ledger.getStream(r.stream) : undefined;
+  return !!r && !!s && s.status !== "merged" && s.status !== "dropped";
+};
+
+/** The review a reviewer of `stream` works on now: its pending pre-merge review, else the post-merge one. */
+export function activeReview(ledger: Ledger, stream: string): BlindReview | undefined {
+  const pre = preMergeReview(ledger, stream);
+  return pre?.status === "pending" && preMergeLive(ledger, pre) ? pre : blindReview(ledger, stream);
+}
+
 function save(ledger: Ledger, r: BlindReview): void {
-  ledger.setSetting(key(r.stream), JSON.stringify(r));
+  ledger.setSetting(r.when === "before-merge" ? preKey(r.stream) : key(r.stream), JSON.stringify(r));
+}
+
+/**
+ * Ask for a fresh pre-merge review of the PR at `head` (a new head needs a new review). Returns
+ * the review of that head, asking for it only when there is none yet.
+ */
+export function requestPreMergeReview(ledger: Ledger, stream: string, diff: { start?: string; head: string; areas: string[] }): BlindReview {
+  const existing = preMergeReview(ledger, stream);
+  if (existing?.head === diff.head) return existing;
+  const r: BlindReview = { stream, when: "before-merge", start: diff.start, head: diff.head, status: "pending", findings: [] };
+  save(ledger, r);
+  ledger.logEvent("stream.blind_review_requested", { stream, before_merge: true, areas: diff.areas, start: r.start ?? null, head: r.head });
+  return r;
 }
 
 /** A stream landed: ask for its blind review, pinning the diff before the branch can be deleted. */
@@ -51,11 +98,12 @@ export function requestBlindReview(ledger: Ledger, stream: string, root?: string
   return r;
 }
 
+/** Reviews waiting for a reviewer: pre-merge ones (which hold a PR) first, then landed streams'. */
 export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
-  return ledger
-    .listStreams()
-    .map((s) => blindReview(ledger, s.id))
-    .filter((r): r is BlindReview => r?.status === "pending");
+  const streams = ledger.listStreams();
+  const pre = streams.map((s) => preMergeReview(ledger, s.id)).filter((r): r is BlindReview => r?.status === "pending" && preMergeLive(ledger, r));
+  const post = streams.map((s) => blindReview(ledger, s.id)).filter((r): r is BlindReview => r?.status === "pending");
+  return [...pre, ...post];
 }
 
 /**
@@ -63,15 +111,16 @@ export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
  * Plans, stream notes, handoffs and agent summaries are left out on purpose.
  */
 export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?: string): string {
-  const r = blindReview(ledger, stream);
+  const r = activeReview(ledger, stream);
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
+  const pre = r?.when === "before-merge";
   const tasks = ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
   const pr = savedPr(ledger, stream);
   const goal = (t: Task) => [`- ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}`, ...taskChecklist(ledger, t).filter((p) => p !== t.title).map((p) => `  - ${p}`)];
   const range = r?.start && r.head ? `${r.start}..${r.head}` : s.branch ? `<base>...${s.branch}` : "the PR's diff";
   return [
-    `# Blind review of stream ${stream}`,
+    pre ? `# Blind review of stream ${stream}, before it merges` : `# Blind review of stream ${stream}`,
     "",
     "## Goal",
     ...tasks.flatMap(goal),
@@ -80,44 +129,72 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
     `- Diff: \`git diff ${range}\`${pr ? ` (PR #${pr.number}${pr.url ? `, ${pr.url}` : ""})` : ""}.`,
     dir
       ? `- Work in your own worktree, ${dir}, detached at ${r?.head?.slice(0, 10) ?? "the landed commit"}: install and run there, and nowhere else (not the project's checkout, no clone elsewhere).`
-      : `- Orchid makes your worktree, detached at the landed commit, when you are registered: \`${cmd} agent register --role worker --kind reviewer --review ${stream}\`. Install and run there, and nowhere else.`,
+      : `- Orchid makes your worktree, detached at the ${pre ? "PR's head" : "landed commit"}, when you are registered: \`${cmd} agent register --role worker --kind reviewer --review ${stream}\`. Install and run there, and nowhere else.`,
+    ...(pre ? ["- It changes a critical area, so its PR merges only after you pass it. Your findings go back to the stream as fixes, and its new head gets a fresh review."] : []),
     "",
     "## Your job",
     "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
     "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it:",
     `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>"`,
-    `Finish with \`${cmd} review done ${stream}\`. Do not read the stream's notes, plans or handoffs: this review is blind on purpose.`,
+    `Finish with \`${cmd} review done ${stream}\`; add \`--flagged "<note>"\` for each thing you noticed but did not report as a finding. Do not read the stream's notes, plans or handoffs: this review is blind on purpose.`,
   ].join("\n");
 }
 
-/** A finding the reviewer reproduced: an inbox task with its evidence, filed as an issue by the record. */
+/**
+ * A finding the reviewer reproduced. After landing: an inbox task with its evidence, filed as an
+ * issue by the record. Before merging: a fix task in the stream itself, so the stream works again
+ * and its PR waits; it is not filed as an issue.
+ */
 export function recordFinding(ledger: Ledger, stream: string, f: { title: string; scenario: string; evidence: string }, actor: string): Task {
-  const r = blindReview(ledger, stream) ?? requestBlindReview(ledger, stream);
+  const r = activeReview(ledger, stream) ?? requestBlindReview(ledger, stream);
   if (!f.scenario.trim() || !f.evidence.trim()) throw new Error("A finding needs the failure scenario and the command and output that show it.");
-  const n = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length + 1;
+  const pre = r.when === "before-merge";
+  const prefix = pre ? `PRE-${stream}-` : `REV-${stream}-`;
+  const n = ledger.listTasks().filter((t) => t.id.startsWith(prefix)).length + 1;
   const parent = ledger.listTasks().find((t) => t.stream_id === stream);
-  const task = ledger.addTask({ id: `REV-${stream}-${n}`, title: f.title, status: "inbox", lane: "fix", ...(parent ? { parent: parent.id } : {}) });
-  ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null }));
+  const task = pre
+    ? ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "ready", lane: "fix", stream_id: stream, ...(parent ? { parent: parent.id } : {}) })
+    : ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "inbox", lane: "fix", ...(parent ? { parent: parent.id } : {}) });
+  ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null, ...(pre ? { when: "before-merge" } : {}) }));
   save(ledger, { ...r, findings: [...r.findings, task.id] });
-  ledger.logEvent("stream.blind_finding", { stream, task: task.id, title: f.title }, actor);
+  ledger.logEvent("stream.blind_finding", { stream, task: task.id, title: f.title, ...(pre ? { before_merge: true } : {}) }, actor);
   return task;
 }
 
-export function finishBlindReview(ledger: Ledger, stream: string, actor: string): BlindReview {
-  const r = blindReview(ledger, stream);
+/** A fix the pre-merge review sent back to its stream: worked there, never filed as an issue. */
+export function isPreMergeFix(ledger: Ledger, taskId: string): boolean {
+  try {
+    return (JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null") as { when?: string } | null)?.when === "before-merge";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * End the review the reviewer works on. `flagged` is what it noticed but did not report as a
+ * finding; flagged with no findings is recorded as approved anyway (#107).
+ */
+export function finishBlindReview(ledger: Ledger, stream: string, actor: string, flagged: string[] = []): BlindReview {
+  const r = activeReview(ledger, stream);
   if (!r) throw new Error(`Stream ${stream} has no blind review to finish.`);
-  const done: BlindReview = { ...r, status: "done", verdict: r.findings.length ? "issues" : "clean" };
+  const notes = flagged.map((x) => x.trim()).filter(Boolean);
+  const verdict = r.findings.length ? "issues" : "clean";
+  const done: BlindReview = { ...r, status: "done", verdict, flagged: notes, flaggedApproved: verdict === "clean" && notes.length > 0 };
   save(ledger, done);
-  ledger.logEvent("stream.reviewed", { stream, blind: true, adversarial: true, verdict: done.verdict, findings: done.findings, commit: r.head ?? null }, actor);
+  ledger.logEvent(
+    "stream.reviewed",
+    { stream, blind: true, adversarial: true, verdict, findings: done.findings, commit: r.head ?? null, before_merge: r.when === "before-merge", flagged: notes, flagged_approved: done.flaggedApproved },
+    actor,
+  );
   return done;
 }
 
 /** The evidence a finding carries, as lines for its issue body. */
 export function evidenceLines(ledger: Ledger, taskId: string): string[] {
   try {
-    const e = JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null") as { scenario: string; evidence: string; stream: string; head: string | null } | null;
+    const e = JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null") as { scenario: string; evidence: string; stream: string; head: string | null; when?: string } | null;
     if (!e) return [];
-    return ["", `Found by the blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`, "", `**Scenario:** ${e.scenario}`, "", "**Evidence:**", "```", e.evidence, "```"];
+    return ["", `Found by the ${e.when === "before-merge" ? "pre-merge " : ""}blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`, "", `**Scenario:** ${e.scenario}`, "", "**Evidence:**", "```", e.evidence, "```"];
   } catch {
     return [];
   }

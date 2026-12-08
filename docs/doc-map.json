@@ -15,13 +15,16 @@
     { "name": "shell", "code": ["src/shell/**", "src/supervisor/permissions.ts", "src/supervisor/readonly.ts"], "docs": ["docs/guide/operations.md", "docs/guide/landing-guard.md"] },
     { "name": "landing-guard", "code": ["src/streams/landing.ts"], "docs": ["docs/guide/landing-guard.md"] },
     { "name": "merging", "code": ["src/streams/merge.ts", "src/streams/land.ts", "src/streams/landed.ts", "src/streams/revert.ts", "src/forge/pulls.ts"], "docs": ["docs/guide/merging.md"] },
-    { "name": "release", "code": ["src/release/**", "src/cli/release.ts"], "docs": ["docs/guide/releases.md"] },
+    { "name": "release", "code": ["src/release/**", "src/cli/release.ts", ".github/workflows/**"], "docs": ["docs/guide/releases.md"], "review": "before-merge" },
     { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },
     { "name": "actors", "code": ["src/actors/**", "src/discord/trace-batch.ts", "src/discord/idle-notice.ts", "src/cli/actors.ts"], "docs": ["docs/guide/actors.md"] },
     { "name": "updates", "code": ["src/update/**"], "docs": ["docs/guide/updates.md"] },
     { "name": "attribution", "code": ["src/attribution/**"], "docs": ["docs/guide/attribution.md", "docs/guide/setup.md"] },
     { "name": "sandbox", "code": ["src/authority/sandbox.ts", "src/authority/destructive.ts", "src/authority/approval.ts", "src/authority/undo.ts", "src/backup/**", "src/git/admin.ts", "src/supervisor/sandboxing.ts", "src/supervisor/restricted.ts", "src/cli/undo.ts"], "docs": ["docs/guide/sandbox.md", "docs/guide/test-locally.md"] },
-    { "name": "authority", "code": ["src/authority/**", "src/daemon/**", "src/cli/agent-client.ts", "src/jobs/exec.ts", "src/git/safe.ts"], "docs": ["docs/guide/authority.md"] },
-    { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/checklist.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts"], "docs": ["docs/guide/honesty.md"] }
+    { "name": "authority", "code": ["src/authority/**", "src/daemon/**", "src/cli/agent-client.ts", "src/jobs/exec.ts", "src/git/safe.ts"], "docs": ["docs/guide/authority.md"], "review": "before-merge" },
+    { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/checklist.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts", "src/streams/pre-merge.ts"], "docs": ["docs/guide/honesty.md"] },
+    { "name": "hooks", "code": ["src/hooks/**"], "docs": ["docs/guide/authority.md"], "review": "before-merge" },
+    { "name": "supervisor", "code": ["src/supervisor/**", "src/daemon.ts"], "docs": ["docs/guide/operations.md"], "review": "before-merge" },
+    { "name": "ledger-migrations", "code": ["src/ledger/schema.ts"], "docs": ["docs/guide/updates.md"], "review": "before-merge" }
   ]
 }

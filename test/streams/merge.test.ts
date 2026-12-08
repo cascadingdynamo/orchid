@@ -9,6 +9,9 @@ import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { landReady } from "../../src/streams/land.js";
+import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding } from "../../src/streams/blind-review.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -600,6 +603,88 @@ describe("protected files on a branch", () => {
     w.ci.set(w.head(), "success");
     expect((await landReady(env))[0]!.action).toBe("merged");
     expect(env.ledger.listQuestions()).toEqual([]);
+  });
+});
+
+describe("review before merge for critical areas (#110)", () => {
+  const landEnv = (w: World) => {
+    const project = new Project(projectPaths(w.repo, {}), new FakeSessionProbe());
+    return { ledger: project.ledger, root: w.repo, orchidDir: project.paths.dir, config: loadConfig(w.repo), pulls: w.pulls, ci: w.ci };
+  };
+  /** main's doc map marks src/authority as before-merge; the branch then changes `file`. */
+  const critical = async (file: string) => {
+    const w = await world();
+    mkdirSync(path.join(w.repo, "docs"), { recursive: true });
+    const map = { areas: [{ name: "authority", code: ["src/authority/**"], docs: ["docs/authority.md"], review: "before-merge" }, { name: "parser", code: ["lexer.ts"], docs: ["README.md"] }] };
+    writeFileSync(path.join(w.repo, "docs", "doc-map.json"), JSON.stringify(map));
+    git(w.repo, "add", "docs/doc-map.json");
+    git(w.repo, "commit", "-q", "-m", "docs: doc map");
+    git(w.repo, "push", "-q", "origin", "main");
+    git(w.repo, "fetch", "-q", "origin");
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    git(w.repo, "merge", "-q", "--no-edit", "main");
+    mkdirSync(path.dirname(path.join(w.repo, file)), { recursive: true });
+    writeFileSync(path.join(w.repo, file), "export const x = 1;\n");
+    git(w.repo, "add", file);
+    git(w.repo, "commit", "-q", "-m", `feat: ${file}`);
+    git(w.repo, "checkout", "-q", "main");
+    finish(w);
+    return w;
+  };
+
+  it("holds a PR touching a before-merge area until a fresh blind review passes its head; findings go back to the stream", async () => {
+    const w = await critical("src/authority/grant.ts");
+    const env = landEnv(w);
+    expect((await landReady(env))[0]!.action).toBe("opened");
+    w.ci.set(w.head(), "success");
+    const held = await landReady(env);
+    expect(held[0]!.action).toBe("waiting");
+    expect(held[0]!.lines.join(" ")).toContain(`changes critical areas (authority), so PR #100 waits for a blind review of ${w.head().slice(0, 7)}`);
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ when: "before-merge", status: "pending", head: w.head() });
+    expect(pendingBlindReviews(env.ledger).map((r) => [r.stream, r.when])).toEqual([["parser", "before-merge"]]);
+    expect(blindBrief(env.ledger, "parser")).toContain("before it merges");
+    // The owner's own merge waits too, and no review is asked twice for one head.
+    expect(await w.orchid("stream", "merge", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("waits for a blind review") });
+    expect(env.ledger.listEvents({ kind: "stream.blind_review_requested" })).toHaveLength(1);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+
+    // A fake reviewer (no real agent) reproduces a problem: a fix task in the stream, not an issue.
+    const fix = recordFinding(env.ledger, "parser", { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted" }, "rev-1");
+    expect(fix).toMatchObject({ id: "PRE-parser-1", status: "ready", lane: "fix", stream_id: "parser" });
+    expect(finishBlindReview(env.ledger, "parser", "rev-1")).toMatchObject({ when: "before-merge", verdict: "issues", flaggedApproved: false });
+    expect(await landReady(env)).toEqual([]);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    const gh = new FakeIssueSource();
+    await syncGitHub(env.ledger, { ...env.config, github: { repo: "me/app", label: "orchid", roadmap: false } }, gh);
+    expect([...gh.issues.values()].map((i) => i.title)).not.toContain("Grant skips the owner check");
+
+    // The stream fixes it and pushes; the new head gets a fresh review, which passes with a note.
+    w.commitOnBranch("fix: owner check in grant");
+    env.ledger.updateTask("PRE-parser-1", { status: "done" });
+    expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.lines.join(" ")).toContain(`waits for a blind review of ${w.head().slice(0, 7)}`);
+    const passed = finishBlindReview(env.ledger, "parser", "rev-2", ["the grant message is vague"]);
+    expect(passed).toMatchObject({ verdict: "clean", flagged: ["the grant message is vague"], flaggedApproved: true });
+    expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ before_merge: true, flagged_approved: true });
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    // The post-merge blind review still runs.
+    expect(blindReview(env.ledger, "parser")).toMatchObject({ status: "pending" });
+    expect(blindReview(env.ledger, "parser")!.when).toBeUndefined();
+    expect(pendingBlindReviews(env.ledger).map((r) => [r.stream, r.when])).toEqual([["parser", undefined]]);
+  });
+
+  it("lets an ordinary PR through with no review before merge, and still reviews it after", async () => {
+    const w = await critical("lexer.ts");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    expect(preMergeReview(env.ledger, "parser")).toBeUndefined();
+    expect(blindReview(env.ledger, "parser")).toMatchObject({ status: "pending" });
+    // A post-merge review records flagged-and-approved too.
+    expect(finishBlindReview(env.ledger, "parser", "rev-1", ["edge case looked odd"])).toMatchObject({ verdict: "clean", flaggedApproved: true });
+    expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ before_merge: false, flagged_approved: true });
   });
 });
 

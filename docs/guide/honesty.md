@@ -125,3 +125,32 @@ gets one on the default branch with `--verify <task>`, or `--reproduce <task>` t
 It tries to break the change by running it, and reports only what it reproduced:
 `orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
 an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.
+A reviewer that noticed something it did not report as a finding says so with
+`orchid review done <stream> --flagged "<note>"` (once per note). The review's record keeps the
+notes, and a review that flagged something but had no findings is recorded as approved anyway
+(`flagged_approved` on its `stream.reviewed` event), so how often reviewers wave through what they
+noticed can be measured (#107).
+
+## Review before merge for critical areas
+
+Some areas are too costly to get wrong after the fact: permissions and authority
+(`src/authority`, `src/hooks`, `src/supervisor/permissions.ts`), ledger migrations
+(`src/ledger/schema.ts`), release machinery (`src/release`, `.github/workflows`), and the
+supervisor and daemon (`src/supervisor`, `src/daemon.ts`, `src/daemon`). Their areas in
+`docs/doc-map.json` carry `"review": "before-merge"` (#110). When a stream's PR changes a file
+in one of them, the landing check ([Landing streams on main](merging.md#the-flow)) holds it,
+after every other check passes, until a fresh `orchid:blind-reviewer` passes the PR's diff at its
+head. The hold applies to `orchid stream merge` run by you too.
+
+- `orchid next` asks the orchestrator for the reviewer. It registers it with
+  `--review <stream>`, which makes the reviewer's worktree at the PR's head, and the brief says
+  the review comes before the merge.
+- Each finding becomes a fix task in the stream itself (`PRE-<stream>-<n>`, with the scenario and
+  evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
+  head goes up with `orchid stream pr`, and that head gets a fresh review.
+- A review with no findings passes the PR; the rest of the landing check goes on as before.
+- PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
+  blind review after it lands.
+
+The areas are read from the doc map as the base branch has it, so a branch cannot drop the field
+for its own PR.
