@@ -89,9 +89,10 @@ Only your answers count. An agent's `orchid question answer` is refused, the led
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own
 name: `--agent` with one of Orchid's tags (`selfcheck:`, `closecheck:`, `plan:`, `landing:`,
-`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused, and so is
-a question from an agent whose own name is such a tag (set through `ORCHID_ACTOR`, or registered
-as the agent's id): Orchid's tags come only from Orchid itself. An agent's question never
+`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
+own name is never such a tag or a reserved name (`supervisor`, `owner`, `orchid`, `hook`,
+`github`, `daemon`): `ORCHID_ACTOR` set to one falls back to the plain `orchestrator` or `worker`,
+and `orchid agent register --id` refuses one. Orchid's tags come only from Orchid itself. An agent's question never
 rewrites one of Orchid's by restating it or sharing its subject.
 
 ## Files no agent edits

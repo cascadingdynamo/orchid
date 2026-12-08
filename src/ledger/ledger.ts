@@ -1,6 +1,6 @@
 import Database from "../db/sqlite.js";
 import { changeable, normalizeQuestion, noteable, planAsk, RepeatRefused, withFinding, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
-import { requireOwner, type Actor } from "../authority/index.js";
+import { isReservedTag, RESERVED_NAMES, requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -362,6 +362,8 @@ export class Ledger {
     assertOneOf(status, AGENT_STATUSES, "agent status");
     return this.db.transaction(() => {
       const id = input.id ?? this.nextAgentId(input.role);
+      // Orchid's own askers ("heal:T7", "supervisor") are never an agent's id, whoever registers it (#317).
+      if (isReservedTag(id)) throw new Error(`Agent id "${id}" is reserved for Orchid's own askers (an id with ":", or ${RESERVED_NAMES.join(", ")}). Pick a plain id, or leave out --id.`);
       if (this.getAgent(id)) throw new Error(`Agent ${id} already exists`);
       const ts = this.ts();
       this.db

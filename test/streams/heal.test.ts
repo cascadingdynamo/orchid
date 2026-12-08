@@ -216,6 +216,24 @@ describe("one card per escalation (#285 F3, F4)", () => {
     expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, options: question.options, kind: "choose" });
   });
 
+  it("a finding with no options is refused plainly, never with a TypeError (#295 review)", () => {
+    const { ledger, question } = escalated();
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause.", options: undefined };
+    for (const extra of [{}, { kind: "choose" as const }, { recommend: "approve" }, { kind: "choose" as const, recommend: question.options[0] }, { recommend: question.options[0] }]) {
+      let err: unknown;
+      try {
+        ledger.ask({ ...finding, ...extra });
+      } catch (e) {
+        err = e;
+      }
+      expect(err, JSON.stringify(extra)).toBeInstanceOf(Error);
+      expect(err, JSON.stringify(extra)).not.toBeInstanceOf(TypeError);
+      expect((err as Error).message).toMatch(/options|recommend|type/);
+    }
+    expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, options: question.options, kind: "choose" });
+  });
+
   it("a finding only adds options, never removes one, its own included (#295 review)", () => {
     const { ledger, question } = escalated();
     ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
