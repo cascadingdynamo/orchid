@@ -9,7 +9,7 @@ import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { landReady, landStream } from "../../src/streams/land.js";
 import { mergeStreamPr, openStreamPr } from "../../src/streams/merge.js";
 import { isSpikeStream } from "../../src/streams/spike.js";
-import { awaitingMerge, holdsSlot, streamNotesPath } from "../../src/streams/next.js";
+import { awaitingMerge, holdsSlot, streamNotesPath, takesNewWork } from "../../src/streams/next.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
@@ -193,5 +193,42 @@ describe("a spike's light gates (#136)", () => {
     expect((await w.orchid("task", "drop", "S1", "--reason", "answered elsewhere")).code).toBe(0);
     expect(w.env.ledger.getStream("try-ui")!.status).toBe("dropped");
     expect(git(w.repo, "rev-parse", "refs/archive/orchid/try-ui")).toBe(git(w.repo, "rev-parse", "refs/heads/orchid/try-ui"));
+  });
+});
+
+describe("a spike keeps a stream of its own (#136)", () => {
+  it("refuses normal work in a spike stream and a spike in a normal stream, by add, kind, spike and stream open", async () => {
+    const w = await world();
+    const add = await w.orchid("task", "add", "N1", "Normal work", "--stream", "try-ui");
+    expect(add.code).not.toBe(0);
+    expect(add.err).toContain("give the spike a stream of its own");
+    expect(w.env.ledger.getTask("N1")).toBeUndefined();
+    // Turning the spike into normal work beside another spike would mix them too.
+    expect((await w.orchid("task", "add", "S2", "Another try", "--stream", "try-ui", "--kind", "spike")).code).toBe(0);
+    expect((await w.orchid("task", "kind", "S2", "normal")).code).not.toBe(0);
+    expect((await w.orchid("task", "spike", "S2", "--off")).code).not.toBe(0);
+    // A normal stream refuses a spike.
+    git(w.repo, "branch", "orchid/parser");
+    expect((await w.orchid("stream", "open", "parser", "--branch", "orchid/parser")).code).toBe(0);
+    expect((await w.orchid("task", "add", "N2", "Tokenizer", "--stream", "parser")).code).toBe(0);
+    expect((await w.orchid("task", "add", "S3", "Try a lexer", "--stream", "parser", "--kind", "spike")).code).not.toBe(0);
+    expect((await w.orchid("task", "add", "N5", "Parser", "--stream", "parser")).code).toBe(0);
+    expect((await w.orchid("task", "kind", "N2", "spike")).code).not.toBe(0);
+    expect((await w.orchid("task", "spike", "N2")).code).not.toBe(0);
+    // Nor does a new stream start with both.
+    expect((await w.orchid("task", "add", "S4", "Try X", "--kind", "spike")).code).toBe(0);
+    expect((await w.orchid("task", "add", "N3", "Do Y")).code).toBe(0);
+    const both = await w.orchid("stream", "open", "mixed", "--task", "S4,N3");
+    expect(both.code).not.toBe(0);
+    expect(w.env.ledger.getStream("mixed")).toBeUndefined();
+  });
+
+  it("is never given routed work by area", async () => {
+    const w = await world();
+    w.env.ledger.updateStream("try-ui", { owned_paths: ["src/ui/**"] });
+    expect(takesNewWork(w.env.ledger, w.env.ledger.getStream("try-ui")!)).toBe(false);
+    const routed = await w.orchid("task", "add", "N1", "Fix the panel", "--area", "src/ui/panel.ts");
+    expect(routed.code).toBe(0);
+    expect(w.env.ledger.getTask("N1")!.stream_id).toBeNull();
   });
 });

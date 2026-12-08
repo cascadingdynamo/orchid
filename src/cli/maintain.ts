@@ -7,6 +7,7 @@ import { effectiveMode } from "../ledger/modes.js";
 import type { Project } from "../ledger/project.js";
 import { formatFinding, healthRuns, initialBaseline, measure, projectAreas, readBaseline, writeBaseline, type MetricName } from "../maintenance/health.js";
 import { healthRecord, metricBlocks, requestException, runHealthCheck, setSpike } from "../maintenance/ratchet.js";
+import { kindMix } from "../streams/spike.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation, type CliDeps } from "./app.js";
@@ -122,7 +123,10 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .option("--off", "make it a normal task again")
     .action((id: string, opts: { off?: boolean }) => {
       const p = ctx.open();
-      if (!p.ledger.getTask(id)) throw new Error(`No task with id ${id}`);
+      const t = p.ledger.getTask(id);
+      if (!t) throw new Error(`No task with id ${id}`);
+      const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       setSpike(p.ledger, id, !opts.off);
       ctx.refresh();
       deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets, and its stream never lands on main.`);

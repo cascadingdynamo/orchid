@@ -6,6 +6,7 @@ import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
 import { hasFinding, isSpikeTask } from "../streams/spike.js";
+import { streamNotesPath } from "../streams/next.js";
 import { effectiveMode, RANK } from "./modes.js";
 import { baseOf } from "../streams/landed.js";
 import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
@@ -221,7 +222,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
     case "done": {
       // A spike's code is thrown away, so no production gate applies; what it taught is its evidence (#136).
       if (isSpikeTask(ctx.ledger, task.id)) {
-        if (hasFinding(ctx.ledger, ctx.orchidDir, task)) return { ok: true };
+        if (hasFinding(ctx.ledger, task, task.stream_id ? streamNotesPath(ctx.orchidDir, task.stream_id) : undefined)) return { ok: true };
         const where = task.stream_id ? ` or a line "Finding (${task.id}): ..." in orchid stream note ${task.stream_id}` : "";
         return { ok: false, reason: `${task.id} is a spike: record what it taught first: orchid task done ${task.id} --finding "<what you learned>"${where}.`, gate: "evidence" };
       }

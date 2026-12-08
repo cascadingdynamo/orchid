@@ -87,7 +87,7 @@ import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
 import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
-import { finishSpikeStream, findingLine, isSpikeTask, SPIKE_FINDING, spikeNeverLands } from "../streams/spike.js";
+import { finishSpikeStream, findingLine, isSpikeTask, kindMix, SPIKE_FINDING, spikeNeverLands } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -735,6 +735,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
       }
       if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);
+      const mixed = stream ? kindMix(open().ledger, stream, [{ task: id, spike: opts.kind === "spike" }]) : undefined;
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       // An agent filing work while on a task files it as that task's follow-up.
       const parent: string | undefined = opts.parent ?? (me().kind !== "owner" && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
       let milestone: string | undefined = opts.milestone;
@@ -797,7 +799,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((id: string, kind: string) => {
       if (!(TASK_KINDS as string[]).includes(kind)) throw new Error(`kind must be one of ${TASK_KINDS.join(", ")}`);
       const p = open();
-      if (!p.ledger.getTask(id)) throw new Error(`No task with id ${id}`);
+      const t = p.ledger.getTask(id);
+      if (!t) throw new Error(`No task with id ${id}`);
+      const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: kind === "spike" }]) : undefined;
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       setTaskKind(p.ledger, id, kind as TaskKind);
       refresh();
       deps.out(`${id} is a ${kind} task.${kind === "feature" || kind === "foundation" ? " Its plan needs a spec: orchid spec template." : ""}`);
@@ -1218,6 +1223,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const config = loadConfig(p.paths.root);
       const tasks: string[] = opts.task ?? [];
+      const mixed = kindMix(p.ledger, name, tasks.map((t) => ({ task: t, spike: isSpikeTask(p.ledger, t) })));
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
       const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
       if (!waitingOn.length) {

@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { archiveBranch, type BranchPlace } from "../git/branches.js";
 import type { Ledger, Stream, Task } from "../ledger/ledger.js";
-import { streamNotesPath } from "./next.js";
 
 /**
  * Spikes (#136): short exploration tasks whose code is thrown away. A stream holding a spike task
@@ -43,14 +42,13 @@ export const findingLine = (taskId: string, text: string) => `Finding (${taskId}
 
 /**
  * Whether the spike has its finding recorded: a `spike.finding` event for it, or a line in its
- * stream's notes that starts `Finding (<id>):` or `Finding <id>:`. A plain `Finding:` line counts
+ * stream's notes (`notesFile`, streamNotesPath in next.ts) that starts `Finding (<id>):` or `Finding <id>:`. A plain `Finding:` line counts
  * when the stream holds no other spike, so the notes stay free-form.
  */
-export function hasFinding(ledger: Ledger, orchidDir: string, task: Task): boolean {
+export function hasFinding(ledger: Ledger, task: Task, notesFile: string | undefined): boolean {
   if (ledger.eventsSince(0, SPIKE_FINDING).some((e) => e.payload.task === task.id)) return true;
-  if (!task.stream_id) return false;
-  const file = streamNotesPath(orchidDir, task.stream_id);
-  if (!existsSync(file)) return false;
+  if (!task.stream_id || !notesFile || !existsSync(notesFile)) return false;
+  const file = notesFile;
   const alone = spikeTasks(ledger, task.stream_id).length === 1;
   const id = task.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const named = new RegExp(`\\bFinding\\s*(?:\\(${id}\\)|${id})\\s*:\\s*\\S`, "i");
@@ -79,4 +77,18 @@ export function finishSpikeStream(ledger: Ledger, place: BranchPlace, stream: st
   }
   ledger.logEvent("stream.spike_finished", { stream, tasks: tasks.map((t) => t.id), ...out });
   return out;
+}
+
+/**
+ * Why putting these tasks in `stream` would mix a spike with normal work, or undefined. A spike
+ * stream never lands, so normal work in it would never land either: each kind keeps its own
+ * stream. `change` is what the caller is about to do (a task joining, or a task's kind changing).
+ */
+export function kindMix(ledger: Ledger, stream: string, change: { task: string; spike: boolean }[]): string | undefined {
+  const kinds = new Map(ledger.listTasks().filter((t) => t.stream_id === stream).map((t) => [t.id, isSpikeTask(ledger, t.id)] as const));
+  for (const c of change) kinds.set(c.task, c.spike);
+  const spikes = [...kinds].filter(([, s]) => s).map(([id]) => id);
+  const normal = [...kinds].filter(([, s]) => !s).map(([id]) => id);
+  if (!spikes.length || !normal.length) return undefined;
+  return `Stream ${stream} would hold spike ${spikes.join(", ")} and normal work ${normal.join(", ")}. A spike never lands, so normal work beside it would not land either: give the spike a stream of its own (orchid stream open <name> --task <id>).`;
 }
