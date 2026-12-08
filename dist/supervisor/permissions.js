@@ -237,6 +237,8 @@ export function recursiveReader(words) {
             return false;
     }
 }
+/** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
+const everythingUnder = (dir) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
 export function pathInCommand(command, cwd, judge) {
     let hit;
     const win = process.platform === "win32";
@@ -272,7 +274,7 @@ export function pathInCommand(command, cwd, judge) {
             for (const p of places) {
                 hit ??= judge(p) ? p : undefined;
                 if (recursive)
-                    hit ??= judge(p + path.sep + "*") ? p : undefined;
+                    hit ??= judge(everythingUnder(p)) ? p : undefined;
             }
         }
     };
@@ -287,7 +289,7 @@ export function pathInCommand(command, cwd, judge) {
         // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -r token`);
         // which operand is its pattern and which a folder is not told apart, so the folder it runs in is judged always.
         if (recursive && at.dir !== UNKNOWN)
-            hit ??= judge(at.dir + path.sep + "*") ? at.dir : undefined;
+            hit ??= judge(everythingUnder(at.dir)) ? at.dir : undefined;
         return undefined;
     }, () => undefined, 0, (r, at) => {
         judgeWord(at.dir, expandDirs(r.target.text), false, true);
@@ -319,7 +321,7 @@ function readTargets(tool, input, cwd) {
     if (tool === "Grep" || tool === "Glob") {
         const given = str(input.path);
         const root = given ? from(cwd, given) : cwd;
-        const out = [[given ?? root, root + path.sep + "*"]];
+        const out = [[given ?? root, everythingUnder(root)]];
         const pattern = tool === "Glob" ? str(input.pattern) : undefined;
         // Each brace alternative on its own (`{src,../../.ssh}/*`), from the root or as written when absolute.
         if (pattern) {
