@@ -141,6 +141,11 @@ Done when: a test project with a deep area gets a warning naming the area, its c
 Orchid considers a short spike before specifying or building when it would resolve uncertainty cheaper than rework, and runs cheap ones at its own discretion. Spikes skip production gates, never land, end done with a recorded finding (or dropped when abandoned), and share their artifacts in the spike's Discord thread; no production task follows automatically.
 Done when: #136's Done when has tests and the issue is closed.
 
+### API billing as a supported option (#142)
+
+Subscription stays the default. With `allowApiBilling`, a spending budget per project (and per account across projects) pauses Orchid through the existing pause path when reached, tells the owner once, and resumes on the owner's word or at the next budget period.
+Done when: #142's Done when has tests and the issue is closed.
+
 ### Windows and macOS CI blocking (#16, #118)
 
 The owner's deadline: by the end of this phase, the Windows and macOS jobs pass and are blocking.
