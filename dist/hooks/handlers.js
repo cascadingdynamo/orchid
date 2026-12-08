@@ -626,8 +626,9 @@ export function preToolUse(payload, ctx) {
                 ctx.project.ledger.logEvent("gate.would_block", event, "hook");
             }
         }
-        // The agent's task must be ready to work on: planned, dependencies done.
-        const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
+        // The agent's task must be ready to work on: planned, dependencies done. A reviewer only
+        // reads, so it leaves its task's state alone (#37).
+        const task = agent.task_id && agent.kind !== "reviewer" ? ctx.project.ledger.getTask(agent.task_id) : undefined;
         if (task && ctx.config.enforcement !== "off" && task.status !== "running") {
             const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
             const outcome = enforce(ctx.project.ledger, effectiveMode(ctx.project.ledger, ctx.config, gate.gate, task), task, "running", gate, { actor: "hook" });
