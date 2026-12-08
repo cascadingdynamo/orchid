@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { OWNER } from "../../src/authority/index.js";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -1010,17 +1010,23 @@ describe("review before merge for critical areas (#110)", () => {
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
-  it("holds the PR when the base's doc map can't be read, not only when it doesn't parse", async () => {
+  // Packed or loose, the map can't be read: the test must not depend on how git stores objects (#259).
+  it.each([["loose objects", false], ["objects packed by git gc", true]])("holds the PR when the base's doc map can't be read, not only when it doesn't parse (%s)", async (_, packed) => {
     const w = await critical("src/authority/grant.ts");
-    // The map's blob is gone from the object store: \`git show\` fails, but the path is there.
-    const blob = git(w.repo, "rev-parse", "main:docs/doc-map.json");
-    rmSync(path.join(w.repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    // The base lists docs/doc-map.json, but as a gitlink to a commit this repository doesn't have:
+    // \`git ls-tree\` sees the path and \`git cat-file blob\` fails, wherever git keeps its objects.
+    git(w.repo, "rm", "-q", "--cached", "docs/doc-map.json");
+    git(w.repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},docs/doc-map.json`);
+    git(w.repo, "commit", "-q", "-m", "docs: unreadable map");
+    git(w.repo, "push", "-q", "origin", "main");
+    git(w.repo, "fetch", "-q", "origin");
+    if (packed) for (const repo of [w.repo, w.remote]) git(repo, "gc", "-q", "--prune=now");
     const env = landEnv(w);
     await landReady(env);
     w.ci.set(w.head(), "success");
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
-    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* can't be read/);
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* can't be read \(git could not show it\)/);
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
