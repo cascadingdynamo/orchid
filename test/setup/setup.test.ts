@@ -202,4 +202,14 @@ describe("configs Orchid writes", () => {
       expect(() => loadConfig(repo), JSON.stringify(bad)).toThrow(/worktreeSetup must be a list of commands/);
     }
   });
+
+  it("refuses docs.notes, docs.history or docs.hubs that is not a list of paths (#154)", () => {
+    for (const key of ["notes", "history", "hubs"]) {
+      for (const bad of [".orchid/**", [3], null]) {
+        const repo = tempRepo();
+        writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify({ docs: { [key]: bad } }));
+        expect(() => loadConfig(repo), `${key} ${JSON.stringify(bad)}`).toThrow(new RegExp(`docs\\.${key} must be a list of paths or globs`));
+      }
+    }
+  });
 });

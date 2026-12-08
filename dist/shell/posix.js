@@ -32,13 +32,17 @@ let found;
  * entries are skipped.
  */
 function gitBash(env) {
-    const named = env.CLAUDE_CODE_GIT_BASH_PATH;
+    const named = env.CLAUDE_CODE_GIT_BASH_PATH ?? process.env.CLAUDE_CODE_GIT_BASH_PATH;
     if (named && path.isAbsolute(named) && existsSync(named))
         return named;
     if (found !== undefined)
         return found ?? undefined;
     found = null;
-    const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter((d) => d && path.isAbsolute(d));
+    // The command's own PATH first, then Orchid's: a command run with a small environment still
+    // runs in the same machine's bash.
+    const dirs = [env.PATH ?? env.Path, process.env.PATH ?? process.env.Path]
+        .flatMap((p) => (p ?? "").split(path.delimiter))
+        .filter((d) => d && path.isAbsolute(d));
     for (const dir of dirs) {
         if (!existsSync(path.join(dir, "git.exe")))
             continue;

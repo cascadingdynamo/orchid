@@ -4,6 +4,7 @@ export const DEFAULT_DOCS = {
     scan: ["README.md", "CLAUDE.md", "AGENTS.md", "ROADMAP.md", "docs/**/*.md", ".orchid/streams/*/NOTES.md", ".orchid/plans/*.md"],
     history: ["docs/decisions.md", "docs/decisions/**", "docs/archive/**", "docs/superpowers/**", "CHANGELOG.md"],
     hubs: ["README.md", "CLAUDE.md", "AGENTS.md", "docs/README.md"],
+    notes: [".orchid/**"],
     external: [".orchid/**", ".claude/**"],
     staleAfterCommits: 10,
     growth: 0.25,

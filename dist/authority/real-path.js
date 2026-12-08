@@ -18,23 +18,31 @@ const parts = (p) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * the components after it are read, so `link/..` is the link target's parent, not the link's
  * folder. Nothing is normalised as text first. Components past the last existing one are kept as
  * written. Throws UnresolvablePath past 40 links, so a loop is refused, never judged as written.
- * On Windows the result is also the one spelling the OS reports (see longForm), whatever form of
- * the folder it was given.
+ *
+ * Each existing component takes its on-disk letter case (#131): on a case-insensitive file system
+ * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`, and every protected-path rule
+ * compares names exactly, so the case is settled here, once, never per rule. On Windows the result
+ * is also the one spelling the OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p) {
     return longForm(walk(p));
 }
 /**
- * Windows spells one folder several ways: an 8.3 short name (`C:\Users\RUNNER~1`, often how TEMP
- * reads), the long name git reports (`C:\Users\runneradmin`), any letter case, `/` or `\`. Two
- * spellings of one place must compare equal and what is stored must be what was checked, so the
- * part that exists is replaced by the OS's own spelling of it (realpathSync.native). Links were
- * already followed by walk(), so this changes only the spelling. Elsewhere a path has one spelling.
+ * The rest of Windows' spellings (#16), past what onDiskCase settles. walk() gives each existing
+ * component its on-disk name, which is also the long form of an 8.3 short name (`RUNNER~1` is
+ * `runneradmin`), so two things are left here: the drive root, which walk() starts from as given
+ * (`c:\` and `C:\`), and a short name onDiskCase could not read (it keeps the name as written
+ * when the OS refuses, so a `~` is left): then the existing part is spelled by the OS as a whole.
+ * Elsewhere a path has one spelling.
  */
 function longForm(p) {
     if (process.platform !== "win32")
         return p;
-    let head = p;
+    const root = path.parse(p).root;
+    const q = /^[a-z]:/.test(root) ? root[0].toUpperCase() + p.slice(1) : p;
+    if (!q.includes("~"))
+        return q;
+    let head = q;
     const rest = [];
     for (;;) {
         try {
@@ -44,7 +52,7 @@ function longForm(p) {
         catch {
             const up = path.dirname(head);
             if (up === head)
-                return p;
+                return q;
             rest.unshift(path.basename(head));
             head = up;
         }
@@ -64,15 +72,18 @@ function walk(p) {
         }
         const next = path.join(done, part);
         let target;
+        let exists = false;
         try {
-            if (lstatSync(next).isSymbolicLink())
+            const st = lstatSync(next);
+            exists = true;
+            if (st.isSymbolicLink())
                 target = readlinkSync(next);
         }
         catch {
             target = undefined;
         }
         if (target === undefined) {
-            done = next;
+            done = exists ? onDiskCase(done, next) : next;
             continue;
         }
         if (++links > MAX_LINKS)
@@ -87,6 +98,19 @@ function walk(p) {
         }
     }
     return done;
+}
+/**
+ * `next` (an existing entry of the resolved folder `done`, not a link) with its name as the file
+ * system stores it. realpathSync.native returns the on-disk case on macOS and Windows (and the
+ * long form of a Windows 8.3 name); only its last component is taken, since `done` is settled.
+ */
+function onDiskCase(done, next) {
+    try {
+        return path.join(done, path.basename(realpathSync.native(next)));
+    }
+    catch {
+        return next;
+    }
 }
 /** real(), or undefined when the path cannot be resolved; the caller must treat that as a refusal. */
 export function tryReal(p) {
