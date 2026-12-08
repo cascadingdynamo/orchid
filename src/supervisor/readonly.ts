@@ -328,6 +328,8 @@ interface ReadOnly {
    * configured list (workerBash, skillBash) runs the program with any arguments.
    */
   followsLinks?: (args: string[]) => boolean;
+  /** What to change so it does not follow them, for the refusal (#226 round 6). */
+  followsFix?: string;
 }
 
 /**
@@ -371,7 +373,113 @@ const GREP_OPTIONS: OptionSpec = {
 
 const grepCheck: ArgCheck = (args) => ("unknown" in parseOptions(args, GREP_OPTIONS) ? GREP_ADVICE : undefined);
 
-const GREP: ReadOnly = { check: grepCheck, recurses: "always", reads: "contents", followsLinks: (args) => GREP_FOLLOWS(args) };
+/**
+ * How a program's arguments read for telling its pattern from its paths (#226 round 6): grep's and
+ * rg's first operand is a pattern unless a pattern came with -e or -f, and an -e value is one.
+ */
+interface PatternSpec extends OptionSpec {
+  /** Options whose value is a pattern. */
+  pattern: string[];
+  /** Options after which no operand is a pattern (-f FILE gives the patterns; rg --files lists). */
+  noOperand: string[];
+}
+
+/**
+ * The indexes in `args` of the words that are a pattern, not a path: an -e value (or the option
+ * word that carries it, `-efoo`, `--regexp=foo`), and the first operand when no pattern option or
+ * -f came before the operands. Empty when an option is not in `spec`: then which word is the
+ * pattern is not known, and every word stays a path to judge. Option names are exact, as grep and
+ * rg's checks allow them; a GNU abbreviation is an unknown option here.
+ */
+function patternIndexes(args: string[], spec: PatternSpec): Set<number> {
+  const out = new Set<number>();
+  let given = false;
+  let first = -1;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      if (first < 0 && i + 1 < args.length) first = i + 1;
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq < 0 ? a : a.slice(0, eq);
+      if (spec.noOperand.includes(name)) given = true;
+      if (spec.longValued.includes(name)) {
+        const at = eq < 0 ? ++i : i;
+        if (spec.pattern.includes(name)) {
+          given = true;
+          if (at < args.length) out.add(at);
+        }
+      } else if (!(spec.longOptional?.includes(name) || (eq < 0 && spec.long.includes(name)))) return new Set();
+      continue;
+    }
+    if (a.startsWith("-") && a !== "-") {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j]!;
+        if (spec.valued.includes(c)) {
+          const option = `-${c}`;
+          if (spec.noOperand.includes(option)) given = true;
+          const at = j + 1 < a.length ? i : ++i;
+          if (spec.pattern.includes(option)) {
+            given = true;
+            if (at < args.length) out.add(at);
+          }
+          break;
+        }
+        if (!spec.flags.includes(c)) return new Set();
+      }
+      continue;
+    }
+    if (first < 0) first = i;
+  }
+  if (!given && first >= 0) out.add(first);
+  return out;
+}
+
+const GREP_PATTERNS: PatternSpec = { ...GREP_OPTIONS, pattern: ["-e", "--regexp"], noOperand: ["-f", "--file"] };
+
+/** rg's options (ripgrep 14 and 15), by exact name: rg takes no abbreviations. */
+const RG_PATTERNS: PatternSpec = {
+  flags: "zsFivxUPSawL.ubhnN0opqHIclV",
+  valued: "efEmjgdtTABCMr",
+  long: [
+    "--search-zip", "--case-sensitive", "--crlf", "--fixed-strings", "--ignore-case", "--invert-match", "--line-regexp", "--mmap", "--multiline",
+    "--multiline-dotall", "--no-unicode", "--null-data", "--pcre2", "--smart-case", "--stop-on-nonmatch", "--text", "--word-regexp",
+    "--auto-hybrid-regex", "--no-pcre2-unicode", "--binary", "--follow", "--glob-case-insensitive", "--hidden", "--ignore-file-case-insensitive",
+    "--no-ignore", "--no-ignore-dot", "--no-ignore-exclude", "--no-ignore-files", "--no-ignore-global", "--no-ignore-parent", "--no-ignore-vcs",
+    "--no-require-git", "--one-file-system", "--unrestricted", "--block-buffered", "--byte-offset", "--column", "--no-context-separator", "--heading",
+    "--help", "--include-zero", "--line-buffered", "--line-number", "--no-line-number", "--max-columns-preview", "--null", "--only-matching",
+    "--passthru", "--pretty", "--quiet", "--trim", "--vimgrep", "--with-filename", "--no-filename", "--sort-files", "--count", "--count-matches",
+    "--files-with-matches", "--files-without-match", "--json", "--debug", "--no-ignore-messages", "--no-messages", "--stats", "--trace", "--files",
+    "--no-config", "--pcre2-version", "--type-list", "--version", "--no-heading",
+  ],
+  longValued: [
+    "--regexp", "--file", "--encoding", "--max-count", "--threads", "--glob", "--max-depth", "--type", "--type-not", "--after-context",
+    "--before-context", "--context", "--max-columns", "--replace", "--pre", "--pre-glob", "--dfa-size-limit", "--engine", "--regex-size-limit",
+    "--iglob", "--ignore-file", "--max-filesize", "--type-add", "--type-clear", "--color", "--colors", "--context-separator",
+    "--field-context-separator", "--field-match-separator", "--hostname-bin", "--hyperlink-format", "--path-separator", "--sort", "--sortr", "--generate",
+  ],
+  pattern: ["-e", "--regexp"],
+  noOperand: ["-f", "--file", "--files", "--type-list", "--generate", "--pcre2-version", "--help", "-h", "--version", "-V"],
+};
+
+const PATTERN_SPECS: Record<string, PatternSpec> = { grep: GREP_PATTERNS, egrep: GREP_PATTERNS, fgrep: GREP_PATTERNS, rg: RG_PATTERNS };
+
+/**
+ * The indexes in `words` (the program first) of the words that are a search pattern, not a path:
+ * grep's and rg's (#226 round 6). A pattern such as `~/` or `/home` names no file. Empty for any
+ * other program, and for one given an option Orchid does not know (a configured list runs grep
+ * with any arguments): then every word is judged as a path.
+ */
+export function patternWords(words: string[]): Set<number> {
+  const name = words[0] ?? "";
+  const spec = Object.hasOwn(PATTERN_SPECS, name) ? PATTERN_SPECS[name]! : undefined;
+  if (!spec) return new Set();
+  return new Set([...patternIndexes(words.slice(1), spec)].map((i) => i + 1));
+}
+
+const GREP: ReadOnly = { check: grepCheck, recurses: "always", reads: "contents", followsLinks: (args) => GREP_FOLLOWS(args), followsFix: "use -r, not -R or -S" };
 
 const FIND_ADVICE =
   "Use find only to list, with its tests (-name, -path, -type, -size, -mtime, -newer, ...), -maxdepth, -prune and -print/-print0/-printf/-ls: not -L or -follow, -exec, -ok, -delete, -rm, -fprint, -fls or -files0-from. Read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
@@ -509,17 +617,17 @@ export const READ_ONLY: Record<string, ReadOnly> = {
   head: { check: anyArgs, recurses: "never", reads: "contents" },
   tail: { check: anyArgs, recurses: "never", reads: "contents" },
   wc: { check: refuseFiles0("wc"), recurses: "never", reads: "contents" },
-  ls: { check: refuseOptions(LS_FOLLOWS, "Run ls without -L or --dereference, which follow links out of the folder."), recurses: { short: "R", long: ["--recursive"] }, reads: "names", followsLinks: followsWith(LS_FOLLOWS) },
+  ls: { check: refuseOptions(LS_FOLLOWS, "Run ls without -L or --dereference, which follow links out of the folder."), recurses: { short: "R", long: ["--recursive"] }, reads: "names", followsLinks: followsWith(LS_FOLLOWS), followsFix: "drop -L/--dereference" },
   grep: GREP,
   egrep: GREP,
   fgrep: GREP,
   // --pre runs a program on every file it searches, --hostname-bin runs a program to name the host
   // for hyperlinks, and -L/--follow follow links out of the folder. rg does not abbreviate options.
-  rg: { check: refuseFlags(["--pre", "--hostname-bin", "-L", "--follow"], "Run rg without --pre, --hostname-bin or -L/--follow."), recurses: "always", reads: "contents", followsLinks: RG_FOLLOWS },
-  find: { check: findCheck, recurses: "always", reads: "names", followsLinks: findFollows },
+  rg: { check: refuseFlags(["--pre", "--hostname-bin", "-L", "--follow"], "Run rg without --pre, --hostname-bin or -L/--follow."), recurses: "always", reads: "contents", followsLinks: RG_FOLLOWS, followsFix: "drop -L/--follow" },
+  find: { check: findCheck, recurses: "always", reads: "names", followsLinks: findFollows, followsFix: "drop -L/-follow" },
   // diff -r compares two folders file by file and prints what differs: their contents. Without -r
   // it compares the files two folders share, and it follows the links in them unless --no-dereference.
-  diff: { check: anyArgs, recurses: { short: "r", long: ["--recursive"] }, reads: "contents", followsLinks: diffFollows },
+  diff: { check: anyArgs, recurses: { short: "r", long: ["--recursive"] }, reads: "contents", followsLinks: diffFollows, followsFix: "add --no-dereference to compare folders without following links" },
   cmp: { check: anyArgs, recurses: "never", reads: "contents" },
   comm: { check: anyArgs, recurses: "never", reads: "contents" },
   jq: { check: jqCheck, recurses: "never", reads: "contents" },
@@ -531,7 +639,7 @@ export const READ_ONLY: Record<string, ReadOnly> = {
   nl: { check: anyArgs, recurses: "never", reads: "contents" },
   column: { check: anyArgs, recurses: "never", reads: "contents" },
   stat: { check: anyArgs, recurses: "never", reads: "names" },
-  du: { check: allOf(refuseFiles0("du"), refuseOptions(LS_FOLLOWS, "Run du without -L or --dereference, which follow links out of the folder.")), recurses: "always", reads: "names", followsLinks: followsWith(LS_FOLLOWS) },
+  du: { check: allOf(refuseFiles0("du"), refuseOptions(LS_FOLLOWS, "Run du without -L or --dereference, which follow links out of the folder.")), recurses: "always", reads: "names", followsLinks: followsWith(LS_FOLLOWS), followsFix: "drop -L/--dereference" },
   df: { check: anyArgs, recurses: "never", reads: "names" },
   realpath: { check: anyArgs, recurses: "never", reads: "names" },
   readlink: { check: anyArgs, recurses: "never", reads: "names" },

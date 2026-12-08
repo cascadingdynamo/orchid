@@ -174,10 +174,13 @@ tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
 cannot read is refused. A command that names your logins or Orchid's state is refused in every
 mode, a wildcard or brace word too when what comes before the wildcard may lead there
-(`cat ~/.ssh/id_*`, `cat {,~/.ssh/}id_rsa`), a bare name after `cd` (`cd ~ && cat .netrc`), and
-grep or any recursive reader over a folder that holds them (`grep token ~`, `diff ~ x`; [Who may
-do what](authority.md)). diff compares the files a link in a folder leads to, so give it
-`--no-dereference` to compare folders.
+(`cat ~/.ssh/id_*`, `cat {,~/.ssh/}id_rsa`) or when a path it matches on disk does (`cat in/*`
+when that folder holds a link to `~/.netrc`), a bare name after `cd` (`cd ~ && cat .netrc`) or after an
+option that moves the program (`git -C src diff ../../../.netrc /dev/null`), and grep or any
+recursive reader over a folder that holds them (`grep token ~`, `diff ~ x`; [Who may do
+what](authority.md)). grep's and rg's pattern is not a path (`grep -rn '~/' src` runs). diff
+compares the files a link in a folder leads to, so give it `--no-dereference` to compare
+folders.
 
 An agent's `orchid` command is carried out by the daemon, over the socket named in
 `ORCHID_DAEMON_SOCKET`, and only the project code it runs (`orchid run`, worktree setup, health

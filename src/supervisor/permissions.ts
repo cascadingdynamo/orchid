@@ -3,13 +3,14 @@ import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
-import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses, type Recursion } from "./readonly.js";
+import { patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses, type Recursion } from "./readonly.js";
+import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
 import { orchidStateDirs } from "../setup/user-paths.js";
 
@@ -246,19 +247,30 @@ export function unplacedInCommand(command: string, cwd: string): string | undefi
   return hit;
 }
 
+/** The options that make a program follow every link it finds (GNU abbreviations included), as a followsLinks test. */
+const followsWith = (options: { short: string; long: string[] }) => (args: string[]) => recurses(args, options);
+
 /**
  * Programs past the read-only list that read whole folders, for a configured list that allows them
- * (#226). git reads outside its repository only with --no-index (`git diff --no-index`, `git grep
- * --no-index`).
+ * (#226), and whether they follow the links they find there (round 6; each default checked by
+ * running it, test/authority/real-readers.test.ts): zip stores what a link leads to unless
+ * -y/--symlinks; tar and bsdtar store the link unless -h/--dereference (bsdtar -L); cp -r copies
+ * the link unless -L/--dereference (-H follows only the links named, which are judged where they
+ * lead); rsync skips or copies the link unless -L/--copy-links, -k/--copy-dirlinks,
+ * --copy-unsafe-links (or -K/--keep-dirlinks, counted too); tree lists into a link with -l. git
+ * reads outside its repository with --no-index (`git diff --no-index`, `git grep --no-index`), and
+ * git diff compares two folders without it when one is outside the work tree; it shows a link as
+ * the path it holds, never what it leads to.
  */
-const RECURSIVE_OTHERS: Record<string, Recursion> = {
-  tar: "always",
-  bsdtar: "always",
-  tree: "always",
-  cp: { short: "rRa", long: ["--recursive", "--archive"] },
-  rsync: { short: "ra", long: ["--recursive", "--archive"] },
-  zip: { short: "r", long: ["--recurse-paths"] },
-  git: { short: "", long: ["--no-index"] },
+const RECURSIVE_OTHERS: Record<string, { recurses: Recursion; followsLinks?: (args: string[]) => boolean; fix?: string }> = {
+  tar: { recurses: "always", followsLinks: followsWith({ short: "h", long: ["--dereference"] }), fix: "drop -h/--dereference to store links as links" },
+  gtar: { recurses: "always", followsLinks: followsWith({ short: "h", long: ["--dereference"] }), fix: "drop -h/--dereference to store links as links" },
+  bsdtar: { recurses: "always", followsLinks: followsWith({ short: "Lh", long: ["--dereference"] }), fix: "drop -L/-h to store links as links" },
+  tree: { recurses: "always", followsLinks: followsWith({ short: "l", long: [] }), fix: "drop -l to list links without following them" },
+  cp: { recurses: { short: "rRa", long: ["--recursive", "--archive"] }, followsLinks: followsWith({ short: "L", long: ["--dereference"] }), fix: "drop -L/--dereference to copy links as links" },
+  rsync: { recurses: { short: "ra", long: ["--recursive", "--archive"] }, followsLinks: followsWith({ short: "LkK", long: ["--copy-links", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"] }), fix: "drop -L, -k, -K and --copy-*links to copy links as links" },
+  zip: { recurses: { short: "r", long: ["--recurse-paths"] }, followsLinks: (args) => !recurses(args, { short: "y", long: ["--symlinks"] }), fix: "add -y to store links as links" },
+  git: { recurses: { short: "", long: ["--no-index"] } },
 };
 
 /**
@@ -269,7 +281,7 @@ const RECURSIVE_OTHERS: Record<string, Recursion> = {
  */
 export function recursiveReader(words: string[]): boolean {
   const name = programName(words);
-  const r = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name]!.recurses : Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name]! : "never";
+  const r = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name]!.recurses : Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name]!.recurses : "never";
   return recurses(words.slice(1), r);
 }
 
@@ -280,16 +292,29 @@ interface Reach {
   program: string;
   /** It recurses: the folder it runs in is read too (`grep -2 x`, `rg x`). */
   recursive: boolean;
-  /** A folder it is given is read whole: it recurses, or prints the files in a folder (grep, diff). */
+  /** A folder it is given is read whole: it recurses, or prints the files in a folder (grep, diff, git diff). */
   whole: boolean;
-  /** It follows the links inside a folder it is given (READ_ONLY's followsLinks: diff by default, ls -L, grep -R ...): such a folder reaches anywhere. */
+  /** It follows the links inside a folder it is given (followsLinks: diff by default, ls -L, grep -R, zip ...): such a folder reaches anywhere. */
   follows: boolean;
+  /** What to change so it does not, for the refusal. */
+  fix?: string;
+}
+
+/** `git diff` in any of git's spellings (`git -C x diff`, `git --no-pager diff`). */
+function gitDiff(words: string[]): boolean {
+  const head = parseGitArgs(words.slice(1));
+  return gitSubcommand(words[1 + head.end]) === "diff";
 }
 
 function reachOf(words: string[]): Reach {
-  const ro = Object.hasOwn(READ_ONLY, programName(words)) ? READ_ONLY[programName(words)]! : undefined;
+  const name = programName(words);
+  const args = words.slice(1);
+  const ro = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name]! : undefined;
+  const other = Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name]! : undefined;
   const recursive = recursiveReader(words);
-  return { program: words[0] ?? "", recursive, whole: recursive || ro?.reads === "contents", follows: ro?.followsLinks?.(words.slice(1)) ?? false };
+  const whole = recursive || ro?.reads === "contents" || (name === "git" && gitDiff(words));
+  const follows = ro?.followsLinks?.(args) ?? other?.followsLinks?.(args) ?? false;
+  return { program: words[0] ?? "", recursive, whole, follows, fix: ro?.followsFix ?? other?.fix };
 }
 
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
@@ -308,8 +333,12 @@ const isDirectory = (p: string) => {
  * word of every command is a path from the folder it runs in (#226 round 5): a bare name after `cd`
  * (`cd ~ && cat .netrc`) as much as `~/.netrc`; an option's value too, after `=` (`--file=x`) or
  * attached to a short option (`-fx`, `-nfx`: each place it may start). A redirect target likewise.
- * A relative path from a folder Orchid cannot follow (after a `cd` in a case arm, or to a glob) may
- * be anywhere, so it is a hit; as is a folder given to a program that follows the links in it.
+ * Not grep's or rg's pattern (patternWords), which names no file (round 6). A relative word is read
+ * from each folder an option moves the program to (`git -C src`, `make -C`, `tar -C`, `npm
+ * --prefix`: workingDirs) as well as where it runs. A glob is judged by what it matches on disk
+ * (expandWord). A relative path from a folder Orchid cannot follow (after a `cd` in a case arm, or
+ * to a glob) may be anywhere, so it is a hit; as is a folder given to a program that follows the
+ * links in it.
  */
 export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined): string | undefined {
   let hit: string | undefined;
@@ -317,11 +346,12 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
   const absolute = (w: string) => w.startsWith("~") || path.isAbsolute(windowsPath(w));
   /**
    * Judge one word as every path bash may make of it (#226): braces first (`{,~/.ssh/}id_rsa`), then
-   * `~` and `~name`, each alternative a path or a pattern judged by its literal part (`~/.ssh/id_*`).
-   * A folder a program reads whole is judged as `<folder>/*`. A word Orchid cannot judge (too many
-   * alternatives, a `~name` it cannot look up, a relative path from an unknown folder) is a hit.
+   * `~` and `~name`, each alternative a path, or a pattern judged by its literal part (`~/.ssh/id_*`)
+   * and, when bash expands it (`glob`), by each path it matches. A folder a program reads whole is
+   * judged as `<folder>/*`. A word Orchid cannot judge (too many alternatives or matches, a `~name`
+   * it cannot look up, a relative path from an unknown folder) is a hit.
    */
-  const judgeWord = (dir: string, text: string, reach: Reach): void => {
+  const judgeWord = (dir: string, text: string, reach: Reach, glob: boolean): void => {
     const alts = braceWords(text);
     if (alts === undefined) {
       hit ??= text;
@@ -338,15 +368,15 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
       }
       // A bare name on Windows is the file Win32 makes of it: trailing dots and spaces dropped, a `:` stream its file.
       if (win && !/[\\/]/.test(w) && !/^\.+$/.test(w)) w = w.replace(/:.*$/, "").replace(/[. ]+$/, "") || w;
-      const places = expandWord(dir, w);
+      const places = expandWord(dir, w, { expand: glob });
       if (places === undefined) {
-        hit ??= alt;
+        hit ??= `${alt} (more paths than Orchid checks, or a folder it cannot read)`;
         continue;
       }
       for (const p of places) {
         hit ??= judge(p) ? p : undefined;
         if (reach.whole) hit ??= judge(everythingUnder(p)) ? p : undefined;
-        if (reach.follows && (isDirectory(p) || /[*?[]/.test(p))) hit ??= `${p} (${reach.program} follows the links in it, which may lead anywhere)`;
+        if (reach.follows && (isDirectory(p) || /[*?[]/.test(p))) hit ??= `${p} (${reach.program} follows the links in it, which may lead anywhere${reach.fix ? `: ${reach.fix}` : ""})`;
       }
     }
   };
@@ -354,11 +384,18 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
   walkCommands<true>(
     command,
     cwd,
-    (words, at) => {
+    (words, at, _depth, _dynamic, patterns) => {
       const reach = reachOf(words);
+      const dirs = workingDirs(words, at.dir);
+      const skip = patternWords(words);
+      const judgeAll = (text: string, glob: boolean) => {
+        for (const dir of dirs) judgeWord(dir, text, reach, glob);
+      };
       let operands = false;
-      for (const word of words.slice(1)) {
+      for (const [k, word] of words.entries()) {
+        if (k === 0 || skip.has(k)) continue;
         const w = expandDirs(word);
+        const glob = patterns[k] ?? true;
         if (!operands && w === "--") {
           operands = true;
           continue;
@@ -366,26 +403,28 @@ export function pathInCommand(command: string, cwd: string, judge: (p: string) =
         if (!operands && /^-./.test(w)) {
           // An option: the value it carries, after `=` or attached to a short option, is judged like an operand.
           if (w.startsWith("--")) {
-            if (w.includes("=")) judgeWord(at.dir, w.slice(w.indexOf("=") + 1), reach);
-          } else for (let j = 2; j < w.length; j++) judgeWord(at.dir, w.slice(j), reach);
+            if (w.includes("=")) judgeAll(w.slice(w.indexOf("=") + 1), glob);
+          } else for (let j = 2; j < w.length; j++) judgeAll(w.slice(j), glob);
           continue;
         }
-        judgeWord(at.dir, w, reach);
+        judgeAll(w, glob);
         // `name=value` (make, dd if=...): the value too.
-        if (w.includes("=") && !/^[/~{]/.test(w)) judgeWord(at.dir, w.slice(w.indexOf("=") + 1), reach);
+        if (w.includes("=") && !/^[/~{]/.test(w)) judgeAll(w.slice(w.indexOf("=") + 1), glob);
       }
-      // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`);
-      // which operand is its pattern and which a folder is not told apart, so the folder it runs in is judged always.
+      // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
+      // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.
       if (reach.recursive) {
-        hit ??= at.dir === UNKNOWN ? `${words[0]} (in a folder Orchid cannot follow)` : judge(everythingUnder(at.dir)) ? at.dir : undefined;
-        if (reach.follows) hit ??= `${at.dir === UNKNOWN ? "." : at.dir} (${reach.program} follows the links in it, which may lead anywhere)`;
+        for (const dir of dirs) {
+          hit ??= dir === UNKNOWN ? `${words[0]} (in a folder Orchid cannot follow)` : judge(everythingUnder(dir)) ? dir : undefined;
+          if (reach.follows) hit ??= `${dir === UNKNOWN ? "." : dir} (${reach.program} follows the links in it, which may lead anywhere${reach.fix ? `: ${reach.fix}` : ""})`;
+        }
       }
       return undefined;
     },
     () => undefined as unknown as true,
     0,
     (r, at) => {
-      judgeWord(at.dir, expandDirs(r.target.text), plain);
+      judgeWord(at.dir, expandDirs(r.target.text), plain, r.target.pattern ?? true);
       return undefined;
     },
   );
@@ -421,7 +460,8 @@ function readTargets(tool: string, input: Record<string, unknown>, cwd: string):
     const pattern = tool === "Glob" ? str(input.pattern) : undefined;
     // Each brace alternative on its own (`{src,../../.ssh}/*`), from the root or as written when absolute.
     if (pattern) {
-      const alts = expandWord(root, pattern);
+      // Its matches on disk too (#226 round 6), up to a `**`: the tool lists names and does not follow links.
+      const alts = expandWord(root, pattern, { expand: true, names: true });
       if (alts === undefined) out.push([pattern, undefined]);
       else for (const alt of alts) out.push([pattern, alt]);
     }

@@ -312,7 +312,9 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
               ),
             ];
       for (const flag of flags) {
-        const [home_, config] = [`${name} ${flag} ~`.replace(/\s+/g, " "), `${name} ${flag} ~/.config x`.replace(/\s+/g, " ")];
+        // grep's and rg's first operand is their pattern, not a path (#226 round 6): give them one first.
+        const pattern = ["grep", "egrep", "fgrep", "rg"].includes(name) ? " x" : "";
+        const [home_, config] = [`${name} ${flag}${pattern} ~`.replace(/\s+/g, " "), `${name} ${flag}${pattern} ~/.config x`.replace(/\s+/g, " ")];
         for (const command of [home_, config]) expect(pathInCommand(command, place, judge), command).toBeDefined();
         // The whole decision in all four contexts once per option (each walks the disk; Windows CI is slow at it).
         expectRefused("Bash", { command: home_ }, place);

@@ -158,21 +158,41 @@ and `env cd` are programs that move nothing (#180).
   - Each path is matched both as listed and where it really leads, so a protected folder that
     is a symlink hides the folder it leads to. Letter case doesn't count on Windows and macOS.
   - A Grep or Glob whose search folder holds a protected path (`~`, `~/.local/state`) is refused.
-    So is a Glob pattern that may reach one, judged by its part before the first wildcard: `/**`
-    reaches all of them. Searches inside the worktree are not affected.
-  - A wildcard word in a command is judged the same way: `cat ~/.ssh/id_*`,
-    `cat ~/.git-credential?` and `cat ~/.*` are refused. `cat *.md` in the worktree and
-    `ls ~/notes*` are not, since no protected name starts with what comes before the wildcard.
+    So is a Glob pattern that may reach one, judged by its part before the first wildcard (`/**`
+    reaches all of them) and by what it matches on disk, as for a command below. Glob lists
+    names and follows no link, so its `**` is judged by the part before it only. Searches inside
+    the worktree are not affected.
+  - A wildcard word in a command is judged two ways. By what comes before the first wildcard:
+    `cat ~/.ssh/id_*`, `cat ~/.git-credential?` and `cat ~/.*` are refused, while `ls ~/notes*`
+    is not, since no protected name starts with `notes`. And, when bash expands it (it is not
+    quoted), by every path it matches on disk, each judged where it really leads: in a worktree
+    with a link `in/netrclink` to `~/.netrc`, `cat in/*`, `cat i?/netrclink` and `grep x in/*`
+    are refused, and `cat *.md` is not. A match that is a folder is judged by everything under it
+    for a program that prints contents (`grep x in/*` when that folder holds a link to `~/.ssh`). A word
+    that matches more than 512 paths, needs more than 256 folders read, or meets a folder Orchid
+    cannot read is refused. Matching is wider than bash's: `*` also matches names starting with a
+    dot, and `**` matches any depth of real folders as well as one name.
   - Braces are expanded as bash does, before `~`, and each alternative is judged:
     `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
     pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
     it up, the word is refused.
   - Every word of a command is a path from the folder it runs in, `cd` followed: `cd ~ && cat
     .netrc` and `cd ~/.docker && jq . config.json` are refused like `cat ~/.netrc`. So is an
-    option's value, after `=` or attached (`grep -f../../.netrc`). After a `cd` Orchid cannot
-    follow (in a `case` arm, to a wildcard), a relative path may be anywhere, and is refused.
+    option's value, after `=` or attached (`grep -f../../.netrc`). Not grep's or rg's pattern:
+    their first operand, unless a pattern came with `-e` or the patterns with `-f`, and every `-e`
+    value (`grep -rn '~/' src` runs). When grep or rg is given an option Orchid does not list,
+    every word counts as a path. After a `cd` Orchid cannot follow (in a `case` arm, to a
+    wildcard), a relative path may be anywhere, and is refused.
+  - An option that moves a program to another folder moves its relative words too: git's `-C`
+    (each from the last), `--work-tree` and `--git-dir`, make's and tar's `-C`/`--directory`,
+    npm's `--prefix`/`-C`, pnpm's `-C`/`--dir`, yarn's `--cwd` and go's `-C`. Each relative word
+    is judged from where the command runs and from each such folder, so `git -C src diff
+    ../../../.netrc /dev/null` is refused. When the folder is a variable or wildcard, or the
+    option is bundled so its value is unclear (`tar -xCf d`), every relative word is refused.
   - A program that reads whole folders (grep, rg, find, diff -r, du, ls -R, and for a
-    configured list tar, tree, cp -r, rsync -r, zip -r, `git --no-index`) has each folder it is
+    configured list tar, tree, cp -r, rsync -r, zip -r, `git --no-index`; git diff, which
+    compares a folder outside the work tree without `--no-index`, reads each folder it is given
+    whole) has each folder it is
     given, and the folder it runs in, judged like a Grep search folder: `grep token ~`,
     `diff -r ~/.config x` and `rg token ~/.config` are refused, `grep -rn foo src` is not. grep
     always counts: in Claude Code's Bash tool it is ugrep, which reads a folder it is given
@@ -186,7 +206,11 @@ and `env cd` are programs that move nothing (#180).
     GNU grep -r, find, du and ls follow no link they find by default (Orchid's tests run Claude
     Code's own ugrep and bfs to check); a link named in the command is judged where it leads.
     GNU diff follows the links in a folder it compares unless `--no-dereference`, so a folder
-    given to diff without it is refused. The Grep tool runs rg with `--no-follow`.
+    given to diff without it is refused, and the refusal says to add `--no-dereference`. The
+    programs a configured list may run say the same, each checked by running it: zip follows
+    links unless `-y`; tar with `-h`/`--dereference` (bsdtar `-L`); cp with `-L`/`--dereference`;
+    rsync with `-L`, `-k`, `-K` or `--copy-*links`; tree with `-l`. git diff shows a link as the
+    path it holds. The Grep tool runs rg with `--no-follow`.
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),

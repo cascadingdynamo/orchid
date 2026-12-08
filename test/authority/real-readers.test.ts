@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -154,5 +154,93 @@ describe.skipIf(!gnuGrep && !gnuFind && !gnuDiff)("the GNU tools, which run outs
     const judge = (p: string) => (p.startsWith(outside) ? p : undefined);
     for (const command of [`diff . '${other}'`, `diff -r . '${other}'`]) expect(pathInCommand(command, place, judge), command).toBeDefined();
     expect(pathInCommand(`diff -r --no-dereference . '${other}'`, place, judge)).toBeUndefined();
+  });
+});
+
+/** A program on PATH (zip, tar, cp, rsync, tree, git), when it runs. */
+function onPath(program: string): boolean {
+  const r = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  return !r.error;
+}
+
+const run = (program: string, args: string[], cwd: string) => {
+  const r = spawnSync(program, args, { cwd, encoding: "utf8", timeout: 20_000 });
+  return `${r.stdout ?? ""}${r.stderr ?? ""}`;
+};
+
+/** Every file under `dir` read as text, links not followed: what a copy or an archive holds. */
+function contents(dir: string): string {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) out.push(readFileSync(p, "utf8"));
+    }
+  };
+  walk(dir);
+  return out.join("\n");
+}
+
+describe.skipIf(!posix)("the programs a configured list may run follow links as Orchid says (#226 round 6)", () => {
+  /**
+   * Each case runs the program for real over a worktree with links out, then reads what it made
+   * (a copy, an unpacked archive, a listing): it holds the outside mark exactly when Orchid counts
+   * the folder as reaching anywhere.
+   */
+  const outsideJudge = (outside: string) => (p: string) => (p.startsWith(outside) ? p : undefined);
+
+  function check(program: string, args: string[], made: (place: string) => string) {
+    const { place, outside } = linkedWorktree();
+    const command = [program, ...args].join(" ");
+    run(program, args, place);
+    const leaked = made(place).includes(MARK);
+    const refused = pathInCommand(command, place, outsideJudge(outside)) !== undefined;
+    expect(refused, `${command}: Orchid's verdict should match whether it read through a link (it did${leaked ? "" : " not"})`).toBe(leaked);
+  }
+
+  const unzip = (place: string) => {
+    const to = path.join(place, "unzipped");
+    run("unzip", ["-q", "out.zip", "-d", to], place);
+    return existsSync(to) ? contents(to) : "";
+  };
+  const untar = (place: string) => {
+    const to = path.join(place, "untarred");
+    mkdirSync(to);
+    run("tar", ["-xf", "out.tar", "-C", to], place);
+    return contents(to);
+  };
+  const copied = (place: string) => (existsSync(path.join(place, "out")) ? contents(path.join(place, "out")) : "");
+
+  it.skipIf(!onPath("zip") || !onPath("unzip"))("zip stores what a link leads to unless -y", () => {
+    check("zip", ["-qr", "out.zip", "d"], unzip);
+    check("zip", ["-qry", "out.zip", "d"], unzip);
+  });
+
+  it.skipIf(!onPath("tar"))("tar stores the link unless -h", () => {
+    check("tar", ["-cf", "out.tar", "d"], untar);
+    check("tar", ["-chf", "out.tar", "d"], untar);
+  });
+
+  it.skipIf(!onPath("cp"))("cp -r copies the link unless -L", () => {
+    check("cp", ["-r", "d", "out"], copied);
+    check("cp", ["-a", "d", "out"], copied);
+    check("cp", ["-rL", "d", "out"], copied);
+  });
+
+  it.skipIf(!onPath("rsync"))("rsync skips or copies the link unless -L, -k or --copy-unsafe-links", () => {
+    check("rsync", ["-r", "d/", "out/"], copied);
+    check("rsync", ["-a", "d/", "out/"], copied);
+    check("rsync", ["-rL", "d/", "out/"], copied);
+    check("rsync", ["-rk", "d/", "out/"], copied);
+    check("rsync", ["-r", "--copy-unsafe-links", "d/", "out/"], copied);
+  });
+
+  it.skipIf(!onPath("git"))("git diff --no-index shows a link as the path it holds, never what it leads to", () => {
+    const { place, outside } = linkedWorktree();
+    const other = tempDir();
+    expect(run("git", ["diff", "--no-index", "d", other], place)).not.toContain(MARK);
+    expect(run("git", ["diff", "--no-index", "flink", "/dev/null"], place)).not.toContain(MARK);
+    expect(pathInCommand(`git diff --no-index d '${other}'`, place, outsideJudge(outside))).toBeUndefined();
   });
 });

@@ -38,7 +38,7 @@ export interface RestrictedScope {
  * none of them is ever allowed ahead of time: each run asks, and agentSandbox.restricted.allow may
  * not name one.
  */
-const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace|find)$/;
+const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace)$/;
 
 /**
  * A program named by a path, not found on PATH: `/` or `\` in it, or a drive (`C:\x`, `C:x`).
@@ -53,6 +53,9 @@ export function runsProjectCode(words: string[]): boolean {
   if (namesPath(prog)) return true;
   const name = commandName(prog).replace(/\.ps1$/, "");
   if (/^python[0-9.]*$/.test(name)) return true;
+  // find runs a program only through the primaries its read-only check refuses (-exec, -execdir,
+  // -ok, -okdir): a find that check passes runs nothing (#226 round 6); any other find is a runner.
+  if (name === "find") return readOnlyProblem(["find", ...words.slice(1)]) !== undefined;
   return RUNNERS.test(name);
 }
 
