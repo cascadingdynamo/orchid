@@ -29,6 +29,9 @@ export const OWNER_CONFIG_KEYS = [
   // What Orchid may spend (#232): the stream cap, lane slots, usage pacing and the hard limit, and
   // API billing with its budget. An agent raising any of them spends the owner's usage or money.
   "maxStreams", "lanes", "usage", "allowApiBilling", "apiBudget",
+  // The models sessions run on (#256): a lower floor or a remapped tier puts critical work on a
+  // weaker model, and allowTop spends more usage. An agent changing them waits for the owner.
+  "model", "models",
 ] as const;
 /**
  * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
@@ -158,7 +161,7 @@ export const PROTECTED: readonly Protected[] = [
   {
     match: (rel) => path.posix.basename(rel) === foldName("orchid.config.json"),
     why: () =>
-      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
+      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget) and the models it runs on (model, models) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
   { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
