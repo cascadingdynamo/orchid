@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { bugFingerprint, bugHits, bugReport, getBug, listBugs, recordBug } from "../../src/bugs/bugs.js";
+import { bugFingerprint, bugHits, bugReport, getBug, listBugs, recordBug, reportFingerprint } from "../../src/bugs/bugs.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
@@ -56,6 +56,18 @@ describe("bug fingerprints", () => {
     expect(recordBug(l, DEFAULT_CONFIG, { text: "build done\n3 files", kind: "error", source: "cli", report: true })).toMatchObject({ action: "new", bug: { title: "build done" } });
     expect(recordBug(l, DEFAULT_CONFIG, { text: " \n", kind: "error", source: "cli", report: true })).toEqual({ action: "ignored" });
     l.close();
+  });
+
+  it("keep plain reports that use an error word apart, titled by their first lines; real errors in a report still dedupe", () => {
+    const a = reportFingerprint("Dropped clip jumps back to the start\nExpected it to stay where dropped.");
+    const b = reportFingerprint("Volume slider resets after export\nExpected it to stay where dropped.");
+    expect(a).toMatchObject({ title: "Dropped clip jumps back to the start" });
+    expect(b).toMatchObject({ title: "Volume slider resets after export" });
+    expect(a!.fingerprint).not.toBe(b!.fingerprint);
+    const trace = "TypeError: x is not iterable\n    at f (/w/a/src/a.js:2:9)";
+    const c = reportFingerprint(`first try\n${trace}`);
+    expect(c).toMatchObject({ title: "TypeError: x is not iterable" });
+    expect(reportFingerprint(`second try, other words\n${trace.replace("/w/a", "/home/b")}`)!.fingerprint).toBe(c!.fingerprint);
   });
 
   it("ignore paths, line numbers, ids and timings, but not the error", () => {
@@ -155,14 +167,6 @@ describe("bugs by class", () => {
 });
 
 describe("bug fingerprints", () => {
-  it("leave a failed run whose output has no error lines unrecorded; only a deliberate report takes plain text", () => {
-    const l = new Ledger(path.join(tempDir(), "orchid.db"));
-    expect(recordBug(l, DEFAULT_CONFIG, { text: "build done\n3 files", kind: "test", source: "orchid-run" })).toEqual({ action: "ignored" });
-    expect(recordBug(l, DEFAULT_CONFIG, { text: "build done\n3 files", kind: "error", source: "cli", report: true })).toMatchObject({ action: "new", bug: { title: "build done" } });
-    expect(recordBug(l, DEFAULT_CONFIG, { text: " \n", kind: "error", source: "cli", report: true })).toEqual({ action: "ignored" });
-    l.close();
-  });
-
   it("catch TypeError, AssertionError and RangeError lines, and title the bug with the error line", () => {
     for (const head of ["TypeError: x is not iterable", "AssertionError: expected 2 to equal 3", "RangeError: Invalid time value"]) {
       const fp = bugFingerprint(`/r/src/a.js:2\n  if (!s) throw new Error(...)\n        ^\n\n${head}\n    at f (/r/src/a.js:2:9)`);

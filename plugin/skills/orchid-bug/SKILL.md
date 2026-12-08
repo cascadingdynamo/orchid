@@ -12,6 +12,7 @@ and a bug class that keeps recurring gets a root-cause task.
    (or `orchid bug add "<the error and stack>"`). Add `--task <id>` and `--stream <s>`
    when you know them. A bug that is not a crash goes in the same way, described in plain words
    (first line is its title): `orchid bug add "<what goes wrong and how to make it happen>"`.
+   Plain reports count as the same bug only when worded the same (numbers and paths aside).
 2. Read what Orchid answers. If the bug is known, it tells you the lesson recorded for it;
    apply it rather than fixing the symptom again.
 3. When you fix a bug, fix the class: look for the same mistake nearby
