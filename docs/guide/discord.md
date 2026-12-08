@@ -54,8 +54,8 @@ holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #
 halt once; a restart with the same reason prints it only in the terminal. `/orchid pause` stops all
 Claude use: as at the usage limit, the orchestrator's session closes with its workers, running
 tasks are marked paused with a checkpoint, and Orchid's own jobs hold ([Paused](actors.md#paused));
-only `/orchid resume` starts it again, with the interrupted tasks first. The pause is stored and
-outlasts a restart. `orchid pause` and `orchid resume` in your terminal do the same, and `--all`
+only `/orchid resume` starts it again, with the interrupted tasks first; lifted while a usage limit
+still holds, Orchid goes back to waiting for its reset. The pause is stored and outlasts a restart. `orchid pause` and `orchid resume` in your terminal do the same, and `--all`
 does it for every Orchid project on the machine, so a pause set here can be lifted without
 Discord (while Orchid runs, the terminal's command asks you to confirm it in #inbox, and takes
 effect at once; with `--no-discord`, stop Orchid, run `orchid resume`, and start it again). Talk to the orchestrator

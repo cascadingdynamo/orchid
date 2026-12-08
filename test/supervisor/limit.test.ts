@@ -196,7 +196,7 @@ describe("usage limit", () => {
     c.ledger.setSetting("paused", "1");
     await c.supervisor.start();
     expect(c.supervisor.state).toBe("paused");
-    expect(c.alerts[0]).toBe("Orchid is paused from a previous run, and only /orchid resume in Discord lifts a pause: nothing runs until then.");
+    expect(c.alerts[0]).toBe("Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again.");
     await c.supervisor.stop();
 
     const d = setup(() => {}, tempRepo());
@@ -204,6 +204,40 @@ describe("usage limit", () => {
     await d.supervisor.start();
     expect(d.alerts[0]).toBe("Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
     await d.supervisor.stop();
+  });
+
+  it("a pause during a usage limit keeps the limit across a restart; lifting it before the reset waits for the reset (#120)", async () => {
+    const resetsAt = T0 + 2 * HOUR;
+    const a = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    a.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    await a.supervisor.start();
+    await waitFor(() => a.supervisor.state === "limited", "limited");
+    await a.supervisor.pause();
+    expect(a.supervisor.state).toBe("paused");
+    await a.supervisor.stop();
+
+    const b = setup(() => {}, a.repo);
+    await b.supervisor.start();
+    expect(b.supervisor.state).toBe("paused");
+    expect(b.supervisor.status().limit).toMatchObject({ pausedTasks: ["T1"] });
+    // Paused: the limit's timer is off, so the reset passing starts nothing.
+    b.clock.now = resetsAt + HOUR;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(b.runner.sessions).toHaveLength(0);
+    b.clock.now = T0;
+
+    // Lifted before the reset: back to waiting, said once; no session burns into the limit.
+    await b.supervisor.resume();
+    expect(b.supervisor.state).toBe("limited");
+    expect(b.runner.sessions).toHaveLength(0);
+    expect(b.alerts.filter((x) => x.startsWith("Pause lifted. The usage limit still holds"))).toHaveLength(1);
+    // After the reset, the limit's own resume picks the interrupted task up first.
+    b.clock.now = resetsAt + 121_000;
+    await waitFor(() => b.supervisor.state === "running" && b.runner.sessions.length === 1, "resumed");
+    expect(b.runner.current!.options.firstMessage).toContain("come first: T1");
+    expect(b.ledger.getTask("T1")!.status).toBe("ready");
+    expect(b.ledger.getSetting("usage.limit")).toBeUndefined();
+    await b.supervisor.stop();
   });
 
   it("warns once per window when usage is close to the limit", async () => {

@@ -19,6 +19,12 @@ orchestrator's turn, since the session stayed open and its workers carried on.
   them with no reset timer: only a resume lifts it, and the fresh orchestrator is told to pick up
   the interrupted tasks first. The interrupted work is kept in the ledger (`paused.work`), so it
   survives a restart.
+- A pause holds whatever stopped first. Started paused, the supervisor still loads a saved usage
+  limit (its timer off), and a resume before the limit's reset goes back to waiting for it rather
+  than starting a session into the limit. A pause lifted with `orchid resume` while Orchid was
+  stopped is picked up at the next start the same way a resume would. `launch()` itself refuses
+  while paused, so no path (a clear or crash restart finishing mid-pause, a terminal pause the
+  minute timer has not seen) starts Claude, and pause and resume run one at a time.
 - While paused, `actorHeld` holds every actor except `hooks` (safety) and `discordSync` (so the
   owner sees where things stand and can resume): nothing runs on a timer. The supervisor's timed
   snapshots skip too.

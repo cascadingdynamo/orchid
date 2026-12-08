@@ -1,3 +1,4 @@
+import { setPaused } from "../../src/actors/index.js";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
@@ -415,6 +416,51 @@ describe("Supervisor", () => {
     expect(t.ledger.getSetting("paused")).toBeUndefined();
     expect(t.ledger.getSetting("paused.work")).toBeUndefined();
     await again.stop();
+  });
+
+  it("a pause lifted with `orchid resume` while Orchid was stopped picks the interrupted work up at the next start (#120)", async () => {
+    const t = setup();
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    const worker = t.ledger.registerAgent({ role: "worker", task_id: "T1", status: "running" });
+    await t.supervisor.start();
+    await t.supervisor.pause();
+    await t.supervisor.stop();
+    // The terminal's `orchid resume` with no daemon: only the stored pause changes.
+    setPaused(t.ledger, false);
+
+    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner });
+    await again.start();
+    expect(again.state).toBe("running");
+    expect(t.runner.sessions).toHaveLength(2);
+    expect(t.runner.current!.options.firstMessage).toMatch(/These tasks were interrupted and come first: T1\./);
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    expect(t.ledger.getAgent(worker.id)!.status).toBe("abandoned");
+    expect(t.ledger.getSetting("paused.work")).toBeUndefined();
+    await again.stop();
+  });
+
+  it("starts no Claude once paused, on any path: a terminal pause the timer has not seen, a crash, pause racing resume (#120)", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const alerts = t.alerts.length;
+    // The terminal's pause lands in the ledger; the session then crashes before the timer looks.
+    setPaused(t.ledger, true);
+    t.runner.current!.crash("boom");
+    await waitFor(() => t.supervisor.state === "paused", "paused");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.runner.sessions).toHaveLength(1);
+    expect(t.alerts.slice(alerts).join("\n")).not.toMatch(/Crash restart is off|Restarting in/);
+
+    // Pause and resume in a row: the resume waits for the pause, so the work it lifts is there.
+    await t.supervisor.resume();
+    expect(t.runner.sessions).toHaveLength(2);
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    await Promise.all([t.supervisor.pause(), t.supervisor.resume()]);
+    expect(t.supervisor.state).toBe("running");
+    expect(t.runner.sessions).toHaveLength(3);
+    expect(t.runner.current!.options.firstMessage).toMatch(/come first: T1/);
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+    await t.supervisor.stop();
   });
 
   it("a long run clears itself several times with no manual handoff", async () => {

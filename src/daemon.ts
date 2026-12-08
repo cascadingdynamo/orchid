@@ -299,7 +299,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
     // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
     if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
-    else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you send /orchid resume in Discord.`);
+    else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
     else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
   }
 
