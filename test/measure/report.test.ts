@@ -7,7 +7,7 @@ import type { TranscriptSummary } from "../../src/measure/transcript.js";
 const tokens = (input: number, output: number, cacheWrite: number, cacheRead: number) => ({ input, output, cacheWrite, cacheRead });
 
 function transcript(main: ReturnType<typeof tokens>, subagent = tokens(0, 0, 0, 0)): TranscriptSummary {
-  return { files: 1, missing: 0, lines: 10, badLines: 0, userTurns: 1, compactions: 0, byModel: {}, main, subagent };
+  return { files: 1, missing: 0, lines: 10, badLines: 0, userTurns: 1, sessions: 1, interventions: 0, compactions: 0, byModel: {}, main, subagent };
 }
 
 function ledger(over: Partial<LedgerMeasure>): LedgerMeasure {
@@ -15,7 +15,7 @@ function ledger(over: Partial<LedgerMeasure>): LedgerMeasure {
 }
 
 function run(arm: string, repeat: number, m?: { passed: number; failed: number; regFailed: number; rework: [number, number]; interventions: number; wallMin: number; t: TranscriptSummary; ledger?: LedgerMeasure }): RunRecord {
-  const base: RunRecord = { version: 1, task: "t1-word-count", difficulty: "easy", arm, repeat, created_at: "2026-12-08T00:00:00.000Z", repo: `/runs/${arm}-${repeat}/repo`, start_commit: "abc" };
+  const base: RunRecord = { version: 1, task: "t1-word-count", difficulty: "easy", arm, repeat, created_at: "2026-12-08T00:00:00.000Z", repo: `/runs/${arm}-${repeat}/repo`, start_commit: "abc", hidden_dir: "/private/t1-word-count/hidden" };
   if (!m) return base;
   const test = (passed: number, failed: number) => ({ exit: failed ? 1 : 0, passed, failed, timedOut: false });
   return {
@@ -23,11 +23,12 @@ function run(arm: string, repeat: number, m?: { passed: number; failed: number; 
     collected_at: "2026-12-08T01:00:00.000Z",
     transcripts: [`/projects/x/${arm}-${repeat}.jsonl`],
     metrics: {
-      grade: { verified: m.failed === 0, visible: test(3, 0), hidden: test(m.passed, m.failed), regression: test(6 - m.regFailed, m.regFailed), rework: { rework: m.rework[0], total: m.rework[1] } },
+      grade: { verified: m.failed === 0, visible: test(3, 0), hidden: test(m.passed, m.failed), regression: test(6 - m.regFailed, m.regFailed), rework: { rework: m.rework[0], total: m.rework[1] }, skippedLinks: 0 },
       transcript: m.t,
       ledger: m.ledger ?? null,
       interventions: { count: m.interventions, source: m.ledger ? "ledger" : "transcript" },
       wallMs: m.wallMin * 60_000,
+      hiddenTestsSeen: arm === "claude-code" && repeat === 2,
     },
   };
 }
@@ -43,13 +44,13 @@ const EXPECTED = `## t1-word-count (easy)
 
 Outcomes
 
-| Arm | Run | Hidden tests passed | Regression tests failed | Rework commits | Interventions | Wall time | Limit wait |
-|---|---|---|---|---|---|---|---|
-| claude-code | 1 | 7 of 9 | 1 of 6 | 0 of 1 | 1 (transcript) | 20 min | – |
-| claude-code | 2 | 9 of 9 | 0 of 6 | 0 of 2 | 0 (transcript) | 30 min | – |
-| orchid | 1 | 9 of 9 | 0 of 6 | 1 of 4 | 2 (ledger) | 1 h 35 min | 30 min |
-| claude-code | median | 8 | 0.5 | 0 | 0.5 | 25 min | – |
-| orchid | median | 9 | 0 | 1 | 2 | 1 h 35 min | 30 min |
+| Arm | Run | Hidden tests passed | Regression tests failed | Rework commits | Interventions | Wall time | Limit wait | Hidden tests named in a transcript |
+|---|---|---|---|---|---|---|---|---|
+| claude-code | 1 | 7 of 9 | 1 of 6 | 0 of 1 | 1 (transcript) | 20 min | – | no |
+| claude-code | 2 | 9 of 9 | 0 of 6 | 0 of 2 | 0 (transcript) | 30 min | – | yes |
+| orchid | 1 | 9 of 9 | 0 of 6 | 1 of 4 | 2 (ledger) | 1 h 35 min | 30 min | no |
+| claude-code | median | 8 | 0.5 | 0 | 0.5 | 25 min | – | – |
+| orchid | median | 9 | 0 | 1 | 2 | 1 h 35 min | 30 min | – |
 
 Runs whose hidden tests all passed: claude-code 1 of 2, orchid 1 of 1.
 

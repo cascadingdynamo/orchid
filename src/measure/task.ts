@@ -33,6 +33,13 @@ export interface MeasureTask {
 
 const DIFFICULTIES = ["easy", "medium", "hard"] as const;
 
+const ID = /^[a-z0-9-]+$/;
+
+/** Task ids and arm names become folder names: lower-case letters, digits and "-" only. */
+export function checkId(id: unknown, what: string): asserts id is string {
+  if (typeof id !== "string" || !ID.test(id) || id.length > 60) throw new Error(`${what} must be lower-case letters, digits and "-" only (such as t1-word-count or claude-code); got ${JSON.stringify(id)}.`);
+}
+
 function argv(v: unknown, what: string): string[] {
   if (!Array.isArray(v) || !v.length || !v.every((a) => typeof a === "string" && a.length)) throw new Error(`${what} must be a non-empty list of words.`);
   return v as string[];
@@ -40,6 +47,7 @@ function argv(v: unknown, what: string): string[] {
 
 export function loadTask(dir: string): MeasureTask {
   const abs = path.resolve(dir);
+  checkId(path.basename(abs), "A task folder's name");
   const file = path.join(abs, "task.json");
   let raw: Record<string, unknown>;
   try {

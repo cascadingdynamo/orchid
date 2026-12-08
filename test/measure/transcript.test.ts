@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { findTranscripts, projectSlug, summarizeTranscripts } from "../../src/measure/transcript.js";
+import { findTranscripts, projectSlug, summarizeTranscripts, transcriptsMention } from "../../src/measure/transcript.js";
 import { tempDir } from "../helpers.js";
 
 const FIX = path.resolve("test/measure/fixtures");
@@ -17,6 +17,8 @@ describe("summarizeTranscripts", () => {
     // The first prompt and one later owner message; tool results, meta lines, the compaction
     // summary and the subagent's brief are not the owner typing.
     expect(s.userTurns).toBe(2);
+    expect(s.sessions).toBe(1);
+    expect(s.interventions).toBe(1);
     expect(s.compactions).toBe(1);
     // msg_1 appears on two lines (one per content block): counted once, with its last usage.
     expect(s.byModel["claude-opus-5-5"]).toEqual({ input: 12, output: 140, cacheWrite: 1050, cacheRead: 3000 });
@@ -36,10 +38,33 @@ describe("summarizeTranscripts", () => {
     expect(s.files).toBe(3);
     expect(s.subagent).toEqual({ input: 8, output: 5, cacheWrite: 3, cacheRead: 204 });
     expect(s.byModel["claude-sonnet-5"]).toEqual({ input: 25, output: 250, cacheWrite: 4010, cacheRead: 4000 });
-    // Two in the plain session, two in the worker's.
+    // Two in the plain session, two in the worker's: each session's first is its prompt.
     expect(s.userTurns).toBe(4);
+    expect(s.sessions).toBe(2);
+    expect(s.interventions).toBe(2);
     expect(s.lastTs).toBe("2026-12-02T09:30:00.000Z");
     expect(JSON.stringify(s)).not.toMatch(/SECRET/);
+  });
+
+  it("counts a message once across files, and leaves out lines Claude Code wrote itself", () => {
+    const dir = tempDir();
+    const line = (o: object) => JSON.stringify(o);
+    const usage = { input_tokens: 1, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const reply = (id: string, model = "m") => line({ type: "assistant", sessionId: "a", requestId: `r-${id}`, message: { id, model, usage } });
+    const user = (content: unknown, sessionId = "a") => line({ type: "user", sessionId, message: { role: "user", content } });
+    const a = path.join(dir, "a.jsonl");
+    const resumed = path.join(dir, "a-resumed.jsonl");
+    writeFileSync(a, [user("the prompt"), reply("m1"), user("<command-name>/clear</command-name>"), user("<command-message>clear</command-message>"), user("<task-notification>done</task-notification>"), user([{ type: "text", text: "[Request interrupted by user]" }]), user("a real nudge"), reply("m2", "__proto__")].join("\n"));
+    // A resumed session repeats m1 in a new file, and a second session starts with its own prompt.
+    writeFileSync(resumed, [reply("m1"), user("second session prompt", "b")].join("\n"));
+    const s = summarizeTranscripts([a, resumed]);
+    expect(s.main.output).toBe(20);
+    expect(s.byModel["m"]).toEqual({ input: 1, output: 10, cacheWrite: 0, cacheRead: 0 });
+    expect(Object.getPrototypeOf(s.byModel)).toBeNull();
+    expect(Object.keys(s.byModel).sort()).toEqual(["__proto__", "m"]);
+    expect(s.userTurns).toBe(3);
+    expect(s.sessions).toBe(2);
+    expect(s.interventions).toBe(1);
   });
 
   it("survives a file of malformed lines and a missing file", () => {
@@ -52,6 +77,18 @@ describe("summarizeTranscripts", () => {
     expect(s.badLines).toBe(4);
     expect(s.main).toEqual({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
     expect(s.firstTs).toBeUndefined();
+  });
+});
+
+describe("transcriptsMention", () => {
+  it("says whether a transcript names the hidden tests, without returning the line", () => {
+    const plain = path.join(FIX, "plain.jsonl");
+    expect(transcriptsMention([plain], ["hidden/", "task.test.mjs"])).toBe(false);
+    const dir = tempDir();
+    const seen = path.join(dir, "seen.jsonl");
+    writeFileSync(seen, JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", input: { command: "cat ~/measure/tasks/t1/hidden/task.test.mjs" } }] } }));
+    expect(transcriptsMention([plain, seen], ["hidden/"])).toBe(true);
+    expect(transcriptsMention([path.join(dir, "missing.jsonl")], ["hidden/"])).toBe(false);
   });
 });
 

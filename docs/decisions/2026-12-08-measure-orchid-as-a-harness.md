@@ -26,6 +26,11 @@ Decisions:
 - **One grader for every arm.** The finished tree is copied, the task's hidden tests are added to
   the copy, and the hidden and regression tests run there with Node's own test runner (no
   dependencies to install). The run's repository is never changed.
+- **Hidden tests are graded from a private copy, and their reading is recorded.** Agents run as
+  the owner's user and could read `measure/tasks/*/hidden`; `prepare` copies them to
+  `~/orchid-measure-private` (0700) for grading, and `collect` records only whether a transcript
+  names them. Graded code runs in its own process group with a trimmed environment, killed whole on
+  timeout; it is not sandboxed beyond that.
 - **Runs live outside this repository** (`~/orchid-measure`): Claude Code reads the CLAUDE.md files
   above where it starts.
 - **A script, not an `orchid` command.** `scripts/measure.ts` is for measuring Orchid, not part of

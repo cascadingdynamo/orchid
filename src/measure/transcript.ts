@@ -30,9 +30,14 @@ export interface TranscriptSummary {
   lastTs?: string;
   /**
    * Messages typed into a main session: user lines that are not tool results, meta lines,
-   * compaction summaries, command output or subagent briefs. The first one is the task prompt.
+   * compaction summaries, slash-command lines, task notifications, interruption markers or
+   * subagent briefs.
    */
   userTurns: number;
+  /** Main sessions with at least one typed message. */
+  sessions: number;
+  /** Typed messages after each main session's first (its prompt): the owner stepping in. */
+  interventions: number;
   compactions: number;
   byModel: Record<string, TokenCounts>;
   /** The sessions themselves, and the subagents they started (sidechains). */
@@ -59,15 +64,19 @@ function usageOf(message: Obj): TokenCounts | undefined {
   return { input: num(u.input_tokens), output: num(u.output_tokens), cacheWrite: num(u.cache_creation_input_tokens), cacheRead: num(u.cache_read_input_tokens) };
 }
 
-/** Claude Code's own command output and caveats are written as user lines; nobody typed them. */
-const GENERATED = /^\s*<(local-command-stdout|local-command-stderr|local-command-caveat)>/;
+/**
+ * Claude Code writes its own lines as user lines: command output and caveats, slash-command
+ * records, background-task notifications and the interruption marker. Nobody typed them.
+ */
+const GENERATED = /^\s*(<(local-command-stdout|local-command-stderr|local-command-caveat|command-name|command-message|command-args|task-notification)>|\[Request interrupted by user)/;
 
 function typedByUser(line: Obj): boolean {
   if (line.isMeta === true || line.isCompactSummary === true || line.toolUseResult !== undefined) return false;
   const content = isObj(line.message) ? line.message.content : undefined;
   if (typeof content === "string") return !GENERATED.test(content);
-  if (Array.isArray(content)) return content.length > 0 && !content.some((b) => isObj(b) && b.type === "tool_result");
-  return false;
+  if (!Array.isArray(content) || !content.length || content.some((b) => isObj(b) && b.type === "tool_result")) return false;
+  const first = content.find((b) => isObj(b) && b.type === "text");
+  return !(isObj(first) && typeof first.text === "string" && GENERATED.test(first.text));
 }
 
 /** A file in a session's `subagents/` folder is subagent work even where its lines do not say so. */
@@ -76,10 +85,12 @@ function isSubagentFile(file: string): boolean {
 }
 
 export function summarizeTranscripts(files: string[]): TranscriptSummary {
-  const s: TranscriptSummary = { files: 0, missing: 0, lines: 0, badLines: 0, userTurns: 0, compactions: 0, byModel: {}, main: zero(), subagent: zero() };
-  // One assistant message is written as one line per content block, each repeating its usage:
-  // keep the last line's usage for each message id, so a message is counted once.
+  const s: TranscriptSummary = { files: 0, missing: 0, lines: 0, badLines: 0, userTurns: 0, sessions: 0, interventions: 0, compactions: 0, byModel: {}, main: zero(), subagent: zero() };
+  // One assistant message is written as one line per content block, each repeating its usage, and
+  // a resumed session can repeat earlier lines in a new file: keep the last usage seen for each
+  // message id and request id, whatever file it is in, so a message is counted once.
   const messages = new Map<string, { model: string; sub: boolean; usage: TokenCounts }>();
+  const turns = new Map<string, number>();
   let anonymous = 0;
   for (const file of files) {
     let text: string;
@@ -110,20 +121,31 @@ export function summarizeTranscripts(files: string[]): TranscriptSummary {
       if (ts && (!s.lastTs || ts > s.lastTs)) s.lastTs = ts;
       const sub = fileIsSub || line.isSidechain === true;
       if (line.type === "system" && line.subtype === "compact_boundary") s.compactions++;
-      else if (line.type === "user" && !sub && typedByUser(line)) s.userTurns++;
+      else if (line.type === "user" && !sub && typedByUser(line)) {
+        s.userTurns++;
+        const session = typeof line.sessionId === "string" ? line.sessionId : `\0file:${file}`;
+        turns.set(session, (turns.get(session) ?? 0) + 1);
+      }
       else if (line.type === "assistant" && isObj(line.message)) {
         const usage = usageOf(line.message);
         if (!usage) continue;
         const model = typeof line.message.model === "string" ? line.message.model : "unknown";
-        const id = typeof line.message.id === "string" ? `${file}\0${line.message.id}` : `\0anon${anonymous++}`;
+        const request = typeof line.requestId === "string" ? line.requestId : "";
+        const id = typeof line.message.id === "string" ? `${line.message.id}\0${request}` : `\0anon${anonymous++}`;
         messages.set(id, { model, sub, usage });
       }
     }
   }
+  const byModel = new Map<string, TokenCounts>();
   for (const m of messages.values()) {
-    add((s.byModel[m.model] ??= zero()), m.usage);
+    if (!byModel.has(m.model)) byModel.set(m.model, zero());
+    add(byModel.get(m.model)!, m.usage);
     add(m.sub ? s.subagent : s.main, m.usage);
   }
+  // A plain object with no prototype: a model named "__proto__" or "constructor" is just a key.
+  s.byModel = Object.assign(Object.create(null) as Record<string, TokenCounts>, Object.fromEntries(byModel));
+  s.sessions = turns.size;
+  s.interventions = [...turns.values()].reduce((a, n) => a + n - 1, 0);
   return s;
 }
 
@@ -174,4 +196,22 @@ export function findTranscripts(projectsDir: string, options: { cwds?: string[];
     for (const dir of dirs) for (const id of ids) for (const f of sessionFiles(dir, id)) out.add(f);
   }
   return [...out].sort();
+}
+
+/**
+ * Whether any of `files` mentions one of `needles` (the hidden tests' folder or file names): a
+ * sign the agent reached the hidden tests. Only the answer comes out, never the line.
+ */
+export function transcriptsMention(files: string[], needles: string[]): boolean {
+  const wanted = needles.filter(Boolean);
+  for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (wanted.some((n) => text.includes(n))) return true;
+  }
+  return false;
 }

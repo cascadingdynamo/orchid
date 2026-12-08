@@ -12,7 +12,7 @@ export const CAVEATS = [
   "Few runs: one or two per task and arm. A gap between arms smaller than the spread within one arm says nothing.",
   "Tokens come from the Claude Code transcripts for every arm, subagents included. The subscription does not report usage per run, so tokens stand in for it.",
   "Interventions come from the ledger when the arm kept one (owner answers, owner actions, forced gates, pauses and resumes), and otherwise from the messages typed after the first prompt.",
-  "Every arm is graded by the same hidden tests, copied into a copy of the finished tree only at grading. The owner skimmed them before the runs.",
+  "Every arm is graded by the same hidden tests, copied into a copy of the finished tree only at grading. The owner skimmed them before the runs. A run whose transcripts name them may have read them.",
   "Wall time runs from the first to the last transcript line, so it includes time waiting for the owner and for usage limits; the limit wait is shown on its own where a ledger recorded it.",
   "Rework counts commits that change lines an earlier commit of the same run added (docs/guide/honesty.md); a run that never committed has none to count.",
   "These are numbers, not verdicts: reading them is the owner's call.",
@@ -63,8 +63,8 @@ function ofTotal(failedOrPassed: number | null | undefined, total: number | null
 }
 
 /** An arm's median of each column over its collected runs. */
-function medianRow(arm: string, runs: RunRecord[], cols: ((r: RunRecord) => number | null | undefined)[], fmt: ((n: number | null) => string)[]): string[] {
-  return [arm, "median", ...cols.map((c, i) => fmt[i]!(median(runs.map(c))))];
+function medianRow(arm: string, runs: RunRecord[], cols: ((r: RunRecord) => number | null | undefined)[], fmt: ((n: number | null) => string)[], extra = 0): string[] {
+  return [arm, "median", ...cols.map((c, i) => fmt[i]!(median(runs.map(c)))), ...Array<string>(extra).fill(DASH)];
 }
 
 function section(task: string, runs: RunRecord[]): string {
@@ -97,7 +97,7 @@ function section(task: string, runs: RunRecord[]): string {
     "Outcomes",
     "",
     table(
-      ["Arm", "Run", "Hidden tests passed", "Regression tests failed", "Rework commits", "Interventions", "Wall time", "Limit wait"],
+      ["Arm", "Run", "Hidden tests passed", "Regression tests failed", "Rework commits", "Interventions", "Wall time", "Limit wait", "Hidden tests named in a transcript"],
       [
         ...rows.filter((r) => r.run.metrics).map(({ label, run }) => {
           const m = run.metrics!;
@@ -110,9 +110,10 @@ function section(task: string, runs: RunRecord[]): string {
             `${m.interventions.count} (${m.interventions.source})`,
             duration(m.wallMs),
             m.ledger ? duration(m.ledger.limitWaitMs) : DASH,
+            m.hiddenTestsSeen ? "yes" : "no",
           ];
         }),
-        ...arms.filter((a) => collected(a).length).map((a) => medianRow(a, collected(a), outcomeCols, outcomeFmt)),
+        ...arms.filter((a) => collected(a).length).map((a) => medianRow(a, collected(a), outcomeCols, outcomeFmt, 1)),
       ],
     ),
     "",
