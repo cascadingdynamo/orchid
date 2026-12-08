@@ -104,6 +104,11 @@ export function loadConfig(root) {
     }
     config.health = healthConfig(raw.health);
     config.docs = docsConfig(raw.docs);
+    for (const key of ["notes", "history", "hubs"]) {
+        const v = config.docs[key];
+        if (!Array.isArray(v) || v.some((g) => typeof g !== "string"))
+            throw new Error(`${CONFIG_FILE}: docs.${key} must be a list of paths or globs, such as ["docs/archive/**"]`);
+    }
     config.identity = identityConfig(raw.identity);
     config.release = releaseConfig(raw.release);
     config.agentSandbox = agentSandboxConfig(raw.agentSandbox, CONFIG_FILE);
