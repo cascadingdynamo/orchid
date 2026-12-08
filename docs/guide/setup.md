@@ -38,7 +38,8 @@ Last, setup asks you three questions in #inbox (or `orchid question`): what the 
 one sentence, what the next release should do, and what is out of scope. Nothing is set until
 you answer. The orchestrator drafts the first plan from your answers, and you accept, change or
 drop each goal and task on its own ([The first plan](direction.md#the-first-plan)). A project
-that already has release goals is not asked.
+that already has release goals is not asked. One that has none and was never asked, but has open
+roadmap sections, is asked once by the daemon.
 
 ## A project that already exists
 

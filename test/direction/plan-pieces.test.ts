@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { getGoal, listGoals } from "../../src/direction/goals.js";
+import { dropGoal, getGoal, listGoals } from "../../src/direction/goals.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, MAX_OPEN_PIECES, PIECE_BATCH, pieceTag, planView, proposeGoal, proposeTask, savePiece, taskPieceId } from "../../src/direction/plan-pieces.js";
 import { servesOf } from "../../src/direction/record.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
@@ -185,6 +185,50 @@ describe("the plan, piece by piece (#97)", () => {
     } finally {
       await daemon.stop();
     }
+  });
+
+  it("the daemon asks a goal-less project with an open roadmap the intent questions, once (#211)", async () => {
+    const { startDaemon } = await import("../../src/daemon.js");
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## Parser\n\nParse.\n");
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), log: () => {} });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      daemon.approvals();
+      const asked = ledger.listQuestions().filter((q) => q.agent_id?.startsWith("intent:"));
+      expect(asked.map((q) => q.agent_id)).toEqual(["intent:purpose", "intent:release", "intent:out-of-scope"]);
+      expect(asked[0]!.text).toMatch(/^What is app for, in one sentence\?/);
+      daemon.approvals();
+      expect(ledger.listQuestions().filter((q) => q.agent_id?.startsWith("intent:"))).toHaveLength(3);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("a goal the owner dropped with goal drop frees its name: it can be proposed again as a new piece (#211)", () => {
+    const { ledger, paths } = project();
+    proposeGoal(ledger, { name: "Faster builds" }, "orchestrator");
+    askPieces(ledger);
+    const first = getPiece(ledger, goalPieceId("Faster builds"))!;
+    answer(ledger, goalPieceId("Faster builds"), "Accept");
+    applyPieces(ledger, paths, "approvals");
+    expect(getGoal(ledger, "Faster builds")).toBeDefined();
+    expect(() => proposeGoal(ledger, { name: "Faster builds" }, "orchestrator")).toThrow(/already a release goal/);
+    dropGoal(ledger, "Faster builds", { owner: true, actor: "owner" });
+    // Its name is free again, but no task goes under it until the owner accepts it again.
+    expect(() => proposeTask(ledger, { task: "T9", title: "Cache", goal: "Faster builds" }, "orchestrator")).toThrow(/dropped the goal "Faster builds"/);
+    proposeGoal(ledger, { name: "Faster builds" }, "orchestrator");
+    proposeGoal(ledger, { name: "Plugins" }, "orchestrator");
+    const again = getPiece(ledger, goalPieceId("Faster builds"))!;
+    expect(again.status).toBe("draft");
+    expect(again.question).toBeUndefined();
+    expect(again.n).toBeGreaterThan(first.n);
+    expect(again.n).toBeLessThan(getPiece(ledger, goalPieceId("Plugins"))!.n);
+    expect(askPieces(ledger).map((p) => p.id)).toEqual([goalPieceId("Faster builds"), goalPieceId("Plugins")]);
+    answer(ledger, goalPieceId("Faster builds"), "Accept");
+    applyPieces(ledger, paths, "approvals");
+    expect(getGoal(ledger, "Faster builds")).toBeDefined();
+    proposeTask(ledger, { task: "T9", title: "Cache", goal: "Faster builds" }, "orchestrator");
   });
 
   it("with no release goal, the orchestrator drafts pieces from the owner's answers, never roadmap tasks", async () => {

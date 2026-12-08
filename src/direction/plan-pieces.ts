@@ -129,6 +129,15 @@ function refuseCommandWording(p: Piece): void {
   }
 }
 
+/**
+ * A goal piece as it holds its name: one the owner accepted lets go of it once the owner dropped
+ * that goal (`goal drop`), so the goal can be proposed again as a new piece (#211).
+ */
+function goalPieceHolding(ledger: Ledger, name: string): Piece | undefined {
+  const p = getPiece(ledger, goalPieceId(name));
+  return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
+}
+
 function refuseTaken(p: Piece | undefined, what: string): void {
   if (!p) return;
   if (p.status === "accepted") throw new Error(`${what} is already accepted.`);
@@ -145,7 +154,7 @@ export function proposeGoal(ledger: Ledger, input: { name: string; text?: string
   const purpose = getPurpose(ledger);
   if (purpose && !input.servesPurpose?.trim()) throw new Error(`Say how ${name} serves the purpose ("${shortPurpose(purpose)}"): --serves-purpose "<one line>".`);
   const id = goalPieceId(name);
-  const before = getPiece(ledger, id);
+  const before = goalPieceHolding(ledger, name);
   refuseTaken(before, `the goal "${name}"`);
   refuseCap(ledger, before);
   const draft: Piece = {
@@ -176,7 +185,8 @@ export function proposeTask(ledger: Ledger, input: { task: string; title: string
   const goalPiece = getPiece(ledger, goalPieceId(input.goal));
   if (!goal) {
     if (!goalPiece) throw new Error(`No goal "${input.goal}" is proposed or set. Propose it first: orchid plan propose-goal "${input.goal}".`);
-    if (goalPiece.status === "dropped") throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
+    // Dropped as a piece, or accepted and later dropped with `goal drop`: no task goes under it.
+    if (goalPiece.status === "dropped" || goalPiece.status === "accepted") throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
   }
   const id = taskPieceId(task);
   const before = getPiece(ledger, id);

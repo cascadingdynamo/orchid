@@ -52,3 +52,18 @@ Should tasks an agent adds later with `--ref` under an accepted goal also become
 owner accepts one by one? That would reverse [Roadmap tasks an agent adds start
 planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md), so it is not changed here:
 such tasks still start planned. It waits for the owner's call.
+
+## Amended 2026-12-08: goal-less projects are asked once; a dropped goal frees its name (#211)
+
+- A project with no release goal that setup or adopt never asked (an existing one from before
+  #97) planned from its ROADMAP.md sections with no word from the owner, and nothing ever asked
+  it. The daemon's approvals pass now asks the three intent questions once for such a project
+  when ROADMAP.md or TODO.md has an open section. Once means once per project (a kv flag): a
+  project asked before, by setup, adopt or an earlier pass, is not asked again, even if the owner
+  cancelled those questions. A project with goals, or with no open section, is not asked; a
+  roadmap that gains an open section later is.
+- A goal piece the owner accepted kept the goal's name after the owner dropped the goal with
+  `goal drop`, so the goal could not be proposed again. An accepted piece whose goal is no longer
+  set now lets go of its name: proposing it again starts a new draft, in a new place in the
+  proposal order, asked like any other. No task can be proposed under it until it is accepted
+  again.

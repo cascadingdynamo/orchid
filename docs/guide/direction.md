@@ -32,7 +32,9 @@ A project's first plan comes from you, not from what Orchid finds in the repo
   are listed in the question as input, and the first is recommended);
 - what is out of scope (Orchid writes it under the purpose in ROADMAP.md and plans no work for it).
 
-A project that already has release goals is not asked. From your answers the orchestrator
+A project that already has release goals is not asked. A project with no release goal that
+setup or adopt never asked, but whose ROADMAP.md or TODO.md has open sections, is asked once by
+the daemon instead, and never again whatever you do with those questions. From your answers the orchestrator
 drafts the plan as pieces: release goals first, then the tasks under each
 (`orchid plan propose-goal` and `orchid plan propose-task`). Each piece is one question with
 three buttons, ⭐ **Accept**, **Change** and **Drop**, and a line saying why it recommends
