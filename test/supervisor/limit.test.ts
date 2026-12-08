@@ -151,6 +151,33 @@ describe("usage limit", () => {
     await b.supervisor.stop();
   });
 
+  it("claims resumed after a limit only when the orchestrator runs; a halt says why, once (#111)", async () => {
+    const resetsAt = T0 + HOUR;
+    const a = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    await a.supervisor.start();
+    await waitFor(() => a.supervisor.state === "limited", "limited");
+    a.runner.support = { supported: false, missing: [], reason: "the sandbox needs bwrap, which is not installed" };
+    // The owner's resume: the halt is the answer, not an alert.
+    const before = a.alerts.length;
+    await a.supervisor.resume();
+    expect(a.supervisor.state).toBe("halted");
+    expect(a.supervisor.haltReason).toContain("Not starting agents: the sandbox needs bwrap");
+    expect(a.alerts.slice(before)).toEqual([]);
+    await a.supervisor.stop();
+
+    // The reset: one alert with the reason, and no "Resumed".
+    const b = setup(hitsLimit({ status: "rejected", resetsAt, window: "five_hour" }));
+    await b.supervisor.start();
+    await waitFor(() => b.supervisor.state === "limited", "limited");
+    b.runner.support = { supported: false, missing: [], reason: "the sandbox needs bwrap, which is not installed" };
+    b.clock.now = resetsAt + 121_000;
+    await waitFor(() => b.supervisor.state === "halted", "halted");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(b.alerts.filter((x) => x.startsWith("Not starting agents"))).toHaveLength(1);
+    expect(b.alerts.join("\n")).not.toContain("Resumed after the usage limit");
+    await b.supervisor.stop();
+  });
+
   it("gives advice that works on the surface: no /orchid resume without Discord for a limit, and a pause says Discord lifts it (#111)", async () => {
     const a = setup(hitsLimit({ status: "rejected", resetsAt: T0 + HOUR, window: "five_hour" }), tempRepo(), true);
     await a.supervisor.start();

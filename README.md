@@ -18,8 +18,9 @@ API app.
 You need Node.js 22.13+ (no compiler or build tools), git, and Claude Code installed and logged in (`claude`, then `/login`).
 
 On Windows, use WSL2: the agent sandbox works there (`wsl -l -v` shows VERSION 2). Keep the project
-on WSL's own disk, not under /mnt/c, and install Claude Code inside WSL. Native Windows runs agents
-only in restricted mode, until [#16](https://github.com/cascadingdynamo/orchid/issues/16). See [the agent sandbox](docs/guide/sandbox.md#platforms).
+on WSL's own disk, not under /mnt/<drive> (e.g. /mnt/c, /mnt/d), and install Claude Code inside
+WSL. Native Windows runs agents only in restricted mode, until
+[#16](https://github.com/cascadingdynamo/orchid/issues/16). See [the agent sandbox](docs/guide/sandbox.md#platforms).
 
 ```sh
 npm install -g github:cascadingdynamo/orchid   # or: git clone, npm install, npm link
