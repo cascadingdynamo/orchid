@@ -54,4 +54,4 @@ Cargo.toml in release's list but not adopt's survey (both fixed in #250).
 - Still separate, with their own reasons, and candidates for a later pass: the code-file pattern
   in src/maintenance/diff.ts and health's `include`, the skipped folders of the identity and
   reuse catalogs and the referrer search, the agent cache variables and the credential files the
-  sandbox hides.
+  sandbox hides (#275).
