@@ -40,7 +40,11 @@ const shellWord = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
  *
  * Keys that take a name (`filter.<driver>.*`, `diff.<driver>.command`, `remote.<name>.uploadpack`,
  * `url.<base>.insteadOf`, `alias.*`, `credential.<url>.helper`, `include.path`, `includeIf.*`) cannot
- * be overridden this way, nor can `diff.external`, which has no value that means "none". Those are
+ * be overridden this way, nor can `diff.external`, which has no value that means "none", nor
+ * `gc.recentObjectsHook`, a list (an empty value adds a program that fails, so gc stops, and the
+ * repository's hook still runs). A promisor remote is a named key too: git that meets a missing
+ * object runs its uploadpack, so git aimed at a repository an agent could write never lazy-fetches
+ * (NO_LAZY_FETCH in daemon-git.ts). Those are
  * kept out at their source: Orchid's git never takes an agent's `-c` or variables (src/git/agent-git.ts),
  * never reads an agent's git folder (the mirrors and scratch pins of daemon-git.ts and scratch.ts), and
  * its diffs and blames run with `--no-ext-diff` and `--no-textconv` (NO_PROGRAMS). See

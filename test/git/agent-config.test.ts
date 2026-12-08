@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { execGit, ownerGlobalConfig } from "../../src/git/daemon-git.js";
 import { agentConfig, agentGitOut, agentGitWhere } from "../../src/git/agent-git.js";
 import { safeGitConfig } from "../../src/git/safe.js";
+import { measureRework } from "../../src/streams/rework.js";
 import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
@@ -117,5 +118,64 @@ describe("the agent-config test fixtures", () => {
     git(repo, "-c", `diff.external=${e.script}`, "diff");
     expect(e.ran()).not.toBe("");
     expect(statSync(e.proof).isFile()).toBe(true);
+  });
+});
+
+/**
+ * A repository that names a promisor remote and lacks an object: git that needs the object fetches
+ * it "lazily" from the remote, which runs the remote's uploadpack as a program (PR #283 review).
+ */
+function promisorRepo() {
+  const e = evil();
+  // An uploadpack that answers nothing: git's fetch then fails at once rather than wait on the protocol.
+  writeFileSync(e.script, `#!/bin/sh\necho ran >> ${bashPath(e.proof)}\nexit 1\n`, { mode: 0o755 });
+  const repo = tempRepo();
+  const start = git(repo, "rev-parse", "HEAD");
+  writeFileSync(path.join(repo, "f"), "a\nb\n");
+  git(repo, "add", "f");
+  git(repo, "commit", "-qm", "f");
+  writeFileSync(path.join(repo, "f"), "a\nB\n");
+  git(repo, "commit", "-qam", "f again");
+  const blob = git(repo, "rev-parse", "HEAD^:f");
+  rmSync(path.join(repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+  const nowhere = tempDir();
+  git(nowhere, "init", "-q", "--bare");
+  git(repo, "config", "remote.evil.url", nowhere);
+  git(repo, "config", "remote.evil.promisor", "true");
+  git(repo, "config", "remote.evil.partialclonefilter", "blob:none");
+  git(repo, "config", "remote.evil.uploadpack", e.script);
+  return { e, repo, start, blob };
+}
+
+describe("a promisor remote an agent names runs nothing (PR #283 review)", () => {
+  it("the fixture lazy-fetches: plain git runs the uploadpack", () => {
+    const { e, repo, blob } = promisorRepo();
+    try {
+      git(repo, "cat-file", "-p", blob);
+    } catch {
+      // The fetch fails; the program ran all the same.
+    }
+    expect(e.ran()).not.toBe("");
+  });
+
+  it("measureRework reads the run's repository through a copy of its own, never lazy-fetching", () => {
+    const { e, repo, start } = promisorRepo();
+    measureRework(repo, start, "HEAD");
+    expect(e.ran()).toBe("");
+    // A repository without the trap is measured as before, through the copy.
+    const plainRepo = tempRepo();
+    const from = git(plainRepo, "rev-parse", "HEAD");
+    writeFileSync(path.join(plainRepo, "g"), "1\n2\n");
+    git(plainRepo, "add", "g");
+    git(plainRepo, "commit", "-qm", "g");
+    writeFileSync(path.join(plainRepo, "g"), "1\nX\n");
+    git(plainRepo, "commit", "-qam", "g again");
+    expect(measureRework(plainRepo, from, "HEAD")).toMatchObject({ rework: 1, total: 2 });
+  });
+
+  it("git Orchid runs on an agent's command never lazy-fetches", () => {
+    const { e, repo, blob } = promisorRepo();
+    expect(agentGitOut(agentGitWhere(repo, [], {}), ["cat-file", "-p", blob])).toBeUndefined();
+    expect(e.ran()).toBe("");
   });
 });

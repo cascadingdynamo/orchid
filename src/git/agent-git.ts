@@ -1,5 +1,5 @@
 import path from "node:path";
-import { execGit } from "./daemon-git.js";
+import { execGit, NO_LAZY_FETCH } from "./daemon-git.js";
 
 /**
  * Git Orchid runs to read what an agent's git command would do (#240): the landing check
@@ -119,7 +119,8 @@ export function agentGitWords(w: AgentGitWhere): string[] {
 export function agentGitOut(w: AgentGitWhere, args: string[]): string | undefined {
   if (w.unknown || w.dir === undefined) return undefined;
   try {
-    return execGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    // The repository may be one the agent made: a promisor remote its config names is never fetched from.
+    return execGit([...w.args, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...NO_LAZY_FETCH } }).trim();
   } catch {
     return undefined;
   }

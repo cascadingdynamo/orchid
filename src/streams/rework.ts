@@ -1,4 +1,4 @@
-import { spawnGit } from "../git/daemon-git.js";
+import { agentPlaceOf, historyCopy, spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger } from "../ledger/ledger.js";
 
@@ -66,8 +66,37 @@ function touchesEarlier(cwd: string, sha: string, earlier: Set<string>): boolean
   return false;
 }
 
-/** Measure the commits `from..to` in the checkout `cwd`. */
+/**
+ * Measure the commits `from..to` in the checkout `cwd`. An agent's place is read through its mirror
+ * (daemon-git.ts); any other repository (the measured arm's, which its agent could write) through a
+ * copy of its history, so git never reads its config: a promisor remote there would run its
+ * uploadpack when blame or diff met a missing object (PR #283 review).
+ */
 export function measureRework(cwd: string, from: string, to: string): Rework | undefined {
+  let place: boolean;
+  try {
+    place = agentPlaceOf(cwd) !== undefined;
+  } catch {
+    return undefined;
+  }
+  if (place) return measureIn(cwd, from, to);
+  let copy: ReturnType<typeof historyCopy>;
+  try {
+    copy = historyCopy(cwd, [
+      [from, "refs/rework/from"],
+      [to, "refs/rework/to"],
+    ]);
+  } catch {
+    return undefined;
+  }
+  try {
+    return measureIn(copy.dir, "refs/rework/from", "refs/rework/to");
+  } finally {
+    copy.drop();
+  }
+}
+
+function measureIn(cwd: string, from: string, to: string): Rework | undefined {
   const log = git(cwd, ["log", "--reverse", "--no-merges", "--format=%H%x09%s", `${from}..${to}`]);
   if (log === undefined) return undefined;
   const rows = log
