@@ -15,4 +15,4 @@ export { osProcessView, processVerdict } from "./os.js";
 export { destructiveCommand, gitWorkState } from "./destructive.js";
 export { ALLOW, APPROVAL_WAIT_MS, approvalTag, awaitApproval, DENY, deniedMessage, normalizeCommand, requestApproval, waitingMessage } from "./approval.js";
 export { applyUndo, getUndoPoint, restoreAt, saveUndoPoint } from "./undo.js";
-export { UNSANDBOXED_BADGE, agentCacheDir, agentSandboxConfig, checksRoot, credentialPath, credentialPaths, CREDENTIAL_PATHS, writeDeniedPath, writeDeniedPaths, DEFAULT_AGENT_SANDBOX, defaultDomains, installHelp, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "./sandbox.js";
+export { UNSANDBOXED_BADGE, agentCacheDir, agentSandboxConfig, checksRoot, credentialJudge, credentialPath, credentialPaths, CREDENTIAL_PATHS, writeDeniedPath, writeDeniedPaths, DEFAULT_AGENT_SANDBOX, defaultDomains, installHelp, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "./sandbox.js";
