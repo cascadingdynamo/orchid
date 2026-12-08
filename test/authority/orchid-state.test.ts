@@ -1,16 +1,18 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { placeProblem, real, shellAuthorityProblem, shellWriteProblem, UnresolvablePath } from "../../src/authority/index.js";
 import { agentPlaceOf, placeEnv } from "../../src/git/daemon-git.js";
-import { normalizePath } from "../../src/git/worktrees.js";
+import { GitWorktreeSource, normalizePath, placeKey } from "../../src/git/worktrees.js";
+import { reconcile } from "../../src/ledger/reconcile.js";
+import { streamWorktreeFor } from "../../src/streams/prepare.js";
 import { runCli } from "../../src/cli/app.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 // #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
 // the lock) is written by no agent through the Edit tools, not only through the shell.
@@ -264,5 +266,65 @@ describe("no hard link to a protected file (#117 re-review)", () => {
     expect(sh("ln -s ../.orchid/orchid.db docs/db")).toBeUndefined();
     expect(sh("ln docs/a docs/b")).toBeUndefined();
     expect(sh("cp -l docs/a docs/b")).toBeUndefined();
+  });
+});
+
+describe("a stored worktree that loops is skipped by lookups, not fatal (#117 review)", () => {
+  function looped() {
+    const repo = tempRepo();
+    const loop = path.join(path.dirname(repo), "newdir");
+    symlinkSync("newdir", loop);
+    return { repo, loop };
+  }
+
+  it("reconcile skips the agent: not abandoned, no throw, others still handled", () => {
+    const { repo, loop } = looped();
+    const ledger = new Ledger(":memory:");
+    const wt = addWorktree(repo, "wt-a");
+    ledger.registerAgent({ role: "worker", id: "w-loop", worktree_path: loop, status: "running" });
+    ledger.registerAgent({ role: "worker", id: "w-gone", worktree_path: path.join(path.dirname(repo), "gone"), status: "running" });
+    ledger.registerAgent({ role: "worker", id: "w-ok", worktree_path: wt, status: "running" });
+    const probe = new FakeSessionProbe();
+    for (const id of ["w-loop", "w-gone", "w-ok"]) probe.set(id, "live");
+    const r = reconcile(ledger, new GitWorktreeSource(repo), probe);
+    expect(r.abandoned.map((a) => a.id)).toEqual(["w-gone"]);
+    expect(ledger.listAgents().find((a) => a.id === "w-loop")?.status).toBe("running");
+  });
+
+  it("streamWorktreeFor finds an unrelated stream past a looping one", () => {
+    const { repo, loop } = looped();
+    const ledger = new Ledger(":memory:");
+    const wt = addWorktree(repo, "wt-b");
+    ledger.addStream({ id: "bad", worktree: loop });
+    ledger.addStream({ id: "good", worktree: wt });
+    expect(streamWorktreeFor(ledger, path.join(wt), "bad")).toEqual({ worktree: wt, stream: "good" });
+    expect(streamWorktreeFor(ledger, repo)).toBeUndefined();
+  });
+
+  it("the worktree list and placeKey survive a worktree folder turned into a loop", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-c");
+    rmSync(wt, { recursive: true, force: true });
+    symlinkSync(path.basename(wt), wt);
+    expect(() => new GitWorktreeSource(repo).list()).not.toThrow();
+    expect(placeKey(wt)).toBeUndefined();
+    expect(() => normalizePath(wt)).toThrow(/symlink loop/);
+  });
+});
+
+describe("no hard-linked copy of a folder holding protected files (#117 review)", () => {
+  it("refuses cp -rl/-al of the checkout or .claude, allows an ordinary folder", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid"), { recursive: true });
+    writeFileSync(path.join(repo, ".orchid", "orchid.db"), "");
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    writeFileSync(path.join(repo, ".claude", "settings.json"), "{}");
+    mkdirSync(path.join(repo, "src"), { recursive: true });
+    const sh = (cmd: string) => shellAuthorityProblem(cmd, { kind: "orchestrator", root: repo, cwd: repo });
+    expect(sh("cp -rl ./ docs/snap")).toMatch(/hard-links/);
+    expect(sh("cp -al . /tmp/snap")).toMatch(/hard-links/);
+    expect(sh("cp -al .claude /tmp/snap")).toMatch(/hard-links/);
+    expect(sh(`cp -al ${path.dirname(repo)} /tmp/snap`)).toMatch(/hard-links/);
+    expect(sh("cp -al src snap")).toBeUndefined();
   });
 });
