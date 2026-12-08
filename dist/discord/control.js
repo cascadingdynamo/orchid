@@ -1,6 +1,6 @@
 import { apiLine } from "../streams/spend.js";
 import { modelLabel } from "../models/label.js";
-import { streamModel } from "../models/record.js";
+import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
@@ -838,12 +838,12 @@ export class ControlBot {
             }
             case "model.changed":
                 // Once per change: the ledger logs it only when the stream's model really changed (src/models/record.ts).
-                await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${String(p.reason)}.`);
+                await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${String(p.why ?? p.reason)}.`);
                 break;
             case "model.fallback":
                 // A decline that went on with another model is a model.changed; this one ended the turn.
                 if (p.to === null && p.stream)
-                    await this.streamLine(String(p.stream), `${modelLabel(String(p.from))} declined this work${p.category ? ` (${String(p.category)})` : ""}, so its turn ended.${p.tier === "top" ? ` ${p.task ? `${String(p.task)} starts` : "The work starts"} on the next tier from now on.` : ""}`);
+                    await this.streamLine(String(p.stream), `${modelLabel(String(p.from))} declined this work${p.category ? ` (${String(p.category)})` : ""}, so its turn ended.${p.tier === "top" && p.next ? ` ${p.task ? String(p.task) : "This work"} runs on ${modelLabel(String(p.next))} for the next ${DECLINE_MEMORY_DAYS} days.` : ""}`);
                 break;
             case "stream.pr_merged":
                 await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);

@@ -1,7 +1,7 @@
 import { isBoundReviewer } from "../streams/blind-review.js";
 import { MODEL_ROLES } from "./config.js";
 import { criticalWork } from "./critical.js";
-import { pickModel } from "./pick.js";
+import { BELOW_TOP, pickModel } from "./pick.js";
 import { recordDecline, recordRunning, recordSelection, topDeclined } from "./record.js";
 export function sessionModel(project, config, input) {
     const { ledger } = project;
@@ -24,9 +24,9 @@ export function sessionModel(project, config, input) {
             if (!ledger.isOpen)
                 return;
             if (e.type === "running")
-                recordRunning(ledger, input.session, e.model);
+                recordRunning(ledger, input.session, e.model, sel.why);
             else
-                recordDecline(ledger, input.session, e, sel.tier);
+                recordDecline(ledger, input.session, e, { tier: sel.tier, next: config.models?.tiers[BELOW_TOP] });
         }
         catch (err) {
             console.error(`recording the model of session ${input.session} failed:`, err.message);

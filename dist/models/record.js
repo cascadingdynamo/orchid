@@ -1,9 +1,16 @@
 import { activeEditor } from "../streams/next.js";
+import { modelLabel } from "./label.js";
 const declinedKey = (work) => `models.declined:${work.task ?? work.role}`;
 const streamKey = (stream) => `models.stream:${stream}`;
-/** Whether the top tier declined this work (its task, or its role for work without one) before. */
-export function topDeclined(ledger, work) {
-    return !!ledger.getSetting(declinedKey(work));
+/**
+ * How long a top-tier decline keeps the work on the next tier: a week, about one usage window, so
+ * a changed task or a newer top-tier model gets another try without the owner clearing anything.
+ */
+export const DECLINE_MEMORY_DAYS = 7;
+/** Whether the top tier declined this work (its task, or its role for work without one) in the last DECLINE_MEMORY_DAYS. */
+export function topDeclined(ledger, work, now = Date.now()) {
+    const at = Date.parse(ledger.getSetting(declinedKey(work)) ?? "");
+    return Number.isFinite(at) && now - at < DECLINE_MEMORY_DAYS * 24 * 3600_000;
 }
 function setSessionModel(ledger, session, fields, work) {
     ledger.ensureSession(session);
@@ -32,16 +39,22 @@ function setTaskModel(ledger, work, model, reason) {
     if (reason !== undefined)
         ledger.db.prepare("UPDATE tasks SET model_reason = ? WHERE id = ?").run(reason, work.task);
 }
-/** One `model.changed` event when the stream's model differs from the last one it ran on; the first is no change. */
-function noteStream(ledger, work, model, reason) {
-    if (!work.stream || !model || work.role === "orchestrator")
+/**
+ * One `model.changed` event when the stream's model differs from the last one it ran on; the first
+ * is no change. Only the stream's editor (its running implementer) counts: that is the model its
+ * board badge shows, so a verifier or reviewer on another tier alternating with it is no change.
+ */
+function noteStream(ledger, work, model, reason, why) {
+    if (!work.stream || !model || !work.agent || work.role !== "implementer")
+        return;
+    if (activeEditor(ledger, work.stream)?.id !== work.agent)
         return;
     const before = ledger.getSetting(streamKey(work.stream));
     if (before === model)
         return;
     ledger.setSetting(streamKey(work.stream), model);
     if (before)
-        ledger.logEvent("model.changed", { stream: work.stream, from: before, to: model, reason, session: work.session }, "supervisor");
+        ledger.logEvent("model.changed", { stream: work.stream, from: before, to: model, reason, why, session: work.session }, "supervisor");
 }
 /** At a session's start: the model Orchid asked for and why. */
 export function recordSelection(ledger, work, sel) {
@@ -51,8 +64,8 @@ export function recordSelection(ledger, work, sel) {
         ledger.logEvent("model.selected", { session: work.session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, model: sel.model ?? null, tier: sel.tier ?? null, reason: sel.reason }, "supervisor");
     })();
 }
-/** Claude Code said which model the session runs on (its init): an alias becomes the model's id. */
-export function recordRunning(ledger, session, model) {
+/** Claude Code said which model the session runs on (its init): an alias becomes the model's id. `why` is the selection's short reason. */
+export function recordRunning(ledger, session, model, why) {
     const work = workOf(ledger, session);
     if (!work)
         return;
@@ -62,15 +75,17 @@ export function recordRunning(ledger, session, model) {
             setTaskModel(ledger, work, model, undefined);
         }
         // Compared as Claude Code names models, so an alias and the id it stands for are no change.
-        noteStream(ledger, work, model, work.reason ?? "");
+        noteStream(ledger, work, model, work.reason ?? "", why ?? work.reason ?? "");
     })();
 }
 /**
  * The model declined the session's request (Claude Code's refusal fallback): with `to`, the session
- * went on, conversation and all, on that model; without, its turn ended. Either way the work starts
- * on the next tier from now on, and the session's task, agent and stream stay as they were.
+ * went on, conversation and all, on that model; without, its turn ended. A top-tier decline starts
+ * the work on `next` (the tier below) for DECLINE_MEMORY_DAYS; the session's task, agent and stream
+ * stay as they were.
  */
-export function recordDecline(ledger, session, d, tier) {
+export function recordDecline(ledger, session, d, at = {}) {
+    const { tier } = at;
     const work = workOf(ledger, session);
     if (!work)
         return;
@@ -82,9 +97,9 @@ export function recordDecline(ledger, session, d, tier) {
         }
         if (tier === "top")
             ledger.setSetting(declinedKey(work), new Date().toISOString());
-        ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null, tier: tier ?? null }, "supervisor");
+        ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null, tier: tier ?? null, ...(tier === "top" && at.next ? { next: at.next } : {}) }, "supervisor");
         if (d.to)
-            noteStream(ledger, work, d.to, reason);
+            noteStream(ledger, work, d.to, reason, `${modelLabel(d.from)} declined${d.category ? ` (${d.category})` : ""}`);
     })();
 }
 /** The orchestrator's model: its latest session's. */
@@ -93,19 +108,16 @@ export function orchestratorModel(ledger) {
     return row ? { model: row.model, reason: row.model_reason } : undefined;
 }
 /**
- * The model a stream's work runs on now: its editor's session's, or, for an editor with no session
- * of its own (a subagent of the orchestrator, which inherits its model), the orchestrator's.
- * Undefined while nothing works in the stream.
+ * The model a stream's work runs on now: its editor's session's. Undefined while nothing works in
+ * the stream, and for an editor with no session of its own (a subagent of the orchestrator, which
+ * inherits its model): the orchestrator's model is shown once, not repeated on every stream.
  */
 export function streamModel(ledger, stream) {
     const editor = activeEditor(ledger, stream);
     if (!editor)
         return undefined;
     const row = ledger.db.prepare("SELECT model, model_reason FROM sessions WHERE agent_id = ? AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get(editor.id);
-    if (row)
-        return { model: row.model, reason: row.model_reason };
-    const orch = orchestratorModel(ledger);
-    return orch ? { model: orch.model, reason: "runs as the orchestrator's subagent, on its model" } : undefined;
+    return row ? { model: row.model, reason: row.model_reason } : undefined;
 }
 /** The orchestrator's model and each open stream's that has work running, for `orchid status`. */
 export function modelsInUse(ledger) {

@@ -45,6 +45,30 @@ export function sdkOptions(options) {
         sdkOptions.sandbox = options.sandbox;
     return sdkOptions;
 }
+/**
+ * What a system message says about the session's model (#256), or undefined. Checked against SDK
+ * 0.3.336's types: the init message's `model`; `model_refusal_fallback`, where Claude Code re-ran a
+ * declined request on a model it chose and the session goes on there (`scope: "local"` was a
+ * subagent's request and leaves the session's model alone; absent means the session's; "revert" is
+ * no longer sent but kept in the type, and means back on the original); and
+ * `model_refusal_no_fallback`, which ended the turn and has no scope.
+ */
+export function modelEventOf(message) {
+    if (message.type !== "system")
+        return undefined;
+    if (message.subtype === "init")
+        return message.model ? { type: "running", model: message.model } : undefined;
+    if (message.subtype === "model_refusal_fallback") {
+        if (message.scope === "local")
+            return undefined;
+        if (message.direction === "revert")
+            return { type: "running", model: message.original_model };
+        return { type: "declined", from: message.original_model, to: message.fallback_model, category: message.api_refusal_category ?? null };
+    }
+    if (message.subtype === "model_refusal_no_fallback")
+        return { type: "declined", from: message.original_model, category: message.api_refusal_category ?? null };
+    return undefined;
+}
 class SdkSession {
     input = new AsyncQueue();
     output = new AsyncQueue();
@@ -85,22 +109,15 @@ class SdkSession {
         switch (message.type) {
             case "system":
                 if (message.subtype === "init") {
-                    if (message.model)
-                        this.onModel?.({ type: "running", model: message.model });
+                    const m = modelEventOf(message);
+                    if (m)
+                        this.onModel?.(m);
                     this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
                 }
-                else if (message.subtype === "model_refusal_fallback") {
-                    // Claude Code re-ran a declined request on another model and the session goes on there (SDK
-                    // 0.3.336). Scope "local" was a subagent's request: the session's own model is unchanged.
-                    if (message.scope === "local")
-                        break;
-                    if (message.direction === "revert")
-                        this.onModel?.({ type: "running", model: message.original_model });
-                    else
-                        this.onModel?.({ type: "declined", from: message.original_model, to: message.fallback_model, category: message.api_refusal_category });
-                }
-                else if (message.subtype === "model_refusal_no_fallback") {
-                    this.onModel?.({ type: "declined", from: message.original_model, category: message.api_refusal_category });
+                else if (message.subtype === "model_refusal_fallback" || message.subtype === "model_refusal_no_fallback") {
+                    const m = modelEventOf(message);
+                    if (m)
+                        this.onModel?.(m);
                 }
                 else if (message.subtype === "compact_boundary") {
                     this.output.push({

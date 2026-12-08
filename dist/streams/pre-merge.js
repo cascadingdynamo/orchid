@@ -9,7 +9,8 @@ import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
  * passes the PR's diff. It reuses the blind review (blind-review.ts) and sits in the landing check
  * (land.ts); ordinary PRs are unchanged, and every stream still gets the post-merge review.
  */
-function gitOut(root, args) {
+/** A git command's output in `root`, or undefined when git fails. */
+export function gitOut(root, args) {
     try {
         return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
