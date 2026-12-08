@@ -120,6 +120,29 @@ describe("JobQueue", () => {
       expect(q.get(b)?.wait_reason).toBeNull();
     });
 
+    // The memory reading may spawn a program (vm_stat on macOS): never while holding the
+    // machine-wide jobs.db write lock (#219 review).
+    it("reads free memory before taking the queue's write lock, never inside it", () => {
+      const probe = new FakeProbe();
+      const q = testQueue(path.join(tempDir(), "jobs.db"), { probe });
+      const inside: boolean[] = [];
+      const read = probe.freeMb.bind(probe);
+      probe.freeMb = () => {
+        inside.push(q.db.inTransaction);
+        return read();
+      };
+      recordPeak(q, "test", 1300);
+      const a = q.enqueue(job(101, { slots: 2 }));
+      expect(q.tryAcquire(a, { minFreeMb: 100 })).toBe(true);
+      const b = q.enqueue(job(102, { slots: 2 }));
+      probe.free = 1000;
+      expect(q.tryAcquire(b, { minFreeMb: 100 })).toBe(false);
+      probe.free = 5000;
+      expect(q.tryAcquire(b, { minFreeMb: 100 })).toBe(true);
+      expect(inside.length).toBeGreaterThan(0);
+      expect(inside.every((t) => !t)).toBe(true);
+    });
+
     it("uses the highest of the kind's recent peaks, and the default headroom when the kind sets none", () => {
       const { q, probe } = queue();
       recordPeak(q, "test", 800, 901);

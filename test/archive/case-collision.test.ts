@@ -64,6 +64,10 @@ describe("case-only name collisions (#99)", () => {
     expect(existsExactly(repo, "docs/missing/x.md")).toBe(false);
     put(repo, "docs/Cafe\u0301.md"); // NFD, as macOS may store it: one name there
     expect(existsExactly(repo, "docs/Caf\u00e9.md")).toBe(true);
+    // A folder stored NFD, asked for in NFC: found, and looked into, on every system.
+    put(repo, "Re\u0301sume\u0301/cv.md");
+    expect(existsExactly(repo, "R\u00e9sum\u00e9/cv.md")).toBe(true);
+    expect(existsExactly(repo, "R\u00e9sum\u00e9/other.md")).toBe(false);
   });
 
   it("refuses an archive move onto a case-only twin on disk, naming both paths, and moves nothing", () => {

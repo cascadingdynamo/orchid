@@ -42,7 +42,7 @@ Fewer run when memory is short:
 
 - Each run's peak memory is measured and kept per kind in the machine-wide queue: how far
   available memory fell below where it was when the run started, read every second.
-- While another job of the same pool is running, the next job of a kind starts only when free
+- While another job of the same pool is running, the next job of a kind starts only when available
   memory is at least the kind's peak (the highest of its last 5 measured runs) plus `headroomMb`
   (default 1024) for your own use. With nothing of its pool running it starts as before, so a high
   reading slows the queue but never stops it. A kind with no measured run waits only for its
