@@ -7,15 +7,16 @@
  * It reads words with bash's quoting, `&&`, `||`, `;`, newlines and `&` between pipelines, `|`
  * within them, `( )` subshells and `{ }` groups, redirects and heredocs, comments, and the
  * expansions: `$VAR`, `${...}`, `$(...)` and backticks (parsed, so callers can look inside),
- * `$((...))`, `$[...]`, `$'...'`, and brace expansion. A word that holds an expansion is marked, because
- * its value is known only when it runs; callers treat it as unknown. Input it cannot read (an
- * unclosed quote, `case ... esac`) is an error, and callers refuse on an error.
+ * `$((...))`, `$[...]`, `$'...'`, brace expansion, globs and `~`, and `case ... esac`. A word that holds an
+ * expansion is marked, because its value is known only when it runs; callers treat it as unknown.
+ * Input it cannot read (an unclosed quote, a function definition) is an error, and callers refuse on
+ * an error.
  */
 class ShellError extends Error {
 }
 const BREAK = " \t\n;&|()<>";
 const isBreak = (c) => c === undefined || BREAK.includes(c);
-const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, substitutions: [] });
+const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, substitutions: [] });
 class Parser {
     s;
     info;
@@ -50,6 +51,14 @@ class Parser {
     atClosingBrace() {
         return this.peek() === "}" && isBreak(this.peek(1));
     }
+    /** `word` as a word of its own here (`esac`, `in`). */
+    atWord(word) {
+        return this.s.startsWith(word, this.pos) && isBreak(this.s[this.pos + word.length]);
+    }
+    /** Where a `case` arm ends: `;;`, `;&`, `;;&` or `esac`. */
+    atArmEnd() {
+        return /^;[;&]/.test(this.s.slice(this.pos, this.pos + 2)) || this.atWord("esac");
+    }
     done() {
         return this.pos >= this.s.length;
     }
@@ -72,7 +81,7 @@ class Parser {
                 this.newline();
                 continue;
             }
-            if ((end === ")" && c === ")") || (end === "}" && this.atClosingBrace()))
+            if ((end === ")" && c === ")") || (end === "}" && this.atClosingBrace()) || (end === "esac" && this.atArmEnd()))
                 break;
             if (c === ";" || c === "&" || c === "|" || c === ")")
                 this.fail(`${c} with no command before it`);
@@ -89,8 +98,10 @@ class Parser {
                 if (this.done() || this.peek() === ")" || this.atClosingBrace())
                     this.fail(`${op} with no command after it`);
             }
-            else if (op === ";;")
-                this.fail(";; (case is not supported)");
+            else if (op === ";;" || op === ";&") {
+                if (end !== "esac")
+                    this.fail(`${op} outside a case`);
+            }
             else if (this.peek() === ";")
                 this.pos++;
             else if (this.peek() === "&") {
@@ -100,7 +111,7 @@ class Parser {
             }
             else if (this.peek() === "\n")
                 this.newline();
-            else if (!this.done() && this.peek() !== ")" && !this.atClosingBrace())
+            else if (!this.done() && this.peek() !== ")" && !this.atClosingBrace() && !(end === "esac" && this.atArmEnd()))
                 this.fail(`unexpected ${this.peek()}`);
         }
         if (needCommand)
@@ -158,6 +169,12 @@ class Parser {
     }
     parseItem() {
         this.skipSpace();
+        // `case` at the start of a command, also after `then`, `do` and the like (which mean nothing to callers).
+        const kase = /^(?:(?:then|else|elif|if|do|while|until|!)[ \t]+)*case(?=[ \t\n;&|()<>]|$)/.exec(this.s.slice(this.pos));
+        if (kase) {
+            this.pos += kase[0].length;
+            return this.parseCase();
+        }
         if (this.peek() === "(") {
             this.info.subshells.push("(");
             const start = this.pos++;
@@ -174,6 +191,49 @@ class Parser {
             return { kind: "brace", body, redirects: this.trailingRedirects() };
         }
         return this.parseCommand();
+    }
+    /** After `case`: the subject, `in`, then each arm's patterns and list, to `esac`. */
+    parseCase() {
+        this.skipSpace();
+        const subject = this.readWord();
+        const blank = () => {
+            while (this.skipSpace(), this.peek() === "\n")
+                this.newline();
+        };
+        blank();
+        if (!this.atWord("in"))
+            this.fail("case without in");
+        this.pos += 2;
+        const patterns = [];
+        const arms = [];
+        for (;;) {
+            blank();
+            if (this.done())
+                this.fail("no closing esac");
+            if (this.atWord("esac"))
+                break;
+            if (this.peek() === "(")
+                this.pos++;
+            for (;;) {
+                this.skipSpace();
+                if (isBreak(this.peek()))
+                    this.fail("a case pattern is missing");
+                patterns.push(this.readWord());
+                this.skipSpace();
+                const c = this.peek();
+                this.pos++;
+                if (c === ")")
+                    break;
+                if (c !== "|")
+                    this.fail("a case pattern without )");
+            }
+            arms.push(this.parseList("esac"));
+            const end = /^;;&|^;;|^;&/.exec(this.s.slice(this.pos));
+            if (end)
+                this.pos += end[0].length;
+        }
+        this.pos += 4;
+        return { kind: "case", subject, patterns, arms, redirects: this.trailingRedirects() };
     }
     trailingRedirects() {
         const out = [];
@@ -240,6 +300,7 @@ class Parser {
     }
     readWord() {
         const w = newWord();
+        const start = this.pos;
         while (!this.done()) {
             const c = this.peek();
             if (isBreak(c))
@@ -272,6 +333,11 @@ class Parser {
             else {
                 if (c === "{" && /^\{[^\s{}]*(,|\.\.)[^\s{}]*\}/.test(this.s.slice(this.pos)))
                     w.braces = true;
+                // A glob, and `~` where bash expands it: at the start, or after an unquoted `=` or `:`.
+                if (c === "*" || c === "?" || (c === "[" && /^\[[^\s;&|()<>]*\]/.test(this.s.slice(this.pos))))
+                    w.pattern = true;
+                if (c === "~" && (this.pos === start || /[=:]/.test(this.s[this.pos - 1])))
+                    w.pattern = true;
                 w.text += c;
                 this.pos++;
             }
