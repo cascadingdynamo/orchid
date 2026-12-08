@@ -153,7 +153,8 @@ and `env cd` are programs that move nothing (#180).
 - Reading your logins and Orchid's own folder (the secrets file, the dashboard's link file and its setting with the access key's hash):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
-  `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)).
+  `%APPDATA%\orchid`, and so does the folder `ORCHID_ENV_FILE` puts the secrets file in (Orchid
+  writes it there under a temporary name first). The sandbox denies the same list ([The agent sandbox](sandbox.md)).
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),
   where the dashboard's entry lives, through Write, Edit or a Bash command that names it: an
   entry's command runs as you when you click it.

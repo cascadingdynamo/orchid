@@ -2,7 +2,8 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { formatChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
+import { formatChecks, machineChecks, recommendTestSlots, runDoctor, userDirCheck } from "../../src/setup/doctor.js";
+import { recordRunningUserDir } from "../../src/setup/env.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -247,5 +248,23 @@ describe("orchid doctor's API budget check (#142)", () => {
   it("says nothing about a budget on a subscription", () => {
     expect(find({ allowApiBilling: true }, fakeShell()).find((c) => c.name === "API budget")).toBeUndefined();
     expect(find({}, fakeShell(), { ANTHROPIC_API_KEY: "x" }).find((c) => c.name === "API budget")).toBeUndefined();
+  });
+});
+
+// #188: the owner's shell and the service can disagree on XDG_CONFIG_HOME; then `orchid setup` here
+// writes a secrets file the running Orchid neither reads nor hides from its agents.
+describe("Orchid's folder in this shell and in the running Orchid", () => {
+  it("warns when they differ, and says nothing when they agree or nothing is recorded", () => {
+    const home = tempDir();
+    const service = { XDG_CONFIG_HOME: path.join(tempDir(), "service") };
+    const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell") };
+    expect(userDirCheck(shell, "linux", home)).toBeUndefined();
+    recordRunningUserDir(service, "linux", home);
+    expect(userDirCheck(service, "linux", home)).toBeUndefined();
+    const c = userDirCheck(shell, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain(path.join(service.XDG_CONFIG_HOME, "orchid"));
+    expect(c.detail).toContain(path.join(shell.XDG_CONFIG_HOME, "orchid"));
+    expect(c.fix).toContain("XDG_CONFIG_HOME");
   });
 });

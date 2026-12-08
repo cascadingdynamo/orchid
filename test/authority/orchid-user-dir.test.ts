@@ -6,11 +6,11 @@ import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan, writeDeniedPath } f
 import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission, pathInCommand } from "../../src/supervisor/permissions.js";
-import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidUserDir } from "../../src/setup/user-paths.js";
+import { appMenuDir, appMenuDirs, orchidPrivateDirs, orchidStateDir, orchidStateDirs, orchidUserDir, ownerUserDir, runningUserDirRecord } from "../../src/setup/user-paths.js";
 import { defaultAccountDbPath } from "../../src/streams/account.js";
 import { defaultJobsDbPath } from "../../src/jobs/queue.js";
 import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
-import { orchidEnvFile } from "../../src/setup/env.js";
+import { orchidEnvFile, recordRunningUserDir } from "../../src/setup/env.js";
 import { tempDir } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -144,6 +144,47 @@ describe("the app-menu folder, where the dashboard launcher lives, is closed to 
   });
 });
 
+describe("relative folders in the environment are ignored, as the XDG spec says (#188)", () => {
+  it("on the write side and the deny side alike", () => {
+    const home = "/h";
+    const rel = { XDG_CONFIG_HOME: "conf", XDG_STATE_HOME: "./state", XDG_DATA_HOME: "data", APPDATA: "appdata", LOCALAPPDATA: "local" };
+    expect(orchidUserDir(rel, "linux", home)).toBe(path.join(home, ".config", "orchid"));
+    expect(orchidUserDir(rel, "win32", home)).toBe(path.join(home, ".config", "orchid"));
+    expect(orchidPrivateDirs(rel, home)).toEqual([path.join(home, ".config", "orchid")]);
+    expect(orchidStateDir(rel, "linux", home)).toBe(path.join(home, ".local", "state", "orchid"));
+    expect(orchidStateDir(rel, "win32", home)).toBe(path.join(home, ".local", "state", "orchid"));
+    expect(orchidStateDirs(rel, home)).toEqual([path.join(home, ".local", "state", "orchid")]);
+    expect(appMenuDir(rel, home)).toBe(path.join(home, ".local", "share", "applications"));
+    expect(appMenuDirs(rel, home)).toEqual([path.join(home, ".local", "share", "applications")]);
+    expect(orchidEnvFile({ ORCHID_ENV_FILE: "secrets.env" })).toBe(path.join(orchidUserDir({}), ".env"));
+  });
+});
+
+describe("the folder the running Orchid uses (#188)", () => {
+  it("is recorded in the default folder, which every deny list holds, and the owner's commands use it", () => {
+    const home = tempDir();
+    const service = { XDG_CONFIG_HOME: path.join(tempDir(), "service-config") };
+    const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell-config") };
+    // Nothing recorded: the shell's own folder.
+    expect(ownerUserDir(shell, "linux", home)).toBe(orchidUserDir(shell, "linux", home));
+    recordRunningUserDir(service, "linux", home);
+    expect(runningUserDirRecord(home)).toBe(path.join(home, ".config", "orchid", "running-dir"));
+    for (const env of [{}, service, shell]) expect(orchidPrivateDirs(env, home)).toContain(path.dirname(runningUserDirRecord(home)));
+    expect(ownerUserDir(shell, "linux", home)).toBe(orchidUserDir(service, "linux", home));
+    // The service denies the folder it recorded.
+    expect(orchidPrivateDirs(service, home)).toContain(ownerUserDir(shell, "linux", home));
+  });
+
+  it("ignores a record that is not one absolute path", () => {
+    const home = tempDir();
+    for (const text of ["relative/orchid\n", "", "/a\n/b\n"]) {
+      mkdirSync(path.dirname(runningUserDirRecord(home)), { recursive: true });
+      writeFileSync(runningUserDirRecord(home), text);
+      expect(ownerUserDir({}, "linux", home), JSON.stringify(text)).toBe(orchidUserDir({}, "linux", home));
+    }
+  });
+});
+
 describe("a secrets file at a custom path (#80)", () => {
   it("is denied to agents like Orchid's folder", () => {
     const file = path.join(tempDir(), "elsewhere", "orchid.env");
@@ -156,6 +197,19 @@ describe("a secrets file at a custom path (#80)", () => {
     mkdirSync(root, { recursive: true });
     const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform: "linux", support: supported, env });
     expect(plan.settings!.filesystem.denyRead).toContain(file);
+  });
+
+  // #188: the secrets file is written under a temp name beside it, and its folder made private: the folder is denied too.
+  it("denies its folder, where the secrets file is written under a temp name first", () => {
+    const file = path.join(tempDir(), "elsewhere", "orchid.env");
+    const env = { ...process.env, ORCHID_ENV_FILE: file };
+    expect(credentialPaths(env)).toContain(path.dirname(file));
+    const tmp = path.join(path.dirname(file), ".orchid.env.0123456789abcdef01234567.tmp");
+    expect(credentialPath(tmp, [], os.homedir(), [], env)).toBe(path.dirname(file));
+    const root = path.join(tempDir(), "proj");
+    mkdirSync(root, { recursive: true });
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform: "linux", support: supported, env });
+    expect(plan.settings!.filesystem.denyRead).toContain(path.dirname(file));
   });
 });
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,10 +10,20 @@ import path from "node:path";
  * Read-tool refusals). A path worked out in only one of the two is a hole.
  */
 
+/**
+ * A folder from the environment, only when it is an absolute path. The XDG spec says a relative
+ * one is ignored, and it would resolve against each process's own working folder: the writer's
+ * and the deny side's would differ (#188). APPDATA and LOCALAPPDATA are read the same way.
+ */
+export function envDir(value: string | undefined): string | undefined {
+  return value && path.isAbsolute(value) ? value : undefined;
+}
+
 /** Orchid's private user folder, outside every repository: ~/.config/orchid ($XDG_CONFIG_HOME/orchid), or %APPDATA%\orchid on Windows. */
 export function orchidUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
-  if (platform === "win32" && env.APPDATA) return path.join(env.APPDATA, "orchid");
-  return path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "orchid");
+  const appData = envDir(env.APPDATA);
+  if (platform === "win32" && appData) return path.join(appData, "orchid");
+  return path.join(envDir(env.XDG_CONFIG_HOME) ?? path.join(home, ".config"), "orchid");
 }
 
 /**
@@ -24,9 +35,36 @@ export function orchidUserDir(env: NodeJS.ProcessEnv = process.env, platform: No
  */
 export function orchidPrivateDirs(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string[] {
   const dirs = [path.join(home, ".config", "orchid")];
-  if (env.XDG_CONFIG_HOME) dirs.push(path.join(env.XDG_CONFIG_HOME, "orchid"));
-  if (env.APPDATA) dirs.push(path.join(env.APPDATA, "orchid"));
+  for (const d of [envDir(env.XDG_CONFIG_HOME), envDir(env.APPDATA)]) if (d) dirs.push(path.join(d, "orchid"));
   return [...new Set(dirs)];
+}
+
+/**
+ * Where `orchid supervise` records the private folder it uses: in the default ~/.config/orchid,
+ * which every deny list holds whatever its environment says (orchidPrivateDirs). The owner's shell
+ * may set XDG_CONFIG_HOME where the service does not, or the other way round (#188).
+ */
+export function runningUserDirRecord(home: string = os.homedir()): string {
+  return path.join(home, ".config", "orchid", "running-dir");
+}
+
+/** The private folder the running Orchid recorded, when the record holds one absolute path. */
+export function runningUserDir(home: string = os.homedir()): string | undefined {
+  try {
+    const lines = readFileSync(runningUserDirRecord(home), "utf8").split(/\r?\n/).filter(Boolean);
+    return lines.length === 1 && path.isAbsolute(lines[0]!) ? lines[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The private folder the owner's commands use for what they share with the running Orchid (the
+ * dashboard's link, its request and its setting): the one the running Orchid recorded, which its
+ * sandbox denies, else this environment's. Written by recordRunningUserDir (src/setup/env.ts).
+ */
+export function ownerUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
+  return runningUserDir(home) ?? orchidUserDir(env, platform, home);
 }
 
 /**
@@ -35,8 +73,9 @@ export function orchidPrivateDirs(env: NodeJS.ProcessEnv = process.env, home: st
  * ($XDG_STATE_HOME/orchid), or %LOCALAPPDATA%\orchid on Windows.
  */
 export function orchidStateDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
-  if (platform === "win32" && env.LOCALAPPDATA) return path.join(env.LOCALAPPDATA, "orchid");
-  return path.join(env.XDG_STATE_HOME || path.join(home, ".local", "state"), "orchid");
+  const localAppData = envDir(env.LOCALAPPDATA);
+  if (platform === "win32" && localAppData) return path.join(localAppData, "orchid");
+  return path.join(envDir(env.XDG_STATE_HOME) ?? path.join(home, ".local", "state"), "orchid");
 }
 
 /**
@@ -51,8 +90,7 @@ export function orchidEmptyDir(env: NodeJS.ProcessEnv = process.env, platform: N
 /** Every folder that may be the machine-state folder, for the deny side (as orchidPrivateDirs). orchidStateDir is always one of them. */
 export function orchidStateDirs(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string[] {
   const dirs = [path.join(home, ".local", "state", "orchid")];
-  if (env.XDG_STATE_HOME) dirs.push(path.join(env.XDG_STATE_HOME, "orchid"));
-  if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, "orchid"));
+  for (const d of [envDir(env.XDG_STATE_HOME), envDir(env.LOCALAPPDATA)]) if (d) dirs.push(path.join(d, "orchid"));
   return [...new Set(dirs)];
 }
 
@@ -81,7 +119,7 @@ export function orchidStateFiles(env: NodeJS.ProcessEnv = process.env, home: str
 
 /** The Linux app-menu folder: ~/.local/share/applications ($XDG_DATA_HOME/applications). The dashboard launcher goes here. */
 export function appMenuDir(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
-  return path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "applications");
+  return path.join(envDir(env.XDG_DATA_HOME) ?? path.join(home, ".local", "share"), "applications");
 }
 
 /** Every folder that may be the app-menu folder, for the deny side (as orchidPrivateDirs). No agent writes there: an entry's Exec runs as the owner. */

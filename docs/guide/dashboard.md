@@ -23,6 +23,12 @@ secrets file and never in a project's config. Agents can neither read it nor cha
 sandbox denies that folder ([What is enforced](authority.md#what-is-enforced)), and the commands
 refuse to run for an agent. One setting covers every project the Orchid on this machine runs.
 
+A relative `XDG_CONFIG_HOME` is ignored, as the XDG spec says. When Orchid runs as a service whose
+`XDG_CONFIG_HOME` differs from your shell's, the `orchid dashboard` commands still use the running
+Orchid's folder: `orchid supervise` records it in `~/.config/orchid/running-dir` as it starts, and
+`orchid doctor` warns that the two differ, since `orchid setup` in that shell would save secrets
+the running Orchid neither reads nor hides from its agents.
+
 `orchid supervise --dashboard 7420` still works: it serves the page on `127.0.0.1:7420` for that
 run, with `--dashboard-host` for proxy names, and ignores the setting.
 
@@ -89,7 +95,7 @@ service whose output goes to the system journal, and agents can read the journal
   no live link it asks the running dashboard for a new one, then opens your browser. It prints
   nothing secret, and it refuses to run for an agent. The link never goes on a command line,
   where any program could read it: Orchid writes a small page only you can read into the same
-  folder, opens that file with `xdg-open`, `open` or `start`, and the page forwards your browser
+  folder, opens that file with `xdg-open`, `open` or `explorer.exe`, and the page forwards your browser
   to the link (it also shows a plain link, should a browser not forward). The page is deleted as
   soon as the link is used, or after 30 seconds.
 - The link file is readable only by you and holds one line. It sits in Orchid's own folder:

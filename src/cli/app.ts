@@ -133,6 +133,8 @@ export interface CliDeps {
   releases?: ReleasePublisher;
   /** Tells a live worktree-setup claim from a dead one; tests pass a fake. */
   processes?: ProcessProbe;
+  /** Your home folder (default os.homedir()), where the running Orchid records its private folder; tests pass their own. */
+  home?: string;
   /** Pull requests for `orchid stream pr` and `stream merge`; default the project's forge. */
   pulls?: PullRequests;
   /**
@@ -2268,6 +2270,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerActorCommands(program, { deps, open, json });
   registerUndoCommands(program, { deps, open });
 
+  /** The private folder the owner's dashboard commands share with the running Orchid (src/setup/user-paths.ts). */
+  const ownerDir = async () => (await import("../setup/user-paths.js")).ownerUserDir(deps.env, process.platform, deps.home);
+
   program
     .command("skills")
     .description("Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.")
@@ -2316,7 +2321,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // The owner's own terminal or app menu only: an agent never gets the link, nor asks for one.
         if (isAgentEnv(deps.env)) throw new Error("Only the owner opens the dashboard signed in; agents cannot run `orchid dashboard --open`.");
         const { dashboardLinkFile, openDashboard, openInBrowser } = await import("../dashboard-link.js");
-        const file = dashboardLinkFile(deps.env);
+        const file = dashboardLinkFile(deps.env, await ownerDir());
         // The link goes to the browser through a private page, never on a command line; the page goes once the link is used.
         const openUrl = deps.openUrl ?? ((url: string) => openInBrowser(url, path.dirname(file), { until: () => !existsSync(file) }));
         const opened = await openDashboard({ file, openUrl, waitMs: deps.dashboardWaitMs });
@@ -2326,7 +2331,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       if (!opts.link) {
         const { dashboardSettingsFile, readDashboardSettings, whoCanSee } = await import("../dashboard-settings.js");
-        deps.out(whoCanSee(readDashboardSettings(dashboardSettingsFile(deps.env))));
+        deps.out(whoCanSee(readDashboardSettings(dashboardSettingsFile(deps.env, await ownerDir()))));
         deps.out("Open it with `orchid dashboard --open`; turn it on or off with `orchid dashboard on` or `orchid dashboard off`.");
         return;
       }
@@ -2338,6 +2343,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   // The dashboard setting (src/dashboard-settings.ts): a file in Orchid's private folder, which agents can neither read nor write.
+  // The folder is the running Orchid's (ownerUserDir), so a shell with another XDG_CONFIG_HOME meets it there (#188).
   const settingFor = async (what: string) => {
     if (isAgentEnv(deps.env)) throw new Error(`\`orchid dashboard ${what}\` is for the owner's own terminal; agents cannot run it.`);
     return import("../dashboard-settings.js");
@@ -2352,7 +2358,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--host <names>", "other names the page answers to, comma-separated, such as your Tailscale or reverse-proxy name; needs the access key; empty to clear")
     .action(async (o: { port?: number; network?: boolean; thisComputerOnly?: boolean; host?: string }) => {
       const { dashboardSettingsFile, readDashboardSettings, writeDashboardSettings, whoCanSee, NO_KEY_REFUSAL, HOSTS_NEED_KEY } = await settingFor("on");
-      const file = dashboardSettingsFile(deps.env);
+      const file = dashboardSettingsFile(deps.env, await ownerDir());
       const was = readDashboardSettings(file);
       if (o.network && o.thisComputerOnly) throw new Error("Choose one: --network or --this-computer-only.");
       if (o.port !== undefined && (o.port < 1 || o.port > 65535)) throw new Error("The port must be between 1 and 65535.");
@@ -2374,7 +2380,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Serve no dashboard: a running Orchid closes it, open tabs included.")
     .action(async () => {
       const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("off");
-      deps.out(whoCanSee(writeDashboardSettings(dashboardSettingsFile(deps.env), { on: false })));
+      deps.out(whoCanSee(writeDashboardSettings(dashboardSettingsFile(deps.env, await ownerDir()), { on: false })));
       deps.out(FOLLOWS);
     });
   dashboard
@@ -2383,7 +2389,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--remove", "remove the key: the dashboard is then served on this computer only, at 127.0.0.1, and the names for a proxy are cleared")
     .action(async (o: { remove?: boolean }) => {
       const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("key");
-      const file = dashboardSettingsFile(deps.env);
+      const file = dashboardSettingsFile(deps.env, await ownerDir());
       if (o.remove) {
         deps.out(whoCanSee(writeDashboardSettings(file, { key: undefined, network: false, hosts: [] })));
         deps.out(FOLLOWS);
@@ -2433,6 +2439,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       const { startDaemon, loadProjects } = await import("../daemon.js");
+      // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
+      const { recordRunningUserDir } = await import("../setup/env.js");
+      recordRunningUserDir(deps.env, process.platform, deps.home);
       // One Claude login is shared by every project on the machine: pace and cap across them all.
       // Sessions inherit this, so `orchid stream open` in any project sees the same account.
       if (!deps.env.ORCHID_ACCOUNT_DB) {

@@ -33,8 +33,8 @@ export const DEFAULT_SETTINGS: DashboardSettings = { on: false, port: DEFAULT_PO
 /** Shared on the network, the page listens on all of this machine's IPv4 addresses; 127.0.0.1 stays one of them, so the one-time link still works. */
 export const NETWORK_BIND = "0.0.0.0";
 
-export function dashboardSettingsFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(orchidUserDir(env), "dashboard.json");
+export function dashboardSettingsFile(env: NodeJS.ProcessEnv = process.env, dir: string = orchidUserDir(env)): string {
+  return path.join(dir, "dashboard.json");
 }
 
 /** The setting, or the defaults (off) when the file is missing or unreadable. */

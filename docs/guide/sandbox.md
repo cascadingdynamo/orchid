@@ -51,7 +51,7 @@ The settings are built in `src/authority/sandbox.ts`:
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own folder with its secrets and the
     dashboard's link file (`~/.config/orchid`, and `$XDG_CONFIG_HOME/orchid` or
-    `%APPDATA%\orchid` when set);
+    `%APPDATA%\orchid` when set to an absolute path, and the folder of `ORCHID_ENV_FILE`);
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
     Claude Code itself needs;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
