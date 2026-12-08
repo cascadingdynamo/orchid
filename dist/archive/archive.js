@@ -3,6 +3,7 @@ import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
+import { CaseCollisionError, refuseCaseCollisions } from "./case-collision.js";
 /**
  * Orchid never deletes a project file. Whatever would be removed (a retired skill, its residue, a
  * finished plan, a file an agent wants gone) moves to the archive folder instead, and only once the
@@ -50,6 +51,7 @@ export function requestArchive(ledger, root, input) {
     const paths = checkPaths(root, input.paths);
     if (input.reason.trim().length < 8)
         throw new Error("Give a reason (a short sentence) for archiving.");
+    refuseCaseCollisions(root, archiveTargets(root, paths, new Date()));
     const open = listArchiveRequests(ledger).find((r) => r.status === "asked" && r.paths.join("\n") === paths.join("\n"));
     if (open)
         return open;
@@ -75,17 +77,31 @@ const tracked = (root, rel) => {
         return false;
     }
 };
-/** Move files into `.archive/<date>/<their path>` and note why in the folder's ARCHIVED.md. */
+const archiveBase = (now) => path.join(ARCHIVE_DIR, now.toISOString().slice(0, 10));
+/** Where each existing path would move: `.archive/<date>/<its path>`, numbered past a file already there. */
+function archiveTargets(root, paths, now) {
+    const base = archiveBase(now);
+    return paths.flatMap((rel) => {
+        if (!existsSync(path.join(root, rel)))
+            return [];
+        let to = path.join(base, rel);
+        for (let n = 2; existsSync(path.join(root, to)); n++)
+            to = path.join(base, `${rel}.${n}`);
+        return [{ from: rel, to }];
+    });
+}
+/**
+ * Move files into `.archive/<date>/<their path>` and note why in the folder's ARCHIVED.md. Throws
+ * CaseCollisionError, before anything moves, when a target differs only in case from a name already
+ * there on disk or in git's index (#99).
+ */
 export function moveToArchive(root, paths, note, now = new Date()) {
     const day = now.toISOString().slice(0, 10);
-    const base = path.join(ARCHIVE_DIR, day);
-    for (const rel of paths) {
+    const base = archiveBase(now);
+    const moves = archiveTargets(root, paths, now);
+    refuseCaseCollisions(root, moves);
+    for (const { from: rel, to: target } of moves) {
         const from = path.join(root, rel);
-        if (!existsSync(from))
-            continue;
-        let target = path.join(base, rel);
-        for (let n = 2; existsSync(path.join(root, target)); n++)
-            target = path.join(base, `${rel}.${n}`);
         mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
         if (tracked(root, rel)) {
             try {
@@ -130,7 +146,17 @@ export function applyApproved(ledger, root, hooks = {}, now = new Date()) {
             ledger.logEvent("archive.refused", { id: r.id, paths: r.paths, question: q.id }, hooks.by);
             continue;
         }
-        const to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
+        let to;
+        try {
+            to = moveToArchive(root, r.paths, { reason: r.reason, by: r.by }, now);
+        }
+        catch (e) {
+            if (!(e instanceof CaseCollisionError))
+                throw e;
+            saveRequest(ledger, { ...r, status: "blocked", blocked: e.message });
+            ledger.logEvent("archive.blocked", { id: r.id, paths: r.paths, question: q.id, why: e.message }, hooks.by);
+            continue;
+        }
         const next = { ...r, status: "archived", archived_to: to };
         saveRequest(ledger, next);
         hooks.after?.(next);
