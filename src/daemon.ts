@@ -180,6 +180,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const timers: Tick[] = [];
   let stopping = false;
   const live = () => !stopping;
+  /** A timer's failure that is not a closed ledger: logged, and the timer keeps running. */
+  const onError = (label: string) => (err: unknown) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
   /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
   const act = (r: RunningProject, name: ActorName, line: string, o?: { yes?: OwnerYes; to?: TraceMode }) => {
     log(`[${r.entry.name}] ${line}`);
@@ -258,7 +260,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       };
       checks.push(check);
       if ((options.watchMs ?? 3000) > 0) {
-        timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen }));
+        timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon owner watch") }));
       }
     }
     if (supervisor) {
@@ -311,7 +313,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           busy = false;
         }
       };
-      timers.push(everyTick("daemon issue sync", () => sync!(), (config.github.syncMinutes ?? 5) * 60_000, { live: () => live() && project.ledger.isOpen }));
+      timers.push(everyTick("daemon issue sync", () => sync!(), (config.github.syncMinutes ?? 5) * 60_000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon issue sync") }));
       void sync();
     }
     running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
@@ -372,7 +374,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     writeUpdateState({ ...state, status: "ready", projects: running.map((r) => r.project.paths.root), announced: false }, env);
     options.onRestart();
   };
-  timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => log(`update check failed: ${(err as Error).message}`)), options.updateCheckMs ?? 30_000, { live }));
+  timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => log(`update check failed: ${(err as Error).message}`)), options.updateCheckMs ?? 30_000, { live, onError: onError("daemon update check") }));
   void checkUpdate();
 
   // The weekly health sweep: notes in a weekly report, and inbox tasks only for bugs that keep coming back.
@@ -496,7 +498,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     idleTrigger();
   };
   every5();
-  timers.push(everyTick("daemon claims", every5, 5 * 60_000, { live }));
+  timers.push(everyTick("daemon claims", every5, 5 * 60_000, { live, onError: onError("daemon claims") }));
   // New Orchid releases: a confirm question, never an automatic update.
   const offerUpdates = (now = Date.now()) => {
     const first = running[0];
@@ -651,7 +653,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       landing = false;
     }
   };
-  timers.push(everyTick("daemon landing", () => land(), 5 * 60_000, { live }));
+  timers.push(everyTick("daemon landing", () => land(), 5 * 60_000, { live, onError: onError("daemon landing") }));
 
   // Branch upkeep, once a day where branches.cleanup is on.
   const tidy = async (now = Date.now()) => {
@@ -680,14 +682,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   timers.push(everyTick("daemon schedules", () => {
     schedules();
     approvals();
-  }, 60_000, { live }));
+  }, 60_000, { live, onError: onError("daemon schedules") }));
 
   if (options.checkUpdates) offerUpdates();
   timers.push(everyTick("daemon sweep", () => {
     if (options.checkUpdates) offerUpdates();
     sweep();
     return [tidy(), releases()];
-  }, 3_600_000, { live }));
+  }, 3_600_000, { live, onError: onError("daemon sweep") }));
 
   return {
     projects: running,
