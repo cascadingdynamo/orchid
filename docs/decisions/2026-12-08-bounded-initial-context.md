@@ -1,5 +1,5 @@
 ---
-description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (in-flight work, ready and planned, built-not-landed, the dependencies of unfinished tasks, the last 10 finished, inbox ideas last; capped at 60, never cutting in-flight work) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
+description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (in-flight work, built-not-landed, ready and planned, the dependencies of unfinished tasks other than inbox ideas, the last 10 finished, inbox ideas last; capped at 60, never cutting in-flight work) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
 topic: bounded initial context prompt STATE.md task table history task list duplicates
 status: active
 areas: src/ledger, src/orchestrator, src/cli
@@ -38,20 +38,25 @@ on every spawn too.
 embeddings, no new subsystem. The task table of the prompt and STATE.md lists, in this order and
 without repeats:
 
-1. **Active:** every unfinished task but inbox ideas, in two bands: in flight (paused, running,
-   verifying, blocked), then ready and planned. Inside each band, `orchid next`'s rank order
+1. **In flight:** paused, running, verifying and blocked tasks, in `orchid next`'s rank order
    (src/ledger/rank.ts, now shared with `next`: paused first, then critical, then effective
    priority, then the order added).
 2. **Built, not landed:** done tasks on a stream that is still open, with no landing recorded.
-   Bounded by the open streams. A done task with no stream and no landing is not in this group: it
-   shows as "built" only while it is among the last 10 finished.
-3. **Dependencies:** the tasks an unfinished task depends on directly (`json_each(depends_on)`), done
-   or dropped. A dropped dependency is listed too, since it explains why the task waits.
-4. **Recent:** the last 10 finished tasks (done or dropped) by `updated_at`, newest first.
-5. **Inbox:** ideas nobody has planned yet, in the same rank order. They come last because they
+   Bounded by the open streams, so ranking it above queued work costs little, and many ready
+   tasks cannot hide work that only waits to land. A done task with no stream and no landing is
+   not in this group: it shows as "built" only while it is among the last 10 finished.
+3. **Queued:** ready and planned tasks, in the same rank order.
+4. **Dependencies:** the tasks an unfinished task other than an inbox idea depends on directly
+   (`json_each(depends_on)`), done or dropped. A dropped dependency is listed too, since it
+   explains why the task waits. An inbox idea's own dependencies are not picked: ideas are
+   unbounded, and 70 ideas each naming a different finished task would push all recent history
+   out of the list.
+5. **Recent:** the last 10 finished tasks (done or dropped) by `updated_at`, newest first.
+6. **Inbox:** ideas nobody has planned yet, in the same rank order. They come last because they
    are the one group with no bound: the owner and agents can file any number. Ranked above the
    other groups (as in the first version of this change), 60 inbox ideas hid built work,
-   dependencies and all recent history.
+   dependencies and all recent history. An inbox idea that a planned task depends on stays in
+   the inbox group: its status, not the dependency, decides where it lists.
 
 Past **60 rows** the rest is counted by kind, each with the command that lists it: "14 more tasks
 not shown: 14 inbox ideas (`orchid task list --status inbox`)." Ready and planned tasks point to
@@ -133,8 +138,10 @@ fixed.
 - `orchid next` and `orchid recall` still load the whole task table to build their bounded
   output; the issue allows a follow-up for them. The quadratic `status` and `stream list` are
   #248, a separate bug.
-- `status --json` and the dashboard's status JSON now carry the bounded task list, the history
-  counts and the active agents, like the text view; `task list --json` has the full table.
+- `status --json` and the dashboard's status JSON (`/api/status`) now carry the bounded task
+  list, the history counts and the active agents, like the text view: `snapshot.tasks` is the
+  capped selection above, not every task, with `snapshot.hiddenTasks` counting the rest by kind.
+  `task list --json` has the full table.
 
 ## Consequences
 

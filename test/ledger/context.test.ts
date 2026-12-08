@@ -35,12 +35,17 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
 }
 
 describe("bounded initial context (#247)", () => {
-  it("lists every active task, and an active task's done dependency", () => {
-    const { prompt, shape } = fixture();
+  it("lists every active task, and the done dependencies of those that are not inbox ideas", () => {
+    const { prompt, project, shape } = fixture();
     const rows = taskRows(prompt());
     for (const id of shape.active) expect(rows).toContain(id);
     expect(shape.doneDeps.length).toBe(5);
-    for (const id of shape.doneDeps) expect(rows).toContain(id);
+    // A1..A5 depend on the five; A3 is an inbox idea, so its dependency is not picked.
+    expect(project.ledger.getTask("A3")?.status).toBe("inbox");
+    for (const [i, id] of shape.doneDeps.entries()) {
+      if (i === 2) expect(rows).not.toContain(id);
+      else expect(rows).toContain(id);
+    }
     // Not everything: the oldest history stays out.
     expect(rows).not.toContain("H1");
   });
@@ -73,7 +78,8 @@ describe("bounded initial context (#247)", () => {
     const inbox = new Set(tasks.filter((t) => t.status === "inbox").map((t) => t.id));
     expect(inbox.size).toBeGreaterThan(0);
     const working = shape.active.filter((id) => !inbox.has(id));
-    expect(ids.slice(0, working.length).sort()).toEqual([...working].sort());
+    // Work under way and queued, with the built B1 ranked between them.
+    expect(ids.slice(0, working.length + 1).sort()).toEqual([...working, "B1"].sort());
     expect(ids.slice(-inbox.size).sort()).toEqual([...inbox].sort());
     const recent = ["B1", ...Array.from({ length: 9 }, (_, i) => `H${200 - i}`)];
     // B1 is built (listed before the dependencies), so the recent group holds H191..H200.
@@ -166,10 +172,62 @@ describe("bounded initial context (#247)", () => {
     const { tasks, more } = contextTasks(p.ledger);
     const ids = tasks.map((t) => t.id);
     expect(ids).toHaveLength(CONTEXT_TASK_CAP);
-    // Ready and planned, built, dependencies, recent, then inbox ideas.
-    expect(ids.slice(0, 4)).toEqual(["W1", "B1", "D1", "H1"]);
+    // Built, ready and planned, dependencies, recent, then inbox ideas.
+    expect(ids.slice(0, 4)).toEqual(["B1", "W1", "D1", "H1"]);
     expect(ids[4]).toBe("I1");
     expect(more).toBe(74 - CONTEXT_TASK_CAP);
+  });
+
+  it("keeps recent history listed when many inbox ideas each depend on a different finished task", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    for (let i = 1; i <= 70; i++) p.ledger.addTask({ id: `OLD${i}`, title: `Old work ${i}`, status: "done" });
+    for (let i = 1; i <= 5; i++) p.ledger.addTask({ id: `NEW${i}`, title: `Recent work ${i}`, status: "done" });
+    p.ledger.addTask({ id: "P1", title: "Planned work", status: "planned" });
+    for (let i = 1; i <= 70; i++) p.ledger.addTask({ id: `I${i}`, title: `Inbox idea ${i}`, status: "inbox", depends_on: [`OLD${i}`] });
+    const { tasks, hidden } = contextTasks(p.ledger);
+    const ids = tasks.map((t) => t.id);
+    // An inbox idea's dependencies are no group of their own: P1, the last ten finished, then the ideas.
+    expect(ids.slice(0, 11)).toEqual(["P1", "NEW5", "NEW4", "NEW3", "NEW2", "NEW1", "OLD70", "OLD69", "OLD68", "OLD67", "OLD66"]);
+    expect(ids.filter((id) => id.startsWith("OLD"))).toHaveLength(5);
+    expect(hidden).toEqual({ queued: 0, finished: 0, inbox: 81 - CONTEXT_TASK_CAP });
+  });
+
+  it("lists built-not-landed work above ready and planned tasks, however many are queued", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    p.ledger.addStream({ id: "s1", status: "open" });
+    p.ledger.addTask({ id: "B1", title: "Built on an open stream", status: "done", stream_id: "s1" });
+    for (let i = 1; i <= 70; i++) p.ledger.addTask({ id: `R${i}`, title: `Ready work ${i}`, status: "ready" });
+    p.ledger.addTask({ id: "X1", title: "Running work", status: "running" });
+    const { tasks, hidden } = contextTasks(p.ledger);
+    // In flight first, then built, then queued.
+    expect(tasks.map((t) => t.id).slice(0, 3)).toEqual(["X1", "B1", "R1"]);
+    expect(hidden).toEqual({ queued: 72 - CONTEXT_TASK_CAP, finished: 0, inbox: 0 });
+  });
+
+  it("keeps an inbox idea that a planned task depends on in the inbox group", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    for (let i = 1; i <= 70; i++) p.ledger.addTask({ id: `I${i}`, title: `Inbox idea ${i}`, status: "inbox" });
+    p.ledger.addTask({ id: "W", title: "Waits on an idea", status: "planned", depends_on: ["I70"] });
+    const { tasks, hidden } = contextTasks(p.ledger);
+    const ids = tasks.map((t) => t.id);
+    expect(ids.slice(0, 2)).toEqual(["W", "I1"]);
+    expect(ids).not.toContain("I70");
+    expect(hidden).toEqual({ queued: 0, finished: 0, inbox: 71 - CONTEXT_TASK_CAP });
+  });
+
+  it("lists inbox ideas in `orchid next`'s rank order, not the order added", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    p.ledger.addTask({ id: "I1", title: "Plain idea", status: "inbox" });
+    p.ledger.addTask({ id: "I2", title: "Higher-priority idea", status: "inbox", priority: 5 });
+    p.ledger.addTask({ id: "I3", title: "Critical idea", status: "inbox", severity: "critical" });
+    // A ready task raises the idea it depends on to its own priority.
+    p.ledger.addTask({ id: "I4", title: "Idea a ready task needs", status: "inbox" });
+    p.ledger.addTask({ id: "R1", title: "Ready work", status: "ready", priority: 9, depends_on: ["I4"] });
+    expect(contextTasks(p.ledger).tasks.map((t) => t.id)).toEqual(["R1", "I3", "I4", "I2", "I1"]);
   });
 
   it("says what kind of task was hidden and which command lists it", () => {

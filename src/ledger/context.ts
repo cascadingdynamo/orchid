@@ -10,13 +10,16 @@ import { taskOrder } from "./rank.js";
  * `orchid task list` pages through all of them.
  *
  * The selection, in this order, without repeats:
- * 1. active: every unfinished task but inbox ideas: in flight (paused, running, verifying, blocked)
- *    first, then ready and planned, each band in `orchid next`'s rank order;
- * 2. built, not landed: done tasks on a stream that is still open, with no landing recorded;
- * 3. dependencies: the tasks an unfinished task depends on directly (done or dropped);
- * 4. recent: the last `recent` finished tasks, newest first;
- * 5. inbox: ideas nobody has planned yet, in rank order. They come last, so however many wait,
- *    they never push built work, dependencies or history out of the list.
+ * 1. in flight: paused, running, verifying and blocked tasks, in `orchid next`'s rank order;
+ * 2. built, not landed: done tasks on a stream that is still open, with no landing recorded
+ *    (bounded by the open streams, so it is cheap to rank it above queued work);
+ * 3. queued: ready and planned tasks, in rank order;
+ * 4. dependencies: the tasks an unfinished task other than an inbox idea depends on directly
+ *    (done or dropped);
+ * 5. recent: the last `recent` finished tasks, newest first;
+ * 6. inbox: ideas nobody has planned yet, in rank order. They come last, and their own
+ *    dependencies are not picked, so however many wait, they never push built work,
+ *    dependencies or history out of the list. An idea a planned task depends on stays here.
  * Past `cap` rows the rest is counted by kind, not listed, except in-flight tasks: they are always
  * listed, even past the cap, so work under way is never hidden.
  */
@@ -51,13 +54,17 @@ export interface ContextTasks {
   history: TaskHistory;
 }
 
-/** Bands of the active group: work under way, then queued work. */
+/** Work under way: never hidden by the cap. */
 const IN_FLIGHT: readonly string[] = ["paused", "running", "verifying", "blocked"];
-const band = (t: Task) => (IN_FLIGHT.includes(t.status) ? 0 : 1);
-/** Groups of the selection, in listing order. */
+/** Groups of the selection, in listing order. The SQL picks active (in flight or queued) as one group. */
 const ACTIVE = 1;
+const BUILT = 2;
+const DEPS = 3;
 const RECENT = 4;
 const INBOX = 5;
+/** Listing position of a picked row: in flight, built, queued, dependencies, recent, inbox. */
+const slot = (p: { grp: number; task: Task }): number =>
+  p.grp === ACTIVE ? (IN_FLIGHT.includes(p.task.status) ? 0 : 2) : p.grp === BUILT ? 1 : p.grp === DEPS ? 3 : p.grp === RECENT ? 4 : 5;
 
 const FINISHED = "('done', 'dropped')";
 const CLOSED_STREAM = "('merged', 'dropped')";
@@ -71,13 +78,16 @@ const OPEN_STREAM = `(${STREAM_STATUSES.filter((s) => s !== "merged" && s !== "d
 // CROSS JOIN makes the few picked ids drive the lookup of their rows, not a walk over every task.
 /** Exported for the test that checks it reads through indexes. */
 export const SELECTION_SQL = `
-  WITH active AS (SELECT id, depends_on FROM tasks WHERE status IN ${UNFINISHED}),
+  WITH active AS (SELECT id, status, depends_on FROM tasks WHERE status IN ${UNFINISHED}),
   built AS (
     SELECT t.id FROM streams s JOIN tasks t ON t.stream_id = s.id
     WHERE s.status IN ${OPEN_STREAM} AND +t.status = 'done'
       AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'work.landed:' || t.id AND kv.value != '')
   ),
-  deps AS (SELECT DISTINCT d.value AS id FROM active a, json_each(a.depends_on) d WHERE json_valid(a.depends_on)),
+  deps AS (
+    SELECT DISTINCT d.value AS id FROM active a, json_each(a.depends_on) d
+    WHERE a.status != 'inbox' AND json_valid(a.depends_on)
+  ),
   recent AS (SELECT id FROM tasks WHERE +status IN ${FINISHED} ORDER BY updated_at DESC, rowid DESC LIMIT ?),
   picked AS (
     SELECT id, 1 AS grp FROM active UNION ALL SELECT id, 2 FROM built
@@ -97,14 +107,13 @@ export function contextTasks(ledger: Ledger, options: { cap?: number; recent?: n
   // Every unfinished task, inbox ideas too, so priority inheritance sees all of them.
   const order = taskOrder(picked.filter((p) => p.grp === ACTIVE || p.grp === INBOX).map((p) => p.task));
   picked.sort((a, b) => {
-    if (a.grp !== b.grp) return a.grp - b.grp;
-    if (a.grp === ACTIVE) return band(a.task) - band(b.task) || order(a.task, b.task);
-    if (a.grp === INBOX) return order(a.task, b.task);
+    if (slot(a) !== slot(b)) return slot(a) - slot(b);
+    if (a.grp === ACTIVE || a.grp === INBOX) return order(a.task, b.task);
     if (a.grp === RECENT) return b.task.updated_at.localeCompare(a.task.updated_at) || b.task.seq - a.task.seq;
     return a.task.seq - b.task.seq;
   });
   // In-flight tasks sort first, so listing at least all of them never cuts one.
-  const shown = Math.max(cap, picked.filter((p) => p.grp === ACTIVE && band(p.task) === 0).length);
+  const shown = Math.max(cap, picked.filter((p) => slot(p) === 0).length);
   const rest = picked.slice(shown);
   const hidden: HiddenTasks = {
     queued: rest.filter((p) => p.grp === ACTIVE).length,
