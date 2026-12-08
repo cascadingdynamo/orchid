@@ -28,3 +28,7 @@ Checked code.claude.com (agent-sdk/overview, headless, iam) on 2026-12-04:
   - `orchid supervise` runs `claude auth status` first and refuses to start if Claude
     Code is not logged in, or is logged in with an API key or a cloud provider, unless
     `allowApiBilling` is set. It prints which login it is using.
+
+## Amendments
+
+- 2026-12-07: The owner made API billing a supported option, not only an escape hatch: subscription stays the default and API key variables are still removed unless `allowApiBilling` is set; with it, a spending budget will pause Orchid like the usage limit ([#142](https://github.com/cascadingdynamo/orchid/issues/142)). The README says Orchid can use your existing subscription.

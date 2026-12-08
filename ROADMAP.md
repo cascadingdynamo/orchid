@@ -13,7 +13,6 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 - [#9](https://github.com/cascadingdynamo/orchid/issues/9), [#25](https://github.com/cascadingdynamo/orchid/issues/25), [#26](https://github.com/cascadingdynamo/orchid/issues/26) Real-machine runs: phase 11 against real services (part of the #133 run), Orchid supervising its own repo, and the phase 9 and 10 checks.
 - [#28](https://github.com/cascadingdynamo/orchid/issues/28) Split the largest files. Done when: each module has one job, judged by review; 400 lines is a hint for where to look, not a limit.
 - [#29](https://github.com/cascadingdynamo/orchid/issues/29) Real GitLab and Codeberg runs.
-- [#23](https://github.com/cascadingdynamo/orchid/issues/23) The brand kit in the dashboard (favicon, header icon and palette).
 - [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job size thresholds and the usage forecast from real runs.
 - [#13](https://github.com/cascadingdynamo/orchid/issues/13) Refine decision topics backfilled from titles.
 - [#11](https://github.com/cascadingdynamo/orchid/issues/11) Count `/name` skills the owner types.
@@ -145,6 +144,16 @@ Done when: #136's Done when has tests and the issue is closed.
 
 Run a few of the same tasks under plain Claude Code and under Orchid, and record verified completion, usage, interventions, regressions and time; the #133 run can be one of them. Results are evidence, not targets.
 Done when: #107's first-version Done when is met and the results are published in the repo.
+
+### API billing as a supported option (#142)
+
+Subscription stays the default. With `allowApiBilling`, a spending budget per project (and per account across projects) pauses Orchid through the existing pause path when reached, tells the owner once, and resumes on the owner's word or at the next budget period.
+Done when: #142's Done when has tests and the issue is closed.
+
+### Use the Orchid brand kit (#23)
+
+Apply the brand kit to the repo assets, README, dashboard, Discord and plugin, so Orchid looks the same everywhere.
+Done when: #23's Done when is met and the issue is closed.
 
 ### Windows and macOS CI blocking (#16, #118)
 
