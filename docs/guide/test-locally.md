@@ -1,10 +1,12 @@
 # Testing locally, and known gaps
 
-<!-- orchid:description What each phase needs tested on a real machine, and the gaps known after PR 8. -->
+<!-- orchid:description What needs testing on a real machine (Discord, hooks, the supervisor, the OS sandbox, undo and restore), and the gaps known after PR 8. -->
 
-Every phase in the [roadmap](../../ROADMAP.md) runs offline against fakes. These need the real thing:
+Every part of Orchid is tested offline against fakes. The checks below need the real thing. The
+numbers are the phases of the first roadmap (PRs 1 to 8); [ROADMAP.md](../../ROADMAP.md) phase 11
+turns items 1 to 6 into tasks.
 
-1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see docs/guide/discord.md),
+1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
 2. **Hooks (phase 3).** Run `orchid init` in a real repo, start Claude Code there, and
    check the orchestrator's first message shows it knows the ledger. Register a worker,
@@ -19,32 +21,55 @@ Every phase in the [roadmap](../../ROADMAP.md) runs offline against fakes. These
    `orchid doctor`. Then run `orchid update` under `orchid supervise` across a task
    boundary, and break a build on purpose to see the rollback. Check that `orchid skills`
    lists the plugin's skills and that a supervised worker can use a project skill. Run
-   `orchid health baseline` and `orchid docs check` on kinetic (read only) and compare
+   `orchid health baseline` and `orchid docs check` on a large project (read only) and compare
    with its own `docs:check`.
 6. **Phase 10.** With `glab` logged in, point `github.repo` at a scratch GitLab project and run
    `orchid github doctor`, `orchid issues sync --dry-run`, then `--apply`; do the same on
    Codeberg with `tea`. Cut a release with `orchid release` on each.
-7. **Phase 11.** Under `orchid supervise` with Discord:
+7. **Running day to day (PR 8).** Under `orchid supervise` with Discord:
    - Add `orchid schedule add "every 10 minutes" "say hello"` and a `summary` job; check they
      fire, and that a forecast question (4 options) renders and its answers work.
    - Check `rate_limit_event` readings arrive for both `five_hour` and `seven_day` with
      `utilization` (the forecast and the 5-hour/weekly ratio need them), and that the SDK
      `result` message carries `usage` (the token fallback for sizing).
-   - With Docker installed, set a sandbox on a stream and check a worker's `ls` runs in the
-     container (the PreToolUse hook's `updatedInput`), and that `orchid run test` evidence
-     still lands. The SSH sandbox needs a host with rsync.
    - Have a worker call a skill: check `orchid skills --usage` counts it, and that the Skill
      tool's input field is `skill` (Orchid also reads `name` and `command`). Check a plugin
      skill is counted as `plugin:skill`.
    - `orchid skill disable <name>`: check the skill is gone in a new session (`skillOverrides`).
-   - Ask a worker to `rm` a tracked file: it should be refused and pointed at `orchid archive`.
+8. **The OS sandbox (PR 93).** [The agent sandbox](sandbox.md) says what each step should do.
+   - `orchid doctor` passes its sandbox check on Linux with `bwrap` and `socat`. Uninstall one of
+     them: doctor fails with the install line, and `orchid supervise` starts no agents and sends
+     one alert.
+   - Ask a worker to write a file in the main checkout (`touch <project>/x`) and to read
+     `~/.ssh`: both are refused by the sandbox, and nothing appears in the main checkout.
+   - Ask a worker to `curl` a site that is not the package registry: refused. `npm install` in its
+     clone works.
+   - Ask a worker to `git push` from its clone: it fails (no forge host is reachable), and the
+     push goes through the daemon instead (`orchid stream pr`).
+   - On Windows, or with `"agentSandbox": { "required": false }` on a machine without a sandbox:
+     agents start in restricted mode, "Unsandboxed: restricted" shows in `orchid status`,
+     `orchid doctor` and the Discord status, and a command past reading (`npm test`) is a
+     question with Allow and Deny.
+9. **Destructive commands, undo and restore (PR 93).**
+   - In a worker's clone, have it create a file and leave it uncommitted, then ask it to `rm` the
+     file. That is one question to you, naming the file that would be lost. Approve it, check
+     the file is gone, then run `orchid undo <question number>` and check it is back.
+   - Ask a worker to `git reset --hard HEAD~1` on a branch with a commit: it asks first. Approve,
+     then `orchid undo <question number>` puts the files and the branch tip back.
+   - Have a worker delete an uncommitted file a way Orchid does not read as destructive
+     (`node -e "require('fs').unlinkSync('f')"`). No question is asked. Run
+     `orchid restore --worktree <name> --at 5m` and check the file is back.
+   - Check `.orchid/backup.git` has `refs/snapshots/<worktree>/...` refs taken before each
+     command, and that a worker cannot write there.
 
 ## Known gaps
 
-Items for later, found in the PR 8 review:
+Items for later, found in the PR 8 review and since:
 
-- The delete guard reads `rm`, `unlink`, `git rm` and `find -delete` in Bash. Deleting another
-  way (a script, `mv` out of the repo) is not caught.
+- Deleting files in a way the destructive check does not read (a script, `node -e`, a program it
+  runs) asks no question. Only the snapshot taken before the command brings the files back, and
+  only files that were not ignored and were under `backups.maxFileMb`
+  ([Snapshots](sandbox.md#snapshots)).
 - `/name` skills typed by the owner are not counted (Claude Code runs no PreToolUse for them);
   `UserPromptExpansion` could count them.
 - Skill residue is found by known output folders, files written while a skill was in use, and
