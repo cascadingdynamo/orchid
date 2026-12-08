@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 /**
  * Orchid's places in the owner's home, defined once for both sides: the side that writes there
- * (src/setup/env.ts, src/dashboard-link.ts, src/release/omit.ts) and the side that keeps agents
+ * (src/setup/env.ts, src/dashboard-link.ts, src/release/omit.ts, src/streams/account.ts, src/jobs/queue.ts) and the side that keeps agents
  * out (src/authority/sandbox.ts: the sandbox's denyRead/denyWrite and the restricted-mode and
  * Read-tool refusals). A path worked out in only one of the two is a hole.
  */
@@ -26,6 +26,44 @@ export function orchidPrivateDirs(env = process.env, home = os.homedir()) {
     if (env.APPDATA)
         dirs.push(path.join(env.APPDATA, "orchid"));
     return [...new Set(dirs)];
+}
+/**
+ * Orchid's machine state, outside every repository: the job queue, the account database (usage
+ * readings and spend across all projects) and update requests. ~/.local/state/orchid
+ * ($XDG_STATE_HOME/orchid), or %LOCALAPPDATA%\orchid on Windows.
+ */
+export function orchidStateDir(env = process.env, platform = process.platform, home = os.homedir()) {
+    if (platform === "win32" && env.LOCALAPPDATA)
+        return path.join(env.LOCALAPPDATA, "orchid");
+    return path.join(env.XDG_STATE_HOME || path.join(home, ".local", "state"), "orchid");
+}
+/** Every folder that may be the machine-state folder, for the deny side (as orchidPrivateDirs). orchidStateDir is always one of them. */
+export function orchidStateDirs(env = process.env, home = os.homedir()) {
+    const dirs = [path.join(home, ".local", "state", "orchid")];
+    if (env.XDG_STATE_HOME)
+        dirs.push(path.join(env.XDG_STATE_HOME, "orchid"));
+    if (env.LOCALAPPDATA)
+        dirs.push(path.join(env.LOCALAPPDATA, "orchid"));
+    return [...new Set(dirs)];
+}
+/** The account database: ORCHID_ACCOUNT_DB, else account.db in the machine-state folder. Opened by src/streams/account.ts, hidden by src/authority/sandbox.ts. */
+export function accountDbPath(env = process.env, platform = process.platform, home = os.homedir()) {
+    return env.ORCHID_ACCOUNT_DB || path.join(orchidStateDir(env, platform, home), "account.db");
+}
+/** The machine-wide job queue: ORCHID_JOBS_DB, else jobs.db in the machine-state folder. Opened by src/jobs/queue.ts, hidden by src/authority/sandbox.ts. */
+export function jobsDbPath(env = process.env, platform = process.platform, home = os.homedir()) {
+    return env.ORCHID_JOBS_DB || path.join(orchidStateDir(env, platform, home), "jobs.db");
+}
+/** SQLite keeps a database's recent writes beside it: the file and these hold the same data. */
+export const SQLITE_SIDE_FILES = ["-wal", "-shm", "-journal"];
+/**
+ * The machine-state files, for the deny side: the account database and the job queue wherever
+ * their variables put them, each with its SQLite side files. A path set outside the state folder
+ * is hidden only by this list.
+ */
+export function orchidStateFiles(env = process.env, home = os.homedir()) {
+    const dbs = [accountDbPath(env, process.platform, home), jobsDbPath(env, process.platform, home)].map((f) => path.resolve(f));
+    return [...new Set(dbs.flatMap((f) => [f, ...SQLITE_SIDE_FILES.map((s) => f + s)]))];
 }
 /** The Linux app-menu folder: ~/.local/share/applications ($XDG_DATA_HOME/applications). The dashboard launcher goes here. */
 export function appMenuDir(env = process.env, home = os.homedir()) {

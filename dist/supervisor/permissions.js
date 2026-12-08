@@ -174,7 +174,7 @@ export function decidePermission(tool, input, context, config) {
     // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
     if (READERS.has(tool)) {
         const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
-        const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny) : undefined;
+        const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env) : undefined;
         if (hit)
             return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
     }
@@ -247,7 +247,7 @@ function beyondPolicy(command, worker, context, config) {
     const cwd = context.cwd ?? place ?? ".";
     const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
     const extra = config.agentSandbox?.extraDenyRead ?? [];
-    const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead));
+    const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env));
     if (secret)
         return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
     const menu = pathInCommand(command, cwd, (p) => writeDeniedPath(p));
