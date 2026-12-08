@@ -27,6 +27,8 @@ export interface SentMessage {
   as?: string;
   /** An attached file, for `sendFile`. */
   file?: string;
+  /** Users a `send` may ping (everything else in the text pings no one). */
+  mention?: string[];
   select?: { id: string; placeholder: string; options: string[] };
   poll?: { question: string; answers: string[]; hours: number; multi: boolean; ended: boolean; votes: number[] };
   reactions?: string[];
@@ -177,11 +179,11 @@ export class FakeChatClient implements ChatClient {
   /** When set, a send whose text matches waits for this promise first, as a slow Discord would. */
   sendGate?: { match: RegExp; until: Promise<void> };
 
-  async send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }> {
+  async send(channelId: string, content: string, options?: { replyTo?: string; mention?: string[] }): Promise<{ id: string }> {
     this.check();
     if (this.sendGate?.match.test(content)) await this.sendGate.until;
     const id = `m${this.nextId++}`;
-    this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}) });
+    this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}), ...(options?.mention ? { mention: options.mention } : {}) });
     return { id };
   }
 

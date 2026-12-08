@@ -132,7 +132,7 @@ export class FakeChatClient {
         if (this.sendGate?.match.test(content))
             await this.sendGate.until;
         const id = `m${this.nextId++}`;
-        this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}) });
+        this.sent.push({ id, channelId, content, ...(options?.replyTo ? { replyTo: options.replyTo } : {}), ...(options?.mention ? { mention: options.mention } : {}) });
         return { id };
     }
     messageUrl(channelId, messageId) {

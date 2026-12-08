@@ -1,11 +1,22 @@
 /** Doc check settings, kept apart from docs.ts so config.ts can load them without a cycle (#109). */
 
+/** Another area, or a path, a change in an area also affects, with why (#100). */
+export interface DocHit {
+  area?: string;
+  path?: string;
+  why: string;
+}
+
 export interface DocArea {
   name: string;
   code: string[];
   docs: string[];
   /** `before-merge`: a PR touching this area's code merges only after a blind review passes it (#110). */
   review?: "before-merge";
+  /** What a change here also affects; briefs tell workers and blind reviewers to check them (#100). */
+  hits?: DocHit[];
+  /** Nearby areas a change here leaves alone; briefs keep workers and reviewers out of them (#100). */
+  doesNotHit?: string[];
 }
 
 export interface DocsConfig {

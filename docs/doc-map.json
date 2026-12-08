@@ -1,10 +1,10 @@
 {
   "areas": [
-    { "name": "cli", "code": ["src/cli/**"], "docs": ["README.md", "docs/guide/commands.md"] },
-    { "name": "config", "code": ["src/config.ts", "src/templates.ts"], "docs": ["docs/guide/configuration.md"] },
-    { "name": "worktrees", "code": ["src/streams/prepare.ts", "src/setup/lockfile.ts"], "docs": ["docs/guide/worktrees.md"] },
+    { "name": "cli", "code": ["src/cli/**"], "docs": ["README.md", "docs/guide/commands.md"], "hits": [{ "path": "plugin/", "why": "the plugin's agents and skills tell agents which orchid commands to run, and docs check doesn't read them" }, { "path": "src/orchestrator/prompt.ts", "why": "the orchestrator's prompt names orchid commands" }] },
+    { "name": "config", "code": ["src/config.ts", "src/templates.ts"], "docs": ["docs/guide/configuration.md"], "hits": [{ "path": "orchid.config.json", "why": "Orchid's own settings must still load" }] },
+    { "name": "worktrees", "code": ["src/streams/prepare.ts", "src/setup/lockfile.ts"], "docs": ["docs/guide/worktrees.md"], "doesNotHit": ["branches", "merging"] },
     { "name": "discord", "code": ["src/discord/**", "src/ledger/agent-images.ts", "src/hooks/post-tool-use.ts"], "docs": ["docs/guide/discord.md", "docs/guide/questions.md"] },
-    { "name": "questions", "code": ["src/ledger/questions.ts", "src/ledger/owner-actions.ts", "src/discord/acks.ts", "src/discord/waiting.ts", "src/discord/question-view.ts"], "docs": ["docs/guide/questions.md"] },
+    { "name": "questions", "code": ["src/ledger/questions.ts", "src/ledger/owner-actions.ts", "src/discord/acks.ts", "src/discord/waiting.ts", "src/discord/question-view.ts"], "docs": ["docs/guide/questions.md"], "hits": [{ "area": "discord", "why": "Discord shows each question with the control its type gets" }, { "area": "dashboard", "why": "the dashboard lists the questions waiting on the owner" }] },
     { "name": "github", "code": ["src/github/**", "src/forge/**"], "docs": ["docs/guide/github.md"] },
     { "name": "quality", "code": ["src/maintenance/**", "src/docs/**", "src/ledger/gates.ts", "src/ledger/modes.ts", "src/checks/**"], "docs": ["docs/guide/quality.md", "docs/principles.md"] },
     { "name": "identity", "code": ["src/identity/**", "src/reuse/**"], "docs": ["docs/guide/quality.md"] },
@@ -13,7 +13,7 @@
     { "name": "branches", "code": ["src/git/branches.ts"], "docs": ["docs/guide/branches.md"] },
     { "name": "direction", "code": ["src/direction/**", "src/cli/direction.ts"], "docs": ["docs/guide/direction.md"] },
     { "name": "shell", "code": ["src/shell/**", "src/supervisor/permissions.ts", "src/supervisor/readonly.ts"], "docs": ["docs/guide/operations.md", "docs/guide/landing-guard.md"] },
-    { "name": "landing-guard", "code": ["src/streams/landing.ts"], "docs": ["docs/guide/landing-guard.md"] },
+    { "name": "landing-guard", "code": ["src/streams/landing.ts"], "docs": ["docs/guide/landing-guard.md"], "hits": [{ "area": "hooks", "why": "the PreToolUse hook runs the guard on git commands" }], "doesNotHit": ["merging", "release"] },
     { "name": "merging", "code": ["src/streams/merge.ts", "src/streams/land.ts", "src/streams/landed.ts", "src/streams/revert.ts", "src/streams/pre-merge.ts", "src/streams/blind-review.ts", "src/forge/**", "src/cli/honesty.ts", "src/docs/docs-config.ts"], "docs": ["docs/guide/merging.md"], "review": "before-merge" },
     { "name": "release", "code": ["src/release/**", "src/cli/release.ts", ".github/workflows/**"], "docs": ["docs/guide/releases.md"], "review": "before-merge" },
     { "name": "setup", "code": ["src/setup/**", "src/init.ts"], "docs": ["README.md", "docs/guide/setup.md"] },
@@ -23,7 +23,7 @@
     { "name": "sandbox", "code": ["src/authority/sandbox.ts", "src/authority/destructive.ts", "src/authority/approval.ts", "src/authority/undo.ts", "src/backup/**", "src/git/admin.ts", "src/supervisor/sandboxing.ts", "src/supervisor/restricted.ts", "src/cli/undo.ts"], "docs": ["docs/guide/sandbox.md", "docs/guide/test-locally.md"] },
     { "name": "authority", "code": ["src/authority/**", "src/daemon/**", "src/cli/agent-client.ts", "src/jobs/exec.ts", "src/git/safe.ts"], "docs": ["docs/guide/authority.md"], "review": "before-merge" },
     { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/checklist.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts"], "docs": ["docs/guide/honesty.md"] },
-    { "name": "hooks", "code": ["src/hooks/**"], "docs": ["docs/guide/authority.md"], "review": "before-merge" },
+    { "name": "hooks", "code": ["src/hooks/**"], "docs": ["docs/guide/authority.md"], "review": "before-merge", "hits": [{ "path": "plugin/hooks/hooks.json", "why": "the plugin registers each hook event here, so a new or renamed one needs its line" }] },
     { "name": "supervisor", "code": ["src/supervisor/**", "src/daemon.ts"], "docs": ["docs/guide/operations.md"], "review": "before-merge" },
     { "name": "ledger-migrations", "code": ["src/ledger/schema.ts", "src/ledger/ledger.ts"], "docs": ["docs/guide/updates.md"], "review": "before-merge" },
     { "name": "dashboard", "code": ["src/dashboard.ts", "src/dashboard-link.ts", "src/dashboard-view.ts", "src/dashboard-page.ts", "src/dashboard-icon.ts"], "docs": ["docs/guide/dashboard.md"] }

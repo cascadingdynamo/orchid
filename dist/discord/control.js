@@ -420,13 +420,13 @@ export class ControlBot {
         await this.post("alerts", text);
     }
     /** True once the owner has it: from Discord, or from the push fallback when Discord failed. */
-    async post(channel, text, fallback = URGENT.has(channel)) {
+    async post(channel, text, fallback = URGENT.has(channel), mention) {
         try {
             if (channel === "activity")
                 this.traces.interrupted();
             // Linked before splitting, so no chunk grows past the limit afterwards.
             for (const chunk of splitMessage(this.links.refs(text)))
-                await this.client.send(this.ids[channel], chunk);
+                await this.client.send(this.ids[channel], chunk, mention ? { mention } : undefined);
             return true;
         }
         catch (err) {
@@ -1690,7 +1690,7 @@ export class ControlBot {
             const list = due.map((q) => this.links.message(`#${q}`, this.ids.inbox, this.ledger.getQuestion(q)?.discord_message_id)).join(", ");
             const minutes = loadConfig(this.options.project.paths.root).questionReminderMinutes;
             const waiting = this.links.message("Waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"));
-            await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`);
+            await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`, undefined, [this.options.ownerId]);
         }
         this.updateStatus(items.length);
     }

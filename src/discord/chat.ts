@@ -161,7 +161,8 @@ export interface ChatClient {
   /** The bot's own name once connected, for the startup log. */
   botName?(): string | undefined;
   /** `replyTo` sends it as a Discord reply to that message, so it links back to it. */
-  send(channelId: string, content: string, options?: { replyTo?: string }): Promise<{ id: string }>;
+  /** Pings only the users in `mention`; nothing else in the text (an @everyone, a role, a user) pings. */
+  send(channelId: string, content: string, options?: { replyTo?: string; mention?: string[] }): Promise<{ id: string }>;
   /** A link that jumps to a message (https://discord.com/channels/<guild>/<channel>/<message>). */
   messageUrl?(channelId: string, messageId: string): string;
   /** Remove the bot's own reaction, to swap 👀 for ✅. */
