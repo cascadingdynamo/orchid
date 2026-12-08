@@ -66,6 +66,28 @@ describe("the Edit model: an empty new_string takes the line break after it", ()
     expect(editProblem({ kind: "orchestrator", tool: "Edit", input: e2, root })).toMatch(/purpose/);
   });
 
+  it("lets an everyday deletion at a line end through in a CRLF roadmap (Windows), as in an LF one", () => {
+    const root = tempDir();
+    const file = path.join(root, "ROADMAP.md");
+    const lf = `# Roadmap\n\n${PURPOSE_START} x -->\n**Purpose:** P.\n${PURPOSE_END}\n\n## Phase A\n- task one (done)\n- task two\n`;
+    for (const raw of [lf, lf.replace(/\n/g, "\r\n")]) {
+      writeFileSync(file, raw);
+      // The match is followed by the line's break: the Edit tool takes it (the line joins the next).
+      expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: " (done)", new_string: "" }, root })).toBeUndefined();
+      expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "- task two", new_string: "" }, root })).toBeUndefined();
+      expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "one", new_string: "", replace_all: true }, root })).toBeUndefined();
+    }
+  });
+
+  it("names a lone CR as the cause only when the roadmap has one", () => {
+    const root = tempDir();
+    const file = path.join(root, "ROADMAP.md");
+    writeFileSync(file, `intro\r<!-- orchid:purpZ\nose x -->\n**Purpose:** EVIL\n${PURPOSE_START} x -->\n**Purpose:** P.\n${PURPOSE_END}`);
+    const r = editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "Z", new_string: "" }, root });
+    expect(r).toBeDefined();
+    if (r && /depending on/.test(r)) expect(r).toMatch(/lone CR/);
+  });
+
   it("lets no edit change the purpose, fuzzed against Claude Code's Edit (fuzz-edit)", () => {
     const root = tempDir();
     const file = path.join(root, "ROADMAP.md");
@@ -101,5 +123,43 @@ describe("the Edit model: an empty new_string takes the line break after it", ()
     bypasses = bypasses.slice(0, 3);
     expect(bypasses).toEqual([]);
     expect(allowed).toBeGreaterThan(50);
+  });
+
+  it("on CRLF roadmaps: no bypass, and no refusal of a plain edit (fuzz-edit, CRLF)", () => {
+    const root = tempDir();
+    const file = path.join(root, "ROADMAP.md");
+    const words = ["task", "one", "two", " (done)", "- ", "Phase", "## ", "x", "notes", "[ ]", "[x]"];
+    const bypasses: string[] = [];
+    const refused: string[] = [];
+    let allowed = 0;
+    let seed = 777;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const pick = <T>(a: T[]) => a[rnd(a.length)]!;
+    const line = () => Array.from({ length: 1 + rnd(4) }, () => pick(words)).join("");
+    const lines = (n: number) => Array.from({ length: n }, line);
+    for (let i = 0; i < 3000; i++) {
+      const lf = [...lines(1 + rnd(4)), `${PURPOSE_START} x -->`, "**Purpose:** P.", PURPOSE_END, ...lines(1 + rnd(6))].join("\n") + (rnd(2) ? "\n" : "");
+      const raw = lf.replace(/\n/g, "\r\n");
+      writeFileSync(file, raw);
+      const s = rnd(lf.length);
+      const from = lf.slice(s, s + 1 + rnd(12));
+      const e = { old_string: from, new_string: rnd(2) === 0 ? "" : line(), replace_all: rnd(6) === 0 };
+      const problem = editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, ...e }, root });
+      const after = claudeEdit(raw, [e]);
+      if (problem === undefined) {
+        allowed++;
+        if (after !== undefined && purposeOf(after) !== purposeOf(raw)) bypasses.push(JSON.stringify({ raw, e }));
+        continue;
+      }
+      // A plain edit: one that lands (unique, or replace_all with every match alike) and leaves the purpose alone.
+      const breaks = e.new_string === "" && !from.endsWith("\n") && lf.includes(from + "\n") && lf.split(from).length - 1 !== lf.split(from + "\n").length - 1;
+      if (after !== undefined && !breaks && purposeOf(after) === purposeOf(raw) && !/\r/.test(from)) refused.push(`${problem.slice(0, 60)} ${JSON.stringify({ lf, e })}`);
+    }
+    expect(bypasses.slice(0, 3)).toEqual([]);
+    expect(refused.slice(0, 3)).toEqual([]);
+    expect(allowed).toBeGreaterThan(200);
   });
 });
