@@ -682,7 +682,7 @@ export class Supervisor {
       settingSources: ["user", "project", "local"],
       canUseTool: this.sessionPermissions({ role: "orchestrator" }),
       onSkill: (name, ctx) => this.skillStarted(ctx.agentId ?? "orchestrator", name),
-      afterBash: (command, output, ctx) => this.sandboxHid(command, output, ctx.agentId),
+      afterBash: (command, output, ctx) => this.sandboxHid(command, output, ctx),
     });
     this.session = session;
     this.sessionId = id;
@@ -773,27 +773,33 @@ export class Supervisor {
   }
 
   /**
-   * A command failed on a path the sandbox hides (#264). Every hit is recorded (\`sandbox.hidden_read\`).
-   * Only a hit in ~/.claude gets the agent a note, so a skill's hidden script does not read as "not
-   * installed". A hit on a credential path is posted to #alerts once per credential folder, keyed in the
-   * ledger so a restart does not post it again; anything else needs no one (#285).
+   * A command failed on a path the sandbox hides (#264). Every hit is recorded (`sandbox.hidden_read`),
+   * with whether it is confirmed: the command itself names the path, it failed, and its error line
+   * names that path. A path that appears only in what a command printed (a file, a web page, a log)
+   * is text the agent does not control, so it is recorded and nothing more (#296).
+   * Only a hit in ~/.claude that the command names gets the agent a note, so a skill's hidden script
+   * does not read as "not installed". A confirmed hit on a credential path is posted to #alerts once
+   * per credential folder, keyed in the ledger so a restart does not post it again; an unconfirmed one
+   * leaves the key alone, and anything else needs no one (#285).
    */
-  private sandboxHid(command: string, output: string, agentId: string | undefined): string | undefined {
+  private sandboxHid(command: string, output: string, ctx: { agentId?: string; failed: boolean }): string | undefined {
     const fs = this.sandboxPlan?.mode === "sandboxed" ? this.sandboxPlan.settings?.filesystem : undefined;
     const hit = fs ? hiddenRead(command, output, fs) : undefined;
     if (!hit) return undefined;
-    this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: agentId ?? "orchestrator" }, "supervisor");
+    const confirmed = hit.named && hit.inError && ctx.failed;
+    this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: ctx.agentId ?? "orchestrator", access: hit.access, confirmed }, "supervisor");
     const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
     const credential = credentialPaths(this.ownEnv()).find((c) => under(hit.path, c));
     if (credential) {
       const key = HIDDEN_CREDENTIAL_KEY + credential;
-      if (!this.ledger.getSetting(key)) {
+      if (confirmed && !this.ledger.getSetting(key)) {
         this.ledger.setSetting(key, new Date(this.now()).toISOString());
-        this.emit("alert", `An agent's command tried to read ${hit.path}. The sandbox hides ${credential} from agents, so nothing was read.`);
+        const done = hit.access === "write" ? "written" : "read";
+        this.emit("alert", `An agent's command tried to ${hit.access} ${hit.path}. The sandbox hides ${credential} from agents, so nothing was ${done}.`);
       }
       return undefined;
     }
-    if (hit.folder !== path.join(os.homedir(), ".claude")) return undefined;
+    if (!hit.named || hit.folder !== path.join(os.homedir(), ".claude")) return undefined;
     return `Orchid: ${hit.path} may exist. The agent sandbox hides ${hit.folder} from commands, so it reads as missing. Do not report it as missing or not installed.`;
   }
 

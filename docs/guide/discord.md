@@ -52,7 +52,9 @@ it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resu
 what holds work back; `/orchid usage set:free` spends freely until the next weekly reset, and
 `set:paced` ends it sooner ([Usage pacing](operations.md#usage-pacing)). `/orchid idle` stops development while the orchestrator
 stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
-holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #alerts gets each
+holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. `/orchid skills`
+shows the skills and plugins the last supervised session loaded, the same list as `orchid skills`
+([Skills](operations.md#skills)). #alerts gets each
 halt once; a restart with the same reason prints it only in the terminal, unless the post reached
 neither Discord nor the push fallback, which posts it again. `/orchid pause` stops all
 Claude use: as at the usage limit, the orchestrator's session closes with its workers, running

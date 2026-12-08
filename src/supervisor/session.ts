@@ -92,9 +92,10 @@ export interface StartOptions {
   onSkill?: (skill: string, context: { agentId?: string }) => void;
   /**
    * Told after every Bash call, with its output (in-process PostToolUse and PostToolUseFailure
-   * hooks). What it returns is added to the agent's context: the sandbox's note on a read it hid (#264).
+   * hooks). `failed`: the call failed (PostToolUseFailure, or a non-zero exit). What it returns is
+   * added to the agent's context: the sandbox's note on a read it hid (#264).
    */
-  afterBash?: (command: string, output: string, context: { agentId?: string }) => string | undefined;
+  afterBash?: (command: string, output: string, context: { agentId?: string; failed: boolean }) => string | undefined;
   /** Answers every permission request the session would otherwise prompt for. */
   canUseTool?: (tool: string, input: Record<string, unknown>, context: { agentId?: string }) => Promise<ToolPermission>;
 }

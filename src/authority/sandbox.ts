@@ -369,24 +369,56 @@ const READ_FAILED = /No such file|cannot access|can't open|cannot find|not found
 /** Absolute or ~/ paths in a piece of text. */
 const PATH_WORDS = /(?<![\w.\-/~$])(?:~(?=\/)|\/)[^\s'"`:;,()<>|&]+/g;
 
+/** A redirect and its target (`>`, `>>`, `2>`, `&>`, `>|`). */
+const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
+/** A `tee` and its arguments, up to the end of its command. */
+const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
+
+/** A path the sandbox hid from a command (hiddenRead). */
+export interface HiddenHit {
+  path: string;
+  /** The denied folder that covers it. */
+  folder: string;
+  /** Whether an error line named it; false when only the command did. */
+  inError: boolean;
+  /**
+   * Whether the command itself names it, or a folder above it inside `folder` (after ~ and $HOME are
+   * expanded). False means the path came only from text the command printed, such as a file, a web
+   * page or a log, which the agent does not control.
+   */
+  named: boolean;
+  /** What the command did with it: write for a redirect or tee target, read otherwise. */
+  access: "read" | "write";
+}
+
 /**
  * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
  * a path that a denied folder covers and no allowed read does. The path comes from the error lines
  * themselves when they name any, so a failure elsewhere is never blamed on a hidden path the command
- * only wrote to; only when they name none, the paths the command reads (redirect targets left out).
+ * only wrote to; only when they name none, the paths the command reads (redirect and tee targets
+ * left out). Of several hidden paths, one the command names comes first (#296).
  */
-export function hiddenRead(command: string, output: string, fs: { denyRead: string[]; allowRead: string[] }, home = os.homedir()): { path: string; folder: string } | undefined {
+export function hiddenRead(command: string, output: string, fs: { denyRead: string[]; allowRead: string[] }, home = os.homedir()): HiddenHit | undefined {
   const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
   if (!errors.length) return undefined;
-  const named = errors.flatMap((l) => l.match(PATH_WORDS) ?? []);
-  const words = named.length ? named : (command.replace(/[0-9&]?>>?\|?\s*\S+/g, " ").match(PATH_WORDS) ?? []);
+  const expand = (word: string) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+  const cmd = command.replace(/\$\{?HOME\}?(?=\/)/g, "~");
+  const targets = [...(cmd.match(REDIRECT) ?? []), ...(cmd.match(TEE) ?? [])];
+  const writes = targets.flatMap((t) => t.match(PATH_WORDS) ?? []).map(expand);
+  const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
+  const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
+  const inError = inErrors.length > 0;
   const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
-  for (const word of words) {
-    const p = path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+  const hits: HiddenHit[] = [];
+  for (const p of inError ? inErrors : reads) {
     const folder = fs.denyRead.find((d) => under(p, d));
-    if (folder && !fs.allowRead.some((a) => under(p, a))) return { path: p, folder };
+    if (!folder || fs.allowRead.some((a) => under(p, a))) continue;
+    const names = (list: string[]) => list.some((c) => under(p, c) && under(c, folder));
+    const read = names(reads);
+    const write = !read && names(writes);
+    hits.push({ path: p, folder, inError, named: read || write, access: write ? "write" : "read" });
   }
-  return undefined;
+  return hits.find((h) => h.named) ?? hits[0];
 }
 
 /**

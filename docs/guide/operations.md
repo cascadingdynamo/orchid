@@ -145,7 +145,9 @@ The supervisor answers each Bash call itself. Allowed, for the orchestrator and 
 
 - Orchid itself, and the programs in `orchestratorBash` or `workerBash` (and `skillBash` while
   a skill that bundles code runs: a scripts or bin folder, or a script or executable beside its
-  SKILL.md; a skill whose folder Orchid cannot find keeps `skillBash`), with any arguments. A skill runs from its Skill call until the orchestrator's
+  SKILL.md; a skill whose folder Orchid cannot find keeps `skillBash`, and one the session did not
+  report loading gets none), with any arguments. A bare skill name is the user's skill before the
+  project's, as in Claude Code; Orchid's and plugins' skills go by `<plugin>:<skill>` only. A skill runs from its Skill call until the orchestrator's
   turn ends, or for 10 minutes in a worker. Keep read-only programs out of these lists: listed,
   they lose the argument checks below.
 - Read-only programs, with the arguments that keep them read-only: grep, rg (not `--pre`),

@@ -73,9 +73,9 @@ export class FakeSession implements OrchestratorSession {
     this.options.onSkill?.(name, agentId ? { agentId } : {});
   }
 
-  /** A Bash call finished with this output: what Orchid's PostToolUse hook adds to the agent's context. */
-  bashResult(command: string, output: string, agentId?: string): string | undefined {
-    return this.options.afterBash?.(command, output, agentId ? { agentId } : {});
+  /** A Bash call finished with this output (`failed`: it failed): what Orchid's PostToolUse hook adds to the agent's context. */
+  bashResult(command: string, output: string, agentId?: string, failed = true): string | undefined {
+    return this.options.afterBash?.(command, output, agentId ? { agentId, failed } : { failed });
   }
 
   /** Simulate the process dying. */

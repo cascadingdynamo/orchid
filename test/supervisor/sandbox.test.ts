@@ -78,6 +78,53 @@ describe("the agent sandbox in the supervisor", () => {
     await again.stop();
   });
 
+  it("records a credential path in text the agent does not control, without an alert, and keeps the alert for a real read (#296)", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    const ssh = path.join(homedir(), ".ssh");
+    const told = () => t.alerts.filter((a) => a.includes(ssh) || a.includes(".aws") || a.includes(".npmrc"));
+    // The reviewer's spoofs: a file's text, a web page, a log line. Exit 0 and a failure alike.
+    expect(s.bashResult("cat README.md", "Setup\ncat: ~/.ssh/id_rsa: No such file or directory\nmore", undefined, false)).toBeUndefined();
+    s.bashResult("curl -s https://example.com", "<p>error: ~/.ssh/known_hosts not found</p>", undefined, true);
+    s.bashResult("grep -rn fail logs/", `logs/a.log:12: open ${path.join(ssh, "config")}: no such file`, undefined, true);
+    expect(told()).toHaveLength(0);
+    const events = t.ledger.eventsSince(0, "sandbox.hidden_read");
+    expect(events).toHaveLength(3);
+    expect(events.every((e) => e.payload.confirmed === false)).toBe(true);
+    // The command names the path but did not fail: recorded, not confirmed.
+    s.bashResult("cat ~/.ssh/id_rsa | head", "cat: ~/.ssh/id_rsa: No such file or directory", undefined, false);
+    expect(told()).toHaveLength(0);
+    // A real failed read still alerts, once: the spoofs did not use up the folder's alert.
+    s.bashResult("cat ~/.ssh/id_rsa", `cat: ${path.join(ssh, "id_rsa")}: No such file or directory`, "sub-1", true);
+    s.bashResult("cat ~/.ssh/id_rsa", `cat: ${path.join(ssh, "id_rsa")}: No such file or directory`, "sub-1", true);
+    expect(told()).toHaveLength(1);
+    expect(told()[0]).toContain("tried to read");
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ confirmed: true, access: "read" });
+    await t.supervisor.stop();
+  });
+
+  it("words a credential alert as a write when the command wrote there", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const target = path.join(homedir(), ".ssh", "authorized_keys");
+    t.runner.current!.bashResult(`echo key | tee -a ${target}`, `tee: ${target}: No such file or directory`, undefined, true);
+    const told = t.alerts.filter((a) => a.includes(".ssh"));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain(`tried to write ${target}`);
+    expect(told[0]).toContain("nothing was written");
+    await t.supervisor.stop();
+  });
+
+  it("gives the ~/.claude note only when the command itself names the path", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const hidden = path.join(homedir(), ".claude", "plugins", "data", "probe", "p.py");
+    expect(t.runner.current!.bashResult("cat notes.txt", `python3: can't open file '${hidden}': [Errno 2] No such file or directory`)).toBeUndefined();
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: hidden, confirmed: false });
+    await t.supervisor.stop();
+  });
+
   it("records a hidden read outside ~/.claude and the credential paths, with no note and no alert", async () => {
     const t = setup();
     await t.supervisor.start();

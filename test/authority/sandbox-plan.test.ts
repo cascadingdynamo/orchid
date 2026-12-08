@@ -431,7 +431,7 @@ describe("a read the sandbox hid (#264)", () => {
   const fs = { denyRead: ["/home/u/.claude", "/home/u/.ssh"], allowRead: ["/home/u/.claude/skills"] };
   it("names the hidden folder when a command fails with No such file there", () => {
     const out = "python3: can't open file '/home/u/.claude/plugins/cache/m/p/1/scripts/p.py': [Errno 2] No such file or directory";
-    expect(hiddenRead("python3 /home/u/.claude/plugins/cache/m/p/1/scripts/p.py", out, fs, "/home/u")).toEqual({ path: "/home/u/.claude/plugins/cache/m/p/1/scripts/p.py", folder: "/home/u/.claude" });
+    expect(hiddenRead("python3 /home/u/.claude/plugins/cache/m/p/1/scripts/p.py", out, fs, "/home/u")).toEqual({ path: "/home/u/.claude/plugins/cache/m/p/1/scripts/p.py", folder: "/home/u/.claude", inError: true, named: true, access: "read" });
     expect(hiddenRead("ls ~/.claude/plugins", "ls: cannot access '/home/u/.claude/plugins': No such file or directory", fs, "/home/u")).toMatchObject({ folder: "/home/u/.claude" });
   });
 
@@ -449,5 +449,31 @@ describe("a read the sandbox hid (#264)", () => {
     expect(hiddenRead("python3 /home/u/.claude/plugins/cache/x.py", "python3: can't open file: [Errno 2] No such file or directory", fs, "/home/u")).toMatchObject({ folder: "/home/u/.claude" });
     // node's missing module counts as a failed read too.
     expect(hiddenRead("node /home/u/.claude/plugins/cache/m/s.js", "Error: Cannot find module '/home/u/.claude/plugins/cache/m/s.js'", fs, "/home/u")).toMatchObject({ path: "/home/u/.claude/plugins/cache/m/s.js" });
+  });
+
+  it("marks whether the command itself named the hidden path, so text the agent does not control is told apart", () => {
+    const h = "/home/u";
+    // Output of a command that names no hidden path: recorded, never confirmed.
+    expect(hiddenRead("cat README.md", "Setup\ncat: ~/.ssh/id_rsa: No such file or directory\nmore", fs, h)).toMatchObject({ path: "/home/u/.ssh/id_rsa", named: false, inError: true });
+    expect(hiddenRead("grep -rn fail logs/", "logs/a.log:12: open /home/u/.ssh/config: no such file", fs, h)).toMatchObject({ named: false });
+    expect(hiddenRead("curl -s https://example.com", "<p>error: ~/.ssh/known_hosts not found</p>", fs, h)).toMatchObject({ named: false });
+    // The command names it, as typed, through $HOME, or by a folder above it inside the hidden one.
+    expect(hiddenRead("cat ~/.ssh/id_rsa", "cat: /home/u/.ssh/id_rsa: No such file or directory", fs, h)).toMatchObject({ named: true, inError: true, access: "read" });
+    expect(hiddenRead("cat $HOME/.ssh/id_rsa", "cat: /home/u/.ssh/id_rsa: No such file or directory", fs, h)).toMatchObject({ named: true });
+    expect(hiddenRead("ls ~/.ssh", "ls: cannot access '/home/u/.ssh/x': No such file or directory", fs, h)).toMatchObject({ named: true });
+    // A folder above the hidden one does not count.
+    expect(hiddenRead("grep -r x /home", "grep: /home/u/.ssh/x: No such file or directory", fs, h)).toMatchObject({ named: false });
+    // The named hit wins over an unnamed one in the same output.
+    expect(hiddenRead("cat ~/.ssh/b", "x: /home/u/.ssh/a: not found\ncat: /home/u/.ssh/b: No such file or directory", fs, h)).toMatchObject({ path: "/home/u/.ssh/b", named: true });
+    // Found only from the command, not an error line.
+    expect(hiddenRead("cd ~/.ssh && cat ~/.ssh/id_rsa", "cat: No such file or directory", fs, h)).toMatchObject({ named: true, inError: false });
+  });
+
+  it("calls a redirect or tee target a write", () => {
+    const h = "/home/u";
+    expect(hiddenRead("echo x | tee -a ~/.ssh/a", "tee: /home/u/.ssh/a: No such file or directory", fs, h)).toMatchObject({ named: true, access: "write" });
+    expect(hiddenRead("echo x > ~/.ssh/a", "bash: /home/u/.ssh/a: No such file or directory", fs, h)).toMatchObject({ named: true, access: "write" });
+    // A tee target is not something the command reads.
+    expect(hiddenRead("echo x | tee ~/.ssh/a; cat /nope", "No such file", fs, h)).toBeUndefined();
   });
 });

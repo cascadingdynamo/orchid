@@ -68,10 +68,15 @@ The settings are built in `src/authority/sandbox.ts`:
   write there seems to work but never reaches the real folder. When a command fails with "No such
   file" on a hidden path, the ledger records it (`sandbox.hidden_read`). The path is taken from the
   error line itself when it names one, so a failure elsewhere is not blamed on a hidden path the
-  command only wrote to. A path in `~/.claude` also gets the agent a note that the file may exist,
-  so a skill's hidden script does not read as "not installed". A path in a credential folder is
-  posted to #alerts once per folder, remembered in the ledger across restarts. Other hidden paths
-  are only recorded.
+  command only wrote to. The record says whether the hit is confirmed: the command itself names
+  the path (or a folder above it inside the hidden one), the command failed, and its error line
+  names that path. A path that only appears in what a command printed (a file it showed, a web
+  page, a log) is text the agent does not control, so it is recorded and nothing more. A path in
+  `~/.claude` that the command names gets the agent a note that the file may exist, so a skill's
+  hidden script does not read as "not installed". A confirmed hit in a credential folder is posted
+  to #alerts once per folder, remembered in the ledger across restarts, and says whether the
+  command tried to read or to write there (a redirect or `tee` target is a write). Other hidden
+  paths are only recorded.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json.

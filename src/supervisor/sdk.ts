@@ -82,8 +82,9 @@ function sessionHooks(options: StartOptions): Partial<Record<HookEvent, HookCall
           async (input) => {
             if ((input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") || input.tool_name !== "Bash") return { continue: true };
             const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
-            const output = input.hook_event_name === "PostToolUse" ? bashOutput(input.tool_response) : input.error;
-            const note = afterBash(command, output, { agentId: input.agent_id });
+            const failure = input.hook_event_name === "PostToolUseFailure";
+            const output = failure ? input.error : bashOutput(input.tool_response);
+            const note = afterBash(command, output, { agentId: input.agent_id, failed: failure || exitedNonZero(input.tool_response) });
             return note ? { continue: true, hookSpecificOutput: { hookEventName: event, additionalContext: note } } : { continue: true };
           },
         ],
@@ -115,6 +116,13 @@ export function loadedFromInit(message: { skills?: unknown; plugins?: unknown; m
 }
 
 /** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
+/** Whether a Bash result that reached PostToolUse still reports a non-zero exit code. */
+function exitedNonZero(response: unknown): boolean {
+  const r = response as { exitCode?: unknown; exit_code?: unknown; returnCode?: unknown } | undefined;
+  const code = r && typeof r === "object" ? (r.exitCode ?? r.exit_code ?? r.returnCode) : undefined;
+  return typeof code === "number" && code !== 0;
+}
+
 function bashOutput(response: unknown): string {
   if (typeof response === "string") return response;
   const r = response as { stdout?: unknown; stderr?: unknown } | undefined;

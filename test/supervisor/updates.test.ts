@@ -242,6 +242,27 @@ describe("skills in supervised sessions", () => {
     await t.supervisor.stop();
   });
 
+  it("gives no skillBash to a skill the session did not report loading, such as a name that climbs out of a plugin (#296)", async () => {
+    FakeSession.loaded = { skills: ["notes"], plugins: [], mcpServers: [], pluginErrors: [] };
+    const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
+    for (const name of ["notes", "other"]) {
+      mkdirSync(path.join(t.repo, ".claude", "skills", name), { recursive: true });
+      writeFileSync(path.join(t.repo, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\nRun python3 make.py\n`);
+      writeFileSync(path.join(t.repo, ".claude", "skills", name, "make.py"), "print(1)\n");
+    }
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const can = s.options.canUseTool!;
+    s.useSkill("notes", "w1");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(true);
+    s.useSkill("other", "w2");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(false);
+    s.useSkill("p:../../.claude/skills/notes", "w3");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w3" })).allow).toBe(false);
+    await t.supervisor.stop();
+  });
+
   it("forgets every active skill when a new session starts", async () => {
     const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
     await t.supervisor.start();
@@ -286,14 +307,16 @@ describe("skills in supervised sessions", () => {
 
   it("passes Bash PostToolUse and PostToolUseFailure hooks that add Orchid's note to the agent's context (#264)", async () => {
     const seen: string[] = [];
-    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, afterBash: (command, output) => (seen.push(`${command} => ${output}`), output.includes("No such") ? "hidden" : undefined) });
+    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, afterBash: (command, output, ctx) => (seen.push(`${command} => ${output} (${ctx.failed ? "failed" : "ok"})`), output.includes("No such") ? "hidden" : undefined) });
     const base = { session_id: "s", transcript_path: "/t", cwd: "/r", tool_use_id: "u1", tool_name: "Bash", tool_input: { command: "python3 p.py" } };
     const signal = new AbortController().signal;
     const failed = await opts.hooks!.PostToolUseFailure![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUseFailure", error: "No such file" }, "u1", { signal });
     expect(failed).toEqual({ continue: true, hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: "hidden" } });
     const ok = await opts.hooks!.PostToolUse![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUse", tool_response: { stdout: "hi", stderr: "" } }, "u1", { signal });
     expect(ok).toEqual({ continue: true });
-    expect(seen).toEqual(["python3 p.py => No such file", "python3 p.py => hi\n"]);
+    // A result that reached PostToolUse with a non-zero exit code still counts as failed.
+    await opts.hooks!.PostToolUse![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUse", tool_response: { stdout: "x", stderr: "", exitCode: 2 } }, "u1", { signal });
+    expect(seen).toEqual(["python3 p.py => No such file (failed)", "python3 p.py => hi\n (ok)", "python3 p.py => x\n (failed)"]);
   });
 });
 

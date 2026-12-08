@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { formatSkills, listSkills, readSkill, saveLoaded, skillsEmbeds, type SessionLoaded } from "../../src/skills/skills.js";
+import { formatSkills, listSkills, readSkill, saveLoaded, skillRunsCode, skillsEmbeds, type SessionLoaded } from "../../src/skills/skills.js";
 import { orchidRoot } from "../../src/update/update.js";
 import { tempDir, tempRepo, testProject } from "../helpers.js";
 
@@ -129,5 +129,57 @@ describe("skills", () => {
     expect(await runCli(["skills"], { cwd: repo, env: { HOME: home }, out: (t) => out.push(t), err: () => {} })).toBe(0);
     expect(out.join("\n")).toContain("As the last session loaded them");
     expect(out.join("\n")).toContain("update-config");
+  });
+});
+
+describe("which skill folder a Skill tool name means (skillRunsCode)", () => {
+  /** A skill folder; `code` adds a script beside SKILL.md. */
+  function at(dir: string, name: string, code: boolean) {
+    skill(dir, name, name);
+    if (code) writeFileSync(path.join(dir, name, "run.sh"), "echo\n");
+  }
+  function place() {
+    const root = tempRepo();
+    const home = tempDir();
+    const orchidPlugin = tempDir();
+    const project = path.join(root, ".claude", "skills");
+    const user = path.join(home, ".claude", "skills");
+    // Same name in the user's and the project's folders: only the user's bundles code.
+    at(user, "dup", true);
+    at(project, "dup", false);
+    // Same name in Orchid's plugin and the project: only Orchid's bundles code.
+    at(path.join(orchidPlugin, "skills"), "os", true);
+    at(project, "os", false);
+    // A plugin the session loaded, outside the installed list.
+    const lp = tempDir();
+    at(path.join(lp, "skills"), "k", true);
+    return { root, home, orchidPlugin, project, lp, env: {} };
+  }
+
+  it("prefers the user's skill over the project's for a bare name, as Claude Code does", () => {
+    const o = place();
+    expect(skillRunsCode("dup", o)).toBe(true);
+    // The listing puts the user's first too.
+    expect(listSkills({ root: o.root, home: o.home }).skills.find((s) => s.name === "dup")!.source).toBe("user");
+  });
+
+  it("matches Orchid's skill only by its namespaced name", () => {
+    const o = place();
+    expect(skillRunsCode("orchid:os", o)).toBe(true);
+    expect(skillRunsCode("os", o)).toBe(false);
+  });
+
+  it("treats a name the session did not report loading as a skill with no code", () => {
+    const o = place();
+    const loaded: SessionLoaded = { session: "s", at: "", skills: ["dup", "lp:k"], plugins: [{ name: "lp", path: o.lp }], mcpServers: [], pluginErrors: [] };
+    expect(skillRunsCode("dup", { ...o, loaded })).toBe(true);
+    expect(skillRunsCode("lp:k", { ...o, loaded })).toBe(true);
+    expect(skillRunsCode("orchid:os", { ...o, loaded })).toBe(false);
+    // A name that climbs out of a plugin's skills folder never resolves to a folder, loaded or not.
+    at(o.project, "coded", true);
+    expect(skillRunsCode("lp:../../proj/.claude/skills/coded", { ...o, loaded })).toBe(false);
+    const trav = `lp:${path.relative(path.join(o.lp, "skills"), path.join(o.project, "coded"))}`;
+    expect(skillRunsCode(trav, { ...o, loaded })).toBe(false);
+    expect(skillRunsCode(trav, { ...o, loaded: { ...loaded, skills: [...loaded.skills, trav] } })).toBe(false);
   });
 });
