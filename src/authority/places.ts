@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
 
 /**
  * Where an agent's command may point Orchid: the main checkout and its git worktrees. The daemon
@@ -17,8 +17,8 @@ export function projectPlaces(root: string): string[] {
   if (hit && Date.now() - hit.at < 2_000) return hit.places;
   const places = [root];
   try {
-    const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    for (const line of out.split(LINE_BREAK)) if (line.startsWith("worktree ")) places.push(line.slice("worktree ".length));
+    const out = execGit(["-C", root, ...WORKTREE_LIST], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    places.push(...parseWorktreePorcelain(out).map((w) => w.path));
   } catch {
     // Not a git repository: only the root.
   }

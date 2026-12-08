@@ -3,7 +3,6 @@ import { agentPlaceOf, execGit } from "./daemon-git.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
-import { LINE_BREAK } from "../text/lines.js";
 
 export interface Worktree {
   path: string;
@@ -42,13 +41,24 @@ export function placeKey(p: string, base = process.cwd()): string | undefined {
   return tryReal(path.isAbsolute(p) ? p : base + path.sep + p);
 }
 
-/** Parse `git worktree list --porcelain` output. */
+/**
+ * The arguments that list worktrees in the form parseWorktreePorcelain reads. `-z` ends each field
+ * with NUL and each worktree with one more: a path may hold a CR or LF (any byte but NUL), which in
+ * the line form reads as more fields, such as a `worktree` line naming a folder that is not one.
+ */
+export const WORKTREE_LIST = ["worktree", "list", "--porcelain", "-z"] as const;
+
+/** Parse `git worktree list --porcelain -z` output (WORKTREE_LIST): fields end with NUL, worktrees with an empty field. */
 export function parseWorktreePorcelain(output: string): Worktree[] {
   const result: Worktree[] = [];
-  const blocks = output.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
-  blocks.forEach((block, index) => {
+  const blocks: string[][] = [[]];
+  for (const field of output.split("\0")) {
+    if (field === "") blocks.push([]);
+    else blocks.at(-1)!.push(field);
+  }
+  blocks.filter((b) => b.length).forEach((block, index) => {
     const wt: Worktree = { path: "", bare: false, detached: false, main: index === 0, prunable: false };
-    for (const line of block.split(LINE_BREAK)) {
+    for (const line of block) {
       const space = line.indexOf(" ");
       const key = space === -1 ? line : line.slice(0, space);
       const value = space === -1 ? "" : line.slice(space + 1);
@@ -83,7 +93,7 @@ export class GitWorktreeSource implements WorktreeSource {
   constructor(private readonly repoDir: string) {}
 
   list(): Worktree[] {
-    const out = execGit(["worktree", "list", "--porcelain"], {
+    const out = execGit([...WORKTREE_LIST], {
       cwd: this.repoDir,
       encoding: "utf8",
     });
