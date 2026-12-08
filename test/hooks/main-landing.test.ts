@@ -112,6 +112,12 @@ describe("refusing local landings on main", () => {
       [wt, "git checkout -B main feat/x"],
       [wt, "git fetch . feat/x:main"],
       [wt, "git rebase feat/x main"],
+      // #164 review: git's own options that take a value do not hide the subcommand.
+      [repo, "git --attr-source HEAD reset --hard feat/x"],
+      [repo, "git --namespace n cherry-pick abc123"],
+      [wt, "git --shallow-file x update-ref refs/heads/main feat/x"],
+      // A relative --git-dir is read from the last -C.
+      [path.dirname(repo), `git --git-dir=../repo/.git -C ${path.basename(wt)} update-ref refs/heads/main feat/x`],
     ] as const) {
       expect(landsOnBase(command, cwd, "main", "origin"), command).toBeDefined();
     }

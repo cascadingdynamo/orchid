@@ -61,6 +61,8 @@ describe("destructive commands: discarding uncommitted work", () => {
     expect(worker("git restore --staged a.ts", dirty)).toBeUndefined();
     expect(worker("git switch --discard-changes main", dirty)).toMatchObject({ class: "ask" });
     expect(worker("git stash drop", state({ hasStash: () => true }))).toMatchObject({ class: "ask" });
+    // #164 review: git's own options that take a value do not hide the subcommand.
+    for (const c of ["git --attr-source HEAD reset --hard", "git --config-env a.b=C reset --hard", "git --shallow-file x checkout -- .", "git --no-pager --namespace n restore a.ts"]) expect(worker(c, dirty), c).toMatchObject({ class: "ask" });
   });
 });
 

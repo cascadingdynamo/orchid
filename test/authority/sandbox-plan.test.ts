@@ -121,6 +121,15 @@ describe("restricted mode tiers", () => {
     expect(agentSandboxConfig({ restricted: { allow: ["ls -la"] } }, "orchid.config.json").restricted.allow).toEqual(["ls -la"]);
   });
 
+  it("reads git's own options as git does: a value-taking one does not make its value the subcommand (#164 review)", () => {
+    const place = tempRepo();
+    // `--attr-source log` takes `log`; git then runs `status` with a planted fsmonitor.
+    for (const c of ["git --attr-source log -c core.fsmonitor=x status", "git --namespace log -c core.fsmonitor=x status", "git --shallow-file log status", "git --bogus log"]) {
+      expect(restrictedTier(c, scope(place)).tier, c).toBe("ask");
+    }
+    expect(restrictedTier("git --no-pager --attr-source HEAD log", scope(place))).toEqual({ tier: "auto" });
+  });
+
   it("asks with Deny for git in a repository that names hooks or programs (husky, a textconv), and Allow without", () => {
     const place = tempRepo();
     expect(restrictedTier("git commit -m x", scope(place))).toMatchObject({ tier: "ask", recommend: "Allow" });

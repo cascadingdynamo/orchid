@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseGitArgs } from "../../src/authority/git-args.js";
+import { execOption, GIT_COMMANDS, isWatched, parseGitArgs } from "../../src/authority/git-args.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
 // #164 review: the git check matched options by exact spelling, but git reads its arguments
@@ -95,27 +95,123 @@ describe.skipIf(!hasGit)("the git argument tokenizer reads arguments as real git
   });
 });
 
-/** The subcommands the git check reads positionally or by option, as `git <these> -h` lists their options. */
-const HELP = ["clone", "init", "worktree add", "remote add", "push", "fetch", "pull", "ls-remote", "checkout", "restore", "rm", "checkout-index", "archive", "format-patch", "merge-file", "pack-objects", "mailinfo", "config set", "branch", "rebase", "grep", "bugreport", "diagnose"];
+/**
+ * The subcommands the git check reads positionally or by option, and how to ask git for their
+ * options: `git <help> -h` (the submodule script hands each action to `submodule--helper`).
+ */
+const HELP: { cmd: string; help?: string }[] = [
+  ...["clone", "init", "worktree add", "remote add", "push", "fetch", "pull", "ls-remote", "checkout", "restore", "rm", "checkout-index", "archive", "format-patch", "merge-file", "pack-objects", "mailinfo", "config set", "branch", "rebase", "grep", "bugreport", "diagnose", "bundle create", "mailsplit", "index-pack", "apply", "am"].map((cmd) => ({ cmd })),
+  ...["add", "update", "set-branch", "summary"].map((a) => ({ cmd: `submodule ${a}`, help: `submodule--helper ${a}` })),
+];
+
+/** Option names (or value placeholders) that could be a program git runs or a path it writes or reads as config. */
+const SENSITIVE = /exec|pager|cmd|program|upload|receive|output|template|dir|file|config/;
+
+/**
+ * Options whose names match SENSITIVE but name nothing git writes or runs, each looked at: files git
+ * only reads, and paths inside an archive or a patch.
+ */
+const NOT_WRITTEN: Record<string, string> = {
+  // Keyed `<subcommand> <option>`; `*` is any subcommand.
+  "* --pathspec-file-nul": "a flag: how --pathspec-from-file (watched) is split",
+  "archive --add-file": "archive reads it into the archive",
+  "archive --add-virtual-file": "archive puts its text into the archive",
+  "format-patch --numbered-files": "a flag: format-patch names its files by number",
+  "format-patch --filename-max-length": "a length",
+  "format-patch --description-file": "format-patch reads the cover letter's description from it",
+  "format-patch --signature-file": "format-patch reads the signature from it",
+  "grep --files-with-matches": "a flag: grep lists names",
+  "grep --files-without-match": "a flag: grep lists names",
+  "grep -f": "grep reads patterns from it",
+  "submodule --files": "a flag: submodule summary compares the index with the submodule",
+};
+
+/** A word from a usage line: `-x <v>` or `--x <v>` (a value in the next word), `--x=<v>`, `-x<v>` (attached only), `--x[=<v>]`, or none. */
+function usageOptions(text: string) {
+  const out: { name: string; valued: "next" | "attached" | "none"; placeholder: string }[] = [];
+  for (const m of text.matchAll(/(?<=^|[\s[(|])(--?[A-Za-z0-9][A-Za-z0-9-]*)(\[?=<[^>]*>| <[^>]*>|<[^>]*>)?(?=$|[\s\])|.])/gm)) {
+    const v = m[2] ?? "";
+    out.push({ name: m[1]!, valued: v.startsWith(" ") ? "next" : v ? "attached" : "none", placeholder: v.replace(/[[\]=<> ]/g, "") });
+  }
+  return out;
+}
 
 describe.skipIf(!hasGit)("the tokenizer's option tables match `git <cmd> -h` (#164)", () => {
-  it.each(HELP)("git %s: an option takes the next word exactly when git's help says it takes a value", (cmd) => {
+  it.each(HELP)("git $cmd: an option takes the next word exactly when git's help says it takes a value, and every sensitive one is watched", ({ cmd, help }) => {
     const words = cmd.split(" ");
-    const help = spawnSync("git", [...words, "-h"], { encoding: "utf8" });
-    const lines = `${help.stdout}${help.stderr}`.split("\n");
-    let checked = 0;
+    const run = spawnSync("git", [...(help ?? cmd).split(" "), "-h"], { encoding: "utf8" });
+    const text = `${run.stdout}${run.stderr}`;
+    const lines = text.split("\n");
+    const found: { word: string; valued: boolean | undefined; placeholder: string }[] = [];
     for (const line of lines) {
-      const m = /^ {4}(?:-([A-Za-z0-9])(?:, )?)?(?:--(?:\[no-\])?([a-z][a-z0-9-]*))?( <|\[?=)?/.exec(line);
+      // A value is shown as ` <name>`, ` (a|b)` or ` ...`; `[=<v>]` is attached only.
+      const m = /^ {4}(?:-([A-Za-z0-9])(?:, )?)?(?:--(?:\[no-\])?([a-z][a-z0-9-]*))?( <([^>]*)>| \([^)]*\)| \.\.\.|\[?=)?/.exec(line);
       if (!m || (!m[1] && !m[2])) continue;
-      const valued = m[3] === " <";
-      for (const word of [m[2] ? `--${m[2]}` : undefined, m[1] ? `-${m[1]}` : undefined]) {
-        if (!word) continue;
-        const parsed = parseGitArgs([...words.slice(1), word, "W"], words[0]);
-        expect(parsed.plain.includes("W"), `git ${cmd} ${word} ${valued ? "takes" : "takes no"} value`).toBe(!valued);
-        checked++;
-      }
+      for (const word of [m[2] ? `--${m[2]}` : undefined, m[1] ? `-${m[1]}` : undefined]) if (word) found.push({ word, valued: m[3] !== undefined && /^ [<(.]/.test(m[3]), placeholder: m[4] ?? "" });
     }
-    expect(checked).toBeGreaterThan(0);
+    // Commands that read their options by hand list them only in the usage line.
+    if (!found.length) {
+      const usage = lines.filter((l) => /^(usage|   or):/.test(l)).join(" ");
+      for (const o of usageOptions(usage)) found.push({ word: o.name, valued: o.valued === "next" ? true : o.valued === "none" ? false : undefined, placeholder: o.placeholder });
+    }
+    expect(found.length).toBeGreaterThan(0);
+    const sensitive: string[] = [];
+    for (const { word, valued, placeholder } of found) {
+      const parsed = parseGitArgs([...words.slice(1), word, "W"], words[0]);
+      // An attached-only value (`-o<dir>`) may be read either way: reading the next word too fails closed.
+      if (valued !== undefined && !found.some((f) => f.word === word && f.valued !== valued)) expect(parsed.plain.includes("W"), `git ${cmd} ${word} ${valued ? "takes" : "takes no"} value`).toBe(!valued);
+      const name = parsed.options[0]?.name ?? word;
+      if (!SENSITIVE.test(word.slice(word.startsWith("--") ? 2 : 1)) && !SENSITIVE.test(placeholder)) continue;
+      if (isWatched(words[0]!, name) || execOption(name) || [`${words[0]} ${name}`, `* ${name}`].some((k) => Object.hasOwn(NOT_WRITTEN, k))) continue;
+      sensitive.push(`${word} <${placeholder}>`);
+    }
+    expect(sensitive, `git ${cmd}: options that may name a program or a path, neither watched nor looked at`).toEqual([]);
+  });
+});
+
+/** The installed git's own options: every `--x` string in its binary that git accepts before a subcommand, and whether it takes the next word. */
+function installedGlobalOptions(): Map<string, boolean> {
+  const exec = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim();
+  const candidates = new Set<string>();
+  const usage = spawnSync("git", ["-h"], { encoding: "utf8" });
+  for (const m of `${usage.stdout}${usage.stderr}`.matchAll(/(?<=[[| ])(--?[A-Za-z][A-Za-z-]*)/g)) candidates.add(m[1]!);
+  for (const name of ["git", "git.exe"]) {
+    const bin = path.join(exec, name);
+    if (!existsSync(bin)) continue;
+    for (const m of readFileSync(bin).toString("latin1").matchAll(/\0(--?[a-zA-Z][a-zA-Z0-9-]*)=?(?=\0)/g)) candidates.add(m[1]!);
+  }
+  const out = new Map<string, boolean>();
+  const cwd = tempDir();
+  for (const o of candidates) {
+    const run = spawnSync("git", [o, "Xyzzy", "version"], { encoding: "utf8", cwd });
+    const text = `${run.stdout}${run.stderr}`;
+    if (/unknown option/.test(text)) continue;
+    out.set(o, !text.includes("'Xyzzy' is not a git command"));
+  }
+  return out;
+}
+
+describe.skipIf(!hasGit)("git's own options and commands match the installed git (#164 review)", () => {
+  it("every option the installed git takes before the subcommand is read, with or without a value as git reads it", () => {
+    // These print something and stop, or are the subcommand: what follows them is not an option.
+    const stops = new Set(["--exec-path", "--html-path", "--man-path", "--info-path", "-h", "--help", "-v", "--version", "--list-cmds"]);
+    const found = installedGlobalOptions();
+    expect(found.size).toBeGreaterThan(10);
+    for (const [option, valued] of found) {
+      const head = parseGitArgs([option, "W", "status"]);
+      if (["-h", "--help", "-v", "--version"].includes(option)) {
+        expect(head.end, option).toBe(0);
+        continue;
+      }
+      expect(head.unknown, `git ${option} is read`).toEqual([]);
+      if (!stops.has(option)) expect(head.end, `git ${option} ${valued ? "takes" : "takes no"} value`).toBe(valued ? 2 : 1);
+    }
+  }, 60_000);
+
+  it("knows every built-in command of the installed git", () => {
+    const builtins = spawnSync("git", ["--list-cmds=builtins"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    expect(builtins.length).toBeGreaterThan(50);
+    expect(builtins.filter((c) => !GIT_COMMANDS.has(c))).toEqual([]);
   });
 });
 
@@ -159,8 +255,28 @@ describe("the git argument tokenizer", () => {
   });
 
   it("reads git's own options up to the subcommand", () => {
-    const head = parseGitArgs(["-C", "/a", "-ccore.x=y", "--git-dir=/g", "--no-pager", "log", "-p"]);
+    const head = parseGitArgs(["-C", "/a", "-c", "core.x=y", "--git-dir=/g", "--no-pager", "log", "-p"]);
     expect(head.options).toEqual([{ name: "-C", value: "/a" }, { name: "-c", value: "core.x=y" }, { name: "--git-dir", value: "/g" }, { name: "--no-pager" }]);
-    expect(head.end).toBe(5);
+    expect(head.end).toBe(6);
+    expect(head.unknown).toEqual([]);
+  });
+
+  it("reads git's own options by exact name, as git does: --attr-source takes a value, an unknown one is reported (#164 review)", () => {
+    const attr = parseGitArgs(["--attr-source", "HEAD", "-c", "core.fsmonitor=./planted", "status"]);
+    expect(attr.options).toEqual([{ name: "--attr-source", value: "HEAD" }, { name: "-c", value: "core.fsmonitor=./planted" }]);
+    expect(attr.end).toBe(4);
+    expect(parseGitArgs(["--attr-source=HEAD", "-C", ".orchid/backup.git", "update-ref"]).end).toBe(3);
+    expect(parseGitArgs(["--shallow-file", "x", "log"]).end).toBe(2);
+    // Git refuses each of these: no prefixes, no attached short values, no bundling, no `--`.
+    for (const w of ["--attr", "--git-d=/g", "-ccore.x=y", "-C/a", "-pP", "--", "--bare=x", "--list-cmds", "--bogus"]) expect(parseGitArgs([w, "status"]).unknown, w).toEqual([w]);
+    // -h and --version are the subcommand.
+    expect(parseGitArgs(["-c", "a.b=c", "--help", "log"]).end).toBe(2);
+    expect(parseGitArgs(["--exec-path", "status"]).options).toEqual([{ name: "--exec-path" }]);
+    expect(parseGitArgs(["--exec-path=/x", "status"]).options).toEqual([{ name: "--exec-path", value: "/x" }]);
+  });
+
+  it("reads the submodule script's --ref-format with a value, so `add`'s path stays its path (#164 review)", () => {
+    expect(parseGitArgs(["add", "--ref-format", "files", "https://example.com/x.git", "sub"], "submodule").plain).toEqual(["add", "https://example.com/x.git", "sub"]);
+    expect(parseGitArgs(["summary", "-n", "3", "HEAD"], "submodule").plain).toEqual(["summary", "HEAD"]);
   });
 });

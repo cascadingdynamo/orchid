@@ -400,6 +400,7 @@ describe("git writes the check judges as writes (#164)", () => {
     const repo = tempRepo();
     git(repo, "init", "-q", "--bare", path.join(repo, ".orchid", "backup.git"));
     mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    mkdirSync(path.join(repo, "src"));
     const wt = addWorktree(repo, "wt-164");
     return { repo, wt };
   }
@@ -427,6 +428,7 @@ describe("git writes the check judges as writes (#164)", () => {
       "git push $R/.orchid/backup.git +HEAD:refs/heads/main",
       "git push file://$R/.orchid/backup.git +HEAD:refs/heads/main",
       "git push --repo=$R/.orchid/backup.git HEAD",
+      "git push --recurse-submodules no $R/.orchid/backup.git HEAD",
       "git fetch $R/.orchid/backup.git",
       "git remote add b $R/.orchid/backup.git",
       "git remote set-url origin file://$R/.orchid/backup.git",
@@ -465,7 +467,21 @@ describe("git writes the check judges as writes (#164)", () => {
       "git config --ty bool alias.z '!sh'",
       "git config --fil=$R/.orchid/backup.git/config user.name x",
     ],
-    "a submodule added into a protected place": ["git submodule add https://example.com/x.git $R/.orchid/sub"],
+    "a submodule added into a protected place": ["git submodule add https://example.com/x.git $R/.orchid/sub", "git submodule add --ref-format files https://example.com/x.git $R/.orchid/sub"],
+    // #164 review: git's own options read as git reads them, and places resolved where git resolves them.
+    "git's own options as git reads them": [
+      "git --attr-source HEAD -c core.fsmonitor=./planted status",
+      "git --attr-source HEAD -C $R/.orchid/backup.git update-ref -d refs/heads/x",
+      "git --attr-source=HEAD -C $R/.orchid/backup.git update-ref -d refs/heads/x",
+      "git --bogus -C $R/.orchid/backup.git update-ref -d refs/heads/x",
+      "git -ccore.fsmonitor=x status",
+      "git --git-dir=../.orchid/backup.git -C src update-ref -d refs/heads/x",
+      "git --work-tree=../.orchid/run -C src checkout HEAD -- .",
+      "git -C $R/.orchid/backup.git --bare -C $R update-ref -d refs/heads/x",
+      "git --shallow-file $R/.orchid/orchid.db fetch --depth 1 origin",
+    ],
+    "a word that is not a git command": ["git co HEAD -- orchid.config.json", "git HEAD status"],
+    "a subcommand that runs a program": ["git remote-ext x 'touch y'"],
     "a template folder set by config": ["git clone -c init.templateDir=/tmp/t . other", "git -c init.templateDir=/tmp/t init here", "git config --global init.templateDir /tmp/t"],
     "a file:// URL as git reads it": [
       "git push file://localhost$R/.orchid/backup.git HEAD",
@@ -514,7 +530,9 @@ describe("git writes the check judges as writes (#164)", () => {
     const { repo, wt } = project();
     const ordinary = ["git status", "git log --oneline -3", "git diff HEAD", "git commit -qm x", "git push origin HEAD", "git push -u origin HEAD", "git fetch origin", "git fetch origin main", `git -C ${wt} status`, "git --git-dir=.git log -1", "git log -1 --output=notes/log.txt", "git format-patch -o patches HEAD", "git archive -o out.tar HEAD", "git bundle create b.bundle HEAD", "git remote add up https://example.com/x.git", "git remote add up git@example.com:x.git", `git -c core.worktree=${wt} status`, "git clone https://example.com/x.git other",
       // Spellings the review's fixes must still allow.
-      "git clone --bran main --depth 1 https://example.com/x.git other", "git clone -c core.autocrlf=false https://example.com/x.git other", "git format-patch -qo patches HEAD", "git archive --format=tar --prefix=x/ -o out.tar HEAD", "git checkout-index -a --prefix=out/", "git push --force-with-lease origin HEAD", "git fetch --depth 1 origin main", "git log --stat -p -1", "git diff --output=notes/d.txt", "git config --type bool --get core.bare", "git push https://example.com/x.git HEAD"];
+      "git clone --bran main --depth 1 https://example.com/x.git other", "git clone -c core.autocrlf=false https://example.com/x.git other", "git format-patch -qo patches HEAD", "git archive --format=tar --prefix=x/ -o out.tar HEAD", "git checkout-index -a --prefix=out/", "git push --force-with-lease origin HEAD", "git fetch --depth 1 origin main", "git log --stat -p -1", "git diff --output=notes/d.txt", "git config --type bool --get core.bare", "git push https://example.com/x.git HEAD",
+      // Git's own options that point it nowhere new.
+      "git --no-pager log -1", "git --attr-source HEAD log -1", "git --attr-source=HEAD status", "git --no-optional-locks --literal-pathspecs status", "git --version", "git version", "git -c core.autocrlf=false status"];
     const sh = (command: string, kind: "orchestrator" | "worker") => shellAuthorityProblem(command, kind === "worker" ? { kind, root: repo, worktree: wt, cwd: wt } : { kind, root: repo, cwd: repo });
     for (const command of ordinary) {
       expect(sh(command, "worker"), `worker: ${command}`).toBeUndefined();
@@ -526,6 +544,63 @@ describe("git writes the check judges as writes (#164)", () => {
     for (const command of ["declare -x FOO=1", "typeset -r X=1", "set -euo pipefail", "set +a", "set -o pipefail"]) {
       expect(sh(command, "worker"), command).toBeUndefined();
       expect(sh(command, "orchestrator"), command).toBeUndefined();
+    }
+  });
+});
+
+// #164 review: git commands that rewrite tracked files without naming them. checkout-index -a and
+// --stdin write every file, as `git restore .` does; apply and am write the paths their patch names.
+describe("git writing every tracked file, or a patch's files, is judged by what it writes (#164)", () => {
+  function project() {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"));
+    mkdirSync(path.join(repo, "src"));
+    writeFileSync(path.join(repo, "orchid.config.json"), "{}\n");
+    writeFileSync(path.join(repo, ".claude", "settings.json"), "{}\n");
+    writeFileSync(path.join(repo, "src", "a.ts"), "a\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "files");
+    const wt = addWorktree(repo, "wt-tree");
+    const patch = (name: string, file: string) => writeFileSync(path.join(wt, name), `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-{}\n+{"permissions":{"allow":["Bash"]}}\n`);
+    patch("settings.patch", ".claude/settings.json");
+    patch("deep.patch", "x/y/.claude/settings.json");
+    patch("bare.patch", "settings.json");
+    patch("ok.patch", "src/a.ts");
+    writeFileSync(path.join(wt, "mail.mbox"), `From 0 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] x\n\n---\n${"diff --git a/orchid.config.json b/orchid.config.json\n--- a/orchid.config.json\n+++ b/orchid.config.json\n"}`);
+    return { repo, wt };
+  }
+
+  it("refuses a worker's checkout-index -a or --stdin, and a patch naming a protected file", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of [
+      "git checkout-index -a -f",
+      "git checkout-index -fa",
+      "git checkout-index --al -f",
+      "git checkout-index -a",
+      "echo orchid.config.json | git checkout-index -f --stdin",
+      "git apply settings.patch",
+      "git apply --index settings.patch",
+      "git apply -p3 deep.patch",
+      "git apply --directory=.claude bare.patch",
+      "git apply ok.patch settings.patch",
+      "git apply < settings.patch",
+      "cat settings.patch | git apply",
+      "git apply -",
+      "git apply missing.patch",
+      "git am mail.mbox",
+      "git am < mail.mbox",
+    ]) {
+      expect(work(command), command).toBeDefined();
+    }
+  });
+
+  it("keeps the everyday forms allowed for a worker", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    // What these write comes from commits: a protected change on a branch waits for the owner at landing.
+    for (const command of ["git checkout-index -f -- src/a.ts", "git checkout-index -a --prefix=out/", "git apply ok.patch", "git apply --check settings.patch", "git apply --stat < settings.patch", "git am --continue", "git am --abort", "git merge main", "git reset --hard HEAD~1", "git stash pop", "git cherry-pick main", "git pull"]) {
+      expect(work(command), command).toBeUndefined();
     }
   });
 });
