@@ -120,7 +120,17 @@ These are refused before they run, for the orchestrator and workers alike:
   update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
-  `git pull --ff-only`.
+  `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
+- Anything that moves main or changes what its fast-forward reads, for every agent in any
+  checkout (refs and config are shared by all worktrees): writing main's upstream
+  (`git branch -u`, `--set-upstream-to`, `push -u` from main, `git config branch.<base>.*`),
+  a remote's settings (`git config remote.*` or `url.*`, `git remote set-url`, `set-branches`,
+  `rename`, `remove`, `add --mirror`, or any of those through `git -c`); writing main, its
+  tracking ref or a name that shadows them (`main` and `origin/main` as a branch, tag or
+  `refs/<name>`) with fetch or pull refspecs (only main from the remote may go there), `--refmap`,
+  push, `update-ref`, `symbolic-ref`, `branch`, `tag`, `checkout -b` or `worktree add -b`;
+  `git replace`, `fast-import` and `replay`; and checking main out a second time. `origin/<base>`
+  that a branch or tag of that name stands in front of is refused for the fast-forward (#89).
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
   keys of orchid.config.json, the purpose, git's config or the ledger asks you once per PR (again

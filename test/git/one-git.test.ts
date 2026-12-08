@@ -23,8 +23,9 @@ describe("one way to run git", () => {
   it("names the base branch in full wherever git is given it", () => {
     // Short names resolve through refs/tags and refs/heads before refs/remotes: an agent's tag or
     // branch could stand in for the base. Exempt: Orchid's own install (update.ts), and the shell
-    // policy, which reads the words of agents' commands rather than running git.
-    const exempt = new Set(["git/refs.ts", "update/update.ts", "cli/update.ts", "authority/bash.ts", "streams/landing.ts"]);
+    // policy and its shared rule for what main fast-forwards from, which read the words of agents'
+    // commands rather than running git.
+    const exempt = new Set(["git/refs.ts", "update/update.ts", "cli/update.ts", "authority/bash.ts", "authority/base-source.ts", "streams/landing.ts"]);
     const short = /["'](origin\/(main|master))["']|\[\s*["']main["'],\s*["']master["']|(?<!refs\/remotes\/)`\$\{remote(Of\([a-z]+\))?\}\/\$\{base(Of\([a-z]+\))?\}`/;
     const offenders = files(SRC)
       .filter((f) => !exempt.has(rel(f)))
