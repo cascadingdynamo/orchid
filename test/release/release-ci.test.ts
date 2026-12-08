@@ -142,7 +142,7 @@ describe("orchid release and forge CI", () => {
     expect(git(remote, "rev-parse", "main")).toBe(tagged);
   });
 
-  it("a tag-only release from a main that is ahead of origin pushes the tag, never main", async () => {
+  it("a tag-only release from a main that is ahead of the forge's main is refused, and never pushes main (#89)", async () => {
     const r = repoWithCi({ push: true, publish: false, files: [], changelog: false, checks: [] });
     const remote = git(r, "remote", "get-url", "origin");
     const remoteMain = git(remote, "rev-parse", "main");
@@ -151,9 +151,11 @@ describe("orchid release and forge CI", () => {
     const ci = new FakeCi();
     ci.runs.set(head, [{ name: "ubuntu", status: "completed", conclusion: "success" }]);
     const res = await release(r, ci);
-    expect(res).toMatchObject({ code: 0 });
-    expect(res.out).toContain("to origin.");
-    expect(git(remote, "rev-parse", `${git(r, "tag", "--list")}^{commit}`)).toBe(head);
+    // A tag on a commit the forge's main doesn't have would publish unlanded work.
+    expect(res.code).toBe(1);
+    expect(res.err).toMatch(/refs\/heads\/main is at \w{7}, which is not on the forge's main/);
+    expect(git(r, "tag", "--list")).toBe("");
+    expect(git(remote, "tag", "--list")).toBe("");
     expect(git(remote, "rev-parse", "main")).toBe(remoteMain);
   });
 
