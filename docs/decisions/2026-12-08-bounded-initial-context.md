@@ -1,0 +1,105 @@
+---
+description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (active, built-not-landed, the dependencies of active tasks, the last 10 finished; capped at 60) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
+topic: bounded initial context prompt STATE.md task table history task list duplicates
+status: active
+areas: src/ledger, src/orchestrator, src/cli
+---
+# 2026-12-08: Bounded initial context for fresh sessions
+
+Issue #247. The owner's principle: bounded initial context, unbounded persistent knowledge. A
+project with ten years of history should not need much more starting context than one with ten
+weeks, for a comparable active workload. The owner made it a v1 requirement and gave the go-ahead
+on 2026-12-08.
+
+## Evidence
+
+The investigation built ledgers through the ledger API with a fixed active workload and growing
+history. Only one prompt input grew: the task table, about 29 tokens for every task ever. The
+same table is STATE.md. Measured again here with the regression fixture
+(test/orchestrator/history-ledger.ts), before the change:
+
+| history tasks | prompt tokens | `buildOrchestratorPrompt` | `snapshot()` |
+|---|---|---|---|
+| 50 | 4,518 | 42 ms | 39 ms |
+| 2,000 | 44,465 | 509 ms | 610 ms |
+| 10,000 | 212,597 | 2,283 ms | 2,073 ms |
+| 50,000 | 1,080,105 | 21.4 s | 36.6 s |
+
+At about 280 tasks a fresh orchestrator passes the boundary-clear threshold on a 200k window, so
+the large prompt reloads at every task boundary; past about 6,900 tasks it does not fit at all.
+`snapshot()` runs on every CLI write and every SubagentStart and SubagentStop, so its cost was paid
+on every spawn too.
+
+## Decision
+
+**Deterministic selection in SQL** (src/ledger/context.ts, `contextTasks`). No model calls, no
+embeddings, no new subsystem. The task table of the prompt and STATE.md lists, in this order and
+without repeats:
+
+1. **Active:** every task not done or dropped, in `orchid next`'s rank order (src/ledger/rank.ts,
+   now shared with `next`: paused first, then critical, then effective priority, then the order
+   added).
+2. **Built, not landed:** done tasks on a stream that is still open, with no landing recorded.
+   Bounded by the open streams.
+3. **Dependencies:** the tasks an active task depends on directly (`json_each(depends_on)`), done
+   or dropped. A dropped dependency is listed too, since it explains why the task waits.
+4. **Recent:** the last 10 finished tasks (done or dropped) by `updated_at`, newest first.
+
+Past **60 rows** the rest is counted: "N more tasks not shown. `orchid task list` lists every
+unfinished task." Labels (built, landed, verified) are computed for the listed rows only.
+
+**One history line** under the table, from SQL counts: "History: 43,995 done, 6,005 dropped
+across 2,000 milestones, 12,500 closed streams. Finished tasks not listed above are in the ledger:
+`orchid task show <id>`, `orchid recall <topic>`, `orchid task list --all`." Milestones are those
+finished tasks belong to; closed streams are merged or dropped.
+
+**`orchid task list`** is the retrieval the line points to: `--status` (comma-separated ledger
+statuses), `--milestone`, `--all` (finished tasks too; the default is unfinished ones), `--limit`
+and `--offset`, `--json`. It pages 100 rows at a time (`--limit 0` for no limit) and ends a
+partial page with the exact command for the next one. A default page, rather than every row,
+because the command exists for agents whose context is the thing being protected; `--all` means
+every status, and paging through it returns every task once (tested).
+
+**Duplicates of finished work.** `findDuplicate` skipped done and dropped tasks; the full table in
+the prompt was the only catch for re-adding finished work. `task add` now also looks among done
+tasks (built, landed or verified) and prints a note, never a refusal: "Note: this looks like
+finished work: T1 (..., landed). `orchid task show T1` shows it.", logged as
+`task.duplicate_finished`. It runs on every add, not only inbox ones, because a planned roadmap
+task can repeat finished work too. The open-task check stays inbox-only, as before. Both select
+candidates in SQL (titles holding one of the words), so neither loads every task.
+
+**The rest of the build stays bounded too**, since criterion 2 counts time:
+
+- Roadmap gaps (the prompt and the roadmap-done check) are judged against
+  `SELECT DISTINCT roadmap_ref`, still all of history, so a section only a long-finished task
+  covered is not a gap.
+- The warnings line counts the warnings of unfinished tasks in SQL, instead of parsing every
+  warning ever.
+- Agents: the snapshot loads the active ones and counts the finished ones in SQL (`status --all`
+  still lists all). Reconcile walks only active agents. Worktrees are matched against the active
+  agents plus those whose stored path ends in a listed worktree's folder name, and each distinct
+  path is resolved once; before, every agent's path was resolved once per worktree, 0.7 s at 2,000
+  finished agents. Stored paths are absolute (agent register normalizes them), so only a symlink
+  that renames the worktree folder itself would be missed.
+
+**Nothing is deleted or changed.** The selection only reads; a test compares every table's row
+count and every task row before and after the prompt, `status` and `task list`.
+
+## Not done here
+
+- No index migration. The selection's scans are single SQL statements over one table each and
+  stayed within the time bound at 50,000 tasks (the PR has the numbers). An index on
+  `tasks(status)` needs a schema migration, which an update must allow; add it when a measurement
+  asks for it.
+- `orchid next` and `orchid recall` still load the whole task table to build their bounded
+  output; the issue allows a follow-up for them. The quadratic `status` and `stream list` are
+  #248, a separate bug.
+- `status --json` and the dashboard's status JSON now carry the bounded task list, the history
+  counts and the active agents, like the text view; `task list --json` has the full table.
+
+## Consequences
+
+The prompt at 50,000 historical tasks is within a few tokens of the prompt at 50
+(test/orchestrator/prompt-size.test.ts builds 5,000 and checks both the size and the time bound).
+An orchestrator that needs older work asks for it by id, topic or page, as it already does for
+decisions, answers and closed streams.

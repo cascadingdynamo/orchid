@@ -1,0 +1,148 @@
+import type { Ledger, Task, TaskRow } from "./ledger.js";
+import { taskFromRow } from "./ledger.js";
+import { TASK_STATUSES } from "./schema.js";
+import { taskOrder } from "./rank.js";
+
+/**
+ * Bounded initial context (#247, docs/decisions/2026-12-08-bounded-initial-context.md): what a fresh
+ * orchestrator and STATE.md list of the task table, chosen in SQL so neither the list nor the
+ * time to build it grows with history. Nothing here writes; every task stays in the ledger and
+ * `orchid task list` pages through all of them.
+ *
+ * The selection, in this order, without repeats:
+ * 1. active: every task not done or dropped, in `orchid next`'s rank order;
+ * 2. built, not landed: done tasks on a stream that is still open, with no landing recorded;
+ * 3. dependencies: the tasks an active task depends on directly (done or dropped);
+ * 4. recent: the last `recent` finished tasks, newest first.
+ * Past `cap` rows the rest is counted, not listed.
+ */
+export const CONTEXT_TASK_CAP = 60;
+export const RECENT_FINISHED = 10;
+
+/** Finished work in counts: the one history line that stands for every task not listed. */
+export interface TaskHistory {
+  done: number;
+  dropped: number;
+  /** Milestones that finished tasks belong to. */
+  milestones: number;
+  /** Streams merged or dropped. */
+  closedStreams: number;
+}
+
+export interface ContextTasks {
+  tasks: Task[];
+  /** Selected tasks past the cap, not listed. */
+  more: number;
+  history: TaskHistory;
+}
+
+const FINISHED = "('done', 'dropped')";
+const CLOSED_STREAM = "('merged', 'dropped')";
+
+const SELECTION = `
+  WITH active AS (SELECT id FROM tasks WHERE status NOT IN ${FINISHED}),
+  built AS (
+    SELECT t.id FROM tasks t JOIN streams s ON s.id = t.stream_id
+    WHERE t.status = 'done' AND s.status NOT IN ${CLOSED_STREAM}
+      AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'work.landed:' || t.id AND kv.value != '')
+  ),
+  deps AS (
+    SELECT DISTINCT d.value AS id FROM tasks a, json_each(a.depends_on) d
+    WHERE a.status NOT IN ${FINISHED} AND json_valid(a.depends_on)
+  ),
+  recent AS (SELECT id FROM tasks WHERE status IN ${FINISHED} ORDER BY updated_at DESC, seq DESC LIMIT ?),
+  picked AS (
+    SELECT id, 1 AS grp FROM active UNION ALL SELECT id, 2 FROM built
+    UNION ALL SELECT id, 3 FROM deps UNION ALL SELECT id, 4 FROM recent
+  )
+  SELECT t.*, MIN(p.grp) AS grp FROM picked p JOIN tasks t ON t.id = p.id GROUP BY t.id`;
+
+/** The tasks a fresh session sees, the count past the cap, and the history in counts. */
+export function contextTasks(ledger: Ledger, options: { cap?: number; recent?: number } = {}): ContextTasks {
+  const cap = options.cap ?? CONTEXT_TASK_CAP;
+  const rows = ledger.db.prepare(SELECTION).all(options.recent ?? RECENT_FINISHED) as (TaskRow & { grp: number })[];
+  const picked = rows.map((r) => {
+    const { grp, ...row } = r;
+    return { grp, task: taskFromRow(row) };
+  });
+  const order = taskOrder(picked.filter((p) => p.grp === 1).map((p) => p.task));
+  picked.sort((a, b) => {
+    if (a.grp !== b.grp) return a.grp - b.grp;
+    if (a.grp === 1) return order(a.task, b.task);
+    if (a.grp === 4) return b.task.updated_at.localeCompare(a.task.updated_at) || b.task.seq - a.task.seq;
+    return a.task.seq - b.task.seq;
+  });
+  return { tasks: picked.slice(0, cap).map((p) => p.task), more: Math.max(0, picked.length - cap), history: taskHistory(ledger) };
+}
+
+/** Finished tasks, the milestones they span and the closed streams, counted in SQL. */
+export function taskHistory(ledger: Ledger): TaskHistory {
+  const count = (sql: string) => Number((ledger.db.prepare(sql).get() as { n: number }).n);
+  return {
+    done: count("SELECT COUNT(*) AS n FROM tasks WHERE status = 'done'"),
+    dropped: count("SELECT COUNT(*) AS n FROM tasks WHERE status = 'dropped'"),
+    milestones: count(`SELECT COUNT(DISTINCT milestone) AS n FROM tasks WHERE status IN ${FINISHED} AND milestone IS NOT NULL AND milestone != ''`),
+    closedStreams: count(`SELECT COUNT(*) AS n FROM streams WHERE status IN ${CLOSED_STREAM}`),
+  };
+}
+
+const n = (x: number) => x.toLocaleString("en-US");
+const plural = (x: number, one: string, many = `${one}s`) => `${n(x)} ${x === 1 ? one : many}`;
+
+/**
+ * The history line under the task table: counts, then where the rest is. Undefined while
+ * nothing has finished.
+ */
+export function historyLine(h: TaskHistory, cmd = "orchid"): string | undefined {
+  if (!h.done && !h.dropped) return undefined;
+  const across = [h.milestones ? `across ${plural(h.milestones, "milestone")}` : "", h.closedStreams ? `${plural(h.closedStreams, "closed stream")}` : ""].filter(Boolean);
+  return (
+    `History: ${n(h.done)} done, ${n(h.dropped)} dropped${across.length ? ` ${across.join(", ")}` : ""}. ` +
+    `Finished tasks not listed above are in the ledger: \`${cmd} task show <id>\`, \`${cmd} recall <topic>\`, \`${cmd} task list --all\`.`
+  );
+}
+
+/** The line for selected tasks past the cap. */
+export function moreLine(more: number, cmd = "orchid"): string | undefined {
+  return more > 0 ? `${plural(more, "more task")} not shown. \`${cmd} task list\` lists every unfinished task.` : undefined;
+}
+
+export interface TaskListQuery {
+  /** Only these statuses. Default: every unfinished task, or every task with `all`. */
+  status?: string[];
+  milestone?: string;
+  all?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+/** One page of the task table, oldest first, and how many match in all. Reads only. */
+export function listTaskPage(ledger: Ledger, q: TaskListQuery): { tasks: Task[]; total: number } {
+  for (const s of q.status ?? []) {
+    if (!(TASK_STATUSES as readonly string[]).includes(s)) throw new Error(`Unknown task status "${s}". Expected one of: ${TASK_STATUSES.join(", ")}`);
+  }
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (q.status?.length) {
+    where.push(`status IN (${q.status.map(() => "?").join(", ")})`);
+    params.push(...q.status);
+  } else if (!q.all) where.push(`status NOT IN ${FINISHED}`);
+  if (q.milestone !== undefined) {
+    where.push("milestone = ?");
+    params.push(q.milestone);
+  }
+  const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const total = Number((ledger.db.prepare(`SELECT COUNT(*) AS n FROM tasks ${clause}`).get(...params) as { n: number }).n);
+  const limit = q.limit ?? -1;
+  const rows = ledger.db.prepare(`SELECT * FROM tasks ${clause} ORDER BY seq, id LIMIT ? OFFSET ?`).all(...params, limit, q.offset ?? 0) as TaskRow[];
+  return { tasks: rows.map(taskFromRow), total };
+}
+
+/**
+ * Every roadmap reference any task ever had, once each: roadmap gaps are judged against all of
+ * history (a section a finished task covered is not a gap), without loading every task.
+ */
+export function roadmapRefs(ledger: Ledger): { roadmap_ref: string; title: string }[] {
+  const rows = ledger.db.prepare("SELECT DISTINCT roadmap_ref FROM tasks WHERE roadmap_ref IS NOT NULL AND roadmap_ref != ''").all() as { roadmap_ref: string }[];
+  return rows.map((r) => ({ roadmap_ref: r.roadmap_ref, title: "" }));
+}

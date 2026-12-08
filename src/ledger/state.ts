@@ -3,11 +3,20 @@ import path from "node:path";
 import type { Agent, Question, Task } from "./ledger.js";
 import { TERMINAL_AGENT_STATUSES } from "./schema.js";
 import type { WorktreeView } from "./reconcile.js";
+import { historyLine, moreLine, type TaskHistory } from "./context.js";
 
 export interface Snapshot {
   generatedAt: string;
+  /** Agents to list: the active ones, or every one with `showAll`. */
   agents: Agent[];
+  /** Finished agents not in `agents`, counted in SQL so the snapshot never loads them all. */
+  finishedAgents?: number;
+  /** The tasks to list: the bounded selection of src/ledger/context.ts, not every task ever (#247). */
   tasks: Task[];
+  /** Selected tasks past the cap, counted and not listed. */
+  moreTasks?: number;
+  /** Finished work in counts, for the history line. */
+  history?: TaskHistory;
   openQuestions: Question[];
   /** Worktrees matched to agents. Undefined when git was not checked. */
   worktrees?: WorktreeView[];
@@ -42,10 +51,10 @@ export function renderStateMarkdown(s: Snapshot): string {
   out.push(`Generated ${s.generatedAt} from .orchid/orchid.db. Do not edit; run \`orchid status\` to refresh.`, "");
 
   const active = s.showAll ? s.agents : s.agents.filter((a) => !TERMINAL_AGENT_STATUSES.includes(a.status));
-  const finished = s.agents.length - active.length;
+  const finished = s.showAll ? 0 : (s.finishedAgents ?? s.agents.length - active.length);
   out.push("## Agents", "");
   if (active.length === 0) {
-    out.push(s.agents.length ? "No active agents." : "No agents.");
+    out.push(s.agents.length || finished ? "No active agents." : "No agents.");
   } else {
     out.push(
       table(
@@ -59,7 +68,7 @@ export function renderStateMarkdown(s: Snapshot): string {
 
   out.push("## Tasks", "");
   if (s.tasks.length === 0) {
-    out.push("No tasks.");
+    out.push(s.history && (s.history.done || s.history.dropped) ? "No unfinished tasks." : "No tasks.");
   } else {
     out.push(
       table(
@@ -68,6 +77,9 @@ export function renderStateMarkdown(s: Snapshot): string {
       ),
     );
   }
+  const more = moreLine(s.moreTasks ?? 0);
+  const history = s.history && historyLine(s.history);
+  if (more || history) out.push("", ...[more, history].filter((l): l is string => !!l));
   out.push("");
 
   if (s.warnings) out.push(`${s.warnings} \`orchid warn list --open\` lists them.`, "");

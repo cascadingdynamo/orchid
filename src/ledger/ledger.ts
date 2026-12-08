@@ -12,6 +12,7 @@ import {
   STREAM_STATUSES,
   type StreamStatus,
   TASK_STATUSES,
+  TERMINAL_AGENT_STATUSES,
   migrate,
   type Risk,
   type Severity,
@@ -260,6 +261,9 @@ export interface LedgerOptions {
   actor?: string;
 }
 
+/** The finished agent statuses as an SQL list (fixed strings from the schema, never input). */
+const TERMINAL_IN = TERMINAL_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
+
 const AGENT_PATCH_FIELDS = ["task_id", "worktree_path", "branch", "session_id", "pid", "status", "last_summary", "stream_id", "kind"] as const;
 
 function assertOneOf<T extends string>(value: string, allowed: readonly T[], what: string): asserts value is T {
@@ -407,8 +411,16 @@ export class Ledger {
     return this.db.prepare("SELECT * FROM agents WHERE id = ?").get(id) as Agent | undefined;
   }
 
-  listAgents(): Agent[] {
-    return this.db.prepare("SELECT * FROM agents ORDER BY started_at, id").all() as Agent[];
+  /** Every agent, or with `active` only those not done, failed or abandoned (bounded by the work in flight). */
+  listAgents(options: { active?: boolean } = {}): Agent[] {
+    const where = options.active ? `WHERE status NOT IN (${TERMINAL_IN})` : "";
+    return this.db.prepare(`SELECT * FROM agents ${where} ORDER BY started_at, id`).all() as Agent[];
+  }
+
+  /** How many agents have finished (done, failed or abandoned), counted in SQL. */
+  finishedAgentCount(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM agents WHERE status IN (${TERMINAL_IN})`).get() as { n: number };
+    return Number(row.n);
   }
 
   private nextAgentId(role: AgentRole): string {
@@ -488,17 +500,13 @@ export class Ledger {
   }
 
   getTask(id: string): Task | undefined {
-    const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as
-      | (Omit<Task, "depends_on"> & { depends_on: string })
-      | undefined;
-    return row ? { ...row, depends_on: JSON.parse(row.depends_on) } : undefined;
+    const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
+    return row ? taskFromRow(row) : undefined;
   }
 
+  /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
   listTasks(): Task[] {
-    const rows = this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as (Omit<Task, "depends_on"> & {
-      depends_on: string;
-    })[];
-    return rows.map((row) => ({ ...row, depends_on: JSON.parse(row.depends_on) }));
+    return (this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all() as TaskRow[]).map(taskFromRow);
   }
 
   // ---- questions ----------------------------------------------------------
@@ -958,6 +966,13 @@ export class Ledger {
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
   }
+}
+
+/** A tasks row as SQLite returns it: depends_on is still JSON text. */
+export type TaskRow = Omit<Task, "depends_on"> & { depends_on: string };
+
+export function taskFromRow(row: TaskRow): Task {
+  return { ...row, depends_on: JSON.parse(row.depends_on) };
 }
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
