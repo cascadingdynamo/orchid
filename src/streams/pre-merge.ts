@@ -1,4 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
+import { changedFiles, REFETCH } from "../git/gate-read.js";
 import type { OrchidConfig } from "../config.js";
 import type { DocArea } from "../docs/docs-config.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -27,17 +28,18 @@ function gitOut(root: string, args: string[]): string | undefined {
  * changes since. With `baseSha` (the forge's head of the base, verifiedBase in
  * src/authority/real-base.ts) that commit is the base: the local refs are agent-writable
  * (`git update-ref`), so a check that must hold, like the pre-merge review, passes it.
- * `diffFailed` says git found where the branch left the base but could not list its changes.
+ * `unlisted` says why git found where the branch left the base but could not list its changes,
+ * and what to do. The names are read by the one gate reader (changedFiles, src/git/gate-read.ts).
  */
-export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[]; diffFailed?: true } {
+export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[]; unlisted?: { why: string; fix: string } } {
   const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
   const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
-  const diff = from ? gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) : "";
-  return { base, from, names: (diff ?? "").split("\n").filter(Boolean), ...(diff === undefined ? { diffFailed: true as const } : {}) };
+  if (!from) return { base, from, names: [] };
+  const changed = changedFiles(root, from, headSha);
+  return changed.ok ? { base, from, names: changed.out } : { base, from, names: [], unlisted: { why: changed.why, fix: changed.fix } };
 }
 
-/** What to do about a hold whose git objects can't be read (#308). */
-export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
+export { REFETCH };
 
 /**
  * Why the files a branch changes are not known, and what to do about it, or undefined when they
@@ -48,7 +50,7 @@ export function unknownChanges(config: OrchidConfig, headSha: string, c: ReturnT
   const base = baseOf(config);
   if (!c.base) return { why: `there is no ${base} to compare it with`, fix: `Fetch ${base} from ${remoteOf(config)}; Orchid tries again on its own.` };
   if (!c.from) return { why: `where ${headSha.slice(0, 7)} left ${base} can't be found`, fix: `Fetch ${base} and the branch again, or merge ${base} into the branch; Orchid tries again on its own.` };
-  if (c.diffFailed) return { why: `git could not list the files ${headSha.slice(0, 7)} changes since ${c.from.slice(0, 7)}`, fix: REFETCH };
+  if (c.unlisted) return c.unlisted;
   return undefined;
 }
 

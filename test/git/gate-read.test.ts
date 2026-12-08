@@ -1,0 +1,75 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { blobAt, changedFiles, GATE_READ_LIMIT } from "../../src/git/gate-read.js";
+import { dropObject, git, tempRepo } from "../helpers.js";
+
+const write = (repo: string, file: string, text: string | Buffer) => {
+  mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+  writeFileSync(path.join(repo, file), text);
+};
+
+describe("the gate-git reader (#322)", () => {
+  it("lists changed names as they are, not C-quoted: non-ASCII, quotes, tabs, newlines and pathspec magic", () => {
+    const repo = tempRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    const names = ["é/.claude/settings.json", 'a"b/.claude/settings.json', ".orchid/supervisoré/x.json", "t\tab", "new\nline", ":(exclude)z"];
+    for (const n of names) write(repo, n, "{}");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "names");
+    const r = changedFiles(repo, base, git(repo, "rev-parse", "HEAD"));
+    expect(r.ok).toBe(true);
+    expect(r.ok && [...r.out].sort()).toEqual([...names].sort());
+  });
+
+  it("says why, with fetch advice, when git can't list the changes", () => {
+    const repo = tempRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    write(repo, "x", "x");
+    git(repo, "add", "x");
+    git(repo, "commit", "-q", "-m", "x");
+    const head = git(repo, "rev-parse", "HEAD");
+    dropObject(repo, `${head}^{tree}`);
+    const r = changedFiles(repo, base, head);
+    expect(r).toMatchObject({ ok: false, why: `git could not list the files ${head.slice(0, 7)} changes since ${base.slice(0, 7)}` });
+    expect(!r.ok && r.fix).toMatch(/git fsck/);
+  });
+
+  it("tells a file apart from no file, a submodule link, a folder, a symlink, a file too big to read and one it can't read", () => {
+    const repo = tempRepo();
+    const c1 = git(repo, "rev-parse", "HEAD");
+    write(repo, "dir/x", "x");
+    git(repo, "update-index", "--add", "--cacheinfo", `160000,${c1},sub`);
+    git(repo, "update-index", "--add", "--cacheinfo", `120000,${git(repo, "hash-object", "-w", "--stdin")},link`);
+    write(repo, "exec.sh", "#!/bin/sh\n");
+    git(repo, "add", "dir", "exec.sh");
+    git(repo, "update-index", "--chmod=+x", "exec.sh");
+    git(repo, "commit", "-q", "-m", "kinds");
+    const head = git(repo, "rev-parse", "HEAD");
+    expect(blobAt(repo, head, "README.md")).toEqual({ ok: true, out: { kind: "file", text: "test\n" } });
+    expect(blobAt(repo, head, "exec.sh")).toEqual({ ok: true, out: { kind: "file", text: "#!/bin/sh\n" } });
+    expect(blobAt(repo, head, "nothing")).toEqual({ ok: true, out: { kind: "absent" } });
+    expect(blobAt(repo, head, "sub")).toEqual({ ok: true, out: { kind: "other", what: "a submodule link" } });
+    expect(blobAt(repo, head, "dir")).toEqual({ ok: true, out: { kind: "other", what: "a folder" } });
+    expect(blobAt(repo, head, "link")).toEqual({ ok: true, out: { kind: "other", what: "a symlink" } });
+    // A pattern-like name is read as written, never as a pattern.
+    expect(blobAt(repo, head, "READM?.md")).toEqual({ ok: true, out: { kind: "absent" } });
+    dropObject(repo, `${head}:README.md`);
+    const gone = blobAt(repo, head, "README.md");
+    expect(gone).toMatchObject({ ok: false, why: `git could not show README.md at ${head.slice(0, 7)}` });
+    expect(!gone.ok && gone.fix).toMatch(/git fsck/);
+    const lost = blobAt(repo, "0".repeat(40), "README.md");
+    expect(lost.ok).toBe(false);
+  });
+
+  it("says a file is too big to read, with advice that is not a fetch", () => {
+    const repo = tempRepo();
+    write(repo, "ROADMAP.md", Buffer.alloc(GATE_READ_LIMIT + 1, 0x61));
+    git(repo, "add", "ROADMAP.md");
+    git(repo, "commit", "-q", "-m", "big");
+    const head = git(repo, "rev-parse", "HEAD");
+    const r = blobAt(repo, head, "ROADMAP.md");
+    expect(r).toMatchObject({ ok: false, why: `ROADMAP.md at ${head.slice(0, 7)} is larger than Orchid reads (64 MB)` });
+    expect(!r.ok && r.fix).not.toMatch(/fsck|fetch/);
+  });
+});

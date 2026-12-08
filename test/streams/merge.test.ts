@@ -630,7 +630,7 @@ describe("protected files on a branch", () => {
       digests.push(read.digest);
       // The blob is gone (or too big to read): the change can't be shown, so there is nothing to digest.
       dropObject(repo, `${head}:.claude/settings.json`);
-      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "", problem: `git could not show what ${head.slice(0, 7)} changes in .claude/settings.json`, fix: REFETCH });
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "", problem: `git could not show .claude/settings.json at ${head.slice(0, 7)}`, fix: REFETCH });
     }
     expect(digests[0]).not.toBe(digests[1]);
   });
@@ -648,7 +648,78 @@ describe("protected files on a branch", () => {
     expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
     dropObject(repo, `${base}:ROADMAP.md`);
     dropObject(repo, `${head}:ROADMAP.md`);
-    expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).problem).toBe(`git could not show what ${head.slice(0, 7)} changes in ROADMAP.md`);
+    expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).problem).toBe(`git could not show ROADMAP.md at ${base.slice(0, 7)}`);
+  });
+
+  describe("reads only the protected paths a branch changes, and reads their names as git writes them (#308)", () => {
+    const branchFrom = (build: (repo: string, base: string) => void) => {
+      const repo = tempRepo();
+      writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n");
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", "docs: roadmap");
+      const base = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "-q", "-b", "b");
+      build(repo, base);
+      git(repo, "commit", "-q", "--allow-empty", "-m", "change");
+      return { repo, base, head: git(repo, "rev-parse", "HEAD") };
+    };
+    const put = (repo: string, file: string, text: string | Buffer) => {
+      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      writeFileSync(path.join(repo, file), text);
+      git(repo, "add", "-f", "--", file);
+    };
+
+    it("lets an unprotected submodule bump through", () => {
+      const { repo, base, head } = branchFrom((r, b) => git(r, "update-index", "--add", "--cacheinfo", `160000,${b},vendor/lib`));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    });
+
+    it("lets an unprotected file over 64 MB through", () => {
+      const { repo, base, head } = branchFrom((r) => put(r, "assets.bin", Buffer.alloc(65 * 1024 * 1024, 1)));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    });
+
+    it("holds a submodule link put at ROADMAP.md, saying it is no longer a regular file", () => {
+      const { repo, base, head } = branchFrom((r, b) => {
+        git(r, "rm", "-q", "--cached", "ROADMAP.md");
+        git(r, "update-index", "--add", "--cacheinfo", `160000,${b},ROADMAP.md`);
+      });
+      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(found.problem).toBeUndefined();
+      expect(found.files).toEqual([{ path: "ROADMAP.md", why: "ROADMAP.md is no longer a regular file: on the branch it is a submodule link." }]);
+      expect(found.digest).not.toBe("");
+    });
+
+    it("holds a symlink put at a protected file the base doesn't have", () => {
+      const { repo, base, head } = branchFrom((r) => git(r, "update-index", "--add", "--cacheinfo", `120000,${git(r, "hash-object", "-w", "--stdin")},.claude/settings.json`));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude/settings.json", why: ".claude/settings.json is not a regular file: on the branch it is a symlink." }]);
+    });
+
+    it("says a protected file over 64 MB is too big to read, with advice that is not a fetch", () => {
+      const { repo, base, head } = branchFrom((r) => put(r, "ROADMAP.md", Buffer.alloc(65 * 1024 * 1024, 0x61)));
+      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(found.problem).toBe(`ROADMAP.md at ${head.slice(0, 7)} is larger than Orchid reads (64 MB)`);
+      expect(found.fix).not.toBe(REFETCH);
+    });
+
+    for (const file of ["é/.claude/settings.json", 'a"b/.claude/settings.json', ".orchid/supervisoré/x.json"]) {
+      it(`holds ${file}, whose name git would quote`, () => {
+        const { repo, base, head } = branchFrom((r) => put(r, file, "{}"));
+        expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files.map((f) => f.path)).toEqual([file]);
+      });
+    }
+
+    it("digests every protected file it names, so a file named like a pathspec can't drop out of the digest", () => {
+      const a = branchFrom((r) => put(r, ".claude/settings.json", '{"a":1}'));
+      const b = branchFrom((r) => {
+        put(r, ".claude/settings.json", '{"a":1}');
+        put(r, ":(exclude)z/.claude/settings.json", '{"evil":1}');
+      });
+      const da = protectedFilesChanged(a.repo, DEFAULT_CONFIG, a.head, a.base);
+      const db = protectedFilesChanged(b.repo, DEFAULT_CONFIG, b.head, b.base);
+      expect(db.files.map((f) => f.path).sort()).toEqual([".claude/settings.json", ":(exclude)z/.claude/settings.json"]);
+      expect(db.digest).not.toBe(da.digest);
+    });
   });
 
   it("says what to do, and names no critical area, when git can't list the branch in a project with no doc map (#308)", async () => {
@@ -698,6 +769,22 @@ describe("protected files on a branch", () => {
     const opened = await w.orchid("stream", "pr", "parser");
     expect(opened.err).toMatch(/changes protected files \(\.claude\/settings\.json\)/);
   });
+
+  for (const forge of ["unreadable", "absent"] as const) {
+    it(`asks nothing at stream pr when the forge's base is ${forge}, and says the merge checks protected files (#308)`, async () => {
+      const w = await world();
+      onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+      finish(w);
+      w.pulls.branchHead = async () => {
+        if (forge === "unreadable") throw new Error("HTTP 502");
+        return undefined;
+      };
+      const opened = await w.orchid("stream", "pr", "parser");
+      expect(opened.err).toContain("PR #100: protected files are checked when it merges.");
+      expect(opened.err).not.toMatch(/changes protected files/);
+      expect(testProject(w.repo).ledger.listQuestions("open")).toEqual([]);
+    });
+  }
 
   it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
     const w = await world();
