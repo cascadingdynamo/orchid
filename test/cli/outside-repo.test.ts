@@ -14,7 +14,8 @@ function orchidOutsideRepo(...argv: string[]) {
   // Stop git's search at the temp folder's parent, so a repository above it cannot count.
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(dir) };
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete env[k];
-  const r = spawnSync(path.resolve("node_modules/.bin/tsx"), [path.resolve("src/cli/main.ts"), ...argv], { cwd: dir, env, encoding: "utf8" });
+  // Node runs tsx's own entry: node_modules/.bin/tsx is a .cmd shim on Windows, which needs a shell.
+  const r = spawnSync(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("src/cli/main.ts"), ...argv], { cwd: dir, env, encoding: "utf8" });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
