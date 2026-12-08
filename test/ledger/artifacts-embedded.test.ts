@@ -95,9 +95,12 @@ describe("compressed text inside plain files (#229)", () => {
   it("reads each PDF a zip stores as a document of its own, by the zip's entry ranges, and one file as one document", () => {
     const a = pdf([{ dict: "/Filter /FlateDecode", data: deflateSync(page("first")) }]);
     const b = pdf([{ dict: "", data: page("second") }, { dict: "", data: page("third") }]);
-    // Both define object 1 0, differently: fine in two files, refused in one.
+    // Both define object 1 0, differently: fine in two files, and in one (as an incremental update
+    // would), since every definition's streams and strings are read.
     expect(artifactProblem("bundle.zip", storedZip({ "a.pdf": a, "b.pdf": b }))).toBeUndefined();
-    expect(artifactProblem("joined.pdf", Buffer.concat([a, b]))).toMatch(/defines object 1 0 more than once/);
+    expect(artifactProblem("joined.pdf", Buffer.concat([a, b]))).toBeUndefined();
+    const secret = pdf([{ dict: "", data: page(FAKE.ghp) }]);
+    expect(artifactProblem("joined.pdf", Buffer.concat([a, secret]))).toMatch(/GitHub token/);
   });
 
   it("reads the strings in picture data it leaves packed, and the strings inside a string", () => {

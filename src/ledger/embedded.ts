@@ -454,18 +454,15 @@ function pdfStreams(data: Buffer, label: string, budget: ScanBudget, spans: Span
     ints.get(key)!.add(Number(m[3]));
   }
 
+  // Every definition of an object is kept: an incremental update (an editor's or a signer's) defines
+  // objects again, and every stream and string in the file is read whichever definition counts. Only
+  // where Orchid follows a reference to decode (a /Filter, /DecodeParms, /Type, an object stream's
+  // keys) must the definitions agree (resolve), and an indirect /Length must end at the endstream.
   const objects = new Map<string, { value: Value; raw: string }[]>();
   const define = (region: number, key: string, value: Value, raw: string) => {
     const id = `${region}:${key}`;
     if (!objects.has(id)) objects.set(id, []);
     objects.get(id)!.push({ value, raw: raw.trim() });
-  };
-  // Two different definitions of one object (number and generation): readers differ on which one
-  // counts (the last, the one the xref names, the first they find), so the file is refused, whether or
-  // not anything Orchid reads points at it. Saving the PDF again writes each object once.
-  const assertDefinedOnce = () => {
-    for (const [id, defs] of objects)
-      if (new Set(defs.map((d) => d.raw)).size > 1) throw uncertainPdf(label, `the file defines object ${id.slice(id.indexOf(":") + 1)} more than once, differently`);
   };
   const streams: PdfStream[] = [];
   const streamStarts = new Set<number>();
@@ -490,15 +487,22 @@ function pdfStreams(data: Buffer, label: string, budget: ScanBudget, spans: Span
       else if (data[at] === 10 || data[at] === 13) at++;
       else throw uncertainPdf(label, `object ${key}'s stream keyword is not followed by an end of line`);
       const lengthValue = value.v.get("Length");
-      const length = streamLength(lengthValue, `${region}:`, ints, label, key);
+      const lengths = streamLength(lengthValue, `${region}:`, ints, label, key);
       let end: number;
       let after: number;
-      if (length !== undefined) {
-        end = at + length;
-        if (end > data.length) throw uncertainPdf(label, `object ${key}'s /Length runs past the end of the file`);
-        after = end;
-        while (after < data.length && isWs(data[after]!)) after++;
-        if (text.slice(after, after + 9) !== "endstream") throw uncertainPdf(label, `object ${key}'s /Length does not end where its endstream is`);
+      if (lengths !== undefined) {
+        // Each length a definition gives, kept when its data ends at an endstream: one endstream for all.
+        const fits = lengths.flatMap((length) => {
+          const e = at + length;
+          if (e > data.length) return [];
+          let a = e;
+          while (a < data.length && isWs(data[a]!)) a++;
+          return text.slice(a, a + 9) === "endstream" ? [{ end: e, after: a }] : [];
+        });
+        if (!fits.length) throw uncertainPdf(label, lengths.length === 1 && at + lengths[0]! > data.length ? `object ${key}'s /Length runs past the end of the file` : `object ${key}'s /Length does not end where its endstream is`);
+        if (new Set(fits.map((f) => f.after)).size > 1) throw uncertainPdf(label, `object ${key}'s /Length is defined more than once, ending its data at different endstreams`);
+        // The longest: the bytes between the lengths are white space, read as the stream's.
+        ({ end, after } = fits.reduce((x, y) => (y.end > x.end ? y : x)));
       } else {
         // A /Length held in an object stream (Ghostscript writes them so): the data is taken to the
         // next endstream for now, and checked against that /Length once the object stream is read.
@@ -508,7 +512,7 @@ function pdfStreams(data: Buffer, label: string, budget: ScanBudget, spans: Span
       }
       streamStarts.add(kwAt);
       streamEnds.add(after);
-      streams.push({ key, region, dict: value.v, start: at, end, pending: length === undefined ? lengthValue : undefined, endstream: after });
+      streams.push({ key, region, dict: value.v, start: at, end, pending: lengths === undefined ? lengthValue : undefined, endstream: after });
       lex.pos = after + "endstream".length;
     } else lex.pos = valueEnd;
     if (!empty && !lex.keyword("endobj")) throw uncertainPdf(label, `object ${key} does not end with endobj`);
@@ -518,11 +522,13 @@ function pdfStreams(data: Buffer, label: string, budget: ScanBudget, spans: Span
 
   // Every stream keyword a reader could act on must be one Orchid parsed: one inside a string, a
   // comment, another stream's data or bytes outside any object would start or end a stream it never read.
-  // A keyword is any `stream` with no regular character on either side (`stream%` too).
+  // An endstream is any `endstream`; a `stream` starts one only right after a dictionary's `>>`
+  // (white space and comments between), so the word in text ("Live stream notes" in Ghostscript's
+  // XMP) is no keyword. A `stream` is one when it has no regular character on either side (`stream%` too).
   for (let i = text.indexOf("endstream"); i >= 0; i = text.indexOf("endstream", i + 1))
     if (!streamEnds.has(i)) throw uncertainPdf(label, `an endstream at byte ${i} that ends no stream Orchid read`);
   for (const m of text.matchAll(new RegExp(`(?<!${REGULAR})stream(?!${REGULAR})`, "g")))
-    if (!streamStarts.has(m.index)) throw uncertainPdf(label, `a stream keyword at byte ${m.index} that starts no stream Orchid read`);
+    if (!streamStarts.has(m.index) && afterDictEnd(text, m.index, budget)) throw uncertainPdf(label, `a stream keyword at byte ${m.index} that starts no stream Orchid read`);
   // An object header inside a stream's data is an object to a reader that the xref sends there (or
   // that rebuilds the xref), but Orchid reads that data only as the stream's: a picture's bytes it
   // leaves packed, or a stream packed inside another. Refused whatever the stream's filter.
@@ -543,7 +549,6 @@ function pdfStreams(data: Buffer, label: string, budget: ScanBudget, spans: Span
     const inside = last >= 0 && m.index < byStart[last]!.endstream ? byStart[last] : undefined;
     if (inside) throw uncertainPdf(label, `an object header at byte ${m.index} inside the data of object ${inside.key}`);
   }
-  assertDefinedOnce();
 
   const resolve = (v: Value | undefined, region: number, what: string, hops = 0): Value | undefined => {
     if (v?.t !== "ref") return v;
@@ -595,15 +600,21 @@ function pdfStreams(data: Buffer, label: string, budget: ScanBudget, spans: Span
     const body = decode(s);
     if (body) for (const o of objStmObjects(body, (k) => resolve(s.dict.get(k), s.region, `object ${s.key}'s /${k}`), label, s.key)) define(s.region, `${o.n} 0`, o.value, o.raw);
   }
-  assertDefinedOnce();
-  // A /Length that was waiting on an object stream must end the data where the endstream is.
+  // A /Length that was waiting on an object stream must end the data where the endstream is: of its
+  // definitions, those that do are taken (the longest), and none is refused.
   for (const s of streams) {
     if (!s.pending) continue;
-    const length = resolve(s.pending, s.region, `object ${s.key}'s /Length`);
-    if (length?.t !== "num" || !Number.isInteger(length.v) || length.v < 0) throw uncertainPdf(label, `object ${s.key}'s /Length is not a whole number`);
-    const end = s.start + length.v;
-    if (end > s.endstream || data.subarray(end, s.endstream).some((c) => !isWs(c))) throw uncertainPdf(label, `object ${s.key}'s /Length does not end where its endstream is`);
-    s.end = end;
+    const what = `object ${s.key}'s /Length`;
+    const defs = s.pending.t === "ref" ? (objects.get(`${s.region}:${s.pending.n} ${s.pending.g}`) ?? []) : [];
+    if (!defs.length) throw uncertainPdf(label, `${what} points at an object Orchid cannot find`);
+    const ends = defs.flatMap((d) => {
+      const length = resolve(d.value, s.region, what);
+      if (length?.t !== "num" || !Number.isInteger(length.v) || length.v < 0) return [];
+      const end = s.start + length.v;
+      return end > s.endstream || data.subarray(end, s.endstream).some((c) => !isWs(c)) ? [] : [end];
+    });
+    if (!ends.length) throw uncertainPdf(label, `${what} does not end where its endstream is`);
+    s.end = Math.max(...ends);
     s.pending = undefined;
   }
 
@@ -763,16 +774,47 @@ function filterNames(v: Value | undefined, resolve: (v: Value) => Value | undefi
   return list.map((f) => (f as { v: string }).v);
 }
 
-/** A direct or indirect /Length; undefined for one in no plain object (it may be in an object stream). */
-function streamLength(v: Value | undefined, region: string, ints: Map<string, Set<number>>, label: string, key: string): number | undefined {
-  if (v?.t === "num" && Number.isInteger(v.v) && v.v >= 0) return v.v;
+/**
+ * A direct /Length, or every value an indirect one's definitions give (an incremental update may
+ * define it again); undefined for one in no plain object (it may be in an object stream).
+ */
+function streamLength(v: Value | undefined, region: string, ints: Map<string, Set<number>>, label: string, key: string): number[] | undefined {
+  if (v?.t === "num" && Number.isInteger(v.v) && v.v >= 0) return [v.v];
   if (v?.t === "ref") {
     const found = ints.get(`${region}${v.n} ${v.g}`);
-    if (found?.size === 1) return [...found][0]!;
-    if (found?.size) throw uncertainPdf(label, `object ${key}'s /Length points at an object defined more than once`);
-    return undefined;
+    return found?.size ? [...found] : undefined;
   }
   throw uncertainPdf(label, `object ${key} has no /Length Orchid can read`);
+}
+
+/**
+ * Whether `>>` comes right before `at` (a `stream`), skipping white space and comments: only there
+ * does a reader start a stream. Where a `%` on a line may start a comment, every reading counts, so
+ * a doubt reads as a keyword (and the stream must be one Orchid read).
+ */
+function afterDictEnd(text: string, at: number, budget: ScanBudget): boolean {
+  const ws = (i: number) => isWs(text.charCodeAt(i));
+  const dictEndBefore = (i: number) => i >= 2 && text[i - 1] === ">" && text[i - 2] === ">";
+  let end = at;
+  for (let lines = 0; lines < 4096; lines++) {
+    let j = end;
+    while (j > 0 && ws(j - 1)) j--;
+    budget.work(end - j + 1);
+    if (dictEndBefore(j)) return true;
+    // The line `j` ends: a `%` on it may start a comment that hides the rest of the line.
+    const lineStart = Math.max(text.lastIndexOf("\n", j - 1), text.lastIndexOf("\r", j - 1)) + 1;
+    budget.work(j - lineStart);
+    let onlyComment = false;
+    for (let p = text.indexOf("%", lineStart); p >= 0 && p < j; p = text.indexOf("%", p + 1)) {
+      let k = p;
+      while (k > lineStart && ws(k - 1)) k--;
+      if (dictEndBefore(k)) return true;
+      if (k === lineStart) onlyComment = true;
+    }
+    if (!onlyComment || lineStart === 0) return false;
+    end = lineStart;
+  }
+  return true;
 }
 
 /**

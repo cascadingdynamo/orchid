@@ -58,10 +58,13 @@ thrown away.
   private-key header or token prefix in the content, inside zips, gzips and tars too, in a
   PDF's streams, strings and attachments, and in a PNG's compressed text and pixels), archives and
   PDFs Orchid cannot read with certainty, encrypted PDFs, and HTML that uses the common ways a page
-  reaches other hosts (best effort, not a sandbox). The check fails closed: a PDF that defines an
-  object twice, or hides one inside picture data or another stream, is refused. A file is read as a
+  reaches other hosts (best effort, not a sandbox). The check fails closed: a PDF whose filter, decode
+  parameters or type are defined twice differently, whose stream length fits no endstream, or that
+  hides an object inside picture data or another stream, is refused. An incremental update (an
+  object defined again, as editors and signers write) is read whole. A file is read as a
   PDF once it has an object header (`1 0 obj`); notes, code and logs that only name `stream`,
-  `endstream` or `%PDF-` are shared. The check has a budget: what a file unpacks and decodes to
+  `endstream` or `%PDF-` are shared, and inside a PDF a `stream` counts as a keyword only right
+  after a dictionary's `>>`. The check has a budget: what a file unpacks and decodes to
   (200 MB) and the work of walking it (a picture of about 30 million pixels is the most), with
   sizes taken from the data rather than the headers; over it, the file is refused. It runs in a
   worker with its own memory and time limits (60 s), and a check that runs out of either refuses

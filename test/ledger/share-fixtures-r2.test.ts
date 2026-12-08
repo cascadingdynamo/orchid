@@ -21,8 +21,8 @@ const REFUSED: Record<string, RegExp> = {
   "a1-info-in-dct.pdf": /object header at byte \d+ inside the data of object 6/,
   "a2-info-in-jpx.pdf": /object header at byte \d+ inside the data of object 6/,
   "a3-content-in-dct-stream-pct.pdf": /stream keyword at byte \d+ that starts no stream Orchid read/,
-  // Object 7 is defined twice, differently: a reader may take either.
-  "a4-region-decoy-filter.pdf": /defines object 7 0 more than once/,
+  // Object 7, the stream's /Filter, is defined twice, differently: a reader may take either.
+  "a4-region-decoy-filter.pdf": /points at object 7 0, which the file defines more than once/,
   // No header and no endstream: still a PDF to a reader, so still read, and refused.
   "a5-no-header-no-endstream.pdf": /does not end where its endstream is/,
   "a6-second-inline-image.pdf": /compressed inline picture/,
