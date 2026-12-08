@@ -174,9 +174,10 @@ and `env cd` are programs that move nothing (#180).
     cannot read is refused with its own reason ("name the folder or use the Grep/Glob tool"),
     not as a credential, unless its part before the first wildcard already reaches one.
   - Matching is wider than bash's, never narrower: `*` also matches names starting with a dot;
-    `**` matches any depth of real folders as well as one name; a component that starts with a
-    dot or a bracket also matches `.` and `..` (as bash 5.1 and earlier, or with globskipdots
-    off, read `src/.?/.?/.netrc`); and any bracket (`[[:alpha:]]`, `[[=n=]]`, `[z-a]`, `[]n]`)
+    `**` matches any depth of real folders as well as one name; letters match in either case on
+    every OS, as with nocaseglob (`cat in/NETRCLIN?`); a component that starts with a dot also
+    matches `.` and `..` (as bash 5.1 and earlier, or with globskipdots off, read
+    `src/.?/.?/.netrc`; a leading bracket never matches them in bash); and any bracket (`[[:alpha:]]`, `[[=n=]]`, `[z-a]`, `[]n]`)
     matches any text up to the last `]` of its name, so no reading of a bracket is narrower and
     none can make the check fail. Any unquoted `[` with a `]` after it makes a word a wildcard,
     whatever lies between (`in/['n ']etrclink`).
@@ -196,7 +197,13 @@ and `env cd` are programs that move nothing (#180).
     their first operand, unless a pattern came with `-e` or the patterns with `-f`, and every `-e`
     value (`grep -rn '~/' src` runs). When grep or rg is given an option Orchid does not list,
     every word counts as a path. After a `cd` Orchid cannot follow (in a `case` arm, to a
-    wildcard), a relative path may be anywhere, and is refused.
+    wildcard), a relative path may be anywhere, and is refused. `cd` is read as bash's default
+    `cd -L`, where `..` drops the name before it as text: `cd in/sshlink/..` is `in`, wherever
+    the link `in/sshlink` leads. Where that and the folder the links lead to differ, the folder
+    counts as one Orchid cannot follow (`cd in/sshlink/.. && cat netrclink` is refused), since a
+    shell with `set -P` reads it the other way.
+  - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
+    refused like `$HOME`: bash fills in their text when it runs.
   - An option that moves a program to another folder moves its relative words too: git's `-C`
     (each from the last), `--work-tree` and `--git-dir`, make's and tar's `-C`/`--directory`,
     npm's `--prefix`/`-C`, pnpm's `-C`/`--dir`, yarn's `--cwd` and go's `-C`. Each relative word
@@ -226,13 +233,27 @@ and `env cd` are programs that move nothing (#180).
     GNU diff follows the links in a folder it compares unless `--no-dereference`, so a folder
     given to diff without it is refused, and the refusal says to add `--no-dereference`. The
     programs a configured list may run say the same, each checked by running it, their options
-    read by the shared reader: zip follows links unless `-y` is surely given (`zip -r -n -y`
-    gives `-y` to `-n`, and nothing after a `-i`/`-x` list is sure); tar with `-h`/`--dereference`
-    (bsdtar `-L`), old style included (`tar chf`, `bsdtar cLf`); cp with `-L`/`--dereference`;
-    rsync with `-L`, `-k`, `-K` or `--copy-*links`; tree with `-l`. One that reads the names of
-    what it reads from a list (zip `-@`, tar `-T`/`--files-from`, rsync `--files-from`, tree
-    `--fromfile`) is refused, since Orchid does not see the list. git diff shows a link as the
-    path it holds. The Grep tool runs rg with `--no-follow`.
+    read by the shared reader: zip follows links unless `-y` is surely given and `-k`/`--DOS-names`
+    is not (`zip -r -n -y` gives `-y` to `-n`, and nothing after a `-i`/`-x` list is sure); tar
+    with `-h`/`--dereference` (bsdtar `-L`, `-h` or `-W dereference`), old style included (`tar
+    chf`, `bsdtar cLf`); cp with `-L`/`--dereference`; rsync with `-L`, `-k`, `-K` or
+    `--copy-*links`; tree with `-l`. One that reads the names of what it reads from a list (zip
+    `-@`, tar `-T`/`--files-from`, rsync `--files-from`, tree `--fromfile`/`--fromtabfile`) is
+    refused, since Orchid does not see the list. git diff shows a link as the path it holds. The
+    Grep tool runs rg with `--no-follow`.
+  - zip, tar, gtar, bsdtar, cp, rsync and tree are read by an allowlist of their options
+    (src/shell/options.ts): the ones Orchid understands and has judged, or knows how to judge (the
+    link-following ones above; a value that names a file, such as `tar -X` or `rsync
+    --exclude-from`, judged as that file; bsdtar's `-W name=value` as `--name=value`). Any other
+    option, or one the reader cannot place, is not auto-allowed: refused, and asked about in
+    restricted mode with Deny recommended. That covers the options that run a command (`rsync
+    -e`/`--rsync-path`, `tar -I`/`--to-command`/`--checkpoint-action`, `zip -TT`), that read a
+    named file in every folder (`rsync -F`/`--cvs-exclude`, `tree --info`/`--gitignore`, tar's
+    `--exclude-vcs-ignores`), that re-read the files an archive names (zip `-f`, `-u`, `-FS`),
+    and that delete (`zip -m`, `tar --remove-files`, `--remove-source-files`). An rsync filter rule (`-f`, `--filter`) passes only as an exclude,
+    include, hide, show, protect, risk or clear rule: a merge rule (`merge FILE`, `. FILE`) may
+    merge files Orchid does not see, and a dir-merge rule (`: NAME`) reads a file in every folder.
+    git is read by its own rules (below).
   - A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
     its `?` is not a wildcard.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),

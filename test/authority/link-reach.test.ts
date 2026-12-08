@@ -8,7 +8,7 @@ import { decidePermission, pathInCommand, type PermissionContext } from "../../s
 import { readOnlyProblem } from "../../src/supervisor/readonly.js";
 import { runsProjectCode } from "../../src/supervisor/restricted.js";
 import { globMatches, MATCH_CAP } from "../../src/shell/glob.js";
-import { workingDirs } from "../../src/shell/walk.js";
+import { windowsPath, workingDirs } from "../../src/shell/walk.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -40,6 +40,12 @@ function expectCredentialRefusal(tool: string, input: Record<string, unknown>, p
 
 function expectAllowed(tool: string, input: Record<string, unknown>, place: string, config: OrchidConfig = DEFAULT_CONFIG, modes: boolean[] = [false, true]) {
   for (const [who, ctx] of contexts(place).filter(([, c]) => modes.includes(!!c.restricted))) expect(decidePermission(tool, input, ctx, config), `${who}: ${JSON.stringify(input)}`).toEqual({ allow: true });
+}
+
+/** `to` relative to `from` as a command word: with `/`, and on Windows also single-quoted with `\`. */
+function relatives(from: string, to: string): string[] {
+  const rel = path.relative(from, to);
+  return posix ? [rel] : [rel.split(path.sep).join("/"), `'${rel}'`];
 }
 
 /**
@@ -122,20 +128,21 @@ describe("options that move a program to another folder move its words too (#226
   const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: ["git", "make", "tar", "npm"], workerBash: ["git", "make", "tar", "npm"] };
 
   it("reads git -C (stacking), --work-tree and --git-dir, make, tar and npm's folder options", () => {
-    const at = "/w/p";
-    expect(workingDirs(["git", "-C", "src", "diff", "x"], at)).toEqual([at, "/w/p/src"]);
-    expect(workingDirs(["git", "-C", "src", "-C", "..", "diff"], at)).toEqual([at, "/w/p/src", "/w/p/src/.."]);
-    expect(workingDirs(["git", "--work-tree=..", "--git-dir", "g", "diff"], at)).toEqual([at, "/w/p/..", "/w/p/g"]);
-    expect(workingDirs(["make", "-C", "a", "-Cb", "--directory=c"], at)).toEqual([at, "/w/p/a", "/w/p/a/b", "/w/p/a/b/c"]);
-    expect(workingDirs(["make", "--dir", "a"], at)).toEqual([at, "/w/p/a"]);
-    expect(workingDirs(["tar", "-cf", "x.tar", "-C", "/etc", "y"], at)).toEqual([at, "/etc"]);
-    expect(workingDirs(["npm", "--prefix", "sub", "test"], at)).toEqual([at, "/w/p/sub"]);
-    expect(workingDirs(["npm", "-C", "sub", "test"], at)).toEqual([at, "/w/p/sub"]);
+    // The folders as this OS writes them: Git Bash's `/w/p` is `W:\\p` on Windows.
+    const at = windowsPath("/w/p");
+    expect(workingDirs(["git", "-C", "src", "diff", "x"], at)).toEqual([at, windowsPath("/w/p/src")]);
+    expect(workingDirs(["git", "-C", "src", "-C", "..", "diff"], at)).toEqual([at, windowsPath("/w/p/src"), windowsPath("/w/p/src/..")]);
+    expect(workingDirs(["git", "--work-tree=..", "--git-dir", "g", "diff"], at)).toEqual([at, windowsPath("/w/p/.."), windowsPath("/w/p/g")]);
+    expect(workingDirs(["make", "-C", "a", "-Cb", "--directory=c"], at)).toEqual([at, windowsPath("/w/p/a"), windowsPath("/w/p/a/b"), windowsPath("/w/p/a/b/c")]);
+    expect(workingDirs(["make", "--dir", "a"], at)).toEqual([at, windowsPath("/w/p/a")]);
+    expect(workingDirs(["tar", "-cf", "x.tar", "-C", "/etc", "y"], at)).toEqual([at, windowsPath("/etc")]);
+    expect(workingDirs(["npm", "--prefix", "sub", "test"], at)).toEqual([at, windowsPath("/w/p/sub")]);
+    expect(workingDirs(["npm", "-C", "sub", "test"], at)).toEqual([at, windowsPath("/w/p/sub")]);
     // A bundle is read as the program reads it (round 7, src/shell/options.ts): -C takes the rest of
     // its word, or the next word; tar's old style takes the words after the bundle in order.
-    expect(workingDirs(["tar", "-xCf", "d", "a.tar"], at)).toEqual([at, "/w/p/f"]);
-    expect(workingDirs(["make", "-kC", "d"], at)).toEqual([at, "/w/p/d"]);
-    expect(workingDirs(["tar", "xCf", "d", "a.tar"], at)).toEqual([at, "/w/p/d"]);
+    expect(workingDirs(["tar", "-xCf", "d", "a.tar"], at)).toEqual([at, windowsPath("/w/p/f")]);
+    expect(workingDirs(["make", "-kC", "d"], at)).toEqual([at, windowsPath("/w/p/d")]);
+    expect(workingDirs(["tar", "xCf", "d", "a.tar"], at)).toEqual([at, windowsPath("/w/p/d")]);
     // A letter the table does not list before it, or no value: which folder is not sure.
     expect(workingDirs(["make", "-ZC", "d"], at)).toContain("\0unknown");
     expect(workingDirs(["tar", "-xC"], at)).toContain("\0unknown");
@@ -145,10 +152,13 @@ describe("options that move a program to another folder move its words too (#226
 
   it("refuses a relative path that reaches a credential only from the folder git, make, tar or npm moves to", () => {
     const place = linkedPlace();
-    const rel = path.relative(path.join(place, "src"), path.join(home, ".netrc"));
-    for (const command of [`git -C src diff ${rel} /dev/null`, `git -C src diff --stat ${rel} /dev/null`, `git -C in -C ../src diff ${rel} /dev/null`, `git --work-tree=src diff ${rel}`, `make -C src -f ${rel}`, `make --directory=src -f ${rel}`, `tar -C src -cf /dev/null ${rel}`, `npm --prefix src run x ${rel}`]) {
-      expect(pathInCommand(command, place, judge), command).toBeDefined();
-      expectCredentialRefusal("Bash", { command }, place, config);
+    // As an agent writes it for Git Bash: with `/` (an unquoted `\` there is an escape, so
+    // `..\x` is `..x`), and on Windows also quoted with `\`, which Git Bash passes as written.
+    for (const rel of relatives(path.join(place, "src"), path.join(home, ".netrc"))) {
+      for (const command of [`git -C src diff ${rel} /dev/null`, `git -C src diff --stat ${rel} /dev/null`, `git -C in -C ../src diff ${rel} /dev/null`, `git --work-tree=src diff ${rel}`, `make -C src -f ${rel}`, `make --directory=src -f ${rel}`, `tar -C src -cf /dev/null ${rel}`, `npm --prefix src run x ${rel}`]) {
+        expect(pathInCommand(command, place, judge), command).toBeDefined();
+        expectCredentialRefusal("Bash", { command }, place, config);
+      }
     }
   });
 
@@ -161,9 +171,10 @@ describe("options that move a program to another folder move its words too (#226
 
   it("judges a folder git diff is given by everything under it: outside the work tree git compares it without --no-index", () => {
     const place = linkedPlace();
-    const relHome = path.relative(place, home);
-    expect(pathInCommand(`git diff ${relHome} /dev/null`, place, judge)).toBeDefined();
-    expect(pathInCommand(`git diff --no-index ${relHome} /dev/null`, place, judge)).toBeDefined();
+    for (const relHome of relatives(place, home)) {
+      expect(pathInCommand(`git diff ${relHome} /dev/null`, place, judge), relHome).toBeDefined();
+      expect(pathInCommand(`git diff --no-index ${relHome} /dev/null`, place, judge), relHome).toBeDefined();
+    }
     expect(pathInCommand("git diff src", place, judge)).toBeUndefined();
     expectAllowed("Bash", { command: "git diff src" }, place, config, [false]);
   });

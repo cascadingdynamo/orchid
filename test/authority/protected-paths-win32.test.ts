@@ -36,7 +36,7 @@ afterAll(() => Object.defineProperty(process, "platform", platform));
 
 vi.resetModules();
 const { credentialPath } = await import("../../src/authority/sandbox.js");
-const { expandPath, UNKNOWN } = await import("../../src/shell/walk.js");
+const { expandPath, UNKNOWN, workingDirs } = await import("../../src/shell/walk.js");
 const { decidePermission, pathInCommand } = await import("../../src/supervisor/permissions.js");
 const { DEFAULT_CONFIG } = await import("../../src/config.js");
 
@@ -46,9 +46,9 @@ const contexts = [false, true].flatMap((restricted) => [
   { root: "C:\\proj", cwd: wt, restricted },
   { agentId: "w", worktree: wt, root: "C:\\proj", cwd: wt, restricted },
 ]);
-const refusedEverywhere = (tool: string, input: Record<string, unknown>) => {
+const refusedEverywhere = (tool: string, input: Record<string, unknown>, config = DEFAULT_CONFIG) => {
   for (const ctx of contexts) {
-    const d = decidePermission(tool, input, ctx, DEFAULT_CONFIG);
+    const d = decidePermission(tool, input, ctx, config);
     expect(d, `${JSON.stringify(ctx)} ${tool} ${JSON.stringify(input)}`).toMatchObject({ allow: false });
     expect((d as { reason?: string }).reason).toContain("credentials");
   }
@@ -111,5 +111,38 @@ describe("Grep, Glob and glob words on Windows (#226)", () => {
     }
     refusedEverywhere("Glob", { pattern: "{src,C:/Users/me/.ssh}/*" });
     for (const command of ["cat {a,b}.md", "rg token src", "grep -r token ."]) expect(pathInCommand(command, wt, judge), command).toBeUndefined();
+  });
+});
+
+describe("folders a program moves to, with Windows paths (#226 round 8)", () => {
+  // test/authority/link-reach.test.ts runs these on the CI's Windows too; here the paths are
+  // Windows' own on any OS: wt is C:\proj-worktrees\w1, three folders below the drive.
+  const config = { ...DEFAULT_CONFIG, orchestratorBash: ["git", "make", "tar", "npm"], workerBash: ["git", "make", "tar", "npm"] };
+  const toNetrc = "../../Users/me/.netrc";
+
+  it("places git -C (stacking), make -C and tar -C as Windows folders", () => {
+    expect(workingDirs(["git", "-C", "src", "-C", "..", "diff"], wt)).toEqual([wt, wt + "\\src", wt + "\\src\\.."]);
+    expect(workingDirs(["tar", "cfC", "o.tar", "d", "x"], wt)).toEqual([wt, wt + "\\d"]);
+    expect(workingDirs(["make", "-C", "/c/x"], wt)).toEqual([wt, "C:\\x"]);
+  });
+
+  it("refuses a relative path that reaches a credential only from the folder git, make or tar moves to", () => {
+    for (const rel of [`../${toNetrc}`, `'..\\..\\..\\Users\\me\\.netrc'`]) {
+      for (const command of [`git -C src diff ${rel} a.md`, `git -C in -C ../src diff ${rel} a.md`, `git --work-tree=src diff ${rel}`, `make -C src -f ${rel}`, `tar -C src -cf a.md ${rel}`]) {
+        expect(pathInCommand(command, wt, judge), command).toBeDefined();
+        refusedEverywhere("Bash", { command }, config);
+      }
+    }
+    expect(pathInCommand("git -C src diff ../a.md a.md", wt, judge)).toBeUndefined();
+  });
+
+  it("judges a folder git diff is given by everything under it", () => {
+    for (const relHome of ["../../Users/me", "'..\\..\\Users\\me'"]) {
+      for (const command of [`git diff ${relHome} a.md`, `git diff --no-index ${relHome} a.md`]) {
+        expect(pathInCommand(command, wt, judge), command).toBeDefined();
+        refusedEverywhere("Bash", { command }, config);
+      }
+    }
+    expect(pathInCommand("git diff src", wt, judge)).toBeUndefined();
   });
 });

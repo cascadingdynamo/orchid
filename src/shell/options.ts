@@ -14,6 +14,13 @@ import path from "node:path";
  * after zip's -i/-x lists) is reported as only maybe given. A check that an option turns something
  * dangerous on counts a maybe as given (mayHave); a check that an option turns it off counts only
  * a sure one (surelyHas).
+ *
+ * Round 8: the programs a configured list may run over whole folders (zip, tar, gtar, bsdtar, cp,
+ * rsync, tree) also carry an allowlist (`allowed`): the options Orchid understands and has judged
+ * safe, or knows how to judge (the ones that follow links, the ones whose value names a file). An
+ * option outside it, or one the reader cannot place, means the command is not auto-allowed
+ * (unallowedOption). Listing the dangerous options instead missed each one nobody had listed yet
+ * (rsync -F, tree --info, bsdtar -W).
  */
 
 /** How one program reads its options. */
@@ -38,6 +45,13 @@ export interface OptionTable {
   oldStyle?: boolean;
   /** zip's: a short option may be two letters (`-tt`, `-ds`), tried before one; a trailing `-` negates (`-X-`). */
   twoLetter?: boolean;
+  /** bsdtar's: `-W name[=value]` is the long option `--name[=value]`. */
+  wLong?: boolean;
+  /**
+   * The options Orchid has judged for this program, by canonical name (`-r`, `--recursive`; a
+   * negated zip option as `-y-`). Absent: the program is not read by an allowlist.
+   */
+  allowed?: string[];
 }
 
 /** One option as read: every name it may be (one when sure), and its value. */
@@ -47,6 +61,8 @@ export interface ReadOption {
   value?: string;
   /** Read for sure: its name is one, and nothing before it was in doubt. */
   sure: boolean;
+  /** zip's trailing `-` (`-y-`): the option is turned off. */
+  negated?: boolean;
 }
 
 const ZIP_FLAGS = [
@@ -72,6 +88,23 @@ const ZIP: OptionTable = {
   ],
   abbreviate: true,
   twoLetter: true,
+  // Not: -m/--move (deletes what it stores), -TT/--unzip-command (runs a command), -@/--names-stdin
+  // (names from a list), -f/--freshen, -u/--update and -FS/--filesync (re-read the files the archive
+  // names, a list Orchid does not see), -U/--copy-entries, -DF, -FI/--fifo (reads pipes),
+  // -UN/--unicode, any negation.
+  allowed: [
+    ..."0123456789".split("").map((n) => `-${n}`), "-A", "-b", "-c", "-d", "-D", "-db", "-dc", "-dd", "-dg", "-ds", "-du", "-dv", "-e", "-F", "-FF",
+    "-fd", "-fz", "-g", "-h", "-h2", "-?", "-i", "-j", "-J", "-k", "-l", "-ll", "-L", "-la", "-lf", "-li", "-MM", "-n", "-nw", "-o", "-O", "-p", "-P", "-q", "-r",
+    "-R", "-RE", "-s", "-sb", "-sc", "-sd", "-sf", "-so", "-sp", "-su", "-sU", "-sv", "-t", "-tt", "-T", "-v", "-ws", "-x", "-X", "-y", "-z", "-Z",
+    "--store", ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `--compress-${n}`), "--adjust-sfx", "--entry-comments", "--delete", "--display-bytes",
+    "--display-counts", "--display-dots", "--display-globaldots", "--display-usize", "--display-volume", "--no-dir-entries", "--encrypt", "--fix", "--fixfix",
+    "--force-descriptors", "--force-zip64", "--grow", "--help", "--more-help", "--junk-paths", "--DOS-names", "--to-crlf",
+    "--from-crlf", "--log-append", "--log-info", "--license", "--must-match", "--no-wild", "--latest-time", "--paths", "--quiet", "--recurse-paths",
+    "--recurse-patterns", "--regex", "--split-pause", "--split-verbose", "--split-bell", "--show-command", "--show-debug", "--show-files", "--show-options",
+    "--show-unicode", "--show-just-unicode", "--test", "--verbose", "--version", "--wild-stop-dirs", "--strip-extra", "--symlinks",
+    "--archive-comment", "--temp-path", "--dot-size", "--logfile-path", "--suffixes", "--output-file", "--password", "--split-size", "--from-date",
+    "--before-date", "--compression-method", "--include", "--exclude",
+  ],
 };
 
 const GNU_TAR_LONG_VALUED = [
@@ -81,13 +114,43 @@ const GNU_TAR_LONG_VALUED = [
   "--newer", "--newer-mtime", "--no-quote-chars", "--owner", "--owner-map", "--pax-option", "--quote-chars", "--quoting-style",
   "--record-size", "--rmt-command", "--rsh-command", "--sort", "--sparse-version", "--starting-file", "--strip-components", "--tape-length",
   "--to-command", "--transform", "--use-compress-program", "--volno-file", "--warning", "--xattrs-exclude", "--xattrs-include", "--xform",
+  "--mtime", "--suffix",
+];
+
+/**
+ * The GNU tar options Orchid has judged. Not: -I/--use-compress-program, --to-command,
+ * --checkpoint-action, -F/--info-script/--new-volume-script, --rsh-command, --rmt-command (each runs
+ * a command); -P/--absolute-names (writes anywhere on extract); --remove-files, --unlink-first,
+ * --recursive-unlink, --overwrite (delete); -T/--files-from (names from a list); --exclude-ignore*,
+ * --exclude-vcs-ignores, --exclude-caches*, --exclude-tag* (read or test a named file in every
+ * folder); -M, -L, -g, -G, --index-file, --volno-file, --pax-option.
+ */
+const GNU_TAR_ALLOWED = [
+  "-c", "-t", "-x", "-r", "-u", "-f", "-C", "-v", "-z", "-j", "-J", "-Z", "-a", "-h", "-p", "-k", "-m", "-O", "-S", "-W", "-X", "-N", "-b", "-B", "-i",
+  "-l", "-o", "-s", "-w", "-H", "-V", "-K",
+  "--create", "--list", "--extract", "--get", "--append", "--update", "--delete", "--file", "--directory", "--verbose", "--gzip", "--gunzip", "--ungzip",
+  "--bzip2", "--xz", "--lzip", "--lzma", "--lzop", "--zstd", "--compress", "--uncompress", "--auto-compress", "--no-auto-compress", "--dereference",
+  "--hard-dereference", "--preserve-permissions", "--same-permissions", "--no-same-permissions", "--same-owner", "--no-same-owner", "--numeric-owner",
+  "--keep-old-files", "--keep-newer-files", "--skip-old-files", "--touch", "--to-stdout", "--sparse", "--sparse-version", "--verify", "--exclude",
+  "--exclude-from", "--exclude-backups", "--exclude-vcs", "--anchored", "--no-anchored", "--ignore-case", "--no-ignore-case", "--wildcards",
+  "--no-wildcards", "--wildcards-match-slash", "--no-wildcards-match-slash", "--newer", "--after-date", "--newer-mtime", "--blocking-factor",
+  "--record-size", "--read-full-records", "--ignore-zeros", "--format", "--label", "--owner", "--group", "--owner-map", "--group-map", "--mode",
+  "--mtime", "--clamp-mtime", "--sort", "--totals", "--one-file-system", "--no-recursion", "--recursion", "--transform", "--xform",
+  "--strip-components", "--show-transformed-names", "--show-stored-names", "--show-omitted-dirs", "--full-time", "--utc", "--quoting-style",
+  "--quote-chars", "--no-quote-chars", "--force-local", "--posix", "--old-archive", "--portability", "--check-links", "--acls", "--no-acls", "--xattrs",
+  "--no-xattrs", "--xattrs-include", "--xattrs-exclude", "--selinux", "--no-selinux", "--warning", "--interactive", "--confirmation",
+  "--delay-directory-restore", "--no-delay-directory-restore", "--no-overwrite-dir", "--keep-directory-symlink", "--one-top-level", "--backup",
+  "--suffix", "--occurrence", "--starting-file", "--preserve-order", "--same-order", "--null", "--no-null", "--unquote", "--no-unquote",
+  "--verbatim-files-from", "--no-verbatim-files-from", "--help", "--usage", "--version", "--show-defaults", "--hole-detection", "--check-device",
+  "--no-check-device", "--seek", "--no-seek", "--block-number", "--checkpoint", "--ignore-failed-read", "--restrict", "--add-file", "--atime-preserve",
+  "--test-label",
 ];
 
 /** GNU tar 1.35, as `tar --help` lists them. */
 const GNU_TAR: OptionTable = {
   valued: ["b", "C", "f", "F", "g", "H", "I", "K", "L", "N", "T", "V", "X"],
   longValued: GNU_TAR_LONG_VALUED,
-  longOptional: ["--atime-preserve", "--backup", "--checkpoint", "--mtime", "--occurrence", "--one-top-level", "--suffix", "--totals"],
+  longOptional: ["--atime-preserve", "--backup", "--checkpoint", "--occurrence", "--one-top-level", "--totals"],
   long: [
     "--absolute-names", "--acls", "--anchored", "--append", "--auto-compress", "--block-number", "--bzip2", "--catenate", "--check-device",
     "--check-links", "--clamp-mtime", "--compare", "--compress", "--concatenate", "--confirmation", "--create", "--delay-directory-restore",
@@ -106,11 +169,12 @@ const GNU_TAR: OptionTable = {
   ],
   abbreviate: true,
   oldStyle: true,
+  allowed: GNU_TAR_ALLOWED,
 };
 
 /** libarchive's bsdtar 3.8, as bsdtar(1) lists them (it takes any prefix that fits one long option). */
 const BSDTAR: OptionTable = {
-  valued: ["b", "C", "f", "I", "s", "T", "X"],
+  valued: ["b", "C", "f", "I", "s", "T", "W", "X"],
   longValued: [
     "--block-size", "--cd", "--directory", "--exclude", "--exclude-from", "--file", "--files-from", "--format", "--gid", "--gname", "--include",
     "--mtime", "--newer", "--newer-mtime", "--newer-mtime-than", "--newer-than", "--older", "--older-mtime", "--older-mtime-than", "--older-than",
@@ -128,6 +192,22 @@ const BSDTAR: OptionTable = {
   ],
   abbreviate: true,
   oldStyle: true,
+  wLong: true,
+  // Not: --use-compress-program, --options, --passphrase (opaque or run a command); -P/--insecure,
+  // --chroot (write anywhere on extract); -T/-I/--files-from (names from a list); --lrzip, --grzip.
+  allowed: [
+    "-c", "-t", "-x", "-r", "-u", "-f", "-C", "-v", "-z", "-j", "-J", "-Z", "-y", "-a", "-L", "-h", "-H", "-p", "-k", "-m", "-n", "-O", "-q", "-S", "-w",
+    "-X", "-s", "-b", "-o", "-U",
+    "--create", "--list", "--extract", "--append", "--update", "--file", "--cd", "--directory", "--verbose", "--gzip", "--gunzip", "--bzip2", "--bunzip2",
+    "--bzip", "--xz", "--lzma", "--lzip", "--lzop", "--lz4", "--zstd", "--compress", "--auto-compress", "--dereference", "--exclude", "--include",
+    "--exclude-from", "--exclude-vcs", "--format", "--gid", "--gname", "--uid", "--uname", "--numeric-owner", "--keep-newer-files", "--keep-old-files",
+    "--mtime", "--clamp-mtime", "--newer", "--newer-mtime", "--newer-than", "--newer-mtime-than", "--older", "--older-mtime", "--older-than",
+    "--older-mtime-than", "--no-recursion", "--norecurse", "--null", "--one-file-system", "--preserve-permissions", "--same-permissions",
+    "--no-same-permissions", "--same-owner", "--no-same-owner", "--strip-components", "--to-stdout", "--totals", "--unlink", "--unlink-first",
+    "--version", "--help", "--acls", "--no-acls", "--xattrs", "--no-xattrs", "--no-xattr", "--fflags", "--no-fflags", "--mac-metadata",
+    "--no-mac-metadata", "--read-sparse", "--no-read-sparse", "--safe-writes", "--no-safe-writes", "--check-links", "--fast-read", "--ignore-zeros",
+    "--interactive", "--confirmation", "--b64encode", "--uuencode", "--modification-time", "--posix", "--block-size", "--nodump", "--disable-copyfile",
+  ],
 };
 
 /** GNU make 4.4. */
@@ -156,28 +236,82 @@ const CP: OptionTable = {
     "--verbose", "--keep-directory-symlink", "--one-file-system", "--help", "--version",
   ],
   abbreviate: true,
+  // Not: --copy-contents (reads devices and pipes as files), -Z/--context.
+  allowed: [
+    "-a", "-b", "-d", "-f", "-H", "-i", "-l", "-L", "-n", "-P", "-p", "-R", "-r", "-s", "-S", "-t", "-T", "-u", "-v", "-x",
+    "--archive", "--attributes-only", "--backup", "--debug", "--force", "--interactive", "--link", "--dereference", "--no-clobber", "--no-dereference",
+    "--preserve", "--no-preserve", "--parents", "--recursive", "--reflink", "--remove-destination", "--sparse", "--strip-trailing-slashes", "--suffix",
+    "--symbolic-link", "--target-directory", "--no-target-directory", "--update", "--verbose", "--keep-directory-symlink", "--one-file-system", "--help",
+    "--version",
+  ],
 };
+
+/**
+ * The rsync flags (no value) Orchid has judged; `--no-<name>` of each is judged too. Not: -e/--rsh,
+ * --rsync-path (run a command); -F, -C/--cvs-exclude (read a named file in every folder);
+ * --files-from (names from a list); --remove-source-files (deletes); --compare-dest, --copy-dest,
+ * --link-dest (read another folder whole); --read-batch, --write-batch, --only-write-batch,
+ * --early-input, --password-file, --copy-devices, --write-devices, and the daemon and network options.
+ */
+const RSYNC_FLAGS = [
+  "--verbose", "--quiet", "--no-motd", "--checksum", "--archive", "--recursive", "--relative", "--no-implied-dirs", "--backup", "--update", "--inplace",
+  "--append", "--append-verify", "--dirs", "--mkpath", "--links", "--copy-links", "--copy-unsafe-links", "--safe-links", "--munge-links",
+  "--copy-dirlinks", "--keep-dirlinks", "--hard-links", "--perms", "--executability", "--acls", "--xattrs", "--owner", "--group", "--devices",
+  "--specials", "--times", "--atimes", "--open-noatime", "--crtimes", "--omit-dir-times", "--omit-link-times", "--super", "--fake-super", "--sparse",
+  "--preallocate", "--dry-run", "--whole-file", "--one-file-system", "--existing", "--ignore-non-existing", "--ignore-existing", "--delete",
+  "--delete-before", "--delete-during", "--delete-delay", "--delete-after", "--delete-excluded", "--ignore-missing-args", "--delete-missing-args",
+  "--ignore-errors", "--force", "--partial", "--delay-updates", "--prune-empty-dirs", "--numeric-ids", "--ignore-times", "--size-only", "--fuzzy",
+  "--compress", "--from0", "--old-args", "--secluded-args", "--protect-args", "--stats", "--8-bit-output", "--human-readable", "--progress",
+  "--itemize-changes", "--list-only", "--fsync", "--help", "--version",
+];
+const RSYNC_VALUED = [
+  "--info", "--debug", "--stderr", "--backup-dir", "--suffix", "--chmod", "--checksum-choice", "--cc", "--block-size", "--rsh", "--rsync-path",
+  "--max-delete", "--max-size", "--min-size", "--max-alloc", "--partial-dir", "--usermap", "--groupmap", "--chown", "--timeout", "--contimeout",
+  "--modify-window", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest", "--compress-choice", "--zc", "--compress-level", "--zl",
+  "--compress-threads", "--zt", "--skip-compress", "--filter", "--exclude", "--exclude-from", "--include", "--include-from", "--files-from",
+  "--copy-as", "--address", "--port", "--sockopts", "--outbuf", "--remote-option", "--out-format", "--log-file", "--log-file-format",
+  "--password-file", "--early-input", "--bwlimit", "--stop-after", "--stop-at", "--write-batch", "--only-write-batch", "--read-batch",
+  "--protocol", "--iconv", "--checksum-seed",
+];
 
 /** rsync 3.4 (popt: long options are exact). */
 const RSYNC: OptionTable = {
   valued: ["B", "e", "f", "M", "T", "@"],
-  longValued: [
-    "--info", "--debug", "--stderr", "--backup-dir", "--suffix", "--chmod", "--checksum-choice", "--cc", "--block-size", "--rsh", "--rsync-path",
-    "--max-delete", "--max-size", "--min-size", "--max-alloc", "--partial-dir", "--usermap", "--groupmap", "--chown", "--timeout", "--contimeout",
-    "--modify-window", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest", "--compress-choice", "--zc", "--compress-level", "--zl",
-    "--compress-threads", "--zt", "--skip-compress", "--filter", "--exclude", "--exclude-from", "--include", "--include-from", "--files-from",
-    "--copy-as", "--address", "--port", "--sockopts", "--outbuf", "--remote-option", "--out-format", "--log-file", "--log-file-format",
-    "--password-file", "--early-input", "--bwlimit", "--stop-after", "--stop-at", "--write-batch", "--only-write-batch", "--read-batch",
-    "--protocol", "--iconv", "--checksum-seed",
+  longValued: RSYNC_VALUED,
+  long: [
+    ...RSYNC_FLAGS, ...RSYNC_FLAGS.map((f) => `--no-${f.slice(2)}`), "--remove-source-files", "--cvs-exclude", "--copy-devices", "--write-devices",
+    "--blocking-io", "--ipv4", "--ipv6", "--daemon", "--no-detach", "--trust-sender",
   ],
   abbreviate: false,
+  allowed: [
+    ..."vqarlLkKHpEXAogDtUNOJSnWxzucbdRihPmys80I".split("").map((c) => `-${c}`), "-f", "-T", "-B", "-@",
+    ...RSYNC_FLAGS, ...RSYNC_FLAGS.map((f) => `--no-${f.slice(2)}`),
+    "--info", "--debug", "--stderr", "--backup-dir", "--suffix", "--chmod", "--checksum-choice", "--cc", "--block-size", "--max-delete", "--max-size",
+    "--min-size", "--max-alloc", "--partial-dir", "--usermap", "--groupmap", "--chown", "--timeout", "--modify-window", "--temp-dir",
+    "--compress-choice", "--zc", "--compress-level", "--zl", "--compress-threads", "--zt", "--skip-compress", "--filter", "--exclude", "--exclude-from",
+    "--include", "--include-from", "--outbuf", "--out-format", "--log-file", "--log-file-format", "--bwlimit", "--stop-after", "--stop-at", "--iconv",
+    "--checksum-seed",
+  ],
 };
 
 /** tree 2. */
 const TREE: OptionTable = {
   valued: ["L", "P", "I", "o", "H", "T"],
-  longValued: ["--filelimit", "--timefmt", "--sort", "--charset", "--fromfile", "--infofile", "--hintro", "--houtro", "--gitfile"],
+  longValued: ["--filelimit", "--timefmt", "--sort", "--charset", "--infofile", "--hintro", "--houtro", "--gitfile", "--scheme", "--authority", "--compress"],
+  long: [
+    "--gitignore", "--matchdirs", "--metafirst", "--ignore-case", "--nolinks", "--inodes", "--device", "--dirsfirst", "--filesfirst", "--si", "--du",
+    "--prune", "--fromfile", "--fromtabfile", "--fflinks", "--info", "--noreport", "--hyperlink", "--opt-toggle", "--condense", "--version", "--help",
+    "--acl", "--selinux",
+  ],
   abbreviate: false,
+  // Not: -R (writes a page in every folder), --gitignore and --info (read a named file in every
+  // folder), --fromfile/--fromtabfile/--fflinks (names from a list), --opt-toggle (turns options off).
+  allowed: [
+    ..."adlfxLPIoqNQpugshDFvtcUriASnCXJHT".split("").map((c) => `-${c}`),
+    "--filelimit", "--timefmt", "--sort", "--charset", "--infofile", "--hintro", "--houtro", "--gitfile", "--scheme", "--authority", "--compress",
+    "--matchdirs", "--metafirst", "--ignore-case", "--nolinks", "--inodes", "--device", "--dirsfirst", "--filesfirst", "--si", "--du", "--prune",
+    "--noreport", "--hyperlink", "--condense", "--version", "--help", "--acl", "--selinux",
+  ],
 };
 
 /** Programs whose only options that matter here move them to a folder (src/shell/walk.ts workingDirs). */
@@ -240,7 +374,8 @@ function longCandidates(given: string, table: OptionTable): string[] {
 /**
  * A program's options as it reads them, by its table: each option with every name it may be and
  * its value, and the operands. GNU-style: options after operands count too (zip, tar and GNU tools
- * permute), up to `--`. Undefined when the program has no table.
+ * permute), up to `--`. bsdtar's `-W name[=value]` is read as `--name[=value]`, its value the next
+ * word when the option takes one and none is attached. Undefined when the program has no table.
  */
 export function readOptions(program: string, rawArgs: readonly string[]): { options: ReadOption[]; operands: string[] } | undefined {
   const table = optionTable(program);
@@ -250,29 +385,34 @@ export function readOptions(program: string, rawArgs: readonly string[]): { opti
   const operands: string[] = [];
   // Once an option could not be placed, nothing after it is sure: it may have taken a value.
   let doubt = false;
+  let i = 0;
   const shortKnown = (o: string) => table.valued.includes(o) || (table.optional ?? []).includes(o) || (table.list ?? []).includes(o) || (table.flags ? table.flags.includes(o) : true);
-  for (let i = 0; i < args.length; i++) {
+  /** A long option, `--name` or `--name=value`: its value attached, or the next word when it takes one. */
+  const readLong = (a: string) => {
+    const eq = a.indexOf("=");
+    const given = eq < 0 ? a : a.slice(0, eq);
+    const could = longCandidates(given, table);
+    if (!could.length) {
+      doubt = true;
+      options.push({ could: [given], sure: false });
+      return;
+    }
+    const sure = !doubt && could.length === 1;
+    if (could.length > 1) doubt = true;
+    const takes = could.some((c) => table.longValued.includes(c));
+    const list = could.some((c) => c === "--include" || c === "--exclude") && table === ZIP;
+    const value = eq >= 0 ? a.slice(eq + 1) : takes ? args[++i] : undefined;
+    options.push({ could, ...(value !== undefined ? { value } : {}), sure });
+    if (list) doubt = true;
+  };
+  for (; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") {
       operands.push(...args.slice(i + 1));
       break;
     }
     if (a.startsWith("--") && a.length > 2) {
-      const eq = a.indexOf("=");
-      const given = eq < 0 ? a : a.slice(0, eq);
-      const could = longCandidates(given, table);
-      if (!could.length) {
-        doubt = true;
-        options.push({ could: [given], sure: false });
-        continue;
-      }
-      const sure = !doubt && could.length === 1;
-      if (could.length > 1) doubt = true;
-      const takes = could.some((c) => table.longValued.includes(c));
-      const list = could.some((c) => c === "--include" || c === "--exclude") && table === ZIP;
-      const value = eq >= 0 ? a.slice(eq + 1) : takes ? args[++i] : undefined;
-      options.push({ could, ...(value !== undefined ? { value } : {}), sure });
-      if (list) doubt = true;
+      readLong(a);
       continue;
     }
     if (a.startsWith("-") && a.length > 1) {
@@ -285,11 +425,13 @@ export function readOptions(program: string, rawArgs: readonly string[]): { opti
           options.push({ could: [`-${o}`], sure: false });
           continue;
         }
-        if (table.twoLetter && a[j] === "-") j++;
         if (table.valued.includes(o)) {
           const rest = a.slice(j);
           const value = rest !== "" ? (table.twoLetter && rest.startsWith("=") ? rest.slice(1) : rest) : args[++i];
-          options.push({ could: [`-${o}`], ...(value !== undefined ? { value } : {}), sure: !doubt });
+          if (table.wLong && o === "W") {
+            if (value === undefined) options.push({ could: ["-W"], sure: false });
+            else readLong(`--${value}`);
+          } else options.push({ could: [`-${o}`], ...(value !== undefined ? { value } : {}), sure: !doubt });
           break;
         }
         if ((table.optional ?? []).includes(o)) {
@@ -303,7 +445,10 @@ export function readOptions(program: string, rawArgs: readonly string[]): { opti
           doubt = true;
           break;
         }
-        options.push({ could: [`-${o}`], sure: !doubt });
+        // zip's trailing `-` turns the option off (`-y-`).
+        const negated = table.twoLetter === true && a[j] === "-";
+        if (negated) j++;
+        options.push({ could: [`-${o}`], sure: !doubt, ...(negated ? { negated } : {}) });
       }
       continue;
     }
@@ -318,8 +463,31 @@ export function mayHave(program: string, args: readonly string[], names: readonl
   return read !== undefined && read.options.some((o) => o.could.some((c) => names.includes(c)));
 }
 
-/** Whether one of `names` is given for sure (for an option that turns something dangerous off, such as zip -y). */
-export function surelyHas(program: string, args: readonly string[], names: readonly string[]): boolean {
+/**
+ * Whether one of `names` is given for sure and not turned off (for an option that turns something
+ * dangerous off, such as zip -y), and none of `cancels` may be given (zip -k, which stores what
+ * links lead to whatever -y says).
+ */
+export function surelyHas(program: string, args: readonly string[], names: readonly string[], cancels: readonly string[] = []): boolean {
   const read = readOptions(program, args);
-  return read !== undefined && read.options.some((o) => o.sure && o.could.length === 1 && names.includes(o.could[0]!));
+  if (read === undefined) return false;
+  if (read.options.some((o) => o.could.some((c) => cancels.includes(c) || (o.negated && names.includes(c))))) return false;
+  return read.options.some((o) => o.sure && !o.negated && o.could.length === 1 && names.includes(o.could[0]!));
+}
+
+/**
+ * The first option of a command that its program's allowlist (OptionTable.allowed) lacks, or that
+ * may be one it lacks (an abbreviation that fits one, an option the reader cannot place), by its
+ * canonical name (`-y-` for a negated zip option); undefined when every option is in it, or the
+ * program has no allowlist.
+ */
+export function unallowedOption(program: string, args: readonly string[]): string | undefined {
+  const allowed = optionTable(program)?.allowed;
+  const read = readOptions(program, args);
+  if (!allowed || !read) return undefined;
+  for (const o of read.options) {
+    const bad = o.could.find((c) => !allowed.includes(o.negated ? `${c}-` : c));
+    if (bad !== undefined) return o.negated ? `${bad}-` : bad;
+  }
+  return undefined;
 }

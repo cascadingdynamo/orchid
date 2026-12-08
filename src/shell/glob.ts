@@ -14,10 +14,10 @@ import { lstatSync, readdirSync } from "node:fs";
  *
  * Matching is wider than bash's, never narrower (the design rule: when Orchid cannot be sure what a
  * pattern means, it reaches further): `*` and `?` also match a leading dot (as with dotglob); a
- * component that starts with a `.` or a bracket also matches `.` and `..` (bash 5.1 and earlier, or
+ * component that starts with a `.` also matches `.` and `..` (bash 5.1 and earlier, or
  * globskipdots off); every bracket expression (`[a-z]`, `[[:alpha:]]`, `[[=n=]]`, `[z-a]`, `[]]`)
  * matches any text, from its `[` to the last `]` of the component, so no reading of where a bracket
- * ends is narrower than bash's; and on Windows and macOS letters match in either case. `**` matches
+ * ends is narrower than bash's; and letters match in either case on every platform (nocaseglob). `**` matches
  * as `*` does and, as with globstar, any depth of real folders below (never through a link, as
  * bash 4.3 and later). No pattern can make it throw.
  *
@@ -87,7 +87,8 @@ export function componentRegex(component: string): RegExp {
     } else re += escape(c);
   }
   try {
-    return new RegExp(`^${re}$`, process.platform === "win32" || process.platform === "darwin" ? "i" : "");
+    // Letters match in either case on every platform: bash's nocaseglob, which a command may turn on (round 8).
+    return new RegExp(`^${re}$`, "i");
   } catch {
     // Not expected (every character is escaped); a pattern Orchid cannot read matches everything.
     return /^[\s\S]*$/;
@@ -96,8 +97,12 @@ export function componentRegex(component: string): RegExp {
 
 const escape = (c: string) => c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 
-/** Whether a component may match `.` and `..`: it starts with a dot (marked or not) or a bracket. */
-const matchesDots = (component: string) => component[0] === "." || component[0] === "[" || (component[0] === LIT && component[1] === ".");
+/**
+ * Whether a component may match `.` and `..`: it starts with a dot, marked or not. bash matches a
+ * leading dot only by a dot written as one, never by a bracket (`[.]*` does not match `..`, with
+ * dotglob or globskipdots off too), so a leading bracket is not counted (round 8).
+ */
+const matchesDots = (component: string) => component[0] === "." || (component[0] === LIT && component[1] === ".");
 
 /** Undefined: past a cap, or a folder that could not be read for a reason other than not being there. */
 class Over extends Error {}

@@ -8,7 +8,7 @@ import { decidePermission, pathHitInCommand, pathInCommand, recursiveReader, typ
 import { componentRegex, DIR_CAP, globEscape, globMatches, globUnescape, LIT, MATCH_CAP } from "../../src/shell/glob.js";
 import { mayHave, normalizeArgs, optionTable, readOptions, surelyHas } from "../../src/shell/options.js";
 import { parseShell, type Command } from "../../src/shell/shell.js";
-import { UNKNOWN, workingDirs } from "../../src/shell/walk.js";
+import { UNKNOWN, windowsPath, workingDirs } from "../../src/shell/walk.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -226,10 +226,11 @@ describe("one option reader per program (#226 round 7)", () => {
   });
 
   it("reads tar's and make's folder options through the same reader", () => {
-    const at = "/w/p";
-    expect(workingDirs(["tar", "cfC", "o.tar", "d", "x"], at)).toEqual([at, "/w/p/d"]);
-    expect(workingDirs(["tar", "-xCf", "d", "a.tar"], at)).toEqual([at, "/w/p/f"]);
-    expect(workingDirs(["make", "-kC", "d"], at)).toEqual([at, "/w/p/d"]);
+    // The folders as this OS writes them: Git Bash's `/w/p` is `W:\\p` on Windows.
+    const at = windowsPath("/w/p");
+    expect(workingDirs(["tar", "cfC", "o.tar", "d", "x"], at)).toEqual([at, windowsPath("/w/p/d")]);
+    expect(workingDirs(["tar", "-xCf", "d", "a.tar"], at)).toEqual([at, windowsPath("/w/p/f")]);
+    expect(workingDirs(["make", "-kC", "d"], at)).toEqual([at, windowsPath("/w/p/d")]);
     // A letter make's table does not list before -C: which word is its value is not sure.
     expect(workingDirs(["make", "-ZC", "d"], at)).toContain(UNKNOWN);
     expect(mayHave("tar", ["chf", "o.tar", "in"], ["-h"])).toBe(true);
