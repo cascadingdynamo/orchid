@@ -4,6 +4,8 @@ export interface DocArea {
   name: string;
   code: string[];
   docs: string[];
+  /** `before-merge`: a PR touching this area's code merges only after a blind review passes it (#110). */
+  review?: "before-merge";
 }
 
 export interface DocsConfig {

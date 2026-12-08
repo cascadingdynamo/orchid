@@ -278,7 +278,8 @@ export function releaseGates(root, config, forge) {
  * head, the stream's tasks are done, its links are there, its review is clean (no open review
  * warning on its tasks, nobody asking for changes on the forge) and the required checks passed
  * on that exact commit. Otherwise nothing is merged and `problems` says why. `beforeMerge` runs
- * once all of that holds and may still hold the merge (the owner's yes on high-risk work).
+ * once all of that holds and may still hold the merge (the owner's yes on high-risk work); it gets
+ * the base's head as the forge says it is (`baseSha`), never a local ref an agent could move.
  */
 export async function mergeStreamPr(env, stream, beforeMerge) {
     const { ledger, root, config, pulls } = env;
@@ -338,7 +339,7 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         if (notGreen)
             out.problems.push(`CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen}).`);
     }
-    const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha });
+    const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha, baseSha: real.sha });
     if (held)
         out.problems.push(held);
     if (out.problems.length) {

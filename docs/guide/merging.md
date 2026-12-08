@@ -40,6 +40,10 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    - the PR body has its links (the `pr_links` gate, read from the PR on the forge; it blocks in
      block or strict mode, including the strict mode of a high-risk task);
    - the required checks passed on that exact commit;
+   - when it changes a critical area (`"review": "before-merge"` in `docs/doc-map.json`), a
+     blind review of that exact commit passed it
+     ([Review before merge](honesty.md#review-before-merge-for-critical-areas)); this holds when
+     you run `stream merge` too;
    - main in the main checkout, and its tracking ref, are on main as the forge has it. If either
      holds commits the forge's main doesn't, nothing merges until you reset it, and the refusal
      names those commits. Orchid never moves it back itself
