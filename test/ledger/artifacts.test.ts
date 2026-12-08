@@ -58,6 +58,15 @@ function zip(files: Record<string, string | Buffer>, o: { stored?: boolean; encr
   return Buffer.concat([...locals, cd, end]);
 }
 
+/** Set the checksum of the tar header at the start of `buf`, as tar writes it (unsigned sum, checksum field as spaces). */
+function tarSum(buf: Buffer): Buffer {
+  buf.fill(0x20, 148, 156);
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += buf[i]!;
+  buf.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "latin1");
+  return buf;
+}
+
 /** A ustar archive of `files`. */
 function tar(files: Record<string, string | Buffer>): Buffer {
   const parts: Buffer[] = [];
@@ -69,7 +78,7 @@ function tar(files: Record<string, string | Buffer>): Buffer {
     head.write(data.length.toString(8).padStart(11, "0") + "\0", 124, "latin1");
     head.write("0", 156, "latin1");
     head.write("ustar\0" + "00", 257, "latin1");
-    parts.push(head, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+    parts.push(tarSum(head), data, Buffer.alloc((512 - (data.length % 512)) % 512));
   }
   return Buffer.concat([...parts, Buffer.alloc(1024)]);
 }
@@ -199,7 +208,7 @@ function tarWithSize(size: string, content = "x"): Buffer {
   head.write("0", 156, "latin1");
   head.write("ustar\0" + "00", 257, "latin1");
   const data = Buffer.from(content);
-  return Buffer.concat([head, data, Buffer.alloc((512 - (data.length % 512)) % 512), Buffer.alloc(1024)]);
+  return Buffer.concat([tarSum(head), data, Buffer.alloc((512 - (data.length % 512)) % 512), Buffer.alloc(1024)]);
 }
 
 describe("broken archives are refused, never looped over (#136 second review)", () => {
@@ -239,7 +248,7 @@ function tarHead(name: string, type: string, data: string | Buffer = "", size?: 
   head.write((size ?? body.length).toString(8).padStart(11, "0") + "\0", 124, "latin1");
   head.write(type, 156, "latin1");
   head.write("ustar\0" + "00", 257, "latin1");
-  return Buffer.concat([head, body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+  return Buffer.concat([tarSum(head), body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
 }
 
 /** A pax extended header body of `records` (key=value pairs). */
@@ -398,10 +407,12 @@ describe("the #224 review's archives: everything that leaves is scanned, and zip
   it("scans the whole tar: header fields, entries after the end blocks, padding", () => {
     const link = tarHead("l", "2");
     link.write(FAKE.ghp, 157, "latin1");
+    tarSum(link);
     expect(artifactProblem("F_link.tar", tarOf(link))).toMatch(notShared);
     expect(artifactProblem("F_link.tgz", gzipSync(tarOf(link)))).toMatch(notShared);
     const owner = tarHead("a.txt", "0", "fine");
     owner.write(FAKE.xox, 265, "latin1");
+    tarSum(owner);
     expect(artifactProblem("u.tar", tarOf(owner))).toMatch(/Slack token/);
     expect(artifactProblem("I_afterzero.tgz", gzipSync(Buffer.concat([tar({ "a.txt": GOOD }), tar({ "s.txt": SEC })])))).toMatch(notShared);
     const head = tarHead("a.txt", "0", GOOD).subarray(0, 512);
@@ -413,6 +424,7 @@ describe("the #224 review's archives: everything that leaves is scanned, and zip
   it("refuses a GNU sparse entry with extension blocks", () => {
     const sparse = tarHead("a.txt", "S", "fine");
     sparse[482] = 1;
+    tarSum(sparse);
     expect(artifactProblem("rows.tar", tarOf(sparse))).toMatch(/rows\.tar is not a tar Orchid can read/);
   });
 
@@ -568,10 +580,12 @@ describe("names every extractor might use are checked (#224 second review)", () 
     const gnu = tarHead(".git/config", "0", data);
     gnu.write("ustar  \0", 257, "latin1");
     gnu.write("x", 345, "latin1");
+    tarSum(gnu);
     expect(artifactProblem("P4.tar", tarOf(gnu))).toMatch(/\.git\/config in P4\.tar looks like it holds secrets/);
     // Under POSIX magic the prefix joins, and the name without it is checked too.
     const posix = tarHead(".env", "0", "A=1");
     posix.write("app", 345, "latin1");
+    tarSum(posix);
     expect(artifactProblem("p.tar", tarOf(posix))).toMatch(/\.env in p\.tar looks like it holds secrets|app\/\.env in p\.tar/);
   });
 
@@ -604,5 +618,75 @@ describe("names every extractor might use are checked (#224 second review)", () 
     const l3 = zLocal("c.txt", tail, 8, crc32(GOOD), GOOD.length);
     const c3 = zCentral("c.txt", 8, crc32(GOOD), tail.length, GOOD.length, 0);
     expect(artifactProblem("t.zip", Buffer.concat([l3, c3, zEnd(1, c3.length, l3.length)]))).toMatch(/looks like a zip but Orchid can't read it/);
+  });
+});
+
+
+describe("formats sniffed by their bytes, so no names go unchecked (#224 third review)", () => {
+  const data = Buffer.from("[remote]\n url = x\n");
+  /** A v7 tar: no magic, so no prefix, found by its checksum. */
+  const v7 = (name: string, body: Buffer = data) => {
+    const t = tarOf(tarHead(name, "0", body));
+    t.fill(0, 257, 265);
+    return tarSum(t);
+  };
+
+  it("reads a v7 tar (no magic) by its checksum, plain and gzipped (Q9)", () => {
+    expect(artifactProblem("Q9_v7.tar", v7(".git/config"))).toMatch(/\.git\/config in Q9_v7\.tar looks like it holds secrets/);
+    expect(artifactProblem("Q9.tgz", gzipSync(v7(".git/config")))).toMatch(/\.git\/config in Q9\.tgz looks like it holds secrets/);
+    expect(artifactProblem("old.dat", v7("notes.txt", Buffer.from(FAKE.key)))).toMatch(/notes\.txt in old\.dat contains what looks like a private key/);
+    expect(artifactProblem("old.tar", v7("notes.txt", Buffer.from("fine")))).toBeUndefined();
+  });
+
+  it("accepts a signed checksum, and refuses a tar header whose checksum is wrong or a v7 tar it cannot read", () => {
+    const signed = tarHead("a\xe9.txt", "0", "fine");
+    signed.write("a", 0, "latin1");
+    signed[1] = 0xe9;
+    signed.fill(0x20, 148, 156);
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += signed[i]! > 127 ? signed[i]! - 256 : signed[i]!;
+    signed.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "latin1");
+    expect(artifactProblem("s.tar", tarOf(signed))).toBeUndefined();
+    const wrong = tarHead("a.txt", "0", "fine");
+    wrong.write("000001\0 ", 148, "latin1");
+    expect(artifactProblem("w.tar", tarOf(wrong))).toMatch(/w\.tar is not a tar Orchid can read/);
+    // A second header with a bad checksum: GNU tar would skip ahead looking for one.
+    const second = tarHead("b.txt", "0", "fine");
+    second.write("000001\0 ", 148, "latin1");
+    expect(artifactProblem("w2.tar", tarOf(tarHead("a.txt", "0", "fine"), second))).toMatch(/not a tar Orchid can read/);
+    // A v7 tar that runs past its end.
+    expect(artifactProblem("cut.tar", v7("a.txt", Buffer.alloc(3000, 0x61)).subarray(0, 1024))).toMatch(/cut\.tar is not a tar Orchid can read/);
+  });
+
+  it("refuses compress, pack, lzip, lzop and other archives by their bytes, whatever the name (Q10)", () => {
+    const lzw = Buffer.from([0x1f, 0x9d, 0x90, 0x74, 0xde, 0x58, 0x2b, 0x67]);
+    expect(artifactProblem("Q10_secret.txt.Z", lzw)).toMatch(/cannot look inside/);
+    expect(artifactProblem("Q10b_renamed.dat", lzw)).toMatch(/cannot look inside/);
+    const magics: [string, Buffer][] = [
+      ["pack", Buffer.from([0x1f, 0xa0, 1, 2])],
+      ["lzip", Buffer.from("LZIP\x01\x0c", "latin1")],
+      ["lzop", Buffer.from("\x89LZO\0\r\n\x1a\n", "latin1")],
+      ["lz4", Buffer.from([0x04, 0x22, 0x4d, 0x18, 0x60])],
+      ["cab", Buffer.from("MSCF\0\0\0\0", "latin1")],
+      ["arj", Buffer.from([0x60, 0xea, 0x26, 0])],
+      ["ar", Buffer.from("!<arch>\ndebian-binary   ", "latin1")],
+      ["cpio newc", Buffer.from("070701000000", "latin1")],
+      ["cpio crc", Buffer.from("070702000000", "latin1")],
+      ["cpio odc", Buffer.from("070707000000", "latin1")],
+      ["cpio binary", Buffer.from([0xc7, 0x71, 0, 0])],
+      ["cpio binary swapped", Buffer.from([0x71, 0xc7, 0, 0])],
+      ["rar5", Buffer.from("Rar!\x1a\x07\x01\x00", "latin1")],
+      ["rpm", Buffer.from([0xed, 0xab, 0xee, 0xdb, 3, 0])],
+      ["iso", Buffer.concat([Buffer.alloc(0x8001), Buffer.from("CD001")])],
+    ];
+    for (const [what, bytes] of magics) expect(artifactProblem("blob.dat", bytes), what).toMatch(/cannot look inside/);
+    // A ustar tar whose first file's name looks like a magic is still a tar.
+    expect(artifactProblem("names.tar", tarOf(tarHead("070707.txt", "0", "fine"), tarHead("BZh.txt", "0", "fine")))).toBeUndefined();
+    for (const n of ["a.Z", "a.lz", "a.lzo", "a.lz4", "a.cab", "a.arj", "a.cpio", "a.rpm", "a.deb"]) expect(artifactProblem(n, Buffer.from("x")), n).toMatch(/cannot look inside/);
+  });
+
+  it("scans a Unicode comment as the UTF-8 it is", () => {
+    const comment = unicodeExtra(0x6375, "", `é ${FAKE.ghp}`);
+    expect(artifactProblem("m.zip", zipWithExtra("a.txt", data, comment))).toMatch(/GitHub token/);
   });
 });

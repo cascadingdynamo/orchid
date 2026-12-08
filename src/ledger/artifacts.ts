@@ -129,7 +129,60 @@ export function externalIn(page: string): string | undefined {
 }
 
 /** Archive formats Orchid cannot look inside, by name. */
-const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|tbz2?|txz|dmg|iso)$/i;
+const OPAQUE = /\.(?:7z|rar|xz|bz2|zst|lz|lzma|lzo|lz4|z|tbz2?|txz|tz|dmg|iso|cab|arj|cpio|rpm|deb)$/i;
+
+/**
+ * Archive and compression formats Orchid cannot look inside, by their bytes: [offset, magic].
+ * cpio and ar are archives whose file names would otherwise go unchecked.
+ */
+const OPAQUE_MAGIC: [number, Buffer][] = (
+  [
+    [0, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]], // 7z
+    [0, "Rar!\x1a\x07"], // rar 4 and 5
+    [0, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]], // xz
+    [0, "BZh"], // bzip2
+    [0, [0x28, 0xb5, 0x2f, 0xfd]], // zstd
+    [0, [0x1f, 0x9d]], // compress (.Z)
+    [0, [0x1f, 0xa0]], // compress, LZH variant
+    [0, [0x1f, 0x1e]], // pack (.z)
+    [0, "LZIP"], // lzip
+    [0, "\x89LZO\0\r\n\x1a\n"], // lzop
+    [0, [0x04, 0x22, 0x4d, 0x18]], // lz4
+    [0, "MSCF"], // cab
+    [0, [0x60, 0xea]], // arj
+    [0, "!<arch>\n"], // ar (.deb, .a)
+    [0, "070701"], // cpio newc
+    [0, "070702"], // cpio crc
+    [0, "070707"], // cpio odc
+    [0, [0xc7, 0x71]], // cpio binary
+    [0, [0x71, 0xc7]], // cpio binary, other byte order
+    [0, [0xed, 0xab, 0xee, 0xdb]], // rpm
+    [0x8001, "CD001"], // ISO 9660
+  ] as [number, string | number[]][]
+).map(([at, m]) => [at, typeof m === "string" ? Buffer.from(m, "latin1") : Buffer.from(m)]);
+
+/** A tar header's checksum field matches its bytes, summed unsigned or signed as POSIX allows. */
+function tarChecksumOk(head: Buffer): boolean {
+  const digits = head.subarray(148, 156).toString("latin1").replace(/[\0 ]+$/, "").replace(/^ +/, "");
+  if (!/^[0-7]{1,7}$/.test(digits)) return false;
+  const want = parseInt(digits, 8);
+  let unsigned = 0;
+  let signed = 0;
+  for (let i = 0; i < 512; i++) {
+    const b = i >= 148 && i < 156 ? 0x20 : head[i]!;
+    unsigned += b;
+    signed += b > 127 ? b - 256 : b;
+  }
+  return want === unsigned || want === signed;
+}
+
+/** Whether the data starts with a tar header: ustar magic, or (a v7 tar) a valid checksum, a name and an octal size. */
+function looksLikeTar(data: Buffer): boolean {
+  if (data.length < 512) return false;
+  if (data.subarray(257, 262).toString("latin1") === "ustar") return true;
+  const head = data.subarray(0, 512);
+  return head[0] !== 0 && tarChecksumOk(head) && /^ *[0-7]+[ \0]*$/.test(head.subarray(124, 136).toString("latin1"));
+}
 
 type Kind = "zip" | "gzip" | "tar" | "opaque" | "file";
 
@@ -159,10 +212,15 @@ function sniff(name: string, data: Buffer): Kind {
   const at = (i: number, ...b: number[]) => b.every((x, k) => data[i + k] === x);
   if (at(0, 0x50, 0x4b, 0x03, 0x04) || zipEnds(data).length > 0) return "zip";
   if (at(0, 0x1f, 0x8b)) return "gzip";
-  if (data.length >= 262 && data.subarray(257, 262).toString("latin1") === "ustar") return "tar";
-  if (at(0, 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c) || data.subarray(0, 4).toString("latin1") === "Rar!" || at(0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00) || data.subarray(0, 3).toString("latin1") === "BZh" || at(0, 0x28, 0xb5, 0x2f, 0xfd)) return "opaque";
+  // A ustar header first: its file name sits at offset 0, where it could look like another magic.
+  if (data.length >= 512 && data.subarray(257, 262).toString("latin1") === "ustar") return "tar";
+  if (OPAQUE_MAGIC.some(([i, m]) => data.length >= i + m.length && data.subarray(i, i + m.length).equals(m))) return "opaque";
+  if (looksLikeTar(data)) return "tar";
   return OPAQUE.test(name) ? "opaque" : "file";
 }
+
+/** Bytes or text outside the listed files that leave with the archive and are scanned too. */
+type Layer = Buffer | string;
 
 interface Entry {
   name: string;
@@ -208,7 +266,7 @@ const LOCAL_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
  * The files in a zip, unpacked, by every end record in it; throws when there is none, too many, or
  * one that cannot be read and checked.
  */
-function zipEntries(zip: Buffer, label: string, room: Unpacked, layers: Buffer[]): Entry[] {
+function zipEntries(zip: Buffer, label: string, room: Unpacked, layers: Layer[]): Entry[] {
   const ends = zipEnds(zip);
   if (ends.length === 0 || ends.length > ZIP_ENDS_MAX) throw unreadableZip(label);
   return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room, layers));
@@ -259,7 +317,7 @@ interface Listed {
  * directory with no gaps, and no local header may sit in a stub in front; each file's CRC and size
  * must match once unpacked. Anything else throws.
  */
-function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, layers: Buffer[]): Entry[] {
+function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, layers: Layer[]): Entry[] {
   const bad = () => unreadableZip(label);
   if (eocd >= 20 && zip.readUInt32LE(eocd - 20) === 0x07064b50) throw zip64(label);
   const disk = zip.readUInt16LE(eocd + 4);
@@ -285,7 +343,7 @@ function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, 
     if (next > eocd || zip.readUInt16LE(at + 34) !== 0) throw bad();
     const nameRaw = zip.subarray(at + 46, at + 46 + nameLen);
     const extras = zipExtras(zip.subarray(at + 46 + nameLen, at + 46 + nameLen + extraLen), bad);
-    for (const c of extras.comments) layers.push(Buffer.from(c, "latin1"));
+    layers.push(...extras.comments);
     const packed = zip.readUInt32LE(at + 20);
     const size = zip.readUInt32LE(at + 24);
     const offset = zip.readUInt32LE(at + 42);
@@ -303,7 +361,7 @@ function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, 
     if (pos + 30 + nameLen + extraLen > dirStart) throw bad();
     const extras = zipExtras(zip.subarray(pos + 30 + nameLen, pos + 30 + nameLen + extraLen), bad);
     e.names.push(...extras.paths);
-    for (const c of extras.comments) layers.push(Buffer.from(c, "latin1"));
+    layers.push(...extras.comments);
     if (zip.readUInt16LE(pos + 6) !== e.flags || zip.readUInt16LE(pos + 8) !== e.method || !zip.subarray(pos + 30, pos + 30 + nameLen).equals(e.nameRaw)) throw bad();
     const described = (e.flags & 8) !== 0;
     // A stored entry's end is only its size: with a descriptor, a streaming reader looks for one in the data.
@@ -386,7 +444,7 @@ function paxRecords(data: Buffer, unreadable: () => Error): Map<string, string> 
  * data, or a pax size that differs from the header's (tar would read the archive differently) is
  * refused.
  */
-function tarEntries(tar: Buffer, label: string, layers: Buffer[]): Entry[] {
+function tarEntries(tar: Buffer, label: string, layers: Layer[]): Entry[] {
   const unreadable = () => new Error(`${label} is not a tar Orchid can read.`);
   const out: Entry[] = [];
   // What the pax and GNU long-name headers say about the next entry.
@@ -395,6 +453,8 @@ function tarEntries(tar: Buffer, label: string, layers: Buffer[]): Entry[] {
   for (let at = 0; at + 512 <= tar.length; ) {
     const head = tar.subarray(at, at + 512);
     if (head.every((b) => b === 0)) break;
+    // Every header's checksum must hold: GNU tar skips ahead past a bad one, reading the archive differently.
+    if (!tarChecksumOk(head)) throw unreadable();
     const field = (from: number, len: number) => head.subarray(from, from + len).toString("latin1").replace(/\0.*$/s, "");
     // The text fields on their own lines (name, link target, owner, group, prefix): in the raw
     // header the type flag sits right before the link target, so a secret there has no word start.
@@ -453,7 +513,7 @@ function tarEntries(tar: Buffer, label: string, layers: Buffer[]): Entry[] {
  * nothing outside the listed files (a stub, trailing bytes, header fields, comments, padding,
  * entries after a tar's end blocks) leaves unchecked.
  */
-function contents(name: string, data: Buffer, label: string, room: Unpacked, layers: Buffer[], depth = 0): Entry[] {
+function contents(name: string, data: Buffer, label: string, room: Unpacked, layers: Layer[], depth = 0): Entry[] {
   const kind = sniff(name, data);
   if (kind === "opaque") throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
   if (kind === "file") return [{ name, data }];
@@ -476,7 +536,7 @@ function contents(name: string, data: Buffer, label: string, room: Unpacked, lay
  */
 export function artifactProblem(name: string, bytes: Buffer, unpackLimit = UNPACK_MAX): string | undefined {
   const label = path.basename(name);
-  const layers: Buffer[] = [];
+  const layers: Layer[] = [];
   let entries: Entry[];
   try {
     entries = contents(name, bytes, label, new Unpacked(label, unpackLimit), layers);
@@ -498,7 +558,7 @@ export function artifactProblem(name: string, bytes: Buffer, unpackLimit = UNPAC
     }
   }
   for (const layer of layers) {
-    const secret = secretIn(layer.toString("latin1"));
+    const secret = secretIn(typeof layer === "string" ? layer : layer.toString("latin1"));
     if (secret) return `${label} contains what looks like ${secret} outside the files in it (in a header, a comment, padding or bytes around them), so it is not shared. Take it out (and rotate it if it is real).`;
   }
   return undefined;
