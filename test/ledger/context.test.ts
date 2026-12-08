@@ -142,7 +142,8 @@ describe("bounded initial context (#247)", () => {
     p.ledger.addTask({ id: "BL1", title: "Blocked work", status: "blocked" });
     p.ledger.addTask({ id: "V1", title: "Verifying work", status: "verifying" });
     p.ledger.addTask({ id: "P1", title: "Paused work", status: "paused" });
-    p.ledger.addTask({ id: "RD1", title: "Ready work", status: "ready" });
+    // Higher priority than the work under way: rank order alone would list it before R1.
+    p.ledger.addTask({ id: "RD1", title: "Ready work", status: "ready", priority: 5 });
     const { tasks, more, hidden } = contextTasks(p.ledger);
     const ids = tasks.map((t) => t.id);
     expect(ids).toHaveLength(CONTEXT_TASK_CAP);
