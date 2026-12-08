@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { unwrappedKind } from "../jobs/kinds.js";
+import { hasShellControl, unwrappedKind } from "../jobs/kinds.js";
 import { LOCKFILES } from "../setup/lockfile.js";
 /**
  * The done gate's evidence is a passing run on the final commit, but any command passes:
@@ -12,7 +12,8 @@ import { LOCKFILES } from "../setup/lockfile.js";
 export function configuredTestCommands(config) {
     return config.release.checks.filter((c) => unwrappedKind(c, config) === "test");
 }
-const squash = (s) => s.trim().replace(/\s+/g, " ");
+// Runs of spaces are one; a newline is kept, since to the shell it ends a command.
+const squash = (s) => s.trim().replace(/[^\S\n]+/g, " ");
 /**
  * `npm test` and the like run package.json's test script, as do `npm run test` and the script
  * itself: each spelling of a runner maps to all of its spellings.
@@ -45,6 +46,14 @@ function accepted(configured, cwd) {
         out.push(script, `npx ${script}`);
     return out;
 }
+/**
+ * `command` is one of `accepted`, alone or with arguments. Arguments that hold a shell operator do
+ * not count: `npm test || true` passes whatever the tests do, as `orchid run` runs it in a shell.
+ */
+function ranTest(command, accepted) {
+    const ran = squash(command);
+    return accepted.some((a) => ran === a || (ran.startsWith(`${a} `) && !hasShellControl(ran.slice(a.length))));
+}
 /** The finding when no passing run on `commit` ran the configured test command, else undefined. */
 export function evidenceCommandGate(ledger, config, task, commit, cwd) {
     const configured = configuredTestCommands(config);
@@ -54,7 +63,7 @@ export function evidenceCommandGate(ledger, config, task, commit, cwd) {
     if (!runs.length)
         return undefined;
     const ok = accepted(configured, cwd);
-    if (runs.some((r) => ok.some((a) => squash(r.command) === a || squash(r.command).startsWith(`${a} `))))
+    if (runs.some((r) => ranTest(r.command, ok)))
         return undefined;
     const ran = [...new Set(runs.map((r) => `\`${r.command}\``))].join(", ");
     const want = configured.map((c) => `\`${c}\``).join(" or ");
