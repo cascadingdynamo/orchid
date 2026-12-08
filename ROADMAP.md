@@ -8,12 +8,11 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 
 **Later, not scheduled.** These are not tasks: agents don't pick them up, and each becomes one only when the owner schedules it.
 
-- [#107](https://github.com/cascadingdynamo/orchid/issues/107) Measure Orchid as a harness: suggest a small first version after phase D.
 - [#84](https://github.com/cascadingdynamo/orchid/issues/84) A recurring outside audit of Orchid's merged work, not run by Orchid.
-- [#9](https://github.com/cascadingdynamo/orchid/issues/9), [#25](https://github.com/cascadingdynamo/orchid/issues/25), [#26](https://github.com/cascadingdynamo/orchid/issues/26) Real-machine runs: phase 11 against real services, Orchid supervising its own repo, and the phase 9 and 10 checks.
+- [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job sizes and the usage forecast, after #133 gives real-run data.
+- [#9](https://github.com/cascadingdynamo/orchid/issues/9), [#25](https://github.com/cascadingdynamo/orchid/issues/25), [#26](https://github.com/cascadingdynamo/orchid/issues/26) Real-machine runs: phase 11 against real services (part of the #133 run), Orchid supervising its own repo, and the phase 9 and 10 checks.
 - [#28](https://github.com/cascadingdynamo/orchid/issues/28) Split the largest files. Done when: each module has one job, judged by review; 400 lines is a hint for where to look, not a limit.
 - [#29](https://github.com/cascadingdynamo/orchid/issues/29) Real GitLab and Codeberg runs.
-- [#23](https://github.com/cascadingdynamo/orchid/issues/23) The brand kit in the dashboard (favicon, header icon and palette).
 - [#14](https://github.com/cascadingdynamo/orchid/issues/14) Tune job size thresholds and the usage forecast from real runs.
 - [#13](https://github.com/cascadingdynamo/orchid/issues/13) Refine decision topics backfilled from titles.
 - [#11](https://github.com/cascadingdynamo/orchid/issues/11) Count `/name` skills the owner types.
@@ -54,10 +53,10 @@ Done when: each issue's case has a test and all three issues are closed.
 A command prints a stream's notes (#38). `orchid adopt` counts a file as tested when a test imports it (#18). Starting a reviewer leaves a `verifying` task alone (#37's leftover). The FETCH_HEAD check strips `user@` from SSH remote URLs (#73's leftover).
 Done when: each issue's Done when has a test and all four issues are closed.
 
-### Bug batch: halts that say why, roadmap references, the snapshot repo (#111, #113, #117)
+### Bug batch: halts that say why, roadmap references, the snapshot repo (#111, #113, #117, #127)
 
-A halted start prints its reason every time (#111). `#9` no longer matches `#94` (#113). Agents' Write tool can't edit `.orchid/backup.git` (#117).
-Done when: each issue's Done when has a test and all three issues are closed.
+A halted start prints its reason every time (#111). `#9` no longer matches `#94` (#113). Agents' Write tool can't edit `.orchid/backup.git` (#117). Halt alerts are saved as told only once Discord delivers them (#127).
+Done when: each issue's Done when has a test and all four issues are closed.
 
 ## B. v0.1.0
 
@@ -140,6 +139,21 @@ Done when: a test project with a deep area gets a warning naming the area, its c
 
 Orchid considers a short spike before specifying or building when it would resolve uncertainty cheaper than rework, and runs cheap ones at its own discretion. Spikes skip production gates, never land, end done with a recorded finding (or dropped when abandoned), and share their artifacts in the spike's Discord thread; no production task follows automatically.
 Done when: #136's Done when has tests and the issue is closed.
+
+### Measure Orchid as a harness, first small version (#107)
+
+Run a few of the same tasks under plain Claude Code and under Orchid, and record verified completion, usage, interventions, regressions and time; the #133 run can be one of them. Results are evidence, not targets.
+Done when: #107's first-version Done when is met and the results are published in the repo.
+
+### API billing as a supported option (#142)
+
+Subscription stays the default. With `allowApiBilling`, a spending budget per project (and per account across projects) pauses Orchid through the existing pause path when reached, tells the owner once, and resumes on the owner's word or at the next budget period.
+Done when: #142's Done when has tests and the issue is closed.
+
+### Use the Orchid brand kit (#23)
+
+Apply the brand kit to the repo assets, README, dashboard, Discord and plugin, so Orchid looks the same everywhere.
+Done when: #23's Done when is met and the issue is closed.
 
 ### Windows and macOS CI blocking (#16, #118)
 
