@@ -212,10 +212,21 @@ export class GlabPullRequests {
     async requiredChecks() {
         return undefined;
     }
-    /** GitLab reports a reviewer's "request changes" only as the MR's merge status. */
+    /**
+     * `detailed_merge_status` names only the first check that fails (CI or approvals can hide
+     * `requested_changes`), so each reviewer's own state is read too, and threads the project
+     * requires resolved (`blocking_discussions_resolved`) count as an unclean review.
+     */
     async changesRequested(number) {
-        const mr = (await this.gl.api("GET", `${this.gl.project}/merge_requests/${number}`));
-        return mr.detailed_merge_status === "requested_changes" ? ["a reviewer"] : [];
+        const base = `${this.gl.project}/merge_requests/${number}`;
+        const mr = (await this.gl.api("GET", base));
+        const reviewers = ((await this.gl.api("GET", `${base}/reviewers`)) ?? []);
+        const who = reviewers.filter((r) => r.state === "requested_changes").map((r) => r.user?.username ?? "someone");
+        if (!who.length && mr.detailed_merge_status === "requested_changes")
+            who.push("a reviewer");
+        if (mr.blocking_discussions_resolved === false)
+            who.push("open review threads");
+        return who;
     }
     comments(number, limit) {
         return glNotes(this.gl, "merge_requests", number, limit);
