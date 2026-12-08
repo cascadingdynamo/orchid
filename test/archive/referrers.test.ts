@@ -132,10 +132,15 @@ describe("referrer search before archiving (#98)", () => {
     expect(referrersText(found)).toContain("- `package.json`:3 (config, by file name only)");
   });
 
-  it("puts file names on the card as code, so Markdown in a name stays as written", () => {
+  // Windows allows no `*` in a file name: there the name carries the Markdown it does allow.
+  it.each([
+    // A backtick would end the code span: the card shows it as '.
+    ["_x_ and backticks", "notes/_x_ `y`.md", "notes/_x_ 'y'.md"],
+    ...(process.platform === "win32" ? [] : [["bold", "notes/**bold**_x_.md", "notes/**bold**_x_.md"]]),
+  ])("puts file names on the card as code, so Markdown in a name stays as written (%s)", (_, name, shown) => {
     const repo = tempRepo();
     put(repo, "docs/old.md");
-    put(repo, "notes/**bold**_x_.md", "[old](../docs/old.md)\n");
-    expect(referrersText(findReferrers(repo, ["docs/old.md"]))).toContain("- `notes/**bold**_x_.md`:1 (link)");
+    put(repo, name, "[old](../docs/old.md)\n");
+    expect(referrersText(findReferrers(repo, ["docs/old.md"]))).toContain(`- \`${shown}\`:1 (link)`);
   });
 });

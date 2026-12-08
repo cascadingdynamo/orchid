@@ -114,7 +114,10 @@ is the settings file, `.GIT` is `.git`, and on Windows so is `.git::$INDEX_ALLOC
 refused, since Windows drops those or keeps them depending on the program writing it. A subst
 drive is judged as the folder it maps to, and a drive that does not exist is refused, since a
 command can map it first. A device name (`NUL`, `CON`, `COM1`, `aux.txt`) is never a write target;
-write to `/dev/null` instead. So a project on a network share is not supported for agents: opened by its UNC path, or
+write to `/dev/null` instead. A command's write to a drive-relative path (`C:x`, which Windows
+resolves from drive C's own current folder) is refused on every OS. Git Bash reads an unquoted
+`\` as an escape, so an unquoted `C:\Users\x` reaches the program as `C:Usersx`: quote a
+backslash path, or write it with forward slashes. So a project on a network share is not supported for agents: opened by its UNC path, or
 on a mapped drive the OS reports as one, every edit, write and delete there is refused or asked. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
