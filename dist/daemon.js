@@ -537,6 +537,10 @@ export async function startDaemon(options) {
                     // Logged as the approvals actor, with the owner's yes it carries out: never as "owner".
                     const by = "approvals";
                     for (const a of applyApproved(ledger, root, { after: (x) => afterRetire(ledger, root, x, by), by }, now)) {
+                        if (a.status === "blocked") {
+                            act(r, "approvals", `Did not archive ${a.paths.join(", ") || a.kind}: ${a.blocked}`, { yes: yesTo(ledger, a.question) });
+                            continue;
+                        }
                         const plugin = a.after?.disablePlugin ? ` and turned off the plugin ${a.after.disablePlugin}` : "";
                         act(r, "approvals", `Archived ${a.paths.join(", ") || a.kind} to ${a.archived_to ?? ".archive"}${plugin}`, { yes: yesTo(ledger, a.question) });
                     }
