@@ -3,6 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
+import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
 /**
@@ -60,16 +61,7 @@ export function docFiles(root, globs) {
 }
 /** Areas from the config, a project's docs/doc-map.json, and `orchid:covers` lines in docs. */
 export function docAreas(root, config) {
-    const areas = [...config.map];
-    const mapFile = path.join(root, "docs/doc-map.json");
-    if (existsSync(mapFile)) {
-        try {
-            areas.push(...(JSON.parse(readFileSync(mapFile, "utf8")).areas ?? []));
-        }
-        catch {
-            // A broken map is reported by the reference check of the JSON's own consumers.
-        }
-    }
+    const areas = mappedAreas(root, config).flatMap((m) => cleanArea(m.area) ?? []);
     for (const doc of docFiles(root, config.scan)) {
         const m = COVERS.exec(readFileSync(path.join(root, doc), "utf8"));
         if (m)
@@ -453,6 +445,7 @@ export function checkDocs(root, config, ctx = {}) {
         ...checkReferences(root, config, ctx),
         ...(ctx.generators ? checkGenerated(root, config, ctx.generators) : []),
         ...checkOrphans(root, config, areas),
+        ...checkHits(root, config, new Set(areas.map((a) => a.name))),
         ...checkSizes(root, config, ctx.base),
         ...checkStructure(root, config),
     ]);

@@ -68,6 +68,29 @@ function testHints(section) {
 function pathHints(section) {
     return [...new Set([...section.matchAll(/`([\w./-]+\/[\w./-]*|[\w-]+\.[a-z]{1,5})`/g)].map((m) => m[1]))].slice(0, 10);
 }
+/** The paths a plan's `## Files` section names, backticked or as a list item's first word. */
+export function planFiles(plan) {
+    const m = /^#{1,3}\s+Files\s*$/im.exec(plan);
+    if (!m)
+        return [];
+    const rest = plan.slice(m.index + m[0].length);
+    const end = rest.search(/^#{1,3}\s/m);
+    const section = end < 0 ? rest : rest.slice(0, end);
+    const out = new Set();
+    for (const line of section.split("\n")) {
+        const ticked = [...line.matchAll(/`([^`\s]+)`/g)].map((t) => t[1]);
+        const bare = /^\s*[-*]\s+([\w.@*/-]+)/.exec(line)?.[1];
+        for (const t of ticked.length ? ticked : bare ? [bare] : [])
+            if (t.includes("/") || /\.\w{1,5}$/.test(t))
+                out.add(t);
+    }
+    return [...out];
+}
+/** What a task touches: its stream's paths and the files its plan names. */
+export function taskFiles(orchidDir, root, task, owned = []) {
+    const plan = path.resolve(root, task.plan_path ?? planPath(orchidDir, task.id));
+    return [...owned, ...(existsSync(plan) ? planFiles(readFileSync(plan, "utf8")) : [])];
+}
 export function draftPlanText(task, roadmap, kind = "normal") {
     const section = task.roadmap_ref && roadmap ? roadmapSection(roadmap, task.roadmap_ref) : undefined;
     const tests = section ? testHints(section) : [];
