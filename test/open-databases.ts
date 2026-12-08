@@ -7,6 +7,8 @@ interface OpenDatabase {
 }
 
 const open = new Set<OpenDatabase>();
+/** Databases the cleanup had to close: a test that left one open, reported once per test file. */
+const forced: string[] = [];
 
 /** Called by every database a test opens (test/setup-env.ts); `close` takes it off the list. */
 export function trackDatabase(db: OpenDatabase): void {
@@ -34,6 +36,12 @@ export function closeDatabasesUnder(dir: string): void {
     if (within(dir, file) || (process.platform === "win32" && within(base, file.toLowerCase()))) {
       db.close();
       open.delete(db);
+      forced.push(db.file);
     }
   }
+}
+
+/** The databases closed by cleanup since the last call, and forget them. */
+export function takeForceClosed(): string[] {
+  return forced.splice(0);
 }

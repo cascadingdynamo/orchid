@@ -1,4 +1,5 @@
-import { vi } from "vitest";
+import { afterAll, vi } from "vitest";
+import { takeForceClosed } from "./open-databases.js";
 import { isProtected, prepare, PROTECTED_VAR } from "./global-setup.js";
 
 /**
@@ -32,4 +33,10 @@ vi.mock("../src/db/sqlite.js", async (importOriginal) => {
     }
   }
   return { ...real, default: GuardedDatabase };
+});
+
+// Leaks stay visible: one line per test file that left databases for the cleanup to close.
+afterAll(() => {
+  const files = takeForceClosed();
+  if (files.length) process.stderr.write(`test cleanup closed ${files.length} database(s) left open: ${[...new Set(files.map((f) => f.split(/[\\/]/).slice(-2).join("/")))].join(", ")}\n`);
 });

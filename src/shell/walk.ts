@@ -39,10 +39,19 @@ export function expandPath(from: string, p: string): string {
   const home = homedir();
   const q = p.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home);
   if (q.includes("$") || /[*?]/.test(q) || /\{[^}]*(,|\.\.)[^}]*\}/.test(q)) return UNKNOWN;
+  if (driveRelative(q)) return UNKNOWN;
   const w = windowsPath(q);
   // Not normalised: `link/..` is the link target's parent, which only real() can tell.
   if (path.isAbsolute(w)) return w;
   return from === UNKNOWN ? UNKNOWN : windowsPath(from + path.sep + w);
+}
+
+/**
+ * On Windows, `C:foo` is relative to drive C's own current folder, which only the process that
+ * runs it knows: such a path cannot be judged ahead. Elsewhere `C:foo` is an ordinary name.
+ */
+export function driveRelative(p: string): boolean {
+  return process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(p);
 }
 
 /**
