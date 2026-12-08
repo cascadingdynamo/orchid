@@ -29,3 +29,17 @@ Marc asked for gate modes per stream, set by the orchestrator, and settled on th
   disabled.
 - Modes are stored in the ledger's settings table (`gates.stream:<id>`, `gates.task:<id>`), so
   this needed no schema change.
+
+## Amended 2026-12-08: one approval per high-risk plan (#286 D3)
+
+The owner approves a high-risk plan once. Where the spec gate holds the task (block or strict),
+the spec is written before the plan approval is asked, and that yes approves the spec as well,
+since both are the same file: the spec question is skipped while the plan reads as it did when
+the owner was asked. Landing then needs no new yes: the plan approval covers it until the work
+departs materially from the plan, risk or authority. That means the plan's scope, risk or spec
+sections changed since the owner was asked (a different ## Files list or more tests do not count
+on their own), a gate on the task was forced past after the yes, or no approval is on record.
+Only then does landing ask, once per head commit, naming what departed. The adversarial review,
+the evidence on the final commit, the protected-file question and the release question are
+unchanged.
+

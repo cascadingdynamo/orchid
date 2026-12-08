@@ -12,7 +12,7 @@ import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
 import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
-import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
+import { recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
@@ -517,15 +517,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
     const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
     let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
-    // A high-risk plan asks the owner once; the answer is an ordinary ledger question.
-    if (!result.ok && to === "ready" && result.patch?.risk === "high" && !askedOwner(p.ledger, approvalTag(id))) {
+    // A high-risk plan asks the owner once, with its spec written, so one answer approves both;
+    // what it said is kept, so landing asks again only if the work departs from it (#286 D3).
+    if (!result.ok && to === "ready" && result.gate === "approval" && result.patch?.risk === "high" && /is high risk and needs/.test(result.reason ?? "") && !askedOwner(p.ledger, approvalTag(id))) {
       const q = p.ledger.askQuestion({
         agent_id: approvalTag(id),
-        text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}.`,
+        text: `Approve the high-risk plan for ${id} (${task.title})? It is at ${result.patch.plan_path}, with its spec (problem, acceptance criteria, non-goals). This one answer approves the plan and its spec, and covers landing the work unless its scope, risk or spec changes.`,
         options: ["Approve", "Reject"],
         recommend: "Approve",
-        why: "It passed the plan checks; reject it if the approach is wrong for a high-risk change.",
+        why: "It passed the plan and spec checks; reject it if the approach is wrong for a high-risk change.",
       });
+      recordPlanAsked(p.ledger, id, q.id, readFileSync(result.patch.plan_path!, "utf8"));
       result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
     }
     // Planned regressions in a plan are approved by the owner at planning time, like a high-risk plan.

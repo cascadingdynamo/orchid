@@ -25,8 +25,12 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
 2. **Orchid merges it.** Every 5 minutes the daemon looks at each finished stream (all its
    tasks done): it opens the PR if there is none, rewrites its links if a task finished after
    it was opened, and merges it through the forge once the checks below pass. Nobody is asked
-   per PR. Only a stream with high-risk work (a task with risk `high`) waits for your yes: Orchid
-   asks once in #inbox, and asks again only after a new push. In restricted mode (agents without
+   per PR. High-risk work (a task with risk `high`) lands on your approval of its plan, given
+   once when the task became ready. Orchid asks you again in #inbox only when the work departs
+   from that plan: its scope, risk or spec changed since you approved it (other files touched or
+   more tests do not count), a gate on it was forced past after your yes, or it has no approval
+   on record. That question is asked once per push. The protected-file question and the release
+   question stay separate. In restricted mode (agents without
    the operating system sandbox, [The agent sandbox](sandbox.md#restricted-mode-no-operating-system-sandbox))
    it merges nothing: every PR waits for `orchid stream merge`. The stream's thread says what a PR
    still waits for, once per change. **`orchid stream merge <stream>`** does the same now; run

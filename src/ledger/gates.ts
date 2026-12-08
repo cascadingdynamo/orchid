@@ -1,6 +1,6 @@
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
-import { acceptanceGate, specGate } from "./spec.js";
+import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
 import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
@@ -103,8 +103,7 @@ export interface GateResult {
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
 
-/** The plan-approval question for a task is tagged so it can be found again. */
-export const approvalTag = (taskId: string) => `plan:${taskId}`;
+export { approvalTag };
 /** The planned-regression approval question for a task. */
 export const regressionTag = (taskId: string) => `regression:${taskId}`;
 
@@ -174,13 +173,18 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       const plan = checkPlan(readFileSync(file, "utf8"));
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
+      const text = readFileSync(file, "utf8");
       if (plan.risk === "high") {
-        const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
-        if (!q || !isYes(q) || !/^approved?$/i.test(q.answer ?? "")) {
+        // Where the spec gate holds the task, its spec is written first, so the one approval the
+        // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
+        const holds = ctx.config && RANK[effectiveMode(ctx.ledger, ctx.config, "spec", { ...task, risk: "high" })] >= RANK.block;
+        const spec = holds && !planApproval(ctx.ledger, task.id) ? specGate(ctx.ledger, ctx.config!, task, file, text, plan.risk) : undefined;
+        if (spec && !/approves its spec/.test(spec.reason)) return { ...spec, patch };
+        if (!planApproval(ctx.ledger, task.id)) {
+          const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
           return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
       }
-      const text = readFileSync(file, "utf8");
       // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
       if (plannedRegressions(text).length) {
         const q = latestOwnerDecision(ctx.ledger, regressionTag(task.id));

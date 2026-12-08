@@ -34,7 +34,7 @@ function landing(cmd: string, viaPr: boolean): string {
   return (
     `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
     `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +
-    `only high-risk work waits for their yes, and Orchid asks for it. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
+    `high-risk work lands on the owner's approval of its plan, and Orchid asks again only if the work departs from that plan. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
   );
 }
 

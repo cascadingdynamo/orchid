@@ -8,6 +8,7 @@ import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
+import { planDeparture } from "../ledger/spec.js";
 import type { OrchidConfig } from "../config.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
 import { awaitingMerge } from "./next.js";
@@ -18,8 +19,9 @@ import { isSpikeStream, spikeNeverLands } from "./spike.js";
  * Orchid lands its own work (first self-run: the owner had to merge every PR by hand). A
  * finished stream's PR is merged through the forge once its required checks are green and its
  * review is clean, by the daemon's pass or by `orchid stream merge`, with no question per PR.
- * Only high-risk work (a task with risk high) waits for the owner's yes, asked once per head
- * commit. Agents still never run gh: this runs inside Orchid.
+ * High-risk work (a task with risk high) lands on the owner's approval of its plan, given once
+ * at planning (#286 D3); it waits for a new yes, asked once per head commit, only when the work
+ * departs from that plan (spec.ts planDeparture). Agents still never run gh: this runs inside Orchid.
  */
 
 export type LandEnv = Omit<MergeEnv, "config"> & { ci: CiSource; config: OrchidConfig };
@@ -39,11 +41,20 @@ export function highRiskTasks(ledger: Ledger, stream: string): Task[] {
 const approvalKey = (stream: string) => `land.approval:${stream}`;
 
 /**
- * The owner's say on landing the stream's high-risk work at commit `sha`: a question is asked
- * once per head commit (a new push needs a new yes). Undefined when approved, else the reason
- * the merge waits, with the question it waits on.
+ * The owner's say on landing the stream's high-risk work at commit `sha`. Their approval of each
+ * task's plan covers it while the work keeps to that plan (#286 D3). Otherwise a question is
+ * asked once per head commit (a new push needs a new yes), naming what departed. Undefined when
+ * approved, else the reason the merge waits, with the question it waits on.
  */
 export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; url: string; headSha: string; base: string }, risky: Task[]): { hold?: string; question?: number } {
+  const departed = risky.flatMap((t) => planDeparture(ledger, t) ?? []);
+  if (!departed.length) {
+    if (ledger.getSetting(approvalKey(stream)) !== JSON.stringify({ covered: pr.headSha })) {
+      ledger.setSetting(approvalKey(stream), JSON.stringify({ covered: pr.headSha }));
+      ledger.logEvent("stream.land_covered", { stream, pr: pr.number, sha: pr.headSha, tasks: risky.map((t) => t.id) }, "supervisor");
+    }
+    return {};
+  }
   let saved: { question: number; sha: string } | undefined;
   try {
     saved = JSON.parse(ledger.getSetting(approvalKey(stream)) ?? "null") ?? undefined;
@@ -56,7 +67,7 @@ export function ownerHold(ledger: Ledger, stream: string, pr: { number: number; 
       kind: "confirm",
       subject: `landing:${stream}`,
       unblocks: `merging stream ${stream}`,
-      text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}), so it waits for your yes. Approve to merge it now.`,
+      text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}) that your plan approval does not cover: ${departed.join("; ")}. Approve to merge it now.`,
       recommend: "approve",
       why: "Checks are green and the review is clean.",
     });

@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { acceptanceIds, checkSpec, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
+import { acceptanceIds, approvalTag, checkSpec, planDeparture, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
+import { ownerHold } from "../../src/streams/land.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
@@ -77,6 +78,84 @@ describe("specs", () => {
     l.answerQuestion(id, "yes", OWNER);
     l.close();
     expect((await orchid(r, ["task", "ready", "F1"])).out).toBe("F1: ready");
+  });
+
+  it("asks one question for a high-risk plan, once its spec is written, and that yes approves the spec too (#286 D3)", async () => {
+    const r = repo({ spec: "block", acceptance: "block", selfcheck: "off", approval: "block" });
+    await orchid(r, ["task", "add", "H1", "Rotate the signing keys", "--status", "planned"]);
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.");
+    plan(r, "H1", HIGH);
+    // No spec yet: nothing is asked, so the owner never approves a plan whose spec is still missing.
+    const noSpec = await orchid(r, ["task", "ready", "H1"]);
+    expect(noSpec.err).toMatch(/H1 is high risk, so its plan needs a spec/);
+    let l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    expect(l.listQuestions()).toEqual([]);
+    l.close();
+    plan(r, "H1", HIGH + SPEC);
+    const asked = await orchid(r, ["task", "ready", "H1"]);
+    expect(asked.err).toMatch(/needs the owner's approval of its plan\. Asked the owner \(question #(\d+)\)/);
+    l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    const [q] = l.listQuestions();
+    expect(q!.text).toContain("This one answer approves the plan and its spec");
+    l.answerQuestion(q!.id, "Approve", OWNER);
+    l.close();
+    // H1 is strict (high risk), and still no second question about its spec.
+    expect((await orchid(r, ["task", "ready", "H1"])).out).toBe("H1: ready");
+    l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    expect(l.listQuestions().map((x) => x.agent_id)).toEqual([approvalTag("H1")]);
+    l.close();
+  });
+
+  it("landing high-risk work rides on the plan approval; it asks again only when the work departs from the plan (#286 D3)", async () => {
+    const r = repo({ spec: "block", acceptance: "block", selfcheck: "off", approval: "block" });
+    await orchid(r, ["task", "add", "H1", "Rotate the signing keys", "--status", "planned"]);
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
+    plan(r, "H1", HIGH);
+    await orchid(r, ["task", "ready", "H1"]);
+    const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    l.answerQuestion(l.listQuestions()[0]!.id, "Approve", OWNER);
+    l.close();
+    expect((await orchid(r, ["task", "ready", "H1"])).out).toBe("H1: ready");
+    const l2 = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    try {
+      const task = () => l2.getTask("H1")!;
+      const pr = { number: 9, url: "https://example.test/pr/9", headSha: "aaa", base: "main" };
+      expect(planDeparture(l2, task())).toBeUndefined();
+      expect(ownerHold(l2, "s1", pr, [task()])).toEqual({});
+      expect(l2.listEvents({ kind: "stream.land_covered" }).map((e) => e.payload)).toEqual([{ stream: "s1", pr: 9, sha: "aaa", tasks: ["H1"] }]);
+      // A new push, more tests and other touched files: still the approved plan, no question.
+      const file = task().plan_path!;
+      writeFileSync(file, HIGH.replace("export.js", "export.js\nformat.js").replace("node --test", "node --test\nnpm run e2e"));
+      expect(planFingerprint(readFileSync(file, "utf8"))).toBe(planFingerprint(HIGH));
+      expect(ownerHold(l2, "s1", { ...pr, headSha: "bbb" }, [task()])).toEqual({});
+      expect(l2.listQuestions("open")).toEqual([]);
+      // The scope changed: that departs from the plan, so landing asks, naming why.
+      writeFileSync(file, HIGH.replace("CSV export.", "CSV export, and signing key storage."));
+      const held = ownerHold(l2, "s1", { ...pr, headSha: "ccc" }, [task()]);
+      expect(held.hold).toMatch(/waits for the owner's yes/);
+      expect(l2.getQuestion(held.question!)!.text).toContain("H1's plan changed since you approved it");
+    } finally {
+      l2.close();
+    }
+  });
+
+  it("a gate forced after the plan approval is a departure from it; no approval at all still asks (#286 D3)", () => {
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    const dir = tempDir();
+    const file = path.join(dir, "H2.md");
+    writeFileSync(file, BASE + SPEC);
+    l.addTask({ id: "H2", title: "Sandbox change", risk: "high", plan_path: file });
+    expect(planDeparture(l, l.getTask("H2")!)).toBe("H2's plan has no approval from you");
+    const q = l.askQuestion({ agent_id: approvalTag("H2"), text: "Approve the high-risk plan for H2?", options: ["Approve", "Reject"], recommend: "Approve", why: "It passed the checks." });
+    l.answerQuestion(q.id, "Approve", OWNER);
+    expect(planDeparture(l, l.getTask("H2")!)).toMatch(/is not on record/);
+    const asked = l.askQuestion({ agent_id: approvalTag("H2"), text: "Approve the high-risk plan for H2, again?", options: ["Approve", "Reject"], recommend: "Approve", why: "It passed the checks." });
+    recordPlanAsked(l, "H2", asked.id, BASE + SPEC);
+    l.answerQuestion(asked.id, "Approve", OWNER);
+    expect(planDeparture(l, l.getTask("H2")!)).toBeUndefined();
+    l.logEvent("gate.forced", { gate: "review", task: "H2", from: "verifying", to: "done" }, "cli");
+    expect(planDeparture(l, l.getTask("H2")!)).toBe("H2 was forced past the review gate after you approved its plan");
+    l.close();
   });
 
   it("at done, wants each acceptance criterion in a test the branch changed", async () => {
