@@ -7,6 +7,7 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
+import { posixShell, shellArgs } from "../shell/posix.js";
 
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
@@ -116,7 +117,7 @@ const defaultRun = (command: string, cwd: string): string => {
   // In the daemon, for an agent: the commands' output must come from the agent's shell (healthRuns).
   const refused = localRunRefused();
   if (refused) throw new Error(refused);
-  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20 * 60_000 });
+  const r = spawnSync(posixShell(), shellArgs(command), { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20 * 60_000 });
   return `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
 };
 

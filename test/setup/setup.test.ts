@@ -18,7 +18,8 @@ function fakeShell(overrides: Partial<Record<string, { code: number; stdout: str
   return {
     calls,
     run(cmd, args) {
-      const key = `${path.basename(cmd)} ${args.join(" ")}`;
+      // Doctor looks programs up with `where` on Windows; the overrides name the lookup `which`.
+      const key = `${cmd === "where" ? "which" : path.basename(cmd)} ${args.join(" ")}`;
       calls.push(key);
       const hit = Object.entries(overrides).find(([k]) => key.startsWith(k))?.[1];
       if (hit) return { stderr: "", ...hit };
