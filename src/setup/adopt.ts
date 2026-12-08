@@ -15,7 +15,7 @@ import { foundationSections, hotspots, type Hotspot } from "./hotspots.js";
 import { setupFromLockfile } from "./lockfile.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, PARAGRAPH_BREAK, readText } from "../text/lines.js";
 
 /**
  * `orchid adopt`: Orchid on a project that already exists, without the hand-written conversion
@@ -98,7 +98,7 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
   const text = readme ? readText(readme) : "";
   const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
   const description = text
-    .split(/\n\s*\n/)
+    .split(PARAGRAPH_BREAK)
     .map((p) => p.trim())
     .find((p) => p && !p.startsWith("#") && !p.startsWith("[!") && !p.startsWith("<") && !p.startsWith("```"))
     ?.replace(/\s+/g, " ")
@@ -156,7 +156,7 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
     ...subdirs(path.join(root, ".github")).includes("workflows") ? readdirSync(path.join(root, ".github", "workflows")).map((f) => `.github/workflows/${f}`) : [],
     ...[".gitlab-ci.yml", ".woodpecker.yml", "Jenkinsfile", ".circleci/config.yml"].filter((f) => existsSync(path.join(root, f))),
   ];
-  const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(LINE_BREAK).filter(Boolean);
+  const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(GIT_LINE).filter(Boolean);
   const remoteUrl = git(root, "remote", "get-url", "origin");
   const issues = extra.issues ?? [];
   return {

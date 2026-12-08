@@ -27,7 +27,7 @@ import {
   type MetricName,
 } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_LINE, readText } from "../text/lines.js";
 
 /** What `orchid health` recorded for a task: the done gate reads it. */
 export interface HealthRecord {
@@ -96,7 +96,7 @@ export function branchStart(cwd: string, base?: string): string | undefined {
       continue;
     }
     try {
-      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(LINE_BREAK).filter(Boolean);
+      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
       return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
     } catch {
       return undefined;
@@ -112,7 +112,7 @@ export function touchedScopes(cwd: string, areas: Record<string, string[]>, base
   if (!mergeBase) return undefined;
   const files = new Set<string>();
   const changed = new Map<string, boolean>(); // area → any change other than a deletion
-  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(LINE_BREAK)) {
+  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
     const [status, file] = line.split("\t");
     if (!status || !file) continue;
     const area = areaOf(file, areas);

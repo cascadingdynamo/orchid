@@ -8,7 +8,7 @@ import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import { checkWalk } from "./walk.js";
 import type { DocArea, DocsConfig } from "./docs-config.js";
-import { LINE_BREAK, readText, rewriteText, toLf } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK, readText, rewriteText, toLf } from "../text/lines.js";
 
 export { DEFAULT_DOCS, docsConfig, type DocArea, type DocHit, type DocsConfig } from "./docs-config.js";
 
@@ -57,7 +57,7 @@ export const blockingDocFindings = (found: DocFinding[]) => found.filter((f) => 
  */
 export function notesAsAdvice(root: string, config: DocsConfig, found: DocFinding[]): DocFinding[] {
   if (!found.some((f) => !f.advice && ownsPath(config.notes, f.file))) return found;
-  const tracked = new Set(git(root, "ls-files").split(LINE_BREAK).filter(Boolean));
+  const tracked = new Set(git(root, "ls-files").split(GIT_LINE).filter(Boolean));
   return found.map((f) => (!f.advice && !tracked.has(f.file) && ownsPath(config.notes, f.file) ? { ...f, advice: true } : f));
 }
 
@@ -83,7 +83,7 @@ const lineCount = (text: string) => (text === "" ? 0 : toLf(text).replace(/\n$/,
 
 /** Tracked files, plus Orchid's own untracked docs (.orchid is usually ignored). */
 export function docFiles(root: string, globs: string[]): string[] {
-  const tracked = git(root, "ls-files").split(LINE_BREAK).filter(Boolean);
+  const tracked = git(root, "ls-files").split(GIT_LINE).filter(Boolean);
   const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f) && existsSync(path.join(root, f))));
   const orchid = path.join(root, ".orchid");
   for (const sub of ["streams", "plans"]) {
@@ -133,7 +133,7 @@ function unexcusedFiles(root: string, base: string): Set<string> {
   for (const entry of log.split("\x01").slice(1)) {
     const [message = "", files = ""] = entry.split("\x02");
     if (TRAILER.test(message)) continue;
-    for (const f of files.split(LINE_BREAK).map((l) => l.trim()).filter(Boolean)) out.add(f);
+    for (const f of files.split(GIT_LINE).map((l) => l.trim()).filter(Boolean)) out.add(f);
   }
   return out;
 }
@@ -142,7 +142,7 @@ function unexcusedFiles(root: string, base: string): Set<string> {
 export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string): DocFinding[] {
   const b = mergeBase(root, base);
   if (!b) return [];
-  const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split(LINE_BREAK).filter(Boolean);
+  const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split(GIT_LINE).filter(Boolean);
   const unexcused = unexcusedFiles(root, b);
   const out: DocFinding[] = [];
   for (const area of areas) {
@@ -169,14 +169,14 @@ export function staleDocs(root: string, areas: DocArea[], config: DocsConfig): (
   const seen = new Set<string>();
   for (const area of areas) {
     const specs = area.code.map((g) => `:(glob)${g}`);
-    for (const doc of git(root, "ls-files", "--", ...area.docs.map((g) => `:(glob)${g}`)).split(LINE_BREAK).filter(Boolean)) {
+    for (const doc of git(root, "ls-files", "--", ...area.docs.map((g) => `:(glob)${g}`)).split(GIT_LINE).filter(Boolean)) {
       if (seen.has(`${doc}\0${area.name}`)) continue;
       seen.add(`${doc}\0${area.name}`);
       const last = git(root, "log", "-1", "--format=%H", "--", doc).trim();
       const verified = VERIFIED.exec(readText(path.join(root, doc)))?.[1];
       const verifiedAt = verified ? Date.parse(`${verified}T23:59:59Z`) / 1000 : 0;
       const commits = git(root, "log", "--format=%ct", last ? `${last}..HEAD` : "HEAD", "--", ...specs)
-        .split(LINE_BREAK)
+        .split(GIT_LINE)
         .filter(Boolean)
         .filter((t) => Number(t) > verifiedAt).length;
       if (commits >= config.staleAfterCommits) {
@@ -252,7 +252,7 @@ function looksLikePath(token: string): boolean {
 
 function scripts(root: string): Set<string> {
   const names = new Set<string>();
-  for (const p of git(root, "ls-files", "package.json", "*/package.json", "*/*/package.json").split(LINE_BREAK).filter(Boolean)) {
+  for (const p of git(root, "ls-files", "package.json", "*/package.json", "*/*/package.json").split(GIT_LINE).filter(Boolean)) {
     try {
       for (const k of Object.keys((JSON.parse(readFileSync(path.join(root, p), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {})) names.add(k);
     } catch {
@@ -265,7 +265,7 @@ function scripts(root: string): Set<string> {
 /** References in the docs that point at nothing. History is exempt. */
 export function checkReferences(root: string, config: DocsConfig, ctx: ReferenceContext = {}): DocFinding[] {
   const out: DocFinding[] = [];
-  const tracked = new Set(git(root, "ls-files").split(LINE_BREAK).filter(Boolean));
+  const tracked = new Set(git(root, "ls-files").split(GIT_LINE).filter(Boolean));
   const dirs = new Set<string>();
   for (const f of tracked) for (let d = path.posix.dirname(f); d !== "."; d = path.posix.dirname(d)) dirs.add(d);
   const exists = (rel: string) => {
@@ -410,7 +410,7 @@ export function checkOrphans(root: string, config: DocsConfig, areas: DocArea[])
   }
   const mapped = areas.flatMap((a) => a.docs);
   const out: DocFinding[] = [];
-  for (const doc of git(root, "ls-files", "docs/*.md", "docs/**/*.md").split(LINE_BREAK).filter(Boolean)) {
+  for (const doc of git(root, "ls-files", "docs/*.md", "docs/**/*.md").split(GIT_LINE).filter(Boolean)) {
     if (ownsPath(config.hubs, doc) || ownsPath(config.history, doc) || doc.startsWith("docs/generated/")) continue;
     if (!reached.has(doc)) out.push({ check: "orphan", advice: true, file: doc, message: "no hub links to it. Link it from a hub, merge it into another doc, or delete it." });
     else if (areas.length && !ownsPath(mapped, doc)) out.push({ check: "orphan", advice: true, file: doc, message: "no area maps it (docs.map or docs/doc-map.json). Map it, merge it, or delete it." });

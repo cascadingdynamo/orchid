@@ -1,5 +1,8 @@
 import type { OrchidConfig } from "../config.js";
 
+/** Where sh ends one command and starts the next: `&&`, `||`, `;`, `|`, `&` and a newline (LF only, as sh reads it). */
+const SHELL_COMMAND_END = /&&|\|\||[;|&\n]/;
+
 /**
  * If `command` is a test, build or check that should go through `orchid run`, return its
  * kind. Commands already wrapped in `orchid run` (or the configured Orchid command) are not.
@@ -10,7 +13,7 @@ export function unwrappedKind(command: string, config: Pick<OrchidConfig, "jobKi
   // Each part of a compound command counts: `cd app && npm run check:fast` runs the checks too
   // (a large project's setup: only the first word was looked at). Quoted text is left out of the split.
   const unquoted = whole.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => q.replace(/[;&|]/g, " "));
-  const parts = unquoted.split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
+  const parts = unquoted.split(SHELL_COMMAND_END).map((p) => p.trim()).filter(Boolean);
   for (const raw of parts) {
     // Skip leading VAR=value assignments, as in `CI=1 npm test`, and a subshell's parenthesis.
     const cmd = raw.replace(/^\(+\s*/, "").replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, "").replace(/\)+$/, "").trim();

@@ -240,5 +240,29 @@ describe("CRLF in a user's project (#165)", () => {
       expect(initProject({ root: lacks, lsp: false }).updated).toContain(".gitignore");
       expect(read(lacks, ".gitignore")).toBe("node_modules/\r\n.orchid/\r\n");
     });
+
+    // A lone CR inside a line is part of the line to git. Rewriting must not turn it into a break
+    // (which would make a commented-out line live, or the reverse), and .env must stay ignored.
+    it("keeps a mixed-ending .gitignore's lines as git reads them, so .env stays ignored and .orchid/ is added", () => {
+      const repo = repoWith({ ".gitignore": "# build output\r(old mac note)\n.env\nnode_modules/\n" }, lf);
+      writeFileSync(path.join(repo, ".env"), "TOKEN=x\n");
+      expect(git(repo, "check-ignore", ".env").trim()).toBe(".env");
+      expect(initProject({ root: repo, lsp: false }).updated).toContain(".gitignore");
+      expect(read(repo, ".gitignore")).toBe("# build output\r(old mac note)\n.env\nnode_modules/\n.orchid/\n");
+      expect(git(repo, "check-ignore", ".env").trim()).toBe(".env");
+      expect(git(repo, "check-ignore", ".orchid/orchid.db").trim()).toBe(".orchid/orchid.db");
+    });
+
+    it("does not count a .orchid/ that git cannot see (after a lone CR, inside a comment line)", () => {
+      const repo = repoWith({ ".gitignore": "# notes\r.orchid/\nnode_modules/\n" }, lf);
+      expect(initProject({ root: repo, lsp: false }).updated).toContain(".gitignore");
+      expect(git(repo, "check-ignore", ".orchid/orchid.db").trim()).toBe(".orchid/orchid.db");
+    });
+
+    it("gives .orchid/ a line git sees in a file with only lone CRs", () => {
+      const repo = repoWith({ ".gitignore": "node_modules/\r.env\r" }, lf);
+      initProject({ root: repo, lsp: false });
+      expect(git(repo, "check-ignore", ".orchid/orchid.db").trim()).toBe(".orchid/orchid.db");
+    });
   });
 });

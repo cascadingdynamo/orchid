@@ -5,7 +5,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
 import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Review before merge for critical areas (#110). An area of docs/doc-map.json with
@@ -32,7 +32,7 @@ function gitOut(root: string, args: string[]): string | undefined {
 export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[] } {
   const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
   const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
-  const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split(LINE_BREAK).filter(Boolean) : [];
+  const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split(GIT_LINE).filter(Boolean) : [];
   return { base, from, names };
 }
 

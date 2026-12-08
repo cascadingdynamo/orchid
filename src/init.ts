@@ -3,7 +3,7 @@ import type { ReleaseConfig } from "./release/config.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "./config.js";
 import { HOOK_EVENTS, type HookName } from "./hooks/handlers.js";
@@ -12,7 +12,15 @@ import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution, type AttributionConfig } from "./attribution/attribution.js";
-import { LINE_BREAK, readText, rewriteText } from "./text/lines.js";
+import { GIT_LINE, rewriteText } from "./text/lines.js";
+
+/**
+ * Whether a .gitignore's text ignores Orchid's folder, read the way git reads it: lines split at LF
+ * (a CR right before it dropped, a lone CR kept inside the line) and trailing spaces trimmed.
+ */
+export function ignoresOrchid(gitignore: string): boolean {
+  return gitignore.split(GIT_LINE).some((l) => /^\/?\.orchid\/?$/.test(l.replace(/[ \t]+$/, "")));
+}
 
 export interface InitOptions {
   root: string;
@@ -191,9 +199,12 @@ export function initProject(options: InitOptions): InitReport {
 
   // .gitignore: the ledger is local state, never committed.
   const gitignore = path.join(root, ".gitignore");
-  const existing = existsSync(gitignore) ? readText(gitignore) : "";
-  if (!existing.split(LINE_BREAK).some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
+  // Read as git reads it: a lone CR is inside a line, not a break, so a pattern after one is not seen by git either.
+  const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+  if (!ignoresOrchid(existing)) {
     rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
+    // A file with only lone CRs (an old Mac file) is one line to git: give the pattern a line of its own.
+    if (!ignoresOrchid(readFileSync(gitignore, "utf8"))) appendFileSync(gitignore, "\n.orchid/\n");
     (existing ? report.updated : report.created).push(".gitignore");
   } else {
     report.unchanged.push(".gitignore");

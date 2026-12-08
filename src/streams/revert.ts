@@ -7,7 +7,7 @@ import type { PullRequestInfo } from "../forge/pulls.js";
 import { DEFAULT_ATTRIBUTION, withViaOrchid } from "../attribution/attribution.js";
 import { baseOf, remoteOf, type MergeEnv } from "./merge.js";
 import { revertKey } from "./landed.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 
 /**
  * Undoing a landed stream, the git way (owner: nothing Orchid does may be beyond undoing). A
@@ -32,7 +32,7 @@ function lastMerge(env: MergeEnv, stream: string): { pr: number; sha: string; be
  * Without a commit of its own per reverted commit, so empty commits in the range don't stop it.
  */
 function revertArgs(root: string, baseRef: string, m: { sha: string; before?: string }): string[] | undefined {
-  for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(LINE_BREAK)) {
+  for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(GIT_LINE)) {
     const [commit, first, ...others] = line.split(" ");
     if (first && others.includes(m.sha)) return ["revert", "--no-commit", "-m", "1", commit!];
   }

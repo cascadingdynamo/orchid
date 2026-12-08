@@ -24,7 +24,7 @@ import {
   type Bump,
   type ParsedCommit,
 } from "./version.js";
-import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
+import { GIT_LINE, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 
 /**
  * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
@@ -150,7 +150,7 @@ export interface Tagged {
 /** Release tags reachable from HEAD that fit the scheme, oldest first. */
 export function releaseTags(shell: Shell, root: string, config: ReleaseConfig): Tagged[] {
   const out: Tagged[] = [];
-  const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split(LINE_BREAK).map((t) => t.trim()).filter(Boolean);
+  const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split(GIT_LINE).map((t) => t.trim()).filter(Boolean);
   for (const tag of list) {
     const version = tag.slice(config.tagPrefix.length);
     const split = splitVersion(config.scheme, version);
