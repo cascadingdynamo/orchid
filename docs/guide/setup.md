@@ -86,7 +86,28 @@ milestone or a task until you accept it ([The first plan](direction.md#the-first
 By default Orchid uses your Claude Code subscription login: it removes `ANTHROPIC_API_KEY` and
 `ANTHROPIC_AUTH_TOKEN` from its sessions, and `orchid doctor` and the supervisor refuse a Claude
 Code login that bills an API account or a cloud provider (Bedrock, Vertex), so nothing is billed
-by accident. To run on API billing on purpose, set `"allowApiBilling": true` in
-`orchid.config.json`. Orchid is heavy on tokens, and it has no spending cap yet: its usage
-handling follows the subscription's limit windows, not API spend, so watch your API account's
-usage and limits yourself.
+by accident.
+
+To run on API billing on purpose, answer `a` when `orchid setup` asks how you pay for Claude, or
+set `"allowApiBilling": true` in `orchid.config.json`. Sessions then keep the API key variables,
+and Orchid counts as API billing when Claude Code is logged in with an API account or one of those
+variables is set. API billing needs a monthly budget in US dollars, `apiBudget.monthlyUsd`; setup
+asks for it, and `orchid doctor` reports it. The default is 0, and with 0 Orchid spends nothing:
+it does not start the orchestrator and says so once.
+
+- **What counts.** After each orchestrator turn, Orchid adds what that turn cost to this calendar
+  month's total (UTC). The cost is Claude Code's own estimate (the Agent SDK's `total_cost_usd`,
+  which includes the session's subagents), not your invoice, so keep an eye on your API account
+  too. Subscription logins have it recorded as well, but no budget ever applies to them.
+- **When it stops.** Once the month's spend reaches the budget, Orchid stops as it does at a
+  usage limit: running tasks are marked paused, a checkpoint is saved, the session ends, and one
+  alert says how much was spent. Orchid checks after each turn, so the turn that crosses the
+  budget finishes first. There is no question to answer and no earlier warning.
+- **When it starts again.** At the start of the next month (UTC), or when you raise the budget in
+  `orchid.config.json` and send `/orchid resume` (or restart `orchid supervise`). A resume while
+  still over the budget answers with the amount and the setting to raise, and starts nothing.
+- **Several projects.** `apiBudget.accountMonthlyUsd` caps every project on this machine
+  together; each project that sets it stops once the total reaches it.
+- **Where you see it.** API billing shows only its spend: one dashboard badge ("API $12.40 of
+  $50"), and one line in `/orchid status` and `orchid status` ("API $12.40 of $50 this month").
+  A subscription login sees its usage limits and nothing about API spend.
