@@ -71,6 +71,24 @@ describe("mechanisms earn their place (#103, rules 1-3; #140, the owner's princi
     for (const r of mechanismRules(loadConfig(repo).hookCommand)) expect(text).toContain(r);
   });
 
+  it("prompt and brief lines earn their place like code mechanisms (#103 rule 9), inside the evidence rule, not a new line", () => {
+    expect(mechanismRules()).toHaveLength(4);
+    expect(rule("reproduced failure that cost something")).toMatch(/a prompt or brief line counts as one/);
+    expect(rule("reproduced failure that cost something")).toMatch(/retire a line that no longer changes what agents do/);
+  });
+
+  it("the orchestrator fixes Done when lines at ready and changes them by re-planning (#103 rule 7)", () => {
+    const repo = tempRepo();
+    expect(flat(prompt(repo))).toContain("Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task back to planned, edit the plan, and ready it again.");
+  });
+
+  it("the implementer brief: tests first on a clean start, and Done when lines are not the worker's to edit (#103 rules 7, 8)", () => {
+    const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
+    expect(brief).toContain("Before changing anything, run the project's tests through the queue on your worktree");
+    expect(brief).toContain("A red start is fixed first, or reported");
+    expect(brief).toContain("The Done when lines were fixed when the task was planned: attach proof to each, never reword, drop or weaken one");
+  });
+
   it("the implementer brief carries the same rules", () => {
     const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
     expect(brief).toContain("docs/decisions/2026-12-07-mechanisms-earn-their-place.md");

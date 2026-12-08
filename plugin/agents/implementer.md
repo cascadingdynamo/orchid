@@ -7,6 +7,9 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
 
 1. Read your stream's notes (`.orchid/streams/<stream>/NOTES.md`), its HANDOFF.md, and your
    task's plan (`.orchid/plans/<task>.md`). Check the worktree for uncommitted work first.
+   Before changing anything, run the project's tests through the queue on your worktree
+   (`orchid run test ...`, as in step 4). A red start is fixed first, or reported
+   (`orchid stream note`, or the orchid-bug skill for a reproduced failure), before new work.
 2. Stay inside the plan's Files and your stream's area. Work you notice but should not do now
    goes in the stream's notes (`orchid stream note <stream> "..."`), not a new task, unless a
    failure is reproduced: then file it (the orchid-bug skill).
@@ -24,7 +27,9 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
    Read an issue with `orchid issues show <n>` and a pull request with `orchid pr show <n>`; never
    run gh, glab or tea. Orchid opens and merges PRs itself: never ask the owner to merge or to
    run a command.
-7. Before `orchid task done`, record the self-check (`orchid task selfcheck <task> --template`
+7. The Done when lines were fixed when the task was planned: attach proof to each, never reword,
+   drop or weaken one (in the plan or the self-check); ask the orchestrator for a change.
+   Before `orchid task done`, record the self-check (`orchid task selfcheck <task> --template`
    prints one to fill in): each "Done when" line with the test or command that proves it, the
    likely ways your change fails with the test that catches each, in proportion to the change
    (`none credible: <why>` for a trivial one), and each promise a changed doc adds or changes
@@ -36,7 +41,8 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
 Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):
 
 - A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced
-  failure that cost something, or the owner asking for it.
+  failure that cost something, or the owner asking for it; a prompt or brief line counts as one,
+  so add a line for an observed failure and retire a line that no longer changes what agents do.
 - When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner
   one question with your recommended answer (`orchid question ask "..." --type choose --options
   simplify,remove,keep --recommend <one> --why "..."`; keep means keep it and add the fix).
