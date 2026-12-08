@@ -123,6 +123,103 @@ describe("a release through a PR where main is protected", () => {
     expect(w.pulls.prs).toHaveLength(1);
   });
 
+  it("runs the checks on the bumped tree and opens no PR when they fail there (#187)", async () => {
+    const w = world();
+    // A second manifest the release config does not list, and a check that it matches package.json.
+    writeFileSync(path.join(w.repo, "plugin.json"), JSON.stringify({ name: "x", version: "0.0.0" }, null, 2) + "\n");
+    writeFileSync(path.join(w.repo, "agree.js"), `if (require("./package.json").version !== require("./plugin.json").version) { console.error("versions disagree"); process.exit(1); }\n`);
+    const config = JSON.parse(readFileSync(path.join(w.repo, "orchid.config.json"), "utf8"));
+    config.release.checks = ["node agree.js"];
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify(config));
+    git(w.repo, "add", ".");
+    git(w.repo, "commit", "-q", "-m", "chore: plugin manifest");
+    git(w.repo, "push", "-q", "origin", "main");
+    const head = git(w.repo, "rev-parse", "HEAD");
+    w.ci.set(head, "success");
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toMatch(/`node agree.js` failed[\s\S]*versions disagree/);
+    expect(w.pulls.prs).toHaveLength(0);
+    expect(git(w.remote, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe("refs/heads/main");
+    expect(git(w.repo, "status", "--porcelain")).toBe("");
+    expect(pendingReleases(w.ledger())).toEqual([]);
+
+    // Listing the manifest makes the bumped tree agree: the PR carries both files.
+    config.release.files = ["package.json", "plugin.json"];
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify(config));
+    git(w.repo, "commit", "-q", "-am", "chore: list the plugin manifest");
+    git(w.repo, "push", "-q", "origin", "main");
+    w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
+    const ok = await w.orchid("release");
+    expect(ok.err).toBe("");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(JSON.parse(git(w.remote, "show", `${tip}:plugin.json`)).version).toBe("0.1.0");
+    expect(JSON.parse(git(w.remote, "show", `${tip}:package.json`)).version).toBe("0.1.0");
+  });
+
+  it("runs the checks in the tree it commits from, never in the checkout", async () => {
+    const w = world();
+    const log = path.join(tempDir(), "cwd.log");
+    const config = JSON.parse(readFileSync(path.join(w.repo, "orchid.config.json"), "utf8"));
+    config.release.checks = [
+      `node -e "const fs = require('fs'); fs.appendFileSync(process.argv[1], process.cwd() + '\\n'); fs.writeFileSync('README.md', 'rewritten by a check'); process.exit(require('./package.json').version === '0.1.0' ? 0 : 1)" "${log.replace(/\\/g, "/")}"`,
+    ];
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify(config));
+    git(w.repo, "commit", "-q", "-am", "chore: a check");
+    git(w.repo, "push", "-q", "origin", "main");
+    const head = git(w.repo, "rev-parse", "HEAD");
+    w.ci.set(head, "success");
+    const res = await w.orchid("release");
+    expect(res.err).toBe("");
+    const ran = readFileSync(log, "utf8").trim().split("\n");
+    expect(ran).toHaveLength(1);
+    expect(path.resolve(ran[0]!)).not.toBe(path.resolve(w.repo));
+    expect(git(w.repo, "status", "--porcelain")).toBe("");
+    expect(git(w.repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(w.repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(git(w.remote, "show", "--name-only", "--format=", tip).split("\n").sort()).toEqual(["CHANGELOG.md", "package.json"]);
+  });
+
+  it("takes over an open release PR a stopped run left unrecorded when its head is the commit Orchid makes", async () => {
+    const w = world();
+    const head = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    // The run stopped after opening the PR, before recording it.
+    w.ledger().setSetting("release.pending", "[]");
+    const res = await w.orchid("release");
+    expect(res.err).toBe("");
+    expect(res.code).toBe(0);
+    expect(w.pulls.prs).toHaveLength(1);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tip);
+    expect(pendingReleases(w.ledger())).toEqual([expect.objectContaining({ tag: "v0.1.0", pr: 100, headSha: tip, from: head, status: "open" })]);
+  });
+
+  it("refuses to take over an open release PR whose head is not the commit Orchid makes, and records nothing", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // Someone pushed another commit to the branch: same parent, a different tree.
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    git(w.repo, "fetch", "-q", "origin", "release/v0.1.0");
+    const t = path.join(tempDir(), "t");
+    git(w.repo, "worktree", "add", "-q", "--detach", t, tip);
+    writeFileSync(path.join(t, "extra.txt"), "not Orchid's\n");
+    git(t, "add", ".");
+    git(t, "commit", "-q", "--amend", "--no-edit");
+    git(t, "push", "-q", "-f", "origin", "HEAD:refs/heads/release/v0.1.0");
+    git(w.repo, "worktree", "remove", "--force", t);
+    const tampered = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(tampered).not.toBe(tip);
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("release/v0.1.0 holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.");
+    expect(pendingReleases(w.ledger())).toEqual([]);
+    expect(w.pulls.prs).toHaveLength(1);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tampered);
+  });
+
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
     const w = world();
     await w.orchid("release");
