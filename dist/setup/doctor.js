@@ -10,6 +10,7 @@ import { usd } from "../streams/spend.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { lockfileIn } from "./lockfile.js";
+import { emptyDir } from "./empty-dir.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -78,7 +79,8 @@ export function plainEnv(env) {
     return out;
 }
 const which = (shell, cmd, env) => {
-    const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], os.tmpdir(), env && plainEnv(env));
+    // `where` looks in its working folder first: Orchid's empty folder, not the temp folder agents write to (#184).
+    const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], emptyDir(env), env && plainEnv(env));
     return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
 };
 function readConfig(root) {
@@ -110,7 +112,7 @@ export function machineChecks(o) {
     // node:sqlite (the ledger and job queue) is unflagged from 22.13.
     const nodeOk = major > 22 || (major === 22 && minor >= 13);
     out.push(nodeOk ? { name: "Node.js", level: "ok", detail: node } : { name: "Node.js", level: "fail", blocking: true, detail: `${node}; Orchid needs 22.13 or newer`, fix: "Install Node.js 22.13 or newer, ideally the current LTS (https://nodejs.org)." });
-    const git = o.shell.run("git", ["--version"], os.tmpdir(), plainEnv(o.env));
+    const git = o.shell.run("git", ["--version"], emptyDir(o.env), plainEnv(o.env));
     out.push(git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL });
     const orchid = which(o.shell, "orchid", o.env);
     out.push(orchid
@@ -121,14 +123,14 @@ export function machineChecks(o) {
         out.push({ name: "Claude Code", level: "fail", blocking: true, detail: "the `claude` CLI is not on PATH", fix: "Install Claude Code (https://code.claude.com) and run `claude` once to log in." });
     }
     else {
-        const version = parseClaudeVersion(o.shell.run(claude, ["--version"], os.tmpdir(), plainEnv(o.env)).stdout);
+        const version = parseClaudeVersion(o.shell.run(claude, ["--version"], emptyDir(o.env), plainEnv(o.env)).stdout);
         const problem = config ? claudeVersionProblem(version, config.claudeCode) : undefined;
         out.push(problem ? { name: "Claude Code", level: "fail", blocking: true, detail: problem } : { name: "Claude Code", level: "ok", detail: `${version ?? "unknown version"} at ${claude}` });
         const env = plainEnv(o.env);
         delete env.ANTHROPIC_API_KEY;
         delete env.ANTHROPIC_AUTH_TOKEN;
         // Without the API variables, so the status shows the subscription login sessions will use (#20).
-        const auth = o.shell.run(claude, ["auth", "status"], os.tmpdir(), env);
+        const auth = o.shell.run(claude, ["auth", "status"], emptyDir(o.env), env);
         let status;
         try {
             status = parseAuthStatus(auth.stdout);
@@ -153,7 +155,7 @@ export function machineChecks(o) {
     if (!gh)
         out.push({ name: "GitHub CLI", level: "warn", detail: "not found; only needed for the GitHub sync and `orchid ci sync`", fix: "Install gh (https://cli.github.com) and run `gh auth login`." });
     else {
-        const status = runForgeSync(o.shell, gh, ["auth", "status"], os.tmpdir(), o.env);
+        const status = runForgeSync(o.shell, gh, ["auth", "status"], emptyDir(o.env), o.env);
         out.push(status.code === 0 ? { name: "GitHub CLI", level: "ok", detail: "logged in" } : { name: "GitHub CLI", level: "warn", detail: "not logged in; only needed for the GitHub sync", fix: "gh auth login" });
     }
     const file = orchidEnvFile(o.env);
@@ -228,7 +230,7 @@ export function githubLoginCheck(o, config) {
         return [];
     const file = orchidEnvFile(o.env);
     const token = githubToken(o.env);
-    const r = runForgeSync(o.shell, gh, ["api", `repos/${repo}`, "--jq", ".permissions"], os.tmpdir(), o.env);
+    const r = runForgeSync(o.shell, gh, ["api", `repos/${repo}`, "--jq", ".permissions"], emptyDir(o.env), o.env);
     let admin;
     try {
         admin = r.code === 0 ? JSON.parse(r.stdout)?.admin === true : undefined;

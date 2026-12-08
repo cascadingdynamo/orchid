@@ -100,9 +100,13 @@ export function expandHome(p, home = os.homedir()) {
 export function credentialPaths(env = process.env, home = os.homedir()) {
     return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env)), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
 }
-/** Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu, where an entry's Exec runs as the owner. */
+/**
+ * Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu,
+ * where an entry's Exec runs as the owner, and Orchid's machine state, which holds the empty folder
+ * git takes hooks from on Windows and tools run in (src/setup/empty-dir.ts, #184).
+ */
 export function writeDeniedPaths(env = process.env, home = os.homedir()) {
-    return appMenuDirs(env, home);
+    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home)])];
 }
 /**
  * Whether `file` is one of `list` (or under one), judged where it really leads and as written;
