@@ -66,14 +66,14 @@ export class Project {
       }
     }
     // Bounded (#247): the selected tasks and the active agents, with the rest counted in SQL.
-    const { tasks, more, history } = contextTasks(this.ledger);
+    const { tasks, hidden, history } = contextTasks(this.ledger);
     const agents = this.ledger.listAgents({ active: !options.showAll });
     const snapshot: Snapshot = {
       generatedAt: this.now().toISOString(),
       agents,
       finishedAgents: options.showAll ? undefined : this.ledger.finishedAgentCount(),
       tasks,
-      moreTasks: more,
+      hiddenTasks: hidden,
       history,
       labels: Object.fromEntries(tasks.map((t) => [t.id, statusLabel(this.ledger, t)])),
       openQuestions: this.ledger.listQuestions("open"),

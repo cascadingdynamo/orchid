@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Agent, Question, Task } from "./ledger.js";
 import { TERMINAL_AGENT_STATUSES } from "./schema.js";
 import type { WorktreeView } from "./reconcile.js";
-import { historyLine, moreLine, type TaskHistory } from "./context.js";
+import { type HiddenTasks, historyLine, moreLine, type TaskHistory } from "./context.js";
 
 export interface Snapshot {
   generatedAt: string;
@@ -13,8 +13,8 @@ export interface Snapshot {
   finishedAgents?: number;
   /** The tasks to list: the bounded selection of src/ledger/context.ts, not every task ever (#247). */
   tasks: Task[];
-  /** Selected tasks past the cap, counted and not listed. */
-  moreTasks?: number;
+  /** Selected tasks past the cap, counted by kind and not listed. */
+  hiddenTasks?: HiddenTasks;
   /** Finished work in counts, for the history line. */
   history?: TaskHistory;
   openQuestions: Question[];
@@ -77,7 +77,7 @@ export function renderStateMarkdown(s: Snapshot): string {
       ),
     );
   }
-  const more = moreLine(s.moreTasks ?? 0);
+  const more = s.hiddenTasks && moreLine(s.hiddenTasks);
   const history = s.history && historyLine(s.history);
   if (more || history) out.push("", ...[more, history].filter((l): l is string => !!l));
   out.push("");

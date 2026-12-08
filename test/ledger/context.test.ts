@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { setGoal } from "../../src/direction/goals.js";
-import { CONTEXT_TASK_CAP, contextTasks, listTaskPage, SELECTION_SQL } from "../../src/ledger/context.js";
+import { CONTEXT_TASK_CAP, contextTasks, listTaskPage, moreLine, SELECTION_SQL } from "../../src/ledger/context.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
+import { codeSpan, quoteLine } from "../../src/sandbox/sandbox.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { FakeSessionProbe, tempRepo, testProject } from "../helpers.js";
 import { buildHistory, OPEN_QUESTIONS } from "../orchestrator/history-ledger.js";
@@ -65,11 +66,15 @@ describe("bounded initial context (#247)", () => {
     expect(ids()).not.toContain(shape.builtNotLanded);
   });
 
-  it("lists the last ten finished tasks, newest first, after the active ones", () => {
+  it("lists the last ten finished tasks, newest first, after the active ones and before inbox ideas", () => {
     const { project, shape } = fixture();
     const { tasks } = contextTasks(project.ledger);
     const ids = tasks.map((t) => t.id);
-    expect(ids.slice(0, shape.active.length).sort()).toEqual([...shape.active].sort());
+    const inbox = new Set(tasks.filter((t) => t.status === "inbox").map((t) => t.id));
+    expect(inbox.size).toBeGreaterThan(0);
+    const working = shape.active.filter((id) => !inbox.has(id));
+    expect(ids.slice(0, working.length).sort()).toEqual([...working].sort());
+    expect(ids.slice(-inbox.size).sort()).toEqual([...inbox].sort());
     const recent = ["B1", ...Array.from({ length: 9 }, (_, i) => `H${200 - i}`)];
     // B1 is built (listed before the dependencies), so the recent group holds H191..H200.
     expect(ids).toEqual(expect.arrayContaining(recent));
@@ -116,14 +121,17 @@ describe("bounded initial context (#247)", () => {
   it("caps the list and says how many more are not shown", () => {
     const { prompt, project } = fixture(20);
     for (let i = 1; i <= 70; i++) project.ledger.addTask({ id: `Q${i}`, title: `Queued work ${i}`, status: "planned" });
-    const { tasks, more } = contextTasks(project.ledger);
+    const { tasks, more, hidden } = contextTasks(project.ledger);
     expect(tasks).toHaveLength(CONTEXT_TASK_CAP);
+    expect(hidden.queued).toBeGreaterThan(0);
+    expect(hidden.queued + hidden.finished + hidden.inbox).toBe(more);
     const unfinished = project.ledger.listTasks().filter((t) => t.status !== "done" && t.status !== "dropped").length;
     expect(unfinished).toBeGreaterThan(CONTEXT_TASK_CAP);
     expect(more).toBeGreaterThan(0);
     const text = prompt();
     expect(taskRows(text)).toHaveLength(CONTEXT_TASK_CAP);
-    expect(text).toContain(`${more} more tasks not shown. \`orchid task list\` pages through every unfinished task.`);
+    expect(text).toContain(moreLine(hidden)!);
+    expect(text).toContain(`${more} more tasks not shown: ${hidden.queued} ready or planned (\`orchid task list --status ready,planned\`)`);
   });
 
   it("never hides in-flight work behind inbox items past the cap", () => {
@@ -135,13 +143,40 @@ describe("bounded initial context (#247)", () => {
     p.ledger.addTask({ id: "V1", title: "Verifying work", status: "verifying" });
     p.ledger.addTask({ id: "P1", title: "Paused work", status: "paused" });
     p.ledger.addTask({ id: "RD1", title: "Ready work", status: "ready" });
-    const { tasks, more } = contextTasks(p.ledger);
+    const { tasks, more, hidden } = contextTasks(p.ledger);
     const ids = tasks.map((t) => t.id);
     expect(ids).toHaveLength(CONTEXT_TASK_CAP);
     expect(more).toBe(70 - CONTEXT_TASK_CAP);
     // In flight first (paused leading, as in `orchid next`), then ready and planned, inbox last.
     expect(ids.slice(0, 5)).toEqual(["P1", "R1", "BL1", "V1", "RD1"]);
     expect(ids[5]).toBe("I1");
+    expect(hidden).toEqual({ queued: 0, finished: 0, inbox: 70 - CONTEXT_TASK_CAP });
+  });
+
+  it("lists built work, dependencies and recent history before inbox ideas, however many ideas wait", () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    p.ledger.addStream({ id: "s1", status: "open" });
+    p.ledger.addTask({ id: "B1", title: "Built on an open stream", status: "done", stream_id: "s1" });
+    p.ledger.addTask({ id: "D1", title: "A finished dependency", status: "done" });
+    p.ledger.addTask({ id: "H1", title: "Older finished work", status: "dropped" });
+    p.ledger.addTask({ id: "W1", title: "Waits on D1", status: "planned", depends_on: ["D1"] });
+    for (let i = 1; i <= 70; i++) p.ledger.addTask({ id: `I${i}`, title: `Inbox idea ${i}`, status: "inbox" });
+    const { tasks, more } = contextTasks(p.ledger);
+    const ids = tasks.map((t) => t.id);
+    expect(ids).toHaveLength(CONTEXT_TASK_CAP);
+    // Ready and planned, built, dependencies, recent, then inbox ideas.
+    expect(ids.slice(0, 4)).toEqual(["W1", "B1", "D1", "H1"]);
+    expect(ids[4]).toBe("I1");
+    expect(more).toBe(74 - CONTEXT_TASK_CAP);
+  });
+
+  it("says what kind of task was hidden and which command lists it", () => {
+    expect(moreLine({ queued: 0, finished: 0, inbox: 0 })).toBeUndefined();
+    expect(moreLine({ queued: 0, finished: 0, inbox: 14 })).toBe("14 more tasks not shown: 14 inbox ideas (`orchid task list --status inbox`).");
+    expect(moreLine({ queued: 3, finished: 1, inbox: 1 }, "x")).toBe(
+      "5 more tasks not shown: 3 ready or planned (`x task list --status ready,planned`), 1 finished (`x task list --all`), 1 inbox idea (`x task list --status inbox`).",
+    );
   });
 
   it("lists every in-flight task even when they alone pass the cap", () => {
@@ -227,6 +262,29 @@ describe("orchid task list paging hint (#247)", () => {
     for (let i = 1; i <= 3; i++) p.ledger.addTask({ id: `T${i}`, title: `Work ${i}`, milestone });
     const r = await orchid(repo, ["task", "list", "--milestone", milestone, "--limit", "1"]);
     expect(r.out).toContain(`Next: \`orchid task list --milestone 'Bob'\\''s "M2" $HOME' --limit 1 --offset 1\``);
+  });
+
+  it("keeps the hint one line of Markdown when the milestone holds a newline or a backtick", async () => {
+    const repo = tempRepo();
+    const p = testProject(repo, new FakeSessionProbe({}));
+    const milestone = "M`3`\nsecond line";
+    for (let i = 1; i <= 2; i++) p.ledger.addTask({ id: `T${i}`, title: `Work ${i}`, milestone });
+    const r = await orchid(repo, ["task", "list", "--milestone", milestone, "--limit", "1"]);
+    const hint = r.out.split("\n").find((l) => l.includes("Next:"))!;
+    expect(hint).toBe("1-1 of 2. Next: ``orchid task list --milestone $'M`3`\\nsecond line' --limit 1 --offset 1``");
+  });
+});
+
+describe("one-line shell words and code spans for hints (#247)", () => {
+  it("escapes control characters, backslashes and quotes only when a control character forces $'...'", () => {
+    expect(quoteLine("plain 'one'")).toBe(String.raw`'plain '\''one'\'''`);
+    expect(quoteLine("a\tb\\c'd\x01")).toBe(`$'a\\tb\\\\c\\'d\\x01'`);
+  });
+
+  it("fences a code span past any backtick run, padding one that starts or ends with a backtick", () => {
+    expect(codeSpan("a")).toBe("`a`");
+    expect(codeSpan("a``b")).toBe("```a``b```");
+    expect(codeSpan("`a")).toBe("`` `a ``");
   });
 });
 

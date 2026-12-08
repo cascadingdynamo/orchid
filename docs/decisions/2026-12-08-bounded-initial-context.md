@@ -1,5 +1,5 @@
 ---
-description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (active with in-flight work first, built-not-landed, the dependencies of active tasks, the last 10 finished; capped at 60, never cutting in-flight work) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
+description: A fresh orchestrator and STATE.md list a bounded SQL selection of tasks (in-flight work, ready and planned, built-not-landed, the dependencies of unfinished tasks, the last 10 finished, inbox ideas last; capped at 60, never cutting in-flight work) plus one history line of counts, so the prompt stays the same size however long the history; `orchid task list` pages through the rest, and `task add` notes a likely duplicate of finished work (#247).
 topic: bounded initial context prompt STATE.md task table history task list duplicates
 status: active
 areas: src/ledger, src/orchestrator, src/cli
@@ -38,22 +38,30 @@ on every spawn too.
 embeddings, no new subsystem. The task table of the prompt and STATE.md lists, in this order and
 without repeats:
 
-1. **Active:** every task not done or dropped, in three bands: in flight (paused, running,
-   verifying, blocked), then ready and planned, then inbox. Inside each band, `orchid next`'s rank
-   order (src/ledger/rank.ts, now shared with `next`: paused first, then critical, then effective
+1. **Active:** every unfinished task but inbox ideas, in two bands: in flight (paused, running,
+   verifying, blocked), then ready and planned. Inside each band, `orchid next`'s rank order
+   (src/ledger/rank.ts, now shared with `next`: paused first, then critical, then effective
    priority, then the order added).
 2. **Built, not landed:** done tasks on a stream that is still open, with no landing recorded.
    Bounded by the open streams. A done task with no stream and no landing is not in this group: it
    shows as "built" only while it is among the last 10 finished.
-3. **Dependencies:** the tasks an active task depends on directly (`json_each(depends_on)`), done
+3. **Dependencies:** the tasks an unfinished task depends on directly (`json_each(depends_on)`), done
    or dropped. A dropped dependency is listed too, since it explains why the task waits.
 4. **Recent:** the last 10 finished tasks (done or dropped) by `updated_at`, newest first.
+5. **Inbox:** ideas nobody has planned yet, in the same rank order. They come last because they
+   are the one group with no bound: the owner and agents can file any number. Ranked above the
+   other groups (as in the first version of this change), 60 inbox ideas hid built work,
+   dependencies and all recent history.
 
-Past **60 rows** the rest is counted: "N more tasks not shown. `orchid task list` pages through
-every unfinished task." **In-flight work is never hidden:** in-flight tasks sort first, and the
+Past **60 rows** the rest is counted by kind, each with the command that lists it: "14 more tasks
+not shown: 14 inbox ideas (`orchid task list --status inbox`)." Ready and planned tasks point to
+`--status ready,planned`, finished ones to `--all`. **In-flight work is never hidden:** in-flight tasks sort first, and the
 list always holds all of them, past 60 if they alone are more. The cap is there to stop inbox
-ideas and queued work from growing the prompt; work under way is bounded by the agents running
-it, and an orchestrator that cannot see a running task would start it again. Labels (built, landed, verified) are computed for the listed rows only.
+ideas and queued work from growing the prompt; running and verifying work is bounded by the agents
+running it, and an orchestrator that cannot see a running task would start it again. Blocked and
+paused tasks are not bounded by running agents: nothing caps how many can wait. The exemption
+accepts that the prompt can grow with them, in exchange for never hiding them, since a hidden
+blocked or paused task would be started again or never resumed. Labels (built, landed, verified) are computed for the listed rows only.
 
 ### The history line and the rest
 

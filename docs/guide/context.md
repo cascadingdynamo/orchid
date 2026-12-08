@@ -11,14 +11,15 @@ work needs. The reasons are in [the decision](../decisions/2026-12-08-bounded-in
 
 The Tasks table lists, in this order:
 
-1. every unfinished task: work in flight (paused, running, verifying, blocked) first, then ready
-   and planned tasks, inbox last, each group in the order `orchid next` ranks them;
+1. work in flight (paused, running, verifying, blocked), then ready and planned tasks, each in
+   the order `orchid next` ranks them;
 2. built work not landed yet: done on a stream that is still open;
 3. the tasks an unfinished task depends on, finished or dropped;
-4. the last 10 finished tasks, newest first.
+4. the last 10 finished tasks, newest first;
+5. inbox ideas, in `orchid next`'s order, last so that any number of them never hides the rest.
 
-Past 60 rows it stops and says how many more there are, but it always lists every task in
-flight, even past 60. Under the table, one line counts the
+Past 60 rows it stops and says how many more there are of each kind, with the command that
+lists them, but it always lists every task in flight, even past 60. Under the table, one line counts the
 history: tasks done and dropped, the milestones they span, and the closed streams, with the
 commands that reach the rest.
 
