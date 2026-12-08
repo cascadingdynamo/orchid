@@ -2533,7 +2533,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       deps.out(restarting ? "Stopping for the update..." : "Stopping...");
       if (restarting) hookExit = RESTART_CODE;
-      server?.close();
+      // The page first, every connection with it, so nothing on it acts while the rest stops (the same close `orchid dashboard off` uses).
+      if (server) await (await import("../dashboard-host.js")).closeNow(server);
       await follower?.stop();
       await daemon.stop();
     });

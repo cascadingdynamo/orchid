@@ -2,11 +2,11 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli/app.js";
 import { startDashboard, type DashboardOptions } from "../src/dashboard.js";
 import { keyMatches, MAX_SESSIONS, newAccessKey, Sessions, WRONG_KEY_ADDRESSES, WRONG_KEY_HELD, WRONG_KEY_STEPS, WRONG_KEY_WINDOW_MS, WrongKeys, type StoredKey } from "../src/dashboard-access.js";
-import { followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
+import { closeNow, followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
 import { LOGIN_TEXT } from "../src/dashboard-login.js";
 import { DEFAULT_SETTINGS, HOSTS_NEED_KEY, listenAddress, NO_KEY_REFUSAL, readDashboardSettings, servedHosts, whoCanSee, writeDashboardSettings } from "../src/dashboard-settings.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
@@ -204,6 +204,25 @@ describe("hosted dashboard: through a proxy", () => {
     expect(right.ms).toBeLessThan(390);
   });
 
+  // #261: a held wrong key must not hold up stopping Orchid: closing the page ends the hold at once.
+  it("closing the page ends every held wrong-key answer at once", async () => {
+    const wrongKeys = new WrongKeys(Date.now, 5000);
+    const { port, server } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeys });
+    const held = signIn("127.0.0.1", port, "nope", proxied(port)).then(
+      () => Date.now(),
+      () => Date.now(),
+    );
+    for (let i = 0; i < 200 && wrongKeys.holding === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(wrongKeys.holding).toBe(1);
+    const t = Date.now();
+    await closeNow(server);
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect((await held) - t).toBeLessThan(1000);
+    for (let i = 0; i < 100 && wrongKeys.holding > 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(wrongKeys.holding).toBe(0);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+
   it("signing out ends the session", async () => {
     const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"] });
     const cookie = cookieOf(await signIn("127.0.0.1", port, KEY, proxied(port)));
@@ -324,6 +343,37 @@ describe("access key", () => {
     expect(w.holding).toBe(WRONG_KEY_HELD);
     w.release();
     expect(w.fail("flood")).toBeGreaterThan(0);
+  });
+
+  it("holds for the time fail() gave on a timer that never keeps Orchid running, gives the slot back, and stop() ends every hold at once", async () => {
+    const w = new WrongKeys(Date.now, 60_000);
+    const made: NodeJS.Timeout[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      const timer = real(fn, ms);
+      made.push(timer);
+      return timer;
+    }) as typeof setTimeout);
+    const holds = [w.hold(w.fail("a")), w.hold(w.fail("b"))];
+    spy.mockRestore();
+    expect(made).toHaveLength(2);
+    expect(made.every((timer) => !timer.hasRef())).toBe(true);
+    expect(w.holding).toBe(2);
+    const t = Date.now();
+    w.stop();
+    await Promise.all(holds);
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(w.holding).toBe(0);
+    // Once stopped, nothing more is held.
+    const t2 = Date.now();
+    await w.hold(w.fail("c"));
+    expect(Date.now() - t2).toBeLessThan(500);
+    expect(w.holding).toBe(0);
+    const short = new WrongKeys(Date.now, 50);
+    const t3 = Date.now();
+    await short.hold(short.fail("a"));
+    expect(Date.now() - t3).toBeGreaterThanOrEqual(45);
+    expect(short.holding).toBe(0);
   });
 
   it("caps sessions per kind: many key sign-ins never end the owner's link session", () => {

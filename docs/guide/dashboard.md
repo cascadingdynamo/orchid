@@ -172,7 +172,8 @@ What the other device gets, and what it doesn't:
   passwords, and checking a key costs microseconds, so a flood of sign-ins can't load the
   computer. At most 32 wrong-key answers are held at once (more are answered straight away), and
   Orchid remembers the last 5 wrong keys of at most 1,000 addresses, so a flood can't make it use
-  more memory or time. The key is compared in constant time.
+  more memory or time. The key is compared in constant time. Held answers never slow down stopping
+  Orchid: when the page closes, they are answered at once.
 - **Only known names answer.** The page answers at `127.0.0.1` and at the names given with
   `--host`; shared on your network, also at an IP address and at this computer's own name (and
   `<name>.local`). Any other name gets a refusal, so a website that points its own name at your
