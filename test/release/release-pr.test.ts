@@ -181,6 +181,45 @@ describe("a release through a PR where main is protected", () => {
     expect(git(w.remote, "show", "--name-only", "--format=", tip).split("\n").sort()).toEqual(["CHANGELOG.md", "package.json"]);
   });
 
+  it("takes over an open release PR a stopped run left unrecorded when its head is the commit Orchid makes", async () => {
+    const w = world();
+    const head = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    // The run stopped after opening the PR, before recording it.
+    w.ledger().setSetting("release.pending", "[]");
+    const res = await w.orchid("release");
+    expect(res.err).toBe("");
+    expect(res.code).toBe(0);
+    expect(w.pulls.prs).toHaveLength(1);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tip);
+    expect(pendingReleases(w.ledger())).toEqual([expect.objectContaining({ tag: "v0.1.0", pr: 100, headSha: tip, from: head, status: "open" })]);
+  });
+
+  it("refuses to take over an open release PR whose head is not the commit Orchid makes, and records nothing", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // Someone pushed another commit to the branch: same parent, a different tree.
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    git(w.repo, "fetch", "-q", "origin", "release/v0.1.0");
+    const t = path.join(tempDir(), "t");
+    git(w.repo, "worktree", "add", "-q", "--detach", t, tip);
+    writeFileSync(path.join(t, "extra.txt"), "not Orchid's\n");
+    git(t, "add", ".");
+    git(t, "commit", "-q", "--amend", "--no-edit");
+    git(t, "push", "-q", "-f", "origin", "HEAD:refs/heads/release/v0.1.0");
+    git(w.repo, "worktree", "remove", "--force", t);
+    const tampered = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(tampered).not.toBe(tip);
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("release/v0.1.0 holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.");
+    expect(pendingReleases(w.ledger())).toEqual([]);
+    expect(w.pulls.prs).toHaveLength(1);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tampered);
+  });
+
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
     const w = world();
     await w.orchid("release");
