@@ -10,6 +10,7 @@ import { usd } from "../streams/spend.js";
 import { modeText } from "../streams/usage-hold.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
+import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
@@ -182,7 +183,16 @@ export function machineChecks(o) {
         out.push({ name: "Discord", level: "fail", detail: `missing ${missing.join(", ")}`, fix: "orchid setup --discord" });
     else
         out.push({ name: "Discord", level: "ok", detail: `token, owner and server set (${o.env.DISCORD_TOKEN ? "from the environment" : file})` });
+    out.push(dashboardCheck(o.env));
     return out;
+}
+/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */
+export function dashboardCheck(env) {
+    const s = readDashboardSettings(dashboardSettingsFile(env));
+    const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
+    return refused
+        ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
+        : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
 }
 export function projectChecks(o) {
     const out = [];
