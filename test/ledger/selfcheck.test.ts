@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it } from "vitest";
@@ -55,6 +55,28 @@ describe("the done self-check", () => {
     ]);
     expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- overflow =>\n"), [], [])).toEqual(['it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")']);
     expect(selfCheckProblems(undefined, [], [])).toEqual(["no self-check is recorded"]);
+  });
+
+  it("a self-check entry covers a Done when line only when it holds the line or most of its words, not one word of it", () => {
+    const line = "sums two numbers and rejects strings";
+    const covered = (entry: string) => selfCheckProblems(parseSelfCheck(`## Done when\n- ${entry} => t1\n## Failure modes\n- none credible: tiny\n`), [line], []).length === 0;
+    expect(covered(line)).toBe(true);
+    expect(covered(`Sums two numbers, and rejects strings (both)`)).toBe(true);
+    // Reworded but keeping two thirds of the line's words.
+    expect(covered("sums two numbers, rejects strings")).toBe(true);
+    // One word, or half the line, is not the line.
+    expect(covered("sums")).toBe(false);
+    expect(covered("strings")).toBe(false);
+    expect(covered("sums two numbers")).toBe(false);
+  });
+
+  it("the selfcheck command and its doc ask for failures in proportion, not a fixed three (#140)", () => {
+    const root = path.resolve(import.meta.dirname, "../..");
+    for (const f of ["src/cli/honesty.ts", "docs/guide/commands.md"]) {
+      const text = readFileSync(path.join(root, f), "utf8");
+      expect(text, f).toMatch(/self-check: each Done when line[^\n]*in proportion to it/);
+      expect(text, f).not.toMatch(/three likeliest/);
+    }
   });
 
   it("failure modes are proportionate: one is enough, and a trivial change may say none credible with a reason (#140)", () => {
@@ -127,6 +149,73 @@ describe("selfcheck and close_verify block by default", () => {
     l.answerQuestion(q.id, "yes", OWNER);
     l.close();
     expect((await orchid(repo, ["task", "done", "T1"], agent)).out).toBe("T1: built");
+  });
+
+  it("Done when lines are fixed when the task is planned: a worker's rewording doesn't drop the original; the orchestrator's re-plan does (#103 rule 7)", async () => {
+    const repo = tempRepo();
+    const plan = (done: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", "T7.md"), `# T7\n\n## Scope\nsum\n\n## Risk\nlow: small\n\n## Test plan\nunit\n\n## Files\nsrc/sum.ts\n\n## Done when\n- ${done}\n`);
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T7", title: "Sum", status: "planned" });
+    l.close();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    plan("sums two numbers and rejects strings");
+    const orchestrator = { ORCHID_ROLE: "orchestrator" };
+    const worker = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    expect((await orchid(repo, ["task", "ready", "T7"], orchestrator)).code).toBe(0);
+    const lines = () => {
+      const x = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+      const r = taskDoneWhen(x, x.getTask("T7")!);
+      x.close();
+      return r;
+    };
+    // The worker weakens the line, even by moving the task back and readying it again.
+    plan("sums two numbers");
+    await orchid(repo, ["task", "update", "T7", "--status", "planned"], worker);
+    await orchid(repo, ["task", "ready", "T7"], worker);
+    expect(lines()).toContain("sums two numbers and rejects strings");
+    // The orchestrator's re-plan replaces the fixed lines.
+    await orchid(repo, ["task", "update", "T7", "--status", "planned"], orchestrator);
+    expect((await orchid(repo, ["task", "ready", "T7"], orchestrator)).code).toBe(0);
+    expect(lines()).toEqual(["sums two numbers"]);
+  });
+
+  it("a caller that dropped its agent variables (unconfirmed) can't replace the fixed Done when lines (#103 rule 7)", async () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const plan = (done: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", "T7.md"), `# T7\n\n## Scope\nsum\n\n## Risk\nlow: small\n\n## Test plan\nunit\n\n## Files\nsrc/sum.ts\n\n## Done when\n- ${done}\n`);
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T7", title: "Sum", status: "planned" });
+    l.close();
+    plan("sums two numbers and rejects strings");
+    expect((await orchid(repo, ["task", "ready", "T7"], { ORCHID_ROLE: "orchestrator" })).code).toBe(0);
+    plan("sums two numbers");
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.updateTask("T7", { status: "planned" });
+    l.close();
+    await orchid(repo, ["task", "ready", "T7"], { ORCHID_UNCONFIRMED: "1" });
+    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(taskDoneWhen(l, l.getTask("T7")!)).toContain("sums two numbers and rejects strings");
+    l.close();
+  });
+
+  it("a task created straight at ready gets its Done when lines fixed at creation (#103 rule 7)", async () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const plan = (done: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", "T8.md"), `# T8\n\n## Scope\nsum\n\n## Risk\nlow: small\n\n## Test plan\nunit\n\n## Files\nsrc/sum.ts\n\n## Done when\n- ${done}\n`);
+    plan("sums two numbers and rejects strings");
+    expect((await orchid(repo, ["task", "add", "T8", "Sum"])).code).toBe(0);
+    // A worker weakens the plan and readies the task again: the copy from creation stands.
+    plan("sums two numbers");
+    const worker = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    await orchid(repo, ["task", "update", "T8", "--status", "planned"], worker);
+    await orchid(repo, ["task", "ready", "T8"], worker);
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.getTask("T8")!.status).toBe("ready");
+    expect(taskDoneWhen(l, l.getTask("T8")!)).toContain("sums two numbers and rejects strings");
+    l.close();
   });
 
   // #141: the gates all run, then each applies its own mode, so a warn gate's reason never carries a blocking finding.

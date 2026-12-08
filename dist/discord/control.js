@@ -1,7 +1,7 @@
 import { modeBadge } from "../authority/sandbox.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
-import { eventGate, gatesReport } from "../ledger/gates-report.js";
+import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
@@ -2065,14 +2065,12 @@ export class ControlBot {
         if (!this.client.createScheduledEvent)
             return;
         const budget = usageBudget(this.ledger, config);
-        const gates = gatesReport(this.ledger, config, days)
-            .filter((g) => g.advice.startsWith("ready for block"))
-            .map((g) => g.gate);
+        const gates = reviewSlotLines(gatesReport(this.ledger, config, days));
         const start = new Date(Math.ceil((now + 3_600_000) / 3_600_000) * 3_600_000);
         const description = [
             bugs,
             `Usage: ${budget.reason || `${budget.cap} of ${config.maxStreams} stream slots`}.`,
-            gates.length ? `Gates ready for block: ${gates.join(", ")} (orchid gates report).` : "",
+            ...gates,
         ]
             .filter(Boolean)
             .join("\n\n")

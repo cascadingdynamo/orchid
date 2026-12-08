@@ -25,7 +25,14 @@ gate runs before any mode applies, so a reason given for a warning never carries
 blocking `selfcheck` (the refusal names the warnings too).
 
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
-which gates still fire and which streams are ready for block mode.
+which gates still fire and which streams are ready for block mode. It also lists each quiet gate
+in block mode with what it guards against and when it last caught something, all history counted
+(#103 rule 5); the owner's weekly review slot names them. Quiet alone is no reason to retire a
+gate: for an ordinary one the question is whether its threat is still there, and turning it off is
+the owner's call, one gate at a time. A security or permission guard (owner promotion and
+approval, one editor per worktree, strict review, the merge checks, file deletion, identity) or a
+required verification (the self-check, issue close verification, test evidence, bug
+reproduction) is never offered for turning off; the only question is whether its threat is gone.
 
 ## Tests and memory
 
@@ -108,9 +115,10 @@ short weekly report in #activity, with the notes agents recorded instead of task
 tasks, never a poll. Only a bug that keeps coming back becomes a task, in the inbox under Next
 release ([what the work serves](direction.md)). Promoted maintenance work runs in the
 `maintenance` lane. Its share of stream-hours, the upkeep share, is information: `orchid next`
-and the weekly report show it, beside the owner's limit when `maintenance.share` sets one, and
-it never reorders or blocks work (#140). `maintenance.share` is now that optional limit, shown
-as information (0, the default, sets none); before #140 it was a 20% floor that reordered work. Plans and handoffs may list "Redo-better candidates";
+and the weekly report show it as a trend (this window and the three before it), with the
+maintenance streams it went to. It has no limit, and it never starts, stops, reorders or blocks
+work (#140, #103 rule 4). Before #140 `maintenance.share` was a 20% floor that reordered work; an
+old config that still sets it loads, and the key is ignored. Plans and handoffs may list "Redo-better candidates";
 the section is optional.
 
 ## Standard checks

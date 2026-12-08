@@ -11,12 +11,12 @@ import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
 /**
- * Rules 1-3 of #103 and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
+ * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
  * The implementer brief (plugin/agents/implementer.md) states the same lines; a test keeps the two in step.
  */
 export function mechanismRules(cmd = "orchid"): string[] {
   return [
-    "A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced failure that cost something, or the owner asking for it.",
+    "A mechanism needs evidence: add no new check, warning, gate or guard without a reproduced failure that cost something, or the owner asking for it; a prompt or brief line counts as one, so add a line for an observed failure and retire a line that no longer changes what agents do.",
     "When a change fixes a mechanism added in the last 14 days, add no layer on top: ask the owner one question with your recommended answer " +
       `(\`${cmd} question ask "..." --type choose --options simplify,remove,keep --recommend <one> --why "..."\`; keep means keep it and add the fix).`,
     "Boundaries over parsing: prefer one enforced boundary (sandbox, ref permissions, snapshots) to several parsers. A new mechanism names what it replaces or retires, if anything.",
@@ -79,7 +79,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",
     "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:",
     `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
-    "  (Scope, Risk, Test plan, Files); a worker is spawned only for a ready task whose dependencies are done;",
+    "  (Scope, Risk, Test plan, Files). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task",
+    "  back to planned, edit the plan, and ready it again. A worker is spawned only for a ready task whose dependencies are done;",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
     "- Say how far work has got with three words, never a bare \"done\": built (on its branch, checks pass), landed (on the",
     "  default branch) and verified (a fresh verifier re-ran the proof on main). When you tell the owner something is fixed,",

@@ -83,8 +83,8 @@ This comes before new features so that every feature after it is built under rul
 
 ### Mechanisms earn their place: rules 4 to 9 (#103)
 
-Show the upkeep share (`orchid next` and the weekly report already do, #140); over the owner's limit, tell the owner once or ask once, and never block or reorder work (4), propose retiring guards that never fire (5), no counted targets (6), workers don't edit their own Done when lines (7), run the tests before building (8), and prompt lines earn their place too (9).
-Done when: an upkeep share over the limit tells the owner once (or asks once) and blocks or reorders nothing, a mechanism idle past the limit produces one archive question, and rules 6 to 9 are in the code, prompt and brief, with tests where they can be checked.
+Show the upkeep share as a trend with what it went to, as information only (4), review quiet guards with what they protect (5), no counted targets (6), workers don't edit their own Done when lines (7), run the tests before building (8), and prompt lines earn their place too (9).
+Done when: the upkeep share shows its trend and what it went to and never acts, quiet guards are reviewed together with what they protect and security and verification guards are never offered for turning off, and rules 6 to 9 are in the code, prompt and brief, with tests where they can be checked.
 
 ### Review before merge for critical areas (#110)
 

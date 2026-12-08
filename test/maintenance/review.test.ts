@@ -122,6 +122,8 @@ describe("modularity", () => {
     write(repo, "src/ui/b.ts", 'import { table } from "../parse/index.js";\nexport const b = table;\n');
     commit(repo);
     expect(run(repo)).toEqual([expect.objectContaining({ kind: "cross-area", file: "src/ui/a.ts", line: 1, fix: expect.stringContaining("src/parse/index.ts") })]);
+    // #103 rule 6: a reason is a fine answer to a warning that counts structure.
+    expect(run(repo)[0]!.fix).toContain("a reason is enough");
   });
 
   it("wants a decision note for a new interface with methods, not for a data shape", () => {

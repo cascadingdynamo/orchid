@@ -47,7 +47,7 @@ import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../
 import { draftPlan, roadmapPhase } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { QUESTION_KINDS } from "../ledger/questions.js";
-import { approvalTag, checkMove, enforce, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
@@ -55,8 +55,8 @@ import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
-import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
+import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
@@ -374,7 +374,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       const badge = modeBadge(p.ledger);
-      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root))), ...queueWaitLines(p.paths.root)];
+      // Rework is owner context, once a stream has landed (#103 rule 6): agents never see it.
+      const reworkOf = (id: string) => reworkLine(reworkRatio(p.ledger, id), landedOutcomes(p.ledger, id));
+      const rework = whoHere().kind === "owner" ? p.ledger.listStreams().filter((s) => reworkOf(s.id)).map((s) => `${s.display_name || s.id}: ${reworkOf(s.id)}`) : [];
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root))), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -600,6 +603,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     if (outcome.warning) deps.err(outcome.warning);
     p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+    // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
+    if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(whoHere().kind));
     if (to === "done") {
       // A new done is new work on a branch: an older landing or verification no longer speaks for it.
       clearLanding(p.ledger, id);
@@ -766,6 +771,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (kind) setTaskKind(open().ledger, id, kind);
       if (parent) checkFollowUpCap(parent);
       if (status === "planned") draftFor(id);
+      // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
+      if (status === "ready") fixDoneWhen(open().ledger, { ...open().ledger.getTask(id)!, plan_path: planPath(open().paths.dir, id) }, true);
       refresh();
       deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });
@@ -1509,8 +1516,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
-        const rework = reworkLine(reworkRatio(p.ledger, x.id));
-        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${rework ? `  ${rework}` : ""}${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
 

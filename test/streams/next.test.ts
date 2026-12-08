@@ -101,10 +101,11 @@ describe("orchid next and the stream cap", () => {
     l.addTask({ id: "M1", title: "Split the big file", status: "ready", lane: MAINTENANCE_LANE });
     l.addStream({ id: "busy", lane: "feature" });
     l.close();
-    // Below the owner's limit of 50%, the old floor would have put M1 first.
+    // An old config's maintenance.share is ignored: the old floor would have put M1 first, and no limit is shown.
     const next = await orchid(repo, ["next"]);
     expect(next.out).toMatch(/^Open a feature stream for F1/);
-    expect(next.out).toMatch(/Upkeep share: 0% of \d+ stream-hour\(s\) in maintenance streams; your limit 50%\. Information only/);
+    expect(next.out).toMatch(/Upkeep share: 0% of \d+ stream-hour\(s\) in maintenance streams\. Information only/);
+    expect(next.out).not.toMatch(/limit/);
   });
 
   it("shows a stale reading in stream list and status, and does not block on it", async () => {

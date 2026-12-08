@@ -128,7 +128,7 @@ export function crossAreaImports(cwd: string, changes: FileChange[], areas: DocA
         file: c.file,
         line: l,
         message: `imports ${target}, an internal file of the "${theirs.name}" area${mine ? ` from "${mine.name}"` : ""}.`,
-        fix: `import it through ${pub[0]} (export it there if it should be public), so the area can change inside without breaking callers.`,
+        fix: `import it through ${pub[0]} (export it there if it should be public), so the area can change inside without breaking callers; a reason is enough if this file is the right dependency here.`,
         spot: `${c.file}->${target}`,
       });
     }
