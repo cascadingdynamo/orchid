@@ -149,28 +149,41 @@ const CARRIED_KEYS = /^(core\.(autocrlf|eol|safecrlf|longpaths)|http\.sslbackend
 /** Credential helpers Git for Windows ships, run by name from the install. */
 const KNOWN_HELPERS = new Set(["manager", "manager-core", "wincred"]);
 
-/** The carried settings the owner's git takes from the system config: set there, not in the global config. */
-export function carriedSystemSettings(): [string, string][] {
-  const read = (scope: string): [string, string][] => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const k of LOCATION_VARS) delete env[k];
+/**
+ * The env Orchid reads the system and global config with: no repository location, and neither
+ * GIT_CONFIG_SYSTEM nor GIT_CONFIG_NOSYSTEM, so the `--system` read is the install's own file,
+ * never one the environment points at or skips.
+ */
+export function systemReadEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const k of [...LOCATION_VARS, "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"]) delete out[k];
+  return out;
+}
+
+/**
+ * The carried settings the owner's git takes from the system config: set there, not in the global
+ * config. `system` is how the system config is read (tests point it at a file).
+ */
+export function carriedSystemSettings(system: string[] = ["--system"]): [string, string][] {
+  const read = (scope: string[]): [string, string][] => {
     try {
       // `git config` reads the file as data: nothing it says runs here.
-      const out = execFileSync("git", ["config", scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: tmpdir(), env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const out = execFileSync("git", ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: tmpdir(), env: systemReadEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
       return out
         .split("\0")
         .filter(Boolean)
         .map((e) => {
           const nl = e.indexOf("\n");
-          return nl < 0 ? [e.toLowerCase(), ""] : [e.slice(0, nl).toLowerCase(), e.slice(nl + 1)];
+          // A key with no value (a bare `autocrlf`) is true, as git reads it.
+          return nl < 0 ? [e.toLowerCase(), "true"] : [e.slice(0, nl).toLowerCase(), e.slice(nl + 1)];
         });
     } catch {
       return [];
     }
   };
-  const global = new Set(read("--global").map(([k]) => k));
+  const global = new Set(read(["--global"]).map(([k]) => k));
   const out = new Map<string, string[]>();
-  for (const [k, v] of read("--system")) {
+  for (const [k, v] of read(system)) {
     if (global.has(k) || !CARRIED_KEYS.test(k)) continue;
     // credential.helper is a list, which an empty value clears; the rest take their last value.
     if (k !== "credential.helper") out.set(k, [v]);
@@ -181,21 +194,17 @@ export function carriedSystemSettings(): [string, string][] {
 }
 
 let carried: [string, string][] | undefined;
-/** Marks an env that has the carried settings. */
-const CARRIED_VAR = "ORCHID_GIT_SYSTEM_SETTINGS";
 
 /**
  * The env that keeps the system config out (every OS) and, on Windows, adds the carried settings
- * after the `GIT_CONFIG_*` entries `env` already has.
+ * after the `GIT_CONFIG_*` entries `env` already has. Always: no marker in the inherited
+ * environment can say they are already there and skip them.
  */
 export function systemConfigEnv(platform: NodeJS.Platform = process.platform, settings?: [string, string][], env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { GIT_CONFIG_NOSYSTEM: "1" };
   if (platform !== "win32") return out;
-  // Once only: an env that already has them (one built here, passed back in) keeps its own.
-  if (env[CARRIED_VAR] !== undefined) return out;
   const list = settings ?? (carried ??= carriedSystemSettings());
   if (!list.length) return out;
-  out[CARRIED_VAR] = "1";
   const base = Number(env.GIT_CONFIG_COUNT) || 0;
   list.forEach(([k, v], i) => {
     out[`GIT_CONFIG_KEY_${base + i}`] = k;
