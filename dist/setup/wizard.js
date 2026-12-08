@@ -153,7 +153,7 @@ async function discordSteps(o, ask, file) {
         o.out("No token given. Run `orchid setup --discord` again when you have it.");
         return 1;
     }
-    writeEnvFile(file, { DISCORD_TOKEN: token, DISCORD_GUILD_ID: guild, DISCORD_OWNER_ID: owner, DISCORD_APP_ID: app });
+    writeEnvFile(file, { DISCORD_TOKEN: token, DISCORD_GUILD_ID: guild, DISCORD_OWNER_ID: owner, DISCORD_APP_ID: app }, o.env);
     o.out(`Saved to ${file} (readable only by you, outside every repository).`);
     if (o.chat) {
         const client = o.chat(token, guild);

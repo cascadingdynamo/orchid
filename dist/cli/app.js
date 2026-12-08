@@ -2492,7 +2492,7 @@ export async function runCli(argv, deps) {
         }
         const { startDaemon, loadProjects } = await import("../daemon.js");
         // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
-        const { recordRunningUserDir } = await import("../setup/env.js");
+        const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
         recordRunningUserDir(deps.env, process.platform, deps.home);
         // One Claude login is shared by every project on the machine: pace and cap across them all.
         // Sessions inherit this, so `orchid stream open` in any project sees the same account.
@@ -2603,6 +2603,8 @@ export async function runCli(argv, deps) {
             await (await import("../dashboard-host.js")).closeNow(server);
         await follower?.stop();
         await daemon.stop();
+        // A clean stop takes its record away, so no later command trusts a folder no Orchid uses (#303).
+        clearRunningUserDir(deps.home);
     });
     try {
         // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).

@@ -13,7 +13,7 @@ import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
-import { orchidUserDir, ownerUserDir, runningUserDir } from "./user-paths.js";
+import { dedicatedFolder, envDir, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord } from "./user-paths.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -187,16 +187,38 @@ export function machineChecks(o) {
     const folder = userDirCheck(o.env, o.platform, o.home);
     if (folder)
         out.push(folder);
+    const secrets = envFileCheck(o.env, o.home, o.root ? [o.root] : []);
+    if (secrets)
+        out.push(secrets);
     out.push(dashboardCheck(o.env, o.home));
     return out;
 }
 /**
  * A warning when this shell's private folder is not the one the running Orchid recorded (#188):
  * the shell and the service set XDG_CONFIG_HOME differently, so `orchid setup` here writes a
- * secrets file the running Orchid neither reads nor hides from its agents.
+ * secrets file the running Orchid neither reads nor hides from its agents. Also when the record is
+ * ignored (#303): not yours alone, or left by an Orchid that is no longer running.
  */
 export function userDirCheck(env, platform = process.platform, home = os.homedir()) {
-    const running = runningUserDir(home);
+    const record = readRunningRecord(home);
+    const file = runningUserDirRecord(home);
+    if (record.state === "untrusted") {
+        return {
+            name: "Orchid's folder",
+            level: "warn",
+            detail: `Orchid ignores its record of the running Orchid's folder, because ${record.reason}; your dashboard commands use this shell's folder instead`,
+            fix: `Stop Orchid, delete ${file}, and start Orchid again: it writes a new one.`,
+        };
+    }
+    if (record.state === "stale") {
+        return {
+            name: "Orchid's folder",
+            level: "warn",
+            detail: `the record of the running Orchid's folder is stale: Orchid ${record.pid} is no longer running, so it is ignored`,
+            fix: `Start Orchid, or delete ${file}.`,
+        };
+    }
+    const running = record.state === "ok" ? record.dir : undefined;
     const here = orchidUserDir(env, platform, home);
     if (!running || path.resolve(running) === path.resolve(here))
         return undefined;
@@ -205,6 +227,24 @@ export function userDirCheck(env, platform = process.platform, home = os.homedir
         level: "warn",
         detail: `the running Orchid keeps its private files in ${running}, but this shell's are in ${here}: \`orchid setup\` here saves secrets the running Orchid neither reads nor hides from its agents`,
         fix: "Set XDG_CONFIG_HOME the same way in your shell and for the service (or in neither), then restart Orchid.",
+    };
+}
+/**
+ * A warning when ORCHID_ENV_FILE is in a folder it shares (#303): your home, /etc, a folder of
+ * projects. Agents are kept from the file and its temp copy there, but not the folder, and Orchid
+ * leaves the folder open as it is.
+ */
+export function envFileCheck(env, home = os.homedir(), places = []) {
+    if (!envDir(env.ORCHID_ENV_FILE))
+        return undefined;
+    const file = orchidEnvFile(env);
+    if (dedicatedFolder(path.dirname(file), home, places))
+        return undefined;
+    return {
+        name: "Secrets file",
+        level: "warn",
+        detail: `${file} shares its folder with other files; agents are kept from the file, not from the folder`,
+        fix: "Put ORCHID_ENV_FILE in a folder of its own: Orchid writes a temp copy beside it while saving.",
     };
 }
 /** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. Read from the running Orchid's folder (#188). */

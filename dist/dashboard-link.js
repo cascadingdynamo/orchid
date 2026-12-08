@@ -6,6 +6,7 @@ import path from "node:path";
 import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
 import { orchidUserDir, writePrivateFile } from "./setup/env.js";
 import { appMenuDir } from "./setup/user-paths.js";
+import { windowsProgram } from "./shell/system-program.js";
 /**
  * The dashboard's one-time link lives in one file only you can read, never in a terminal or a log
  * (docs/guide/dashboard.md#opening-it): `orchid supervise` may run as a service whose output goes
@@ -79,11 +80,12 @@ export async function openDashboard(o) {
 }
 /**
  * The program that opens a file in the default browser, and its arguments: xdg-open, open, or
- * explorer.exe. Never cmd.exe's start: cmd reads a `&` in the path (a profile folder named A&B) as
- * a second command (#188).
+ * explorer.exe, by its absolute path in the Windows folder (a bare name is looked for in the working
+ * folder first, #237). Never cmd.exe's start: cmd reads a `&` in the path (a profile folder named
+ * A&B) as a second command (#188).
  */
 export function browserCommand(target, platform = process.platform) {
-    return platform === "darwin" ? ["open", [target]] : platform === "win32" ? ["explorer.exe", [target]] : ["xdg-open", [target]];
+    return platform === "darwin" ? ["open", [target]] : platform === "win32" ? [windowsProgram("explorer.exe", "win32"), [target]] : ["xdg-open", [target]];
 }
 /** The page `--open` hands the browser: it forwards to the link at once, by meta refresh and by script, with a plain link if a browser blocks both. */
 export function redirectPage(url) {
