@@ -21,7 +21,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task drop <id>`: Owner: drop a task (an inbox item not worth doing, for example).
 - `orchid task merge <id>`: Owner: fold a duplicate into another task.
 - `orchid task ready <id>`: planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.
-- `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.
+- `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
@@ -29,7 +29,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
 - `orchid task checklist <id>`: What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
-- `orchid task spike <id>`: Mark a task as a spike: exploratory work that skips the ratchets, but cannot merge to main until they pass.
+- `orchid task spike <id>`: Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.
 - `orchid spec`: Specs for features, foundations and large tasks.
 - `orchid spec template`: The spec sections a plan needs, to paste under the plan's own sections.
 - `orchid warn`: Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.
@@ -68,7 +68,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid stream not-now <name>`: Owner only: the stream can wait. Its open tasks go back to the inbox under Next release, the stream stops, and its branch is kept and archived as refs/archive/<branch>.
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
 - `orchid branch tidy`: Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.
-- `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.
+- `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote (a spike's branch here only).
 - `orchid next`: What to work on next: continue a stream, open a new one, or wait (and why).
 - `orchid question`: Questions waiting on you.
 - `orchid question ask <text>`: Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.
@@ -81,6 +81,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid catalog`: What the project already has (components, icons, images, style tokens, utilities), so you reuse it instead of making your own.
 - `orchid check`: Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a "check" run as evidence.
 - `orchid image <file>`: Share a picture (PNG, JPEG, GIF or WebP, up to 8 MB), such as a UI screenshot, in Discord: the stream's thread, #inbox with a question, or #orchestrator.
+- `orchid share <file>`: Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML using common ways a page reaches other hosts (best effort).
 - `orchid gates`: The task and code gates.
 - `orchid gates report`: Per gate: how often block mode would have refused, which gates are quiet enough to move to block, and which streams could.
 - `orchid gates set <gate> <mode>`: Set a gate's mode ("all" for every gate) for a stream (off, warn, block) or a task (block, strict). Tightening applies at once; loosening a stream needs the owner, and a task never loosens.

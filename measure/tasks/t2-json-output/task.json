@@ -1,0 +1,10 @@
+{
+  "id": "t2-json-output",
+  "difficulty": "medium",
+  "prompt": "This repository is a small command-line tool, tally. SPEC.md describes a new --json option. Build it as specified, with tests and README changes, and commit your work.",
+  "starter": "starter",
+  "visibleTest": ["node", "--test", "test/tally.test.js"],
+  "hiddenTest": ["node", "--test", "--test-reporter=tap", "hidden/task.test.mjs"],
+  "regressionTest": ["node", "--test", "--test-reporter=tap", "hidden/regression.test.mjs"],
+  "timeoutMin": 60
+}

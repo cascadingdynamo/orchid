@@ -1,0 +1,10 @@
+{
+  "id": "t1-word-count",
+  "difficulty": "easy",
+  "prompt": "This repository is a small command-line tool, tally. SPEC.md is a bug report. Fix the bug it describes, with a test, and commit your work.",
+  "starter": "starter",
+  "visibleTest": ["node", "--test", "test/tally.test.js"],
+  "hiddenTest": ["node", "--test", "--test-reporter=tap", "hidden/task.test.mjs"],
+  "regressionTest": ["node", "--test", "--test-reporter=tap", "hidden/regression.test.mjs"],
+  "timeoutMin": 30
+}

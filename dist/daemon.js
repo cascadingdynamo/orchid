@@ -27,7 +27,7 @@ import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.j
 import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState } from "./update/update.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
-import { accountFromEnv } from "./streams/account.js";
+import { accountFor } from "./streams/account.js";
 import { reportClaim } from "./streams/next.js";
 import { approvedProposals, proposeReleases, settleProposal } from "./release/propose.js";
 import { runRelease } from "./release/release.js";
@@ -45,6 +45,7 @@ import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 import { actorRuns, idleAfter, trace } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
+import { spikeBranches } from "./streams/spike.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -98,7 +99,10 @@ export async function startDaemon(options) {
         log(`[${r.entry.name}] ${line}`);
         trace(r.project.ledger, name, line, o);
     };
-    const accountDb = (options.env ?? process.env).ORCHID_ACCOUNT_DB;
+    // The account database shared by the machine's projects, resolved once from the daemon's own
+    // environment: its timers use this handle, and each supervisor is told the same file (#216).
+    const accountDb = { ...process.env, ...options.env }.ORCHID_ACCOUNT_DB;
+    const account = accountFor(options);
     const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
     // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
     makeProcessGitSafe();
@@ -121,7 +125,7 @@ export async function startDaemon(options) {
         }
         const supervisor = entry.supervise === false
             ? undefined
-            : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined, terminal: !options.chat });
+            : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) }, terminal: !options.chat });
         let bot;
         if (options.chat) {
             // The bot finds its channels by saved id, and creates or recreates what is missing, with
@@ -385,7 +389,6 @@ export async function startDaemon(options) {
     // Each project's claim on the account's shared slots, kept fresh so a project with open
     // streams is not mistaken for a stopped one (claims expire after 15 minutes).
     const claims = () => {
-        const account = accountFromEnv(options.env ?? process.env);
         if (!account)
             return;
         for (const r of running) {
@@ -407,7 +410,7 @@ export async function startDaemon(options) {
                 const cfg = loadConfig(r.project.paths.root);
                 if (!actorRuns(r.project.ledger, cfg, "usagePacing"))
                     continue;
-                const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
+                const b = usageBudget(r.project.ledger, cfg, now, account);
                 const sig = `${b.level}:${b.cap}`;
                 if (r.project.ledger.getSetting("usage.pacing.last") === sig)
                     continue;
@@ -479,7 +482,7 @@ export async function startDaemon(options) {
     };
     // Scheduled jobs: the owner's plain-English times. Jobs that use Claude check usage first.
     const usageView = (r, cfg, now) => {
-        const b = usageBudget(r.project.ledger, cfg, now, accountFromEnv(env));
+        const b = usageBudget(r.project.ledger, cfg, now, account);
         // Reset and stale readings say nothing about what a job would cost now.
         const readings = usageReadings(r.project.ledger).filter((x) => (!x.resetsAt || x.resetsAt > now) && !staleReading(x, cfg.usage, now));
         const windows = readings.flatMap((x) => (typeof x.utilization === "number" && x.resetsAt && x.window && WINDOW_MS[x.window] ? [{ window: x.window, used: x.utilization, resetsAt: x.resetsAt, length: WINDOW_MS[x.window] }] : []));
@@ -661,7 +664,7 @@ export async function startDaemon(options) {
                 const owned = orchidBranches(r.project.ledger);
                 const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
                 const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
-                const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
+                const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
                 if (report.done.length || report.left.length) {
                     r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "branchTidy");
                     act(r, "branchTidy", `Branches: ${[...report.done, ...report.left].join("; ")}.`);

@@ -1,0 +1,141 @@
+/**
+ * The measurement report (#107): Markdown tables per task, one row per run and one median row per
+ * arm. Numbers only. It never ranks the arms, names a winner or compares against a target: the
+ * results are evidence for the owner's decisions (#103 rule 5), and the caveats block says what
+ * each number can and cannot carry.
+ */
+export const CAVEATS = [
+    "Few runs: one or two per task and arm. A gap between arms smaller than the spread within one arm says nothing.",
+    "Tokens come from the Claude Code transcripts for every arm, subagents included. The subscription does not report usage per run, so tokens stand in for it.",
+    "Interventions come from the ledger when the arm kept one (owner answers, owner actions, forced gates, pauses and resumes), and otherwise from the messages typed after the first prompt.",
+    "Every arm is graded by the same hidden tests, copied into a copy of the finished tree only at grading. The owner skimmed them before the runs. A run whose transcripts name them may have read them.",
+    "Wall time runs from the first to the last transcript line, so it includes time waiting for the owner and for usage limits; the limit wait is shown on its own where a ledger recorded it.",
+    "Rework counts commits that change lines an earlier commit of the same run added (docs/guide/honesty.md); a run that never committed has none to count.",
+    "These are numbers, not verdicts: reading them is the owner's call.",
+];
+const DASH = "–";
+export function median(values) {
+    const v = values.filter((x) => typeof x === "number" && Number.isFinite(x)).sort((a, b) => a - b);
+    if (!v.length)
+        return null;
+    const mid = Math.floor(v.length / 2);
+    return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+function int(n) {
+    if (n === null || n === undefined)
+        return DASH;
+    return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+function tokens(n) {
+    if (n === null || n === undefined)
+        return DASH;
+    if (n >= 1_000_000)
+        return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 10_000)
+        return `${Math.round(n / 1000)}k`;
+    if (n >= 1000)
+        return `${(n / 1000).toFixed(1)}k`;
+    return String(Math.round(n));
+}
+export function duration(ms) {
+    if (ms === null || ms === undefined)
+        return DASH;
+    const min = Math.round(ms / 60_000);
+    if (min < 60)
+        return `${min} min`;
+    return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+const sum = (t, k) => (t ? t[k] : 0);
+function table(head, rows) {
+    return [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
+}
+function ofTotal(failedOrPassed, total) {
+    return failedOrPassed === null || failedOrPassed === undefined || total === null || total === undefined ? DASH : `${failedOrPassed} of ${total}`;
+}
+/** An arm's median of each column over its collected runs. */
+function medianRow(arm, runs, cols, fmt, extra = 0) {
+    return [arm, "median", ...cols.map((c, i) => fmt[i](median(runs.map(c)))), ...Array(extra).fill(DASH)];
+}
+function section(task, runs) {
+    const difficulty = runs[0].difficulty;
+    const arms = [...new Set(runs.map((r) => r.arm))].sort();
+    const out = [`## ${task} (${difficulty})`, ""];
+    const collected = (arm) => runs.filter((r) => r.arm === arm && r.metrics);
+    const rows = arms.flatMap((arm) => runs.filter((r) => r.arm === arm).sort((a, b) => a.repeat - b.repeat).map((run) => ({ label: arm, run })));
+    const pending = rows.filter((r) => !r.run.metrics).map((r) => `${r.label} ${r.run.repeat}`);
+    // Outcomes.
+    const hiddenTotal = (r) => {
+        const h = r.metrics?.grade.hidden;
+        return h && h.passed !== null && h.failed !== null ? h.passed + h.failed : null;
+    };
+    const regTotal = (r) => {
+        const g = r.metrics?.grade.regression;
+        return g && g.passed !== null && g.failed !== null ? g.passed + g.failed : null;
+    };
+    const outcomeCols = [
+        (r) => r.metrics?.grade.hidden.passed,
+        (r) => r.metrics?.grade.regression?.failed,
+        (r) => r.metrics?.grade.rework?.rework,
+        (r) => r.metrics?.interventions.count,
+        (r) => r.metrics?.wallMs,
+        (r) => r.metrics?.ledger?.limitWaitMs,
+    ];
+    const outcomeFmt = [int, int, int, int, duration, duration];
+    out.push("Outcomes", "", table(["Arm", "Run", "Hidden tests passed", "Regression tests failed", "Rework commits", "Interventions", "Wall time", "Limit wait", "Hidden tests named in a transcript"], [
+        ...rows.filter((r) => r.run.metrics).map(({ label, run }) => {
+            const m = run.metrics;
+            return [
+                label,
+                String(run.repeat),
+                ofTotal(m.grade.hidden.passed, hiddenTotal(run)),
+                m.grade.regression ? ofTotal(m.grade.regression.failed, regTotal(run)) : DASH,
+                m.grade.rework ? ofTotal(m.grade.rework.rework, m.grade.rework.total) : DASH,
+                `${m.interventions.count} (${m.interventions.source})`,
+                duration(m.wallMs),
+                m.ledger ? duration(m.ledger.limitWaitMs) : DASH,
+                m.hiddenTestsSeen ? "yes" : "no",
+            ];
+        }),
+        ...arms.filter((a) => collected(a).length).map((a) => medianRow(a, collected(a), outcomeCols, outcomeFmt, 1)),
+    ]), "");
+    const verified = arms.map((a) => `${a} ${collected(a).filter((r) => r.metrics.grade.verified).length} of ${collected(a).length}`);
+    out.push(`Runs whose hidden tests all passed: ${verified.join(", ")}.`, "");
+    // Usage.
+    const usageCols = [
+        (r) => sumAll(r, "input"),
+        (r) => sumAll(r, "output"),
+        (r) => sumAll(r, "cacheWrite"),
+        (r) => sumAll(r, "cacheRead"),
+        (r) => (r.metrics ? sum(r.metrics.transcript.subagent, "output") : null),
+    ];
+    const usageFmt = [tokens, tokens, tokens, tokens, tokens];
+    out.push("Usage (tokens, all sessions and subagents)", "", table(["Arm", "Run", "Input", "Output", "Cache write", "Cache read", "Subagent output"], [
+        ...rows.filter((r) => r.run.metrics).map(({ label, run }) => [label, String(run.repeat), ...usageCols.map((c, i) => usageFmt[i](c(run) ?? null))]),
+        ...arms.filter((a) => collected(a).length).map((a) => medianRow(a, collected(a), usageCols, usageFmt)),
+    ]), "");
+    // What the harness did, where a ledger recorded it.
+    const ledgerRuns = rows.filter((r) => r.run.metrics?.ledger);
+    if (ledgerRuns.length) {
+        out.push("Harness events (from the ledger)", "", table(["Arm", "Run", "Compactions", "Resets", "Crashes", "Blind reviews", "Findings", "Flagged, then approved", "Regressions caught", "Recommendation taken"], ledgerRuns.map(({ label, run }) => {
+            const l = run.metrics.ledger;
+            return [label, String(run.repeat), int(l.compactions), int(l.resets), int(l.crashes), int(l.blindReviews), int(l.blindFindings), int(l.flaggedApproved), int(l.regressions), ofTotal(l.recommendationTaken, l.questionsAnswered)];
+        })), "");
+    }
+    if (pending.length)
+        out.push(`Not collected yet: ${pending.join(", ")}.`, "");
+    return out.join("\n");
+}
+function sumAll(r, k) {
+    if (!r.metrics)
+        return null;
+    return sum(r.metrics.transcript.main, k) + sum(r.metrics.transcript.subagent, k);
+}
+export function renderReport(runs, options = {}) {
+    const out = [`# ${options.title ?? "Orchid harness measurements"}`, "", "Caveats:", "", ...CAVEATS.map((c) => `- ${c}`), ""];
+    if (!runs.length)
+        return [...out, "No runs yet.", ""].join("\n");
+    const tasks = [...new Set(runs.map((r) => r.task))].sort();
+    for (const t of tasks)
+        out.push(section(t, runs.filter((r) => r.task === t)));
+    return out.join("\n");
+}

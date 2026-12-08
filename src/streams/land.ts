@@ -8,11 +8,11 @@ import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
-import { spikeHold } from "../maintenance/ratchet.js";
 import type { OrchidConfig } from "../config.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
+import { isSpikeStream, spikeNeverLands } from "./spike.js";
 
 /**
  * Orchid lands its own work (first self-run: the owner had to merge every PR by hand). A
@@ -151,14 +151,14 @@ export async function finishMerge(env: LandEnv, stream: string): Promise<string[
 }
 
 /**
- * Land one stream: the spike ratchets, then every merge check, then the pre-merge blind review of
+ * Land one stream: never a spike stream (spike.ts); then every merge check, then the pre-merge blind review of
  * a PR touching a critical area (pre-merge.ts, for everyone, the owner too), then (for high-risk
  * work or protected files) the owner's yes, then the merge through the forge and what follows it.
  * `owner` is true when the owner runs it themselves, which is their yes.
  */
 export async function landStream(env: LandEnv, stream: string, o: { owner?: boolean } = {}): Promise<LandOutcome> {
-  const spike = spikeHold(env.ledger, env.config, stream);
-  if (spike.block) return { merged: false, problems: [spike.block], warnings: spike.notes, after: [] };
+  const spike = spikeNeverLands(env.ledger, stream);
+  if (spike) return { merged: false, problems: [spike], warnings: [], after: [] };
   const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
   let asked: number | undefined;
   const r = await mergeStreamPr(env, stream, (pr) => {
@@ -176,7 +176,7 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
     asked = held.question;
     return held.hold;
   });
-  const out: LandOutcome = { ...r, warnings: [...spike.notes, ...r.warnings], asked, after: [] };
+  const out: LandOutcome = { ...r, warnings: r.warnings, asked, after: [] };
   if (!r.merged) return out;
   out.after = await finishMerge(env, stream);
   return out;
@@ -193,14 +193,15 @@ export interface LandReport {
 /**
  * The daemon's pass: every finished stream (all tasks done, waiting to merge) gets its PR opened
  * if it has none, its links written if they are missing, and is merged once it may be. Where
- * streams don't land through PRs this does nothing. Reports only what changed since last pass.
+ * streams don't land through PRs this does nothing, and a spike stream (spike.ts) is never
+ * touched. Reports only what changed since last pass.
  */
 export async function landReady(env: LandEnv): Promise<LandReport[]> {
   const { ledger, root, config, pulls } = env;
   if (!prRequired(root, config).on) return [];
   const out: LandReport[] = [];
   for (const s of ledger.listStreams()) {
-    if (!s.branch || !awaitingMerge(ledger, s) || !streamTasks(ledger, s.id).length) continue;
+    if (!s.branch || !awaitingMerge(ledger, s) || !streamTasks(ledger, s.id).length || isSpikeStream(ledger, s)) continue;
     let report: LandReport;
     try {
       let pr = await currentPr(ledger, pulls, s.id);

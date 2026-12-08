@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 /**
  * In-memory stand-in for Discord. Tests drive it with `deliver()`, `press()` and
  * `command()`, and read what the bot did from `sent`, `posts` and `replies`.
@@ -348,14 +348,28 @@ export class FakeChatClient {
         this.sent.find((m) => m.id === sent.id).file = file.name;
         return sent;
     }
+    /** The upload limit the server reports (undefined: it says nothing), and the size Discord rejects above. */
+    uploadLimitBytes;
+    rejectAboveBytes;
+    async uploadLimit() {
+        return this.uploadLimitBytes;
+    }
+    /** Discord refuses a file over its limit; the fake does the same with `rejectAboveBytes`. */
+    checkSize(file) {
+        if (this.rejectAboveBytes !== undefined && statSync(file.path).size > this.rejectAboveBytes)
+            throw new Error("Request entity too large");
+    }
     async postFileInThread(threadId, content, file) {
         this.check();
+        this.checkSize(file);
         this.post(threadId).messages.push(content);
         this.post(threadId).authors.push(undefined);
         this.post(threadId).files.push(file.name);
     }
     async postFilesInThread(threadId, content, files, options) {
         this.check();
+        for (const f of files)
+            this.checkSize(f);
         const post = this.post(threadId);
         const id = `m${this.nextId++}`;
         post.messages.push(content);

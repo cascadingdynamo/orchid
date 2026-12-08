@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import type {
   ChatAttachment,
   ChannelInfo,
@@ -423,8 +423,22 @@ export class FakeChatClient implements ChatClient {
     return sent;
   }
 
+  /** The upload limit the server reports (undefined: it says nothing), and the size Discord rejects above. */
+  uploadLimitBytes?: number;
+  rejectAboveBytes?: number;
+
+  async uploadLimit(): Promise<number | undefined> {
+    return this.uploadLimitBytes;
+  }
+
+  /** Discord refuses a file over its limit; the fake does the same with `rejectAboveBytes`. */
+  private checkSize(file: { path: string }): void {
+    if (this.rejectAboveBytes !== undefined && statSync(file.path).size > this.rejectAboveBytes) throw new Error("Request entity too large");
+  }
+
   async postFileInThread(threadId: string, content: string, file: { path: string; name: string }): Promise<void> {
     this.check();
+    this.checkSize(file);
     this.post(threadId).messages.push(content);
     this.post(threadId).authors.push(undefined);
     this.post(threadId).files.push(file.name);
@@ -432,6 +446,7 @@ export class FakeChatClient implements ChatClient {
 
   async postFilesInThread(threadId: string, content: string, files: { path: string; name: string }[], options?: { silent?: boolean }): Promise<{ id: string }> {
     this.check();
+    for (const f of files) this.checkSize(f);
     const post = this.post(threadId);
     const id = `m${this.nextId++}`;
     post.messages.push(content);

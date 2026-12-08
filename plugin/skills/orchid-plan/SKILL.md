@@ -43,6 +43,10 @@ The owner approves these with the plan. Leave the section out when there are non
 4. Move it on: `orchid task update <id> --status ready`. If the gate refuses, it says what is
    missing.
 
+A spike (kind spike) needs only `## Scope`: the question it answers and what it should teach,
+and how the owner will see the result (`orchid share`). It skips Risk, Test plan and Files,
+and its code never lands.
+
 Code health: new code is judged against each metric's budget, and code already over budget
 against its bar in `orchid.health.json`, at the done gate only (`orchid health --task <id>`).
 

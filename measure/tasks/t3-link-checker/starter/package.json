@@ -1,0 +1,9 @@
+{
+  "name": "mdcheck",
+  "version": "0.0.0",
+  "description": "Check the links in a folder of Markdown files.",
+  "type": "module",
+  "bin": { "mdcheck": "src/cli.js" },
+  "scripts": { "test": "node --test" },
+  "license": "MIT"
+}

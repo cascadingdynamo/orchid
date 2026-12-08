@@ -1,4 +1,5 @@
 import { ownerNotesText, seeAgentImage, takeOwnerNotes } from "../ledger/agent-images.js";
+import { countSpikeCall } from "../streams/spike.js";
 import type { HookContext, HookPayload, HookResult } from "./handlers.js";
 
 /**
@@ -26,8 +27,10 @@ function streamAgent(payload: HookPayload, ctx: HookContext) {
 }
 
 /**
- * PreToolUse with the owner's waiting notes for this agent added as context. A refused call, or one
- * whose output is not Orchid's JSON, keeps them waiting for the next call.
+ * PreToolUse with the owner's waiting notes for this agent added as context, and, for an agent on
+ * a spike, the one notice that the spike reached its budget (src/streams/spike.ts). A refused
+ * call, or one whose output is not Orchid's JSON, keeps the notes waiting for the next call and
+ * is not counted.
  */
 export function withOwnerNotes(pre: (payload: HookPayload, ctx: HookContext) => HookResult): (payload: HookPayload, ctx: HookContext) => HookResult {
   return (payload, ctx) => {
@@ -42,9 +45,10 @@ export function withOwnerNotes(pre: (payload: HookPayload, ctx: HookContext) => 
     }
     if (out.hookSpecificOutput?.permissionDecision === "deny") return result;
     const notes = takeOwnerNotes(ctx.project.ledger, agent.id);
-    if (!notes.length) return result;
+    const budget = ctx.config.spikes ? countSpikeCall(ctx.project.ledger, ctx.config.spikes.budget, agent, ctx.config.hookCommand) : undefined;
+    if (!notes.length && !budget) return result;
     const spec = out.hookSpecificOutput ?? {};
-    const context = [spec.additionalContext, ownerNotesText(notes)].filter(Boolean).join("\n");
+    const context = [spec.additionalContext, notes.length ? ownerNotesText(notes) : undefined, budget].filter(Boolean).join("\n");
     return { ...result, stdout: JSON.stringify({ ...out, hookSpecificOutput: { ...spec, hookEventName: "PreToolUse", additionalContext: context } }) };
   };
 }
