@@ -1,18 +1,6 @@
 import { spawnGit } from "../git/daemon-git.js";
-/**
- * Rework ratio: how much of a stream's history fixes its own earlier commits. A stream that keeps
- * patching what it just wrote was likely called done too early, so the ratio shows on the stream
- * and is flagged when high. The heuristic is deliberately simple, and documented in
- * docs/guide/honesty.md: a non-merge commit on the stream counts as rework when
- * - its subject starts with `fixup!`, `squash!` or `amend!`, or says it fixes or addresses a review
- *   ("fix review", "address review comments", "review fixes"); or
- * - it changes or deletes lines that an earlier commit of the same stream added (git blame on its
- *   parent, over the lines its diff touches).
- * High means at least `HIGH_MIN` rework commits and a ratio of `HIGH_RATIO` or more.
- */
-export const HIGH_RATIO = 0.3;
-export const HIGH_MIN = 2;
-const SUBJECT = /^(fixup!|squash!|amend!)|\b(fix(es|ed)?|address(es|ed)?)\b[^\n]*\breview\b|\breview[- ]fix(es)?\b/i;
+const SUBJECT = /^(fixup!|squash!|amend!)/i;
+const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 function git(cwd, args) {
     const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : undefined;
@@ -66,14 +54,13 @@ export function measureRework(cwd, from, to) {
     const seen = new Set();
     const commits = [];
     for (const r of rows) {
-        const why = SUBJECT.test(r.subject) ? "message" : seen.size && touchesEarlier(cwd, r.sha, seen) ? "touches earlier lines" : undefined;
+        const why = REVIEW_FIX.test(r.subject) ? undefined : SUBJECT.test(r.subject) ? "message" : seen.size && touchesEarlier(cwd, r.sha, seen) ? "touches earlier lines" : undefined;
         if (why)
             commits.push({ sha: r.sha.slice(0, 10), subject: r.subject, why });
         seen.add(r.sha);
     }
     const total = rows.length;
-    const ratio = total ? commits.length / total : 0;
-    return { rework: commits.length, total, ratio, high: commits.length >= HIGH_MIN && ratio >= HIGH_RATIO, commits };
+    return { rework: commits.length, total, ratio: total ? commits.length / total : 0, commits };
 }
 const key = (stream) => `stream.rework:${stream}`;
 /** Measure a stream's branch from where it began, and keep the result for the board and status. */
@@ -84,10 +71,7 @@ export function refreshRework(ledger, stream, cwd, start) {
     const r = measureRework(cwd, start, `refs/heads/${branch}`);
     if (!r)
         return undefined;
-    const was = reworkRatio(ledger, stream);
     ledger.setSetting(key(stream), JSON.stringify(r));
-    if (r.high && !was?.high)
-        ledger.logEvent("stream.rework_high", { stream, rework: r.rework, total: r.total, commits: r.commits });
     return r;
 }
 /** The stream's last measured rework, if any. */
@@ -99,7 +83,15 @@ export function reworkRatio(ledger, stream) {
         return undefined;
     }
 }
-/** One short line for a stream: "rework 2 of 5 (high)". */
-export function reworkLine(r) {
-    return r && r.total ? `rework ${r.rework} of ${r.total}${r.high ? " (high)" : ""}` : "";
+export function landedOutcomes(ledger, stream) {
+    // Post-merge findings are REV-<stream>-<n> (blind-review.ts); a revert is the stream <stream>-revert (revert.ts).
+    const foundAfterLanding = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length;
+    const reverted = !!ledger.getStream(`${stream.slice(0, 25)}-revert`);
+    return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
+}
+/** One short line for the owner in `orchid status` once the stream has landed: "rework 2 of 5 · 1 found after landing · not reverted"; empty before. */
+export function reworkLine(r, outcomes) {
+    if (!r?.total || !outcomes.landed)
+        return "";
+    return `rework ${r.rework} of ${r.total} · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}`;
 }

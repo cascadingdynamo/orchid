@@ -63,7 +63,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
 
   task
     .command("selfcheck <id>")
-    .description("Record the done self-check: each Done when line with the test that proves it, the three likeliest failures with their tests, and each changed doc's promises with theirs.")
+    .description("Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.")
     .option("--file <path>", "the self-check, as markdown (see --template)")
     .option("--template", "print a self-check to fill in, with the task's Done when lines and changed docs")
     .action((id: string, opts: { file?: string; template?: boolean }) => {

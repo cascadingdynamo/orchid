@@ -3,30 +3,29 @@ import { spawnSync } from "node:child_process";
 import type { Ledger } from "../ledger/ledger.js";
 
 /**
- * Rework ratio: how much of a stream's history fixes its own earlier commits. A stream that keeps
- * patching what it just wrote was likely called done too early, so the ratio shows on the stream
- * and is flagged when high. The heuristic is deliberately simple, and documented in
- * docs/guide/honesty.md: a non-merge commit on the stream counts as rework when
- * - its subject starts with `fixup!`, `squash!` or `amend!`, or says it fixes or addresses a review
- *   ("fix review", "address review comments", "review fixes"); or
+ * Rework ratio: how much of a stream's history fixes its own earlier commits. It is context for
+ * the owner, never a score (#103 rule 6): no "high" flag, not shown to agents, and shown only once
+ * the stream has landed, next to the outcomes it stands for, findings after landing and a revert.
+ * It is measured at each done move all the same, so the number is ready then. The heuristic is deliberately
+ * simple, and documented in docs/guide/honesty.md: a non-merge commit on the stream counts as
+ * rework when
+ * - its subject starts with `fixup!`, `squash!` or `amend!`; or
  * - it changes or deletes lines that an earlier commit of the same stream added (git blame on its
  *   parent, over the lines its diff touches).
- * High means at least `HIGH_MIN` rework commits and a ratio of `HIGH_RATIO` or more.
+ * A commit that says it fixes or addresses review comments, feedback or findings never counts:
+ * review is legitimate iteration. A bare mention of "review" ("fix: the review gate") is not enough.
  */
-
-export const HIGH_RATIO = 0.3;
-export const HIGH_MIN = 2;
 
 export interface Rework {
   rework: number;
   total: number;
   ratio: number;
-  high: boolean;
   /** The rework commits: short sha, subject, and why each counts. */
   commits: { sha: string; subject: string; why: "message" | "touches earlier lines" }[];
 }
 
-const SUBJECT = /^(fixup!|squash!|amend!)|\b(fix(es|ed)?|address(es|ed)?)\b[^\n]*\breview\b|\breview[- ]fix(es)?\b/i;
+const SUBJECT = /^(fixup!|squash!|amend!)/i;
+const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 
 function git(cwd: string, args: string[]): string | undefined {
   const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
@@ -81,13 +80,12 @@ export function measureRework(cwd: string, from: string, to: string): Rework | u
   const seen = new Set<string>();
   const commits: Rework["commits"] = [];
   for (const r of rows) {
-    const why = SUBJECT.test(r.subject) ? "message" : seen.size && touchesEarlier(cwd, r.sha, seen) ? "touches earlier lines" : undefined;
+    const why = REVIEW_FIX.test(r.subject) ? undefined : SUBJECT.test(r.subject) ? "message" : seen.size && touchesEarlier(cwd, r.sha, seen) ? "touches earlier lines" : undefined;
     if (why) commits.push({ sha: r.sha.slice(0, 10), subject: r.subject, why });
     seen.add(r.sha);
   }
   const total = rows.length;
-  const ratio = total ? commits.length / total : 0;
-  return { rework: commits.length, total, ratio, high: commits.length >= HIGH_MIN && ratio >= HIGH_RATIO, commits };
+  return { rework: commits.length, total, ratio: total ? commits.length / total : 0, commits };
 }
 
 const key = (stream: string) => `stream.rework:${stream}`;
@@ -98,9 +96,7 @@ export function refreshRework(ledger: Ledger, stream: string, cwd: string, start
   if (!branch || !start) return undefined;
   const r = measureRework(cwd, start, `refs/heads/${branch}`);
   if (!r) return undefined;
-  const was = reworkRatio(ledger, stream);
   ledger.setSetting(key(stream), JSON.stringify(r));
-  if (r.high && !was?.high) ledger.logEvent("stream.rework_high", { stream, rework: r.rework, total: r.total, commits: r.commits });
   return r;
 }
 
@@ -113,7 +109,23 @@ export function reworkRatio(ledger: Ledger, stream: string): Rework | undefined 
   }
 }
 
-/** One short line for a stream: "rework 2 of 5 (high)". */
-export function reworkLine(r: Rework | undefined): string {
-  return r && r.total ? `rework ${r.rework} of ${r.total}${r.high ? " (high)" : ""}` : "";
+/** What the stream's rework stands for: findings the blind review reproduced after landing, and whether it was reverted. */
+export interface LandedOutcomes {
+  /** Merged, or reverted after merging: only then is there an outcome to show the rework beside. */
+  landed: boolean;
+  foundAfterLanding: number;
+  reverted: boolean;
+}
+
+export function landedOutcomes(ledger: Ledger, stream: string): LandedOutcomes {
+  // Post-merge findings are REV-<stream>-<n> (blind-review.ts); a revert is the stream <stream>-revert (revert.ts).
+  const foundAfterLanding = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length;
+  const reverted = !!ledger.getStream(`${stream.slice(0, 25)}-revert`);
+  return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
+}
+
+/** One short line for the owner in `orchid status` once the stream has landed: "rework 2 of 5 · 1 found after landing · not reverted"; empty before. */
+export function reworkLine(r: Rework | undefined, outcomes: LandedOutcomes): string {
+  if (!r?.total || !outcomes.landed) return "";
+  return `rework ${r.rework} of ${r.total} · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}`;
 }

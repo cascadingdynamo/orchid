@@ -58,7 +58,7 @@ export const DEFAULT_CONFIG = {
     actors: {},
     idle: {},
     comments: { maxRatio: 0.35 },
-    maintenance: { share: 0, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+    maintenance: { windowDays: 7, sweepDays: 7, pollWinners: 2 },
     standards: ["risk-review"],
     contracts: [],
     release: DEFAULT_RELEASE,
@@ -143,9 +143,9 @@ export function loadConfig(root) {
         if (!(typeof v === "number" && v >= 0))
             throw new Error(`${CONFIG_FILE}: questions.${key} must be a number of minutes, 0 or more`);
     }
-    config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...(raw.maintenance ?? {}) };
-    if (!(config.maintenance.share >= 0 && config.maintenance.share < 1))
-        throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
+    // An old config's maintenance.share (a limit beside the upkeep share, #140) is ignored: the share has no limit (#103 rule 4).
+    const { share: _share, ...maintenance } = (raw.maintenance ?? {});
+    config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...maintenance };
     for (const key of ["standards", "contracts"])
         if (!Array.isArray(config[key]))
             throw new Error(`${CONFIG_FILE}: ${key} must be a list`);

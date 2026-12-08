@@ -78,7 +78,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 - `actors`: {}
 - `idle`: {}
 - `comments`: {"maxRatio":0.35}
-- `maintenance`: {"share":0,"windowDays":7,"sweepDays":7,"pollWinners":2}
+- `maintenance`: {"windowDays":7,"sweepDays":7,"pollWinners":2}
 - `standards`: ["risk-review"]
 - `contracts`: []
 - `release`: {"enabled":true,"preset":"semver","scheme":"semver","initial":"0.1....
