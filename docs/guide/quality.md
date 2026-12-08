@@ -109,7 +109,8 @@ question offers Re-plan the task, Grant an exception and Drop it, and names what
 exception covers: the open findings of the task's last health check, at no worse than their
 values. Your Grant then covers the worker's `orchid ratchet allow` for those findings, so you are
 not asked a second time for the same exception. Anything it did not name (another file, a worse
-value, an escalation with no health check to name) asks as before.
+value, an escalation with no health check to name) asks as before. If you change the Grant
+answer within the change window, the exception it covered is withdrawn.
 
 ## Maintenance
 

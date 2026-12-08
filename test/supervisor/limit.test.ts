@@ -364,6 +364,24 @@ describe("open question reminder", () => {
     expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
     await t.supervisor.stop();
   });
+
+  it("a quiet question that later holds urgent work still pings once (#295 review)", async () => {
+    const t = setup();
+    t.clock.now = Date.now();
+    t.ledger.addTask({ id: "T1", title: "Tidy", status: "blocked", severity: "minor" });
+    const q = t.ledger.askQuestion({ text: "T1 failed 3 times. What next?", agent_id: "heal:T1", options: ["Re-plan the task", "Drop it"], recommend: "Re-plan the task", why: "Test reason." });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "idle");
+    const reminders = () => t.ledger.listEvents({ kind: "question.reminded" });
+    t.clock.now += 31 * 60_000;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(reminders()).toEqual([]);
+    t.ledger.updateTask("T1", { severity: "critical" });
+    await waitFor(() => reminders().length > 0, "reminder");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(reminders().map((e) => e.payload)).toEqual([{ id: q.id, minutes: 30 }]);
+    await t.supervisor.stop();
+  });
 });
 
 describe("toUsageLimit", () => {

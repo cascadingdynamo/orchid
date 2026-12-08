@@ -134,6 +134,11 @@ interface PendingException {
   until?: string;
   /** Who approved it, when no question was asked: the owner, or a note that it was only recorded. */
   approved?: string;
+  /**
+   * The ratchet escalation whose "Grant an exception" covers it (#285 F3). Re-read like `question`:
+   * if the owner changes that answer within the change window, the exception is withdrawn.
+   */
+  grant?: number;
 }
 
 /** Whether a metric can block a merge: type and lint errors, or every metric with health.blockVanity. */
@@ -226,7 +231,7 @@ export function requestException(
   }
   const escalation = who.owner ? undefined : grantedByEscalation(ledger, input.task, finding);
   if (escalation !== undefined) {
-    entry.approved = `owner, question #${escalation} (${GRANT})`;
+    entry.grant = escalation;
     list.push(entry);
     ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
     ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
@@ -256,7 +261,10 @@ function grantedNotes(ledger: Ledger): Baseline["notes"] {
   const keep: PendingException[] = [];
   for (const e of pending(ledger)) {
     let approved: string | undefined;
-    if (e.question === undefined) approved = e.approved ?? "owner";
+    if (e.grant !== undefined) {
+      const q = consumeAnswer(ledger, e.grant);
+      if (q && ownerAnswered(q) && q.answer === GRANT) approved = `owner, question #${e.grant} (${GRANT})`;
+    } else if (e.question === undefined) approved = e.approved ?? "owner";
     else {
       const q = consumeAnswer(ledger, e.question);
       if (!q || q.status === "open") {

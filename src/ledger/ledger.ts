@@ -956,12 +956,14 @@ export class Ledger {
     this.event(kind, payload, actor);
   }
 
-  listEvents(options: { kind?: string; limit?: number } = {}): LedgerEvent[] {
+  listEvents(options: { kind?: string; limit?: number; exclude?: readonly string[] } = {}): LedgerEvent[] {
     const limit = options.limit ?? 100;
+    const exclude = options.exclude ?? [];
+    const not = exclude.length ? ` WHERE kind NOT IN (${exclude.map(() => "?").join(", ")})` : "";
     const rows = (
       options.kind
         ? this.db.prepare("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?").all(options.kind, limit)
-        : this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit)
+        : this.db.prepare(`SELECT * FROM events${not} ORDER BY id DESC LIMIT ?`).all(...exclude, limit)
     ) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
     return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
   }
