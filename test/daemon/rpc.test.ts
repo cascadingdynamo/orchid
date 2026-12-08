@@ -321,7 +321,7 @@ describe("a socket's identity (#106)", () => {
   /** A socket in its own folder whose handler records who each call ran as. */
   async function recording(options: ServeOptions) {
     const seen: CallIdentity[] = [];
-        const server = await serveAgents(
+    const server = await serveAgents(
       freshSocket(),
       async (call) => {
         seen.push(call.identity);
@@ -343,7 +343,9 @@ describe("a socket's identity (#106)", () => {
     expect(t.seen).toEqual([A, A, A]);
   });
 
-  it("keeps the client's held queue slot on a bound socket: that says where it runs, not who it is", async () => {
+  // Known gap, for #106 step 7: the held slot is the client's claim, so a worker that sets
+  // ORCHID_JOB_HELD=1 skips the queue and memory admission. Step 7 must change this test.
+  it("takes the client's word that it holds a queue slot, even on a bound socket (known gap until #106 step 7)", async () => {
     const t = await recording({ bound: A });
     await t.call({ ORCHID_JOB_HELD: "1", ORCHID_ROLE: "orchestrator" });
     expect(t.seen).toEqual([{ ...A, jobHeld: true }]);
@@ -356,6 +358,20 @@ describe("a socket's identity (#106)", () => {
     current = undefined;
     await t.call({ ORCHID_ROLE: "orchestrator", ORCHID_AGENT_ID: "A" });
     expect(t.seen).toEqual([A, { role: "worker" }]);
+  });
+
+  it("runs a call as a nameless worker when looking the session up fails, and keeps serving", async () => {
+    let fail = true;
+    const t = await recording({
+      bound: () => {
+        if (fail) throw new Error("ledger is locked");
+        return A;
+      },
+    });
+    expect(await t.call({ ORCHID_ROLE: "orchestrator" })).toBe(0);
+    fail = false;
+    expect(await t.call({ ORCHID_ROLE: "orchestrator" })).toBe(0);
+    expect(t.seen).toEqual([{ role: "worker" }, A]);
   });
 
   it("never gives a call on an unbound socket the orchestrator's rights or a name", async () => {
