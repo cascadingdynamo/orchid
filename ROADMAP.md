@@ -183,3 +183,8 @@ Done when: #163's Done when has tests and the issue is closed.
 
 The owner can act from the page (answer a question, approve, pause and resume) when Discord is off and they don't want the CLI. Actions go through the same layer as Discord's buttons, need a session secret and an origin check, and dangerous ones confirm first. Comes with or after #163, since both need login.
 Done when: #167's Done when has tests and the issue is closed.
+
+### Usage pacing: an off switch, a higher hard limit, and naming what holds work back (#232)
+
+The owner approved this for v1 on 2026-12-08, after pacing held the #107 pilot at "fix lane only" while the owner wanted to spend toward 95% before the weekly reset. A plain `usage.mode: "off"` setting: no pace or soft throttling, so only the hard limit applies. The hard limit can be raised to about 0.98, with doctor saying plainly what happens at 100%. Optionally, a "spend freely until the reset" switch from Discord or the dashboard, which ends at the reset. `orchid status` names the setting holding work back. Doctor, setup and the dashboard show the mode.
+Done when: #232's Done when has tests and the issue is closed.
