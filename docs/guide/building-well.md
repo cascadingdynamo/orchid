@@ -1,6 +1,6 @@
 # Building well
 
-<!-- orchid:description Specs for features, file size tiers, mechanisms earn their place, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
+<!-- orchid:description Specs for features, spikes, file size tiers, mechanisms earn their place, the warn-mode standard, modularity and comment checks, and lean doc retrieval. -->
 
 How Orchid turns feature requests into proper implementations, keeps the code easy to change,
 and keeps agents' context lean. Every rule here is checked in code, except "Mechanisms earn their
@@ -34,6 +34,41 @@ tests, or logic copied between files. Size is described by its [tier](#file-size
 when of a split names responsibilities judged by review, never a line count. Characterization
 tests come first where the code has none. A file counts as tested when a test imports it, directly or through a module
 that re-exports it; a test named after the file is the fallback where imports can't be read. A roadmap section titled `Foundation: ...` becomes a foundation task.
+
+## Spikes
+
+A spike settles an open question before production work is committed: how a UI looks, whether a
+library does what it claims, which of several designs fits, what an ambiguous request means. It
+is not a gate. Plain work goes ahead as usual, and a spike must cost less than the uncertainty or
+rework it resolves. A successful spike answers its question or helps you decide; its code is
+thrown away.
+
+- **A task of kind spike** (`--kind spike`, `orchid task kind <id> spike` or `orchid task spike
+  <id>`), in a stream of its own: Orchid refuses to mix spikes and normal work in one stream.
+  Its plan needs only `## Scope`: the question, and what the spike should teach.
+- **Cheap or not.** A cheap spike is one task and one agent within `spikes.budget`
+  (default 45 minutes and 60 tool calls). One that serves an existing goal, request or task is
+  the orchestrator's call. A bigger one, or one that needs your feedback, asks you first: one
+  choose question with Run it, Make it smaller (recommended) and Skip.
+- **At the budget** the agent is told once to record its finding and stop, and the stream's
+  thread says so once. Nothing is stopped or blocked.
+- **Showing you.** `orchid share <file> --note "<what to evaluate>"` posts what the spike made
+  (a self-contained HTML page, a zip, a diagram, a report, data) in the spike's thread, and a
+  revision goes to the same thread. Refused: files that hold or look like secrets (by name, or a
+  private-key header or token prefix in the content, inside zips too) and HTML that loads
+  anything from another host. Over Discord's upload limit it is gzipped once; if that still does
+  not fit, it stays here, and the thread gets its path and size (and a preview, with
+  `--preview`) while #alerts tells you.
+- **Finishing.** No production tests, docs, reviews or self-check. `orchid task done <id>
+  --finding "..."` records what it taught in the stream notes, and that finding is the done
+  gate's evidence. Once all its tasks are done or dropped, the stream closes by itself
+  (dropped, its branch archived here as `refs/archive/<branch>`) and its slot is free.
+- **Never lands.** A spike stream gets no push, no PR and no merge, and it cannot be recorded as
+  merged, even by you with `--force`.
+- **What follows** is your call: implement, explore further, or don't build. Nothing follows
+  automatically; an approved direction becomes a normal task through the normal workflow.
+
+See the [spikes decision](../decisions/2026-12-08-spikes-never-land-and-share-what-they-make.md) (#136).
 
 ## File size
 

@@ -94,3 +94,23 @@ describe("mechanisms earn their place (#103, rules 1-3; #140, the owner's princi
     for (const r of mechanismRules()) expect(brief).toContain(r);
   });
 });
+
+describe("spikes (#136)", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  it("the prompt says when to consider one and how it ends, the brief and the plan skill say how to run one (#136)", () => {
+    const repo = tempRepo();
+    const text = flat(prompt(repo));
+    expect(text).toContain("Before specifying or building, ask whether a short spike would settle the uncertainty more cheaply");
+    expect(text).toContain("Not a gate: plain work goes ahead as usual");
+    expect(text).toContain("within 45 minutes and 60 tool calls");
+    expect(text).toContain("one choose question with options Run it, Make it smaller and Skip, recommending Make it smaller");
+    expect(text).toContain("A spike never lands: no PR, no merge");
+    expect(text).toContain("nothing follows automatically");
+    const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
+    expect(brief).toContain("Skip production tests, docs, health work, the self-check and follow-up tasks");
+    expect(brief).toContain('orchid task done <task> --finding "<what you learned>"');
+    expect(brief).toContain("orchid share <file>");
+    const skill = flat(readFileSync(path.join(orchidRoot(), "plugin", "skills", "orchid-plan", "SKILL.md"), "utf8"));
+    expect(skill).toContain("A spike (kind spike) needs only `## Scope`");
+  });
+});

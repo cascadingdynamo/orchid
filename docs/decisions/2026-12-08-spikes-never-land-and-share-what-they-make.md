@@ -1,0 +1,60 @@
+---
+description: A spike is a short exploration task in a stream of its own; it never lands (no push, no PR, no merge, no merged record), passes ready with a Scope and done with a finding, gets one notice at its budget and is never stopped, and shows the owner what it made with orchid share in its own thread; secrets and HTML that reaches other hosts are refused (#136).
+topic: spikes exploration never land share artifacts
+status: active
+areas: src/streams, src/ledger, src/discord, src/cli, src/hooks, src/orchestrator, plugin
+---
+# 2026-12-08: Spikes never land, and share what they make
+
+Issue #136 (the owner, 2026-12-07; artifacts widened the same day). The goal: resolve
+uncertainty with the cheapest effective method before committing production resources.
+Exploration before commitment, light, interactive, iterative, isolated, knowledge over code, an
+explicit transition, disposable by default.
+
+## Evidence
+
+A spike was only a task flag (`task.kind:<id>=spike`) that skipped the ratchets and the spec.
+Every other gate still ran, and once its ratchets passed, its stream was pushed, got a PR and
+merged on its own (`spikeHold` let it through; `landReady` opened the PR). So spike code could
+land on main, the opposite of the owner's "spike code never lands". Nothing told the orchestrator
+when to spike, and pictures were the only way to show the owner something.
+
+## Decision
+
+- **One predicate, every landing path.** `isSpikeStream` (src/streams/spike.ts): a stream
+  holding a spike task. `openStreamPr` refuses before the push, `mergeStreamPr` and
+  `landStream` before asking the forge, `landReady` skips it, and `orchid stream update
+  --status merged` refuses it, `--force` included. `spikeHold` is gone.
+- **A stream of its own.** One check (`kindMix`) refuses to mix a spike with normal work in a
+  stream at `task add`, `task kind`, `task spike` and `stream open`; routing by area skips
+  spike streams. Otherwise normal work beside a spike would never land either.
+- **Lighter gates, existing states.** Ready needs only the plan's Scope. Done skips the
+  production gates and needs one recorded finding (`orchid task done <id> --finding`, or a
+  `Finding:` line in the stream notes), reported under the existing `evidence` gate. No new
+  gate and no new state: when every task is done or dropped, the stream is dropped (it never
+  merges), its branch archived here as `refs/archive/<branch>` (not pushed), its slot freed.
+- **Budget, informing not dictating.** `spikes.budget` (45 minutes, 60 tool calls). The
+  PreToolUse hook, which already runs before every call and carries the owner's thread notes,
+  counts calls per spike; at the budget the agent is told once to record its finding and stop,
+  and the thread gets one line. Nothing is killed or blocked. Bigger spikes are the
+  orchestrator's one choose question (Run it, Make it smaller recommended, Skip), from its
+  prompt, not code.
+- **`orchid share`** reuses the picture path's single open, roots and link check
+  (`readInsideOnce` in images.ts) and the existing thread upload. Because the file leaves the
+  machine it also refuses credential paths, private-key headers and common token prefixes in
+  the content (inside zips and gzips too), HTML or SVG that reaches another host or makes a
+  network call, and archives it cannot look inside. The limit is the server's (by boost
+  level), else Discord's "too large"; over it, one gzip, then the path and size (and a
+  preview) in the thread and one alert. The stream notes keep the record.
+- **Retired:** "Make it a spike" in the ratchet escalation. A spike is not a way past
+  production checks.
+
+What it replaces: `spikeHold` and its ratchet re-check at merge. What is new: one predicate,
+one mixing check, a counter in an existing hook, one command on an existing upload path. No new
+gate, state, timer or widget.
+
+## Defaults for the owner to confirm
+
+45 minutes and 60 tool calls; one notice and never a kill; normal stream slots; above the cheap
+tier one choose question with Make it smaller recommended; findings in the stream notes; the
+finished spike's branch archived on this machine only.
