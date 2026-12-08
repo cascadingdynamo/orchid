@@ -100,25 +100,6 @@ export function askIntent(ledger, name, found) {
     }
     return { asked };
 }
-const ASKED_ONCE = "intent.askedOnce";
-/**
- * The daemon's ask, for a project setup or adopt never asked (#211): one with no release goal and
- * open ROADMAP.md or TODO.md sections, whose orchestrator would otherwise plan from those sections
- * with no word from the owner. Asked once per project: a project that was asked before (by setup,
- * adopt or an earlier pass, whatever the owner did with the questions) is not asked again.
- */
-export function askIntentOnce(ledger, name, found, now = new Date()) {
-    if (ledger.getSetting(ASKED_ONCE))
-        return { asked: [], skipped: "the intent questions were asked once already" };
-    if (listGoals(ledger).length)
-        return { asked: [], skipped: "the project already has release goals" };
-    if (!found.headings.length)
-        return { asked: [], skipped: "the roadmap has no open section" };
-    ledger.setSetting(ASKED_ONCE, now.toISOString());
-    if (ledger.listQuestions().some((q) => q.agent_id?.startsWith("intent:")))
-        return { asked: [], skipped: "the intent questions were asked once already" };
-    return askIntent(ledger, name, found);
-}
 /** The owner's answer of a kind, once applied. */
 export function getIntent(ledger, kind) {
     const raw = ledger.getSetting(KEY(kind));

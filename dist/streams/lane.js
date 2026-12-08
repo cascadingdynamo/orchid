@@ -5,18 +5,33 @@
  * asked to fix must not land in the feature lane by default (the #107 pilot waited 40 minutes).
  *
  * A lane someone chose (`--lane`, a `lane:<x>` label) always stands. Otherwise a task is a fix when
- * it serves a bug (`--serves bug:<proof>`), carries a bug or security label, or its wording reads
- * as a bug report. The wording test is deliberately narrow: "Bug:", "bug report", or fixing a
- * bug, crash, regression or defect. "Debug view" or "bug tracker" is not a bug report.
+ * it serves a bug (`--serves bug:<proof>`), carries a bug label, or its wording reads as a bug
+ * report. The wording test is deliberately narrow, since a wrong fix jumps usage pacing while a
+ * missed one only waits in the feature lane (a label or `--lane fix` puts it right): a bug-report
+ * heading or prefix ("Bug report:", "Bug:", "Bugfix:", "Hotfix", "Regression:", "Fix:",
+ * "fix(scope):", "Fixes #N", "Crash on/when ..."), "is a bug report", or fixing a bug, crash,
+ * regression or defect. A noun phrase that only names one ("bug report template", "crash
+ * reporter", "fixed bugs", "a 'fix crash' button", "Debug view", "bug tracker") is not.
  */
+// A line's start, past heading, quote and list marks.
+const LINE = String.raw `^[\t >#*-]*`;
+// Bug, crash, regression or defect as the thing fixed, not as a modifier of another noun.
+const FIXED_THING = String.raw `(?:bugs?|crash(?:es)?|regressions?|defects?)\b(?!['"]|[\s-]+(?:reports?|reporter|reporting|tracker|template|form|button|handler|tests?|suites?|list|counts?|dashboard|view|log)\b)`;
 const BUG_WORDING = [
-    // "Bug:" at the start of a line or heading, as a bug report or a SPEC opens.
-    /^[\s#>*-]*bug\s*:/im,
-    /\bbug\s+report\b/i,
+    // A heading or prefix: "Bug:", "Bug report:", "Bugfix:", "Regression:", "Fix:", "fix(scope):".
+    new RegExp(`${LINE}(?:bug(?:\\s+report)?|bug-?fix|hot-?fix|regression|fix(?:\\([^)\\n]*\\))?)\\s*:`, "im"),
+    // A heading that is only "Bug" or "Bug report".
+    /^#+[ \t]*bug(?:\s+report)?[ \t]*$/im,
+    // "Hotfix ..." or "Bugfix ..." at the start, "Fixes #12", "Crash on/when ...".
+    new RegExp(`${LINE}(?:hot-?fix|bug-?fix)\\b`, "im"),
+    new RegExp(`${LINE}fix(?:es)?\\s+#\\d+`, "im"),
+    new RegExp(`${LINE}crash(?:es)?\\s+(?:on|when|while|after)\\b`, "im"),
+    /\bis\s+a\s+bug\s+report\b/i,
     // Fixing a bug, crash, regression or defect, up to three words between ("fix the counting bug").
-    /\bfix(?:es|ed|ing)?\b(?:\s+[\w'-]+){0,3}?\s+(?:bugs?|crash(?:es)?|regressions?|defects?)\b/i,
+    // Not "fixed bugs" (a noun phrase), and not a quoted label ("a 'fix crash' button").
+    new RegExp(String.raw `(?<!['"])\bfix(?:es|ing)?\b(?:\s+[\w'-]+){0,3}?\s+${FIXED_THING}`, "i"),
 ];
-const BUG_LABELS = new Set(["bug", "type: bug", "type:bug", "kind/bug", "regression", "security"]);
+const BUG_LABELS = new Set(["bug", "type: bug", "type:bug", "kind/bug", "kind:bug", "bugfix", "defect", "crash", "regression", "security"]);
 /** Whether some wording reads as a bug report. */
 export function isBugReport(text) {
     return !!text && BUG_WORDING.some((re) => re.test(text));
