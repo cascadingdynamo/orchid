@@ -26,6 +26,11 @@ function toplevel(cwd) {
         return undefined;
     }
 }
+/** `cwd` is inside the checkout at `worktree` (links followed): where a call runs, for a check pinned to a place. */
+export function runsIn(cwd, worktree) {
+    const top = cwd ? toplevel(cwd) : undefined;
+    return !!top && !!worktree && same(top, worktree);
+}
 export function actor(env, where = {}) {
     if (!isAgentEnv(env))
         return env[UNCONFIRMED_VAR] ? { kind: "unconfirmed", id: "terminal" } : { kind: "owner", id: env.ORCHID_ACTOR || "owner" };

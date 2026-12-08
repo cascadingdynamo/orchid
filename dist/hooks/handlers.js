@@ -21,6 +21,7 @@ import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { writeHandoff } from "../streams/heal.js";
 import { activeEditor } from "../streams/next.js";
+import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
 import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRESOLVED } from "../streams/landing.js";
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
@@ -206,11 +207,18 @@ export function subagentStart(payload, ctx) {
             .filter((a) => a && !a.session_id && a.status === "queued");
         agent = pending[0];
     }
+    // A reviewer's session is frozen from Claude Code's own SubagentStart (src/streams/blind-review.ts):
+    // a worker's command piping a made-up payload into this hook carries ORCHID_ROLE=worker, and is not it.
+    if (agent && ctx.env.ORCHID_ROLE === "worker" && isBoundReviewer(ledger, agent.id)) {
+        ledger.logEvent("subagent.claim_refused", { agent: agent.id, agent_id: subId }, "hook");
+        return OK;
+    }
     if (!agent) {
         ledger.logEvent("subagent.untracked", { agent_id: subId, agent_type: payload.agent_type ?? null }, "hook");
         return OK;
     }
     ledger.updateAgent(agent.id, { session_id: subId, status: "running" }, "hook");
+    claimReviewerSession(ledger, agent.id, subId);
     ctx.project.snapshot();
     return OK;
 }

@@ -148,7 +148,7 @@ export function registerHonestyCommands(program, task, ctx) {
         .requiredOption("--evidence <text>", "the command that shows it, and its output")
         .action((stream, opts) => {
         const p = ctx.open();
-        const by = reviewCaller(p.ledger, stream, callerHere(deps, p));
+        const by = reviewCaller(p.ledger, stream, callerHere(deps, p), deps.cwd);
         const t = recordFinding(p.ledger, stream, opts, actorOf(deps, p), by);
         ctx.refresh();
         deps.out(t.stream_id ? `${t.id}: ${t.title} (a fix for stream ${t.stream_id}, with its evidence).` : `${t.id}: ${t.title} (in the inbox, with its evidence).`);
@@ -159,7 +159,7 @@ export function registerHonestyCommands(program, task, ctx) {
         .option("--flagged <note>", "something you noticed but did not report as a finding (repeatable); recorded to measure reviews", (v, all = []) => [...all, v])
         .action((stream, opts) => {
         const p = ctx.open();
-        const by = reviewCaller(p.ledger, stream, callerHere(deps, p));
+        const by = reviewCaller(p.ledger, stream, callerHere(deps, p), deps.cwd);
         const r = finishBlindReview(p.ledger, stream, actorOf(deps, p), opts.flagged, by);
         ctx.refresh();
         const what = r.when === "before-merge" ? `Blind review of ${stream} before merge` : `Blind review of ${stream}`;

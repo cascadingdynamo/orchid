@@ -1,4 +1,5 @@
 import { spawnGit } from "../git/daemon-git.js";
+import { runsIn } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
@@ -33,10 +34,33 @@ export function activeReview(ledger, stream) {
     return pre?.status === "pending" && preMergeLive(ledger, pre) ? pre : blindReview(ledger, stream);
 }
 const bindKey = (agent) => `review.agent:${agent}`;
-/** A reviewer registered with `--review <stream>`: bound to that stream and the head under review now. */
+function binding(ledger, agent) {
+    try {
+        const b = JSON.parse(ledger.getSetting(bindKey(agent)) ?? "null");
+        // A binding from before the frozen copy has no worktree: it binds nobody.
+        return b && typeof b.stream === "string" && "worktree" in b ? b : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/** A reviewer registered with `--review <stream>`: bound to that stream, the head under review now, and its session and worktree as they are. */
 export function bindReviewer(ledger, agent, stream) {
     const r = activeReview(ledger, stream);
-    ledger.setSetting(bindKey(agent), JSON.stringify({ stream, head: r?.head ?? null }));
+    const row = ledger.getAgent(agent);
+    const b = { stream, head: r?.head ?? null, session: row?.session_id ?? null, worktree: row?.worktree_path ?? null };
+    ledger.setSetting(bindKey(agent), JSON.stringify(b));
+}
+/** Whether `agent` is a bound reviewer (its identity is frozen). */
+export const isBoundReviewer = (ledger, agent) => !!binding(ledger, agent);
+/**
+ * The reviewer's session, taken once from Claude Code's SubagentStart for the spawn of it
+ * (src/hooks/handlers.ts), when it was registered without one. Never replaced after.
+ */
+export function claimReviewerSession(ledger, agent, session) {
+    const b = binding(ledger, agent);
+    if (b && !b.session)
+        ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session }));
 }
 /**
  * Who may record a finding or end the review of `stream`: an agent registered as its reviewer
@@ -44,25 +68,23 @@ export function bindReviewer(ledger, agent, stream) {
  * was registered for, or the owner (recorded as theirs). The stream's worker and the orchestrator
  * cannot pass their own PR.
  *
- * Knowing a reviewer's session or id is not enough: the caller must run in the reviewer's own
- * worktree under the reviewer's exact session (`placed`, src/authority/actor.ts), the two signals
- * `actor` has. A shell with no agent's variables while Orchid runs agents asks the owner in Discord.
+ * Knowing a reviewer's session or id is not enough: the caller must run under the session and in
+ * the worktree the reviewer had when it was bound (the frozen copy above), never what its agent
+ * row says now. A shell with no agent's variables while Orchid runs agents asks the owner in Discord.
  */
-export function reviewCaller(ledger, stream, who) {
+export function reviewCaller(ledger, stream, who, cwd) {
     if (who.kind === "owner" || who.kind === "unconfirmed") {
         requireOwner(who, "review.record");
         return { byOwner: true };
     }
-    const id = who.kind === "worker" && who.placed ? who.agent : undefined;
-    let bound;
-    try {
-        bound = id ? (JSON.parse(ledger.getSetting(bindKey(id)) ?? "null") ?? undefined) : undefined;
-    }
-    catch {
-        bound = undefined;
-    }
-    const agent = id ? ledger.listAgents().find((a) => a.id === id) : undefined;
-    if (!bound || bound.stream !== stream || agent?.kind !== "reviewer")
+    const session = who.kind === "worker" ? who.session : undefined;
+    const bound = session
+        ? ledger
+            .listAgents()
+            .map((a) => binding(ledger, a.id))
+            .find((b) => b?.stream === stream && b.session === session && runsIn(cwd, b.worktree))
+        : undefined;
+    if (!bound)
         throw new Error(`Only a reviewer registered for ${stream} (orchid agent register --role worker --kind reviewer --review ${stream}) or the owner records its blind review; ${who.id} is not one.`);
     return { head: bound.head ?? undefined };
 }
