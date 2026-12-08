@@ -592,7 +592,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             agent_id: `ratchet-escalation:${id}`,
             kind: "choose",
             text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
-            options: ["Re-plan the task", "Grant an exception", "Make it a spike", "Drop it"],
+            // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
+            options: ["Re-plan the task", "Grant an exception", "Drop it"],
             recommend: "Re-plan the task",
             why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
           });

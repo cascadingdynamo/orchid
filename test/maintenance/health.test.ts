@@ -266,7 +266,9 @@ describe("the ratchet at the done gate", () => {
     expect(t.ledger.getTask("T2")!.status).toBe("verifying");
     expect(await c.run("task", "done", "T2")).not.toBe(0);
     expect(t.ledger.getTask("T2")!.status).toBe("blocked");
-    expect(t.ledger.listQuestions().some((q) => q.agent_id === "ratchet-escalation:T2")).toBe(true);
+    const escalation = t.ledger.listQuestions().find((q) => q.agent_id === "ratchet-escalation:T2");
+    // A spike is not a way past the ratchets (#136): the choice is re-plan, exception or drop.
+    expect(escalation?.options).toEqual(["Re-plan the task", "Grant an exception", "Drop it"]);
     t.p.close();
   });
 
