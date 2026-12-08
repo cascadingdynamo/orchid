@@ -188,9 +188,10 @@ export function systemConfigEnv(platform = process.platform, settings, env = {})
     out.GIT_CONFIG_COUNT = String(base + list.length);
     return out;
 }
-function baseEnv(extra = {}) {
+/** `exact`: carry no system settings (git that must keep a file's bytes, see systemConfigEnv). */
+function baseEnv(extra = {}, exact = false) {
     const safe = safeGitEnv({ ...process.env, ...extra });
-    return { ...safe, ...systemConfigEnv(process.platform, undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
+    return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
 }
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
 /** The env of git Orchid aims at its own repositories by explicit flags: no location inherited. */
@@ -408,19 +409,19 @@ function withoutLocation(args) {
     return kept;
 }
 /** The args and env git aimed at `args`/`cwd` runs with. */
-export function gitInvocation(args, cwd, env) {
+export function gitInvocation(args, cwd, env, { exact = false } = {}) {
     const at = cwd ?? process.cwd();
     // Commands that use no repository of where they run (they name their own folder, or none).
     const sub = subcommand(args);
     if (sub === undefined || ["init", "clone", "version", "ls-remote", "--version", "help"].includes(sub)) {
         if (!["--version", "version", "help"].includes(sub ?? "")) {
-            const env2 = baseEnv(env);
+            const env2 = baseEnv(env, exact);
             for (const k of LOCATION_VARS)
                 if (!env?.[k])
                     delete env2[k];
             return { args, env: env2 };
         }
-        return { args, env: baseEnv(env) };
+        return { args, env: baseEnv(env, exact) };
     }
     const dirs = repoDirs(args, at, env);
     const places = dirs.map(agentPlaceOf);
@@ -436,16 +437,16 @@ export function gitInvocation(args, cwd, env) {
     if (stray)
         throw new Error(`Orchid runs no git in ${stray}: it is in the agents' area but not a place Orchid made.`);
     if (!place)
-        return { args, env: baseEnv(env) };
+        return { args, env: baseEnv(env, exact) };
     if (places.some((p) => p && p.place !== place.place))
         throw new Error("Orchid runs no git across two agents' places at once.");
-    const pinned = baseEnv(env);
+    const pinned = baseEnv(env, exact);
     for (const k of LOCATION_VARS)
         delete pinned[k];
     return { args: withoutLocation(args), env: { ...pinned, ...placeEnv(place) } };
 }
-export function execGit(args, options = {}) {
-    const inv = gitInvocation(args, options.cwd?.toString(), options.env);
+export function execGit(args, { exact, ...options } = {}) {
+    const inv = gitInvocation(args, options.cwd?.toString(), options.env, { exact });
     return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 /** spawnSync("git", ...), safely. Refusals come back as a failed run. */

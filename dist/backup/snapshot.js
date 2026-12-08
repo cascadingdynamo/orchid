@@ -31,7 +31,8 @@ function fromStamp(s) {
 }
 /**
  * git in backup.git, with only the environment it needs (no GIT_* an agent's shell set leaks in).
- * No system config, on Windows too: its core.autocrlf would change the bytes a snapshot stores.
+ * No system config and none of the settings Orchid's git carries from it (exact), on Windows too:
+ * core.autocrlf would change the bytes a snapshot stores and writes back.
  */
 function bgit(root, args, extra = {}, input) {
     const env = {};
@@ -43,6 +44,7 @@ function bgit(root, args, extra = {}, input) {
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         input,
         maxBuffer: 64 * 1024 * 1024,
+        exact: true,
         env: { ...env, GIT_DIR: backupDir(root), GIT_CONFIG_NOSYSTEM: "1", ...extra },
     }).trim();
 }
