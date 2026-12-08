@@ -125,11 +125,31 @@ export function selfCheck(ledger: Ledger, taskId: string): SelfCheck | undefined
   }
 }
 
-/** The "Done when" lines a task must map: its plan's, then its issue's (saved by the intake). */
+const planText = (task: Task) => (task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined);
+const fixedKey = (task: string) => `task.donewhen:${task}`;
+
+/**
+ * Fix the plan's "Done when" lines when the task becomes ready (#103 rule 7): a worker attaches
+ * proof but can't reword, drop or weaken a line by editing the plan. Only a re-plan by the
+ * orchestrator or the owner (`replace`) changes the fixed set; a worker's ready move keeps it.
+ */
+export function fixDoneWhen(ledger: Ledger, task: Task, replace: boolean): void {
+  if (!replace && ledger.getSetting(fixedKey(task.id)) !== undefined) return;
+  ledger.setSetting(fixedKey(task.id), JSON.stringify(doneWhenLines(planText(task))));
+}
+
+function fixedDoneWhen(ledger: Ledger, task: string): string[] {
+  try {
+    return (JSON.parse(ledger.getSetting(fixedKey(task)) ?? "[]") as string[]) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** The "Done when" lines a task must map: those fixed at planning, its plan's now, then its issue's (saved by the intake). */
 export function taskDoneWhen(ledger: Ledger, task: Task): string[] {
-  const plan = task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined;
   const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
-  return [...new Set([...doneWhenLines(plan), ...doneWhenLines(issue ?? undefined)])];
+  return [...new Set([...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
 }
 
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */

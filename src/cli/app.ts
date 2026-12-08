@@ -56,7 +56,7 @@ import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCall
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
@@ -596,6 +596,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     if (outcome.warning) deps.err(outcome.warning);
     p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+    if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, whoHere().kind !== "worker");
     if (to === "done") {
       // A new done is new work on a branch: an older landing or verification no longer speaks for it.
       clearLanding(p.ledger, id);

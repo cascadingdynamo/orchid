@@ -65,7 +65,10 @@ Orchid reads agents' files only inside the project and its worktrees). `--templa
 - (or: docs/guide/y.md: no promise changed: <why>)
 ```
 
-An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
+The plan's Done when lines are fixed when the task moves to ready (#103 rule 7): a worker
+attaches proof to each but can't reword, drop or weaken one by editing the plan, since the lines
+fixed at ready still count. A change is a request to the orchestrator, whose re-plan (back to
+planned, then ready) fixes the new lines. An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
 (at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
 promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
 promise docs). `orchid task show` prints the self-check for the reviewer.

@@ -129,6 +129,35 @@ describe("selfcheck and close_verify block by default", () => {
     expect((await orchid(repo, ["task", "done", "T1"], agent)).out).toBe("T1: built");
   });
 
+  it("Done when lines are fixed when the task is planned: a worker's rewording doesn't drop the original; the orchestrator's re-plan does (#103 rule 7)", async () => {
+    const repo = tempRepo();
+    const plan = (done: string) =>
+      writeFileSync(path.join(repo, ".orchid", "plans", "T7.md"), `# T7\n\n## Scope\nsum\n\n## Risk\nlow: small\n\n## Test plan\nunit\n\n## Files\nsrc/sum.ts\n\n## Done when\n- ${done}\n`);
+    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addTask({ id: "T7", title: "Sum", status: "planned" });
+    l.close();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    plan("sums two numbers and rejects strings");
+    const orchestrator = { ORCHID_ROLE: "orchestrator" };
+    const worker = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
+    expect((await orchid(repo, ["task", "ready", "T7"], orchestrator)).code).toBe(0);
+    const lines = () => {
+      const x = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+      const r = taskDoneWhen(x, x.getTask("T7")!);
+      x.close();
+      return r;
+    };
+    // The worker weakens the line, even by moving the task back and readying it again.
+    plan("sums two numbers");
+    await orchid(repo, ["task", "update", "T7", "--status", "planned"], worker);
+    await orchid(repo, ["task", "ready", "T7"], worker);
+    expect(lines()).toContain("sums two numbers and rejects strings");
+    // The orchestrator's re-plan replaces the fixed lines.
+    await orchid(repo, ["task", "update", "T7", "--status", "planned"], orchestrator);
+    expect((await orchid(repo, ["task", "ready", "T7"], orchestrator)).code).toBe(0);
+    expect(lines()).toEqual(["sums two numbers"]);
+  });
+
   // #141: the gates all run, then each applies its own mode, so a warn gate's reason never carries a blocking finding.
   function branchWithStaleDocs(config?: object): string {
     const repo = tempRepo();
