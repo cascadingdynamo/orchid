@@ -81,7 +81,7 @@ Not before a large project runs well on Orchid.
 behind one entry file, with the tests unchanged. Drafted by `orchid adopt`; see
 `.orchid/adopt/ROADMAP.md`.
 
-Done when: no part of them is over 400 lines and the tests pass unchanged.
+Done when: each module has one job, judged by review, and the tests pass unchanged (400 lines is a hint for where to look, not a limit; #103).
 
 ### Real GitLab and Codeberg runs
 
