@@ -1,10 +1,13 @@
 import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentSandboxConfig, ALLOW, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
+import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, sandboxPlan, sandboxSupport, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -97,6 +100,23 @@ describe("agents' places under the sandbox", () => {
 
 describe("restricted mode tiers", () => {
   const scope = (place: string) => ({ place, cwd: place, allow: [] as string[], hookCommand: "orchid" });
+  it("keeps the dashboard's one-time link file from agents: denied in the sandbox, refused to Bash (restricted mode too) and to Read", () => {
+    const home = os.homedir();
+    const link = path.join(home, ".config", "orchid", "dashboard-link");
+    mkdirSync(path.dirname(link), { recursive: true });
+    writeFileSync(link, "http://127.0.0.1:7420/?t=x\n");
+    expect(credentialPath(link)).toBe(path.join(home, ".config", "orchid"));
+    const root = path.join(tempDir(), "proj");
+    mkdirSync(root, { recursive: true });
+    const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {} });
+    expect(plan.settings!.filesystem.denyRead).toContain(path.join(home, ".config", "orchid"));
+    const place = tempDir();
+    for (const command of ["cat ~/.config/orchid/dashboard-link", `cat ${link}`, `head -1 < ${link}`]) {
+      expect(decidePermission("Bash", { command }, { root: place, cwd: place, restricted: true }, DEFAULT_CONFIG), command).toMatchObject({ allow: false });
+    }
+    expect(decidePermission("Read", { file_path: link }, { root: place, cwd: place }, DEFAULT_CONFIG)).toMatchObject({ allow: false });
+  });
+
   it("runs reads, Orchid and the owner's exact list without asking", () => {
     const place = tempDir();
     expect(restrictedTier("git status && ls -la", scope(place))).toEqual({ tier: "auto" });

@@ -28,6 +28,8 @@ export const OWNER_ONLY = {
     "skills.toggle": "Turning skills on or off is for the owner. Ask with `orchid question ask`.",
     /** Restoring files or refs from an undo point or a snapshot (src/authority/backup.ts). */
     undo: "Only the owner restores from an undo point or a snapshot. Ask with `orchid question ask`.",
+    /** A one-time dashboard link: its cookie lets the page act as the owner (src/dashboard.ts). */
+    "dashboard.link": "Only the owner gets a dashboard link. Ask with `orchid question ask`.",
     /** `orchid agent register --review`: the orchestrator may too (src/authority/review-gate.ts); a worker never registers the reviewer that would pass its work. */
     "review.register": "Only the owner or the orchestrator registers a blind reviewer; a stream's worker never does.",
     /** `orchid agent update --session/--worktree`: who an agent is to `actor`. The orchestrator may too (review-gate.ts); a worker never re-points an agent, its own included. */

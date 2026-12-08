@@ -14,6 +14,8 @@ The owner's brand kit, unchanged. Each logo comes in three versions, as SVG and 
 
 The SVG wordmark names the Inter font. Where Inter isn't installed it falls back to another font, so use the PNGs wherever the exact look matters.
 
+The dashboard (`orchid supervise --dashboard`) serves `orchid-icon-transparent.svg` as its favicon and header icon from a copy in `src/dashboard-icon.ts`, since `dist/` ships without `assets/`; a test fails if the copy and this file differ. The petals' thin `#faf9fc` outline is a knockout in the background colour, so the dashboard draws it in the page background (`#292039` in the dark theme). Its colours are the palette below: the light-background roles in a light theme, and Ink as the background with the two on-dark roles in a dark theme.
+
 ## Palette
 
 | Role | Colour |

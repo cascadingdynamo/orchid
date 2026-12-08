@@ -2,7 +2,6 @@ import { orchestratorPlace } from "../src/git/admin.js";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { startDashboard } from "../src/dashboard.js";
 import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
 import { FakeChatClient } from "../src/discord/fake.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
@@ -98,26 +97,6 @@ describe("daemon", () => {
     expect(lines).toContain("[app] Discord: created Orchid (category), #orchestrator, #alerts, #activity, tasks (forum).");
     expect(lines).toContain("[app] Discord: moved #inbox into the category.");
     await daemon.stop();
-  });
-
-  it("serves a read-only dashboard", async () => {
-    const a = tempRepo();
-    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner: new FakeSessionRunner(), log: () => {} });
-    daemon.projects[0]!.project.ledger.addTask({ id: "T1", title: "Dashboard <check>" });
-    const server = await startDashboard(daemon.projects, 0);
-    try {
-      const port = (server.address() as { port: number }).port;
-      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-      expect(html).toContain("Dashboard &lt;check&gt;");
-      expect(html).toContain("Stream slots: 0 of 4");
-      const json = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
-      expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });
-      expect(json[0].board).toMatchObject({ slots: 0, maxStreams: 4, waiting: { ready: [{ id: "T1" }] } });
-      expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404);
-    } finally {
-      server.close();
-      await daemon.stop();
-    }
   });
 
   it("prints a halt's reason and fix on every fresh start without Discord, and never says supervising (#111)", async () => {
