@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { Command } from "commander";
 import { describe, expect, it } from "vitest";
+import { releaseDocProblems } from "../../src/cli/release.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { blockingDocFindings, checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
@@ -190,5 +192,45 @@ describe("docs in the workflow", () => {
     commit(repo);
     const found = checkSizes(repo, docsConfig({ maxLines: { "docs/**": 10 } }));
     expect(blockingDocFindings(found)).toMatchObject([{ file: "docs/parser.md", message: expect.stringContaining("cap of 10") }]);
+  });
+
+  it("a plan proposing a command, script or key that doesn't exist yet is advice; a tracked doc with one still fails (#154)", async () => {
+    const repo = repoWithDocs();
+    write(repo, ".gitignore", ".orchid/\n");
+    write(repo, "package.json", JSON.stringify({ name: "x", scripts: { test: "vitest" } }));
+    write(repo, "docs/parser.md", "<!-- orchid:description How it parses. -->\n# Parser\n");
+    commit(repo);
+    write(repo, ".orchid/plans/self-supervise.md", "# Plan\n\nAdd `orchid some-new-command` and `npm run build`.\n\n```sh\norchid some-new-command --now\n```\n");
+    write(repo, ".orchid/streams/s1/NOTES.md", "# Notes\n\nBefore, `npm run build` made dist/.\n");
+    const run = async () => {
+      const out: string[] = [];
+      const code = await runCli(["docs", "check", "--strict"], { cwd: repo, env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+      return { code, text: out.join("\n") };
+    };
+    const plans = await run();
+    expect(plans.text).toContain("Docs: nothing broken.");
+    expect(plans.text).toMatch(/Advice \(never fails the check\):[\s\S]*\.orchid\/plans\/self-supervise\.md:3: unknown command `orchid some-new-command`/);
+    expect(plans.text).toMatch(/\.orchid\/streams\/s1\/NOTES\.md:3: unknown npm script `build`/);
+    expect(plans.code).toBe(0);
+    write(repo, "docs/parser.md", "<!-- orchid:description How it parses. -->\n# Parser\n\nRun `orchid some-new-command`.\n");
+    commit(repo);
+    const tracked = await run();
+    expect(tracked.text.split("\n")[0]).toBe("docs/parser.md:4: unknown command `orchid some-new-command`");
+    expect(tracked.code).toBe(1);
+  });
+
+  it("the release's docs check ignores untracked agent state under .orchid/ (#154)", () => {
+    const repo = repoWithDocs();
+    write(repo, ".gitignore", ".orchid/\n");
+    write(repo, "docs/parser.md", "<!-- orchid:description How it parses. -->\n# Parser\n");
+    commit(repo);
+    write(repo, ".orchid/plans/GH-22.md", "# Plan\n\nSet `orchid nothing-here`, see [gone](../../docs/gone.md).\n");
+    write(repo, ".orchid/streams/s1/NOTES.md", "# Notes\n\n<!-- orchid:generated nope -->\nx\n<!-- /orchid:generated -->\n");
+    const program = new Command();
+    program.command("docs");
+    expect(releaseDocProblems(program, repo, DEFAULT_CONFIG)).toEqual([]);
+    write(repo, "README.md", "# App\n\nSee [gone](docs/gone.md).\n");
+    commit(repo);
+    expect(releaseDocProblems(program, repo, DEFAULT_CONFIG)).toMatchObject([{ file: "README.md", message: "broken link: docs/gone.md" }]);
   });
 });

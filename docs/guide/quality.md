@@ -102,6 +102,12 @@ frontmatter, missing descriptions, and a project's own `docs.maxLines` caps. Cod
 without its doc, staleness, orphans, long sections and growth print as advice and never fail
 (#140).
 
+The check reads the tracked docs (README, CLAUDE.md, ROADMAP.md, docs/) and Orchid's working
+notes: plans in `.orchid/plans/` and stream notes. Working notes (`docs.notes`, default
+`.orchid/**`) describe the past and propose commands that don't exist yet, and they are
+untracked agent state that CI and a fresh clone don't have. So anything found there prints as
+advice and never fails the check, the test or a release (#154).
+
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
   touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
