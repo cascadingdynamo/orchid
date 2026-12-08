@@ -175,6 +175,32 @@ describe("pull requests on each forge", () => {
     expect(await prs.requiredChecks()).toBeUndefined();
   });
 
+  describe("GitLab: a review that is not clean blocks the merge", () => {
+    const open = { iid: 4, state: "opened", source_branch: "feat/x", target_branch: "main", sha: "abc" };
+    const reviewer = (username: string, state: string) => ({ user: { username }, state, created_at: "2026-12-07T10:00:00Z" });
+    const changes = (mr: object, reviewers: object[]) => {
+      const { run } = fakeCli([
+        [/merge_requests\/4\/reviewers/, reviewers],
+        [/merge_requests\/4$/, mr],
+      ]);
+      return new GlabPullRequests("g/app", undefined, run).changesRequested(4);
+    };
+
+    it("names a reviewer who asked for changes while the merge status reports another check first", async () => {
+      // detailed_merge_status shows one failing check at a time: CI or approvals can hide requested_changes.
+      expect(await changes({ ...open, detailed_merge_status: "ci_still_running" }, [reviewer("ana", "requested_changes"), reviewer("bo", "approved")])).toEqual(["ana"]);
+    });
+
+    it("counts open threads the project requires resolved", async () => {
+      expect(await changes({ ...open, detailed_merge_status: "not_approved", blocking_discussions_resolved: false }, [])).toEqual(["open review threads"]);
+    });
+
+    it("still reads requested_changes from the merge status, and is clean when nothing blocks", async () => {
+      expect(await changes({ ...open, detailed_merge_status: "requested_changes" }, [])).toEqual(["a reviewer"]);
+      expect(await changes({ ...open, detailed_merge_status: "mergeable", blocking_discussions_resolved: true }, [reviewer("ana", "approved"), reviewer("bo", "unreviewed")])).toEqual([]);
+    });
+  });
+
   it("Gitea: pulls by head branch, merged at a commit, and status checks from branch protection", async () => {
     const pr = { number: 8, html_url: "q", title: "T", body: "x", state: "open", merged: false, head: { ref: "feat/x", sha: "abc" }, base: { ref: "main" } };
     const { run, calls } = fakeCli([
