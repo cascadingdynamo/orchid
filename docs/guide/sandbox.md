@@ -16,8 +16,19 @@ This page says what each layer covers and what none of them cover.
 ## The operating system sandbox
 
 Orchid starts every session with Claude Code's sandbox switched on. It uses bubblewrap on Linux
-and Seatbelt on macOS. Subagents run in the same session, so the orchestrator and every worker
-share it.
+and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session of its own
+(`orchid agent start`), with its own sandbox and its own socket to the daemon:
+
+- A worker writes only its own place (its stream's clone, or the checking place Orchid made for
+  it) and its own cache folder, which is also its temp folder. Other workers' clones, the
+  orchestrator's place, the main checkout and `.orchid` are read-only to it.
+- It cannot read other workers' caches and temp folders, or the run folder apart from its own
+  socket, so it reaches neither the shared socket nor another worker's.
+- Every `orchid` call on its socket acts as that worker, whatever the call says it is.
+- The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
+  session starts none.
+
+Without `orchid supervise`, Orchid's workers are subagents of your session and share its sandbox.
 
 The settings are built in `src/authority/sandbox.ts`:
 
@@ -42,6 +53,9 @@ The settings are built in `src/authority/sandbox.ts`:
   - the Claude Code files of the orchestrator's place (.claude/, .mcp.json, CLAUDE.md,
     CLAUDE.local.md), which its session reads. Orchid creates any that are missing, so none can be
     added either;
+  - in a worker's place, the two files Orchid copies there from the main checkout:
+    `.claude/settings.local.json` and `CLAUDE.local.md` (#265). Without a file of yours, Orchid
+    writes an empty one. The project's tracked Claude Code files are the worker's to change;
   - the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`), where the
     dashboard's entry lives, even when `agentSandbox.extraWrite` names it;
   - Orchid's own folder (`~/.config/orchid`, `$XDG_CONFIG_HOME/orchid`, `%APPDATA%\orchid`, and
@@ -88,7 +102,8 @@ The settings are built in `src/authority/sandbox.ts`:
   write there seems to work but never reaches the real folder.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
-    `registry.npmjs.org` for package-lock.json.
+    `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a
+    project with neither gets no host at all, and `orchid doctor` says so where the sandbox runs.
   - Set allowedDomains under `agentSandbox` to change the list.
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
@@ -202,6 +217,11 @@ there is. So more of it needs you:
   `orchid stream merge`.
 - **The badge.** "Unsandboxed: restricted" stays in the Discord status, in `orchid status` and in
   `orchid doctor` for as long as this lasts.
+- **Workers are not kept apart.** Each worker still gets a session and a socket of its own, but
+  nothing at the operating system level stops one from writing another's clone, reading its temp
+  folder, or calling the daemon on the shared socket while claiming to be the orchestrator. Only
+  Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
+  named pipes are not a security boundary either.
 
 ## Destructive commands
 
@@ -315,8 +335,8 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
     ([Who may do what](authority.md)).
   - A Write that empties a non-empty file asks you.
 - **Hooks and MCP servers.** Claude Code runs them outside the sandbox.
-- **One sandbox for all.** The orchestrator and every worker share one session, so they share one
-  sandbox. A worker can write another stream's clone. Orchid's checks refuse that by path, but the
+- **Subagents without `orchid supervise`.** Workers started as subagents share your session's
+  sandbox, so one can write another stream's clone. Orchid's checks refuse that by path, but the
   operating system does not; the snapshots before each tool call keep what was there.
 - **What the daemon copies.** The daemon reads a clone's objects to bring work back. Orchid refuses
   borrowed objects and linked packs, but a loose object file an agent links to elsewhere would be

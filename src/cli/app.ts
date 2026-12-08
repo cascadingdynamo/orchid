@@ -99,6 +99,8 @@ import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
+import { spawnProblem } from "../supervisor/spawn.js";
+import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
 
 export interface CliDeps {
   cwd: string;
@@ -156,6 +158,8 @@ export interface CliDeps {
   openUrl?: (url: string) => void;
   /** How long `orchid dashboard --open` waits for the running dashboard's new link (tests shorten it). */
   dashboardWaitMs?: number;
+  /** Starts workers in sessions of their own: set only in the daemon, for the orchestrator's `orchid agent start` (#106). */
+  workers?: { start(req: WorkerStart): Promise<WorkerSessionInfo> };
 }
 
 async function readStdin(): Promise<string> {
@@ -510,6 +514,42 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const found = open().ledger.getAgent(id);
       if (!found) throw new Error(`No agent with id ${id}`);
       json(found);
+    });
+
+  agent
+    .command("start <id>")
+    .description("Start a registered worker in a Claude Code session of its own, with its own sandbox (the orchestrator; needs orchid supervise). Its result comes back to you as a message.")
+    .requiredOption("--type <type>", "its role from Orchid's plugin: orchid:implementer, orchid:reviewer, orchid:verifier, orchid:blind-reviewer or orchid:diagnoser")
+    .requiredOption("--prompt <text>", "its brief; - reads it from stdin")
+    .action(async (id: string, opts: { type: string; prompt: string }) => {
+      const who = whoHere();
+      if (who.kind !== "orchestrator" && who.kind !== "owner") throw new Error(who.kind === "worker" ? "Workers do not start workers. Note what needs doing with orchid stream note; the orchestrator starts the next one." : "Only the orchestrator starts workers.");
+      if (!deps.workers) throw new Error("Workers start only while Orchid supervises this project (orchid supervise), in sessions the daemon runs.");
+      const prompt = opts.prompt === "-" ? await (deps.stdin ?? readStdin)() : opts.prompt;
+      if (!prompt.trim()) throw new Error("The brief is empty. Pass it with --prompt - on stdin.");
+      const p = open();
+      const config = loadConfig(p.paths.root);
+      const row = p.ledger.getAgent(id);
+      const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
+      const problem = spawnProblem({ project: p, config }, id, who.kind === "owner" ? "cli" : "agent");
+      if (problem) {
+        refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
+        deps.err(`Refused: ${problem}`);
+        taskExit = 1;
+        return;
+      }
+      try {
+        const info = await deps.workers.start({ agent: id, type: opts.type, prompt });
+        refresh();
+        const unsandboxed = info.sandbox === "restricted" ? " It runs without an operating system sandbox (restricted mode), so only Orchid's checks keep it out of other places." : "";
+        deps.out(`${id} started as ${opts.type} in ${info.place}.${unsandboxed} Its result comes to you as a message when it finishes.`);
+      } catch (err) {
+        // Nothing started: the task goes back to where it was before the gate moved it.
+        if (taskBefore && p.ledger.getTask(taskBefore.id)?.status !== taskBefore.status) p.ledger.updateTask(taskBefore.id, { status: taskBefore.status });
+        // A refusal says why; anything else (a stop midway, a socket that would not serve) did not start it.
+        deps.err(`${err instanceof WorkerRefused ? "Refused" : "Not started"}: ${(err as Error).message}`);
+        taskExit = 1;
+      }
     });
 
   const task = program.command("task").description("Add and update tasks.");
@@ -1663,7 +1703,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           deps.out(
             [
               ...(needsReproduction(p.ledger, t)
-                ? [`Reproduce issue #${t.issue} first: register an agent (\`${cmd} agent register --role worker --kind reviewer --reproduce ${t.id}\`: Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
+                ? [`Reproduce issue #${t.issue} first: register an agent (\`${cmd} agent register --role worker --kind reviewer --reproduce ${t.id}\`: Orchid makes its worktree on the default branch) and start an orchid:verifier worker there, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
                 : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
               `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,

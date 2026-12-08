@@ -11,10 +11,10 @@ import { modeText } from "../streams/usage-hold.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
-import { lockfileIn } from "./lockfile.js";
+import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
 import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
-import { agentReach, agentWriteAreas, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 /** Where to get git, by platform. */
@@ -389,6 +389,8 @@ export function projectSteps(o) {
         }),
         withConfig("GitHub login", (config) => githubLoginCheck(o, config)),
         withConfig("Worktree setup", (config) => worktreeSetupCheck(root, config)),
+        withConfig("Lockfiles", () => lockfileConflictCheck(root)),
+        withConfig("Network", (config) => networkCheck(o, root, config)),
         withConfig("Plugins", (config) => {
             const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
             return report.missing.length
@@ -448,6 +450,24 @@ function worktreeSetupCheck(root, config) {
     if (!lock || "worktreeSetup" in raw)
         return [];
     return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
+}
+/** Two lockfiles that install differently: the first wins silently unless someone says so (#250). */
+function lockfileConflictCheck(root) {
+    const both = lockfileConflict(root);
+    if (!both)
+        return [];
+    return [{ name: "Lockfiles", level: "warn", detail: `${lockfileList(both)} are both here and install differently; Orchid's default setup uses ${both[0]}`, fix: `Delete the lockfile you don't use, or set "worktreeSetup" in ${CONFIG_FILE} to the install you want.` }];
+}
+/**
+ * No registry the sandbox can name: agents get no network until the owner lists what they need (#250).
+ * Only where an OS sandbox runs: without one, agents are refused or unsandboxed, and no host list applies.
+ */
+function networkCheck(o, root, config) {
+    if (config.agentSandbox.allowedDomains !== undefined || defaultDomains(root).length)
+        return [];
+    if (!sandboxSupport(o.platform ?? process.platform, (n) => Boolean(which(o.shell, n, o.env))).supported)
+        return [];
+    return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here, so sandboxed agents can reach no host", fix: `List the hosts your builds download from in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
 }
 /** Every step `orchid doctor` runs: the machine's, then the project's when there is one. */
 export function doctorSteps(o) {

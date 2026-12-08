@@ -5,8 +5,10 @@
 A worktree made by `git worktree add` has no installed dependencies, so a new stream's first
 build or test would fail on missing packages. `worktreeSetup` in `orchid.config.json` lists the
 commands that install them; `orchid init` and `orchid adopt` draft it from the lockfile
-(`package-lock.json`: `npm ci`; `pnpm-lock.yaml` and `yarn.lock`: the frozen-lockfile install;
-no lockfile: none). For a project set up before the key existed, `orchid doctor` warns when a
+(`package-lock.json`: `npm ci`; `pnpm-lock.yaml`, `yarn.lock` and bun's lockfile: the
+frozen-lockfile install; no lockfile: none). With two lockfiles that install differently, such as a
+package-lock.json beside a yarn.lock, the first wins, and adopt's PLAN.md and `orchid doctor` name
+both. For a project set up before the key existed, `orchid doctor` warns when a
 lockfile is present and the key is unset, and names the line to add; a key set to `[]` is left
 alone. Why it works this way is in
 [the decision](../decisions/2026-12-04-fresh-stream-worktrees-are-set-up-once-from-the-lockfile.md).

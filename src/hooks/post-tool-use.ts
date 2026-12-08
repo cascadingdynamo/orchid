@@ -1,10 +1,11 @@
 import { ownerNotesText, seeAgentImage, takeOwnerNotes } from "../ledger/agent-images.js";
 import { countSpikeCall } from "../streams/spike.js";
 import type { HookContext, HookPayload, HookResult } from "./handlers.js";
+import { hookAgent } from "./hook-agent.js";
 
 /**
  * The agent side of #91, kept apart from handlers.ts so PreToolUse can change freely. PostToolUse,
- * installed for Read only, records a picture a stream agent (a subagent, named by `agent_id`)
+ * installed for Read only, records a picture a stream agent (hookAgent: a subagent or a worker's own session)
  * opened, for its stream's thread. The owner's replies there ride on PreToolUse, which already
  * runs before every tool call, so they never wait for a Read.
  */
@@ -22,9 +23,7 @@ export function postToolUse(payload: HookPayload, ctx: HookContext): HookResult 
   return { exitCode: 0 };
 }
 
-function streamAgent(payload: HookPayload, ctx: HookContext) {
-  return payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
-}
+const streamAgent = hookAgent;
 
 /**
  * PreToolUse with the owner's waiting notes for this agent added as context, and, for an agent on

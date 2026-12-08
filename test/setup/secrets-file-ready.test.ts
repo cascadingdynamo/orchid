@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { orchidEnvFile } from "../../src/setup/user-paths.js";
 import { prepareSecretsFile } from "../../src/setup/env.js";
-import { planSandbox } from "../../src/supervisor/sandboxing.js";
+import { planSandbox, workerSandbox } from "../../src/supervisor/sandboxing.js";
 import { stubHome, tempDir } from "../helpers.js";
 
 /**
@@ -80,6 +80,18 @@ describe("every sandbox plan is made after the secrets file is there", () => {
     const file = path.join(tempDir(), "secrets", "orchid.env");
     const root = tempDir();
     planSandbox(root, DEFAULT_CONFIG, { supported: false, missing: ["bwrap"], reason: "no bwrap" }, { HOME: home, ORCHID_ENV_FILE: file });
+    expect(existsSync(file)).toBe(true);
+  });
+
+  // #234's worker sessions each get a sandbox of their own; each one comes through planSandbox too.
+  it("each worker's sandbox makes the secrets file first, too", () => {
+    const home = tempDir();
+    stubHome(home);
+    const file = path.join(tempDir(), "secrets", "orchid.env");
+    const root = tempDir();
+    const w = tempDir();
+    const session = { place: path.join(w, "place"), socket: path.join(w, "s.sock"), cache: path.join(w, "cache"), tmp: path.join(w, "tmp") };
+    workerSandbox(root, DEFAULT_CONFIG, { supported: false, missing: ["bwrap"], reason: "no bwrap" }, session, { HOME: home, ORCHID_ENV_FILE: file });
     expect(existsSync(file)).toBe(true);
   });
 
