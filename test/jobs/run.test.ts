@@ -171,7 +171,8 @@ describe("orchid run and memory (#150)", () => {
     const repo = tempRepo();
     const { probe, jobs } = memoryQueue();
     const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
-    const readings = [8000, 7000, 6200, 6500];
+    // Admission reads once before the job starts, then the run reads its start and every sample.
+    const readings = [8000, 8000, 7000, 6200, 6500];
     probe.freeMb = function () {
       return readings.length > 1 ? readings.shift()! : readings[0]!;
     };

@@ -6,7 +6,9 @@ import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan, writeDeniedPath } f
 import { credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission, pathInCommand } from "../../src/supervisor/permissions.js";
-import { appMenuDirs, orchidPrivateDirs, orchidUserDir } from "../../src/setup/user-paths.js";
+import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidUserDir } from "../../src/setup/user-paths.js";
+import { defaultAccountDbPath } from "../../src/streams/account.js";
+import { defaultJobsDbPath } from "../../src/jobs/queue.js";
 import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { tempDir } from "../helpers.js";
@@ -154,5 +156,73 @@ describe("a secrets file at a custom path (#80)", () => {
     mkdirSync(root, { recursive: true });
     const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform: "linux", support: supported, env });
     expect(plan.settings!.filesystem.denyRead).toContain(file);
+  });
+});
+
+/** Read, and Bash `cat` in both modes, refused for both roles; the sandbox plan denies the file. */
+function expectHidden(file: string, env: NodeJS.ProcessEnv) {
+  const root = path.join(tempDir(), "proj");
+  mkdirSync(root, { recursive: true });
+  const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: os.homedir(), tmp: "/tmp", platform: "linux", support: supported, env });
+  expect(plan.settings!.filesystem.denyRead.some((d) => file === d || file.startsWith(d + path.sep)), file).toBe(true);
+  const place = tempDir();
+  const roles = { orchestrator: { root: place, cwd: place }, worker: { agentId: "w", worktree: place, root: place, cwd: place } };
+  for (const [role, ctx] of Object.entries(roles)) {
+    const r = decidePermission("Read", { file_path: file }, ctx, DEFAULT_CONFIG);
+    expect(r, `${role} Read ${file}`).toMatchObject({ allow: false });
+    for (const restricted of [false, true]) {
+      const d = decidePermission("Bash", { command: `cat ${file}` }, { ...ctx, restricted }, DEFAULT_CONFIG);
+      expect(d, `${role} cat ${file} (restricted: ${restricted})`).toMatchObject({ allow: false });
+      expect((d as { reason?: string }).reason).toContain(file);
+    }
+  }
+}
+
+describe("the account database at a custom path (#221)", () => {
+  it("is hidden from agents with its SQLite side files, wherever ORCHID_ACCOUNT_DB puts it", () => {
+    const file = path.join(tempDir(), "elsewhere", "account.db");
+    mkdirSync(path.dirname(file), { recursive: true });
+    for (const f of [file, `${file}-wal`, `${file}-shm`]) writeFileSync(f, "");
+    vi.stubEnv("ORCHID_ACCOUNT_DB", file);
+    const env = { ...process.env };
+    // The file the product opens is the one hidden.
+    expect(defaultAccountDbPath(env)).toBe(file);
+    expect(credentialPaths(env)).toEqual(expect.arrayContaining([file, `${file}-wal`, `${file}-shm`, `${file}-journal`]));
+    for (const f of [file, `${file}-wal`, `${file}-shm`, `${file}-journal`]) expectHidden(f, env);
+    // A folder beside it stays readable: only the database is hidden, not its folder.
+    expect(credentialPath(path.join(path.dirname(file), "notes.txt"), [], os.homedir(), [], env)).toBeUndefined();
+  });
+
+  it("the default account database stays hidden, to the Read tool and the shell too", () => {
+    vi.stubEnv("ORCHID_ACCOUNT_DB", "");
+    vi.stubEnv("XDG_STATE_HOME", "");
+    const file = defaultAccountDbPath({});
+    expect(file).toBe(path.join(os.homedir(), ".local", "state", "orchid", "account.db"));
+    expectHidden(file, {});
+    expectHidden(`${file}-wal`, {});
+  });
+
+  it("follows XDG_STATE_HOME and %LOCALAPPDATA%, where the machine state goes then", () => {
+    const xdg = tempDir();
+    vi.stubEnv("XDG_STATE_HOME", xdg);
+    expect(defaultAccountDbPath({ XDG_STATE_HOME: xdg })).toBe(path.join(xdg, "orchid", "account.db"));
+    expectHidden(path.join(xdg, "orchid", "account.db"), { XDG_STATE_HOME: xdg });
+    expectHidden(path.join(xdg, "orchid", "update.json"), { XDG_STATE_HOME: xdg });
+    vi.stubEnv("XDG_STATE_HOME", "");
+    const local = tempDir();
+    vi.stubEnv("LOCALAPPDATA", local);
+    expect(orchidStateDirs({ LOCALAPPDATA: local })).toContain(path.join(local, "orchid"));
+    expectHidden(path.join(local, "orchid", "jobs.db"), { LOCALAPPDATA: local });
+  });
+});
+
+describe("the job queue at a custom path (#221)", () => {
+  it("is hidden like the account database", () => {
+    const file = path.join(tempDir(), "q", "jobs.db");
+    mkdirSync(path.dirname(file), { recursive: true });
+    vi.stubEnv("ORCHID_JOBS_DB", file);
+    const env = { ...process.env };
+    expect(defaultJobsDbPath(env)).toBe(file);
+    for (const f of [file, `${file}-wal`]) expectHidden(f, env);
   });
 });

@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "../db/sqlite.js";
+import { jobsDbPath } from "../setup/user-paths.js";
 
 /**
  * The machine-wide queue behind `orchid run`. Memory and CPU are shared by every
@@ -9,10 +11,8 @@ import Database from "../db/sqlite.js";
  * (see docs/decisions/, "orchid run"). Each project's ledger keeps the results.
  */
 export function defaultJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.ORCHID_JOBS_DB) return env.ORCHID_JOBS_DB;
-  if (process.platform === "win32" && env.LOCALAPPDATA) return path.join(env.LOCALAPPDATA, "orchid", "jobs.db");
-  const state = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
-  return path.join(state, "orchid", "jobs.db");
+  // The one path the sandbox hides too (src/setup/user-paths.ts).
+  return jobsDbPath(env);
 }
 
 /** What the queue needs to know about processes. Faked in tests. */
@@ -54,9 +54,47 @@ export const osProcessProbe: ProcessProbe = {
     }
   },
   freeMb() {
+    if (process.platform === "darwin") {
+      const mb = darwinAvailableMb();
+      if (mb !== undefined) return mb;
+    }
     return Math.round(os.freemem() / 1024 / 1024);
   },
 };
+
+/**
+ * Memory available to a new job on macOS, in MB, from `vm_stat` (#217). `os.freemem` there counts
+ * only free pages, so the file cache, which macOS hands back on demand, looks used: a Mac with
+ * plenty to spare reads a few hundred MB, and a kind's `minFreeMb` would hold it until it gave up.
+ * This counts what Linux's MemAvailable and Windows' available memory count: free pages plus the
+ * reclaimable ones (inactive and speculative). Undefined when `vm_stat` can't be read.
+ */
+function darwinAvailableMb(): number | undefined {
+  // One reading serves for half a second: the run's sampler and the queue's admission both ask,
+  // and each spawns vm_stat otherwise.
+  if (darwinReading && Date.now() - darwinReading.at < DARWIN_READING_MS) return darwinReading.mb;
+  let mb: number | undefined;
+  try {
+    mb = parseVmStat(execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }));
+  } catch {
+    mb = undefined;
+  }
+  darwinReading = mb === undefined ? undefined : { at: Date.now(), mb };
+  return mb;
+}
+
+const DARWIN_READING_MS = 500;
+let darwinReading: { at: number; mb: number } | undefined;
+
+/** Available MB from `vm_stat` output (free + inactive + speculative pages), or undefined if it isn't that. */
+export function parseVmStat(text: string): number | undefined {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
+  if (!pageSize) return undefined;
+  const pages = (label: string) => Number(new RegExp(`^Pages ${label}:\\s+(\\d+)`, "m").exec(text)?.[1]);
+  const counts = ["free", "inactive", "speculative"].map(pages);
+  if (counts.some((n) => !Number.isFinite(n))) return undefined;
+  return Math.round((counts.reduce((a, b) => a + b, 0) * pageSize) / 1024 / 1024);
+}
 
 /** Where a job sits in line. Lower sorts first. */
 export interface JobRank {
@@ -163,9 +201,8 @@ export class JobQueue {
   readonly db: Database;
   private readonly probe: ProcessProbe;
   private readonly now: () => Date;
-  private readonly platform: NodeJS.Platform;
 
-  constructor(file: string = defaultJobsDbPath(), options: { probe?: ProcessProbe; now?: () => Date; platform?: NodeJS.Platform } = {}) {
+  constructor(file: string = defaultJobsDbPath(), options: { probe?: ProcessProbe; now?: () => Date } = {}) {
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file, { busyTimeoutMs: 10000 });
     // One write transaction, checked inside: several processes may open an old file at once,
@@ -179,7 +216,6 @@ export class JobQueue {
     }).immediate();
     this.probe = options.probe ?? osProcessProbe;
     this.now = options.now ?? (() => new Date());
-    this.platform = options.platform ?? process.platform;
   }
 
   close(): void {
@@ -220,11 +256,13 @@ export class JobQueue {
    * Runs as one BEGIN IMMEDIATE transaction, so two processes never take the same slot.
    *
    * Memory: the job waits while free memory is below its kind's `minFreeMb`, or, while another job
-   * of its pool is running, below the kind's recorded peak plus headroom (not on macOS; see
-   * `memoryNeed`). With nothing of its pool running it starts as before, so a peak measured too high can slow the queue but never stop it.
+   * of its pool is running, below the kind's recorded peak plus headroom. With nothing of its pool running it starts as before, so a peak measured too high can slow the queue but never stop it.
    * A kind with no recorded peak waits only for `minFreeMb`. The pool's slots stay the ceiling.
    */
   tryAcquire(id: number, options: MemoryNeed = {}): boolean {
+    // Read before the write lock: the reading may spawn a program (vm_stat on macOS), and the
+    // lock holds every `orchid run` on the machine.
+    const free = this.probe.freeMb();
     const take = this.db.transaction((): boolean => {
       this.reap();
       const me = this.get(id);
@@ -244,7 +282,7 @@ export class JobQueue {
       const waiting = rows.filter((r) => r.state === "waiting").sort((a, b) => compareJobs(a, b, medians));
       if (waiting[0]?.id !== id) return hold(null);
       const need = this.memoryNeed(me.kind, options, running > 0);
-      if (need && this.probe.freeMb() < need) return hold(`waiting for ${formatMb(need)} free`);
+      if (need && free < need) return hold(`waiting for ${formatMb(need)} free`);
       this.db.prepare("UPDATE jobs SET state = 'running', started_at = ?, wait_reason = NULL WHERE id = ?").run(this.now().toISOString(), id);
       return true;
     });
@@ -254,10 +292,7 @@ export class JobQueue {
   /** The free memory, in MB, this kind needs now; 0 when it need not wait for any. */
   private memoryNeed(kind: string, options: MemoryNeed, poolBusy: boolean): number {
     const floor = options.minFreeMb ?? 0;
-    // macOS's free memory counts only free pages (cache counts as used), so measured peaks would
-    // hold nearly every second job: there a kind waits only for its minFreeMb, as with no history.
-    const measured = poolBusy && this.platform !== "darwin";
-    const peak = measured ? this.peakMb(kind) : undefined;
+    const peak = poolBusy ? this.peakMb(kind) : undefined;
     return Math.max(floor, peak === undefined ? 0 : peak + (options.headroomMb ?? DEFAULT_HEADROOM_MB));
   }
 

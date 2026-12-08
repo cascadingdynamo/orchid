@@ -5,7 +5,7 @@ import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
-import { appMenuDirs, orchidPrivateDirs } from "../setup/user-paths.js";
+import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 
@@ -115,10 +115,13 @@ export function expandHome(p: string, home = os.homedir()): string {
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
  * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
  * the write side uses (src/setup/user-paths.ts), and the secrets file itself where ORCHID_ENV_FILE
- * puts it elsewhere (it holds the GitHub token, #80).
+ * puts it elsewhere (it holds the GitHub token, #80). Also Orchid's machine state wherever it may
+ * be, and the account database (spend and usage of every project) and job queue with their SQLite
+ * side files where ORCHID_ACCOUNT_DB and ORCHID_JOBS_DB put them elsewhere (#221): resolved by the
+ * same helpers that open them, so the hidden file is the opened one.
  */
 export function credentialPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
-  return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env))])];
+  return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env)), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
 }
 
 /** Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu, where an entry's Exec runs as the owner. */
@@ -396,9 +399,10 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !holdsTmp ? [parent] : [];
   const linux = (input.platform ?? process.platform) === "linux";
   const sockets = linux ? socketDenies(planEnv).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
-  // Claude Code's own folder (transcripts of every session, settings), Orchid's machine state (the
-  // job queue, account readings, update requests) and the daemon's mirrors of agents' clones.
-  const private_ = [path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
+  // Claude Code's own folder (transcripts of every session, settings) and the daemon's mirrors of
+  // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
+  // credentialPaths, so the Read tool and the shell's name check refuse it too.
+  const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
   // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
   const run = session ? [path.join(root, ".orchid", "run")] : [];
   const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
