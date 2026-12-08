@@ -73,8 +73,9 @@ says Idle (beside the Waiting on you count when something waits). Idle is not `/
 ### When the roadmap is done
 
 Orchid also goes idle by itself when the roadmap is done (#130), as the `roadmap done` variant of
-the same Idle. It enters when `orchid next` finds nothing left ("the roadmap may be done"), no
-stream or task is open, and the forge confirms every ROADMAP task's issue is closed (a task of a
+the same Idle. It enters when the project has a ROADMAP file with at least one ROADMAP task (no
+roadmap means nothing was planned, not that it is done), `orchid next` finds nothing left ("the
+roadmap may be done"), no stream or task is open, and the forge confirms every ROADMAP task's issue is closed (a task of a
 roadmap phase or section; fix-lane tasks are not roadmap work). If the forge can't be reached, or
 no forge is set up while a ROADMAP task has an issue, it does not enter and says so once. The
 check runs where Orchid already looks, never on a timer of its own: `orchid next` and each issue
@@ -85,14 +86,18 @@ Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after
 this variant still lets fixes through:
 
 - Reproduced bug and security fixes (the fix lane, and critical tasks) run: `orchid next` offers
-  them, and their streams, workers, task starts and fresh agents are allowed.
+  them, and their streams, workers, task starts and fresh agents are allowed. A stream counts as
+  a fix only when every task it names is one (its `--lane` does not decide), and a worker only
+  when its `--task` is one.
 - Open PRs still land and finished releases go out (auto-land and releases run).
 - The orchestrator keeps answering you.
 - New features, planning from roadmap gaps and upkeep for its own sake (the health sweep,
   scheduled sweeps) are refused with the reason; a failing check with evidence is a bug.
 
-It ends when a new ROADMAP task (or an untasked roadmap section) appears, noticed at the next
-`orchid next` or sync, or when you resume. After you resume, the same roadmap does not put it back;
+It ends when work that is not a fix is queued: a new ROADMAP task, any task you add or promote out
+of the inbox, or a roadmap section with no task. A ROADMAP issue filed on the forge arrives through
+the sync in the inbox, like any synced issue, and ends it once you queue it. The change is noticed
+at the next `orchid next` or sync pass; you can also resume. After you resume, the same roadmap does not put it back;
 it can enter again once new ROADMAP tasks exist and are done.
 
 ## Paused

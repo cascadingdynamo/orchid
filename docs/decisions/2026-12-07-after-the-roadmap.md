@@ -38,3 +38,13 @@ starts, open PRs still land and release, and everything else is refused. Choices
   An unreachable forge means Orchid keeps working and says so once.
 - After the owner resumes, the same set of ROADMAP tasks does not re-enter it (as `idle.after`
   fires once per tag).
+- No ROADMAP file, or one with no ROADMAP task, never enters it: nothing planned is not done
+  (owner, in review).
+- It ends when any work that is not a fix is queued: a new ROADMAP task, a task the owner adds
+  or promotes from the inbox, or an untasked roadmap section. A ROADMAP issue synced from the
+  forge lands in the inbox like any synced issue, so it ends the Idle once the owner queues it.
+- A stream is fix work only when every task it names is (the `--lane` flag does not count); a
+  worker only when its task is.
+- Every forge's issue lookup tells "can't reach" from "not found" (HTTP 404) in one place
+  (`getIssue` in src/github/issues.ts); the roadmap check asks strictly, so an unreachable forge
+  is said once and an error never counts as closed.

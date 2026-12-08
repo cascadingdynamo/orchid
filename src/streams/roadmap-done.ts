@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
 import type { OrchidConfig } from "../config.js";
@@ -9,13 +9,16 @@ import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 /**
  * When the roadmap is done, Orchid stops by itself (#130). No new mechanism: it enters Idle as
  * the `roadmap done` variant (src/actors/idle.ts), which lets fixes through. Nothing runs on a
- * timer for it: this check runs where Orchid already looks (`orchid next`, the issue sync pass,
- * the daemon's start), so entering and resuming are noticed on the next event.
+ * timer for it: this check runs where Orchid already looks, `orchid next` and the end of each
+ * issue sync pass, so entering and resuming are noticed on the next event. (The daemon's start
+ * only prints the state; it does not check.)
  *
- * Enters when `nextWork` reaches "the roadmap may be done", no stream or task is open, and the
- * forge confirms every ROADMAP task's issue is closed. A forge it can't reach means it doesn't
- * enter, and says so once. Leaves when a new ROADMAP task (or an untasked roadmap section)
- * appears; the owner's resume is the ordinary `orchid idle off` or Discord's Resume.
+ * Enters when the project has a ROADMAP file and at least one ROADMAP task (no roadmap means
+ * nothing was planned, not that it is done), `nextWork` reaches "the roadmap may be done", no
+ * stream or task is open, and the forge confirms every ROADMAP task's issue is closed. A forge it
+ * can't reach means it doesn't enter, and says so once. Leaves when other work is queued (a new
+ * ROADMAP task, or any task out of the inbox that is not a fix) or a roadmap section has no task;
+ * the owner's resume is the ordinary `orchid idle off` or Discord's Resume.
  */
 
 /** Read one issue's state from the forge; throws when the forge can't be reached. */
@@ -59,12 +62,17 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   const tasks = roadmapTasks(ledger);
 
   if (fixesAllowed(ledger)) {
-    const fresh = tasks.find((t) => t.status !== "done");
+    // Queued work that is not a fix: a new ROADMAP task, or a task the owner added or promoted.
+    const fresh = ledger.listTasks().find((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox" && !isFixWork(t));
     const section = fresh ? undefined : gaps(ledger, config, root)[0];
     if (!fresh && !section) return {};
-    leaveIdle(ledger, fresh ? `a new ROADMAP task (${fresh.id})` : `a new ROADMAP section (${section})`);
+    const what = fresh ? `${fresh.milestone || fresh.roadmap_ref ? "a new ROADMAP task" : "a new task"} (${fresh.id})` : `a new ROADMAP section (${section})`;
+    leaveIdle(ledger, what);
     return { changed: "left" };
   }
+
+  // No roadmap, or nothing on it: nothing was planned, which is not the same as done.
+  if (!root || !existsSync(path.resolve(root, config.roadmap)) || !tasks.length) return {};
 
   const next = nextWork(ledger, config, orchidDir, root);
   if (next.action !== "wait" || next.reason !== ROADMAP_MAY_BE_DONE) return {};
