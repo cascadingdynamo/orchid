@@ -24,13 +24,16 @@ exist yet (the ledger before its first open) is still covered by the rule for it
 With the default `orchestratorBash: ["git"]`, `git -C .orchid/backup.git update-ref ...`,
 `git --git-dir=.orchid/backup.git ...` and `cd .orchid/backup.git && git ...` passed. Where the
 OS sandbox runs it refuses them; native Windows has none until #106, and restricted mode only
-asked the owner. Now the directory git works in, the repository `--git-dir` names and
-`--work-tree` are each judged as a file written directly in them, against the same protected list,
-in every mode. A checkout's own `.git` named as `--git-dir` is git's default and passes.
+asked the owner. Now exactly three targets are judged, each as a file written directly in it,
+against the same protected list, with or without the sandbox: the directory git works in (`-C`, or
+a `cd` before git), the repository `--git-dir` names, and `--work-tree`. A checkout's own `.git`
+named as `--git-dir` is git's default and passes. Other ways git can write into a protected place
+(output-path options, local push targets, `core.worktree`, planted repositories, new variant-case
+`.git` folders) are not covered here; they are tracked in #164.
 
 Rule 3 of [Mechanisms earn their place](2026-12-07-mechanisms-earn-their-place.md) prefers a
 boundary to parsing. This adds no parser: the command walker already reads `cd`, and the git check
 already reads `-C`, `--git-dir` and `--work-tree` to keep workers in their worktree. The boundary
 that would replace it (#106's per-worker sandbox) does not exist on native Windows yet; when it
 does, this check is a candidate to retire there. `git clone`/`git init` into a protected folder
-are not covered (not reported); the sandbox and restricted mode's asking still apply.
+are not covered either; the sandbox and restricted mode's asking still apply.

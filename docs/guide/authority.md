@@ -121,10 +121,13 @@ These are refused before they run, for the orchestrator and workers alike:
   `.orchid/`, or a folder holding them (`cp -al .`, `cp -rl .claude`): it would be the same file
   under a name no path check knows.
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
-- Git pointed into a protected place, which is a write there: `git -C .orchid/backup.git ...`,
-  `--git-dir`, `--work-tree` or `cd .orchid/backup.git && git ...` (the same for the rest of the
-  daemon's state and `.git`). A checkout's own `.git` as `--git-dir` is fine. The sandbox would
-  refuse these too; native Windows has none yet, so they are refused before they run (#131).
+- Git pointed into a protected place through its working directory (`git -C .orchid/backup.git ...`
+  or `cd .orchid/backup.git && git ...`), `--git-dir` or `--work-tree`, which is a write there (the
+  same for the rest of the daemon's state and `.git`). A checkout's own `.git` as `--git-dir` is
+  fine. The sandbox would refuse these too; native Windows has none yet, so they are refused before
+  they run (#131). Other git writes into protected places (output-path options, local push
+  targets, `core.worktree`, planted repositories, new variant-case `.git` folders) are tracked in
+  #164.
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
   (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,
