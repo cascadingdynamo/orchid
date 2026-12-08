@@ -22,8 +22,14 @@ function repoWithOddWorktrees() {
   return { repo: realpathSync(repo), places, parent };
 }
 
+/**
+ * Windows refuses every control character in a file name (CR and LF alike), and its path layer drops a
+ * trailing space, so none of these paths can exist there; the NUL parsing below runs everywhere.
+ */
+const oddNamesAllowed = process.platform !== "win32";
+
 describe("worktree listing with odd paths", () => {
-  it("projectPlaces lists exactly the worktrees, never a folder named inside a path", () => {
+  it.skipIf(!oddNamesAllowed)("projectPlaces lists exactly the worktrees, never a folder named inside a path", () => {
     const { repo, places, parent } = repoWithOddWorktrees();
     const got = projectPlaces(repo);
     expect(got).not.toContain(path.join(parent, "evil"));
@@ -32,7 +38,7 @@ describe("worktree listing with odd paths", () => {
     expect(got.filter((p) => p !== repo)).toEqual(places);
   });
 
-  it("GitWorktreeSource lists the same worktrees, with their branches", () => {
+  it.skipIf(!oddNamesAllowed)("GitWorktreeSource lists the same worktrees, with their branches", () => {
     const { repo, places } = repoWithOddWorktrees();
     const list = new GitWorktreeSource(repo).list();
     expect(list.map((w) => w.path)).toEqual([repo, ...places]);

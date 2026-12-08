@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { orchidHome } from "../../src/update/update.js";
 import { orchidSourceArgs, tempDir, tempRepo } from "../helpers.js";
 
 /**
@@ -54,7 +55,8 @@ describe("orchid supervise with a closed stdout", () => {
   it("keeps running and writes its output to supervise.log", async () => {
     const repo = tempRepo();
     const state = tempDir();
-    const env = { ...process.env, XDG_STATE_HOME: state, XDG_CONFIG_HOME: tempDir(), ORCHID_ACCOUNT_DB: path.join(state, "account.db") };
+    // LOCALAPPDATA too: on Windows Orchid's machine state lives there, not under XDG_STATE_HOME.
+    const env = { ...process.env, XDG_STATE_HOME: state, LOCALAPPDATA: state, XDG_CONFIG_HOME: tempDir(), ORCHID_ACCOUNT_DB: path.join(state, "account.db") };
     const [node, initArgs] = orchidSourceArgs("init");
     await new Promise((resolve) => spawn(node, initArgs, { cwd: repo, env, stdio: "ignore" }).on("close", resolve));
     // The status page keeps a watch-only daemon running (nothing else holds it without Discord).
@@ -66,7 +68,8 @@ describe("orchid supervise with a closed stdout", () => {
     child.stderr.on("data", (d: string) => (err += d));
     let exit: number | null | undefined;
     child.on("exit", (code) => (exit = code));
-    const log = path.join(state, "orchid", "supervise.log");
+    // Where the daemon keeps its log: the machine-state folder (orchidHome), on every platform.
+    const log = path.join(orchidHome(env), "supervise.log");
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline && exit === undefined && !existsSync(log)) await new Promise((r) => setTimeout(r, 200));
     // Still running a while after the pipe closed.

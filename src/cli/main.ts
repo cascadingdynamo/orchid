@@ -1,23 +1,15 @@
 #!/usr/bin/env node
-import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { processVerdict } from "../authority/os.js";
 import { runCli } from "./app.js";
 import { runThroughDaemon, sendsToDaemon } from "./agent-client.js";
-import { endOnClosedPipe, keepRunningOnClosedPipe, runsDaemon } from "./pipes.js";
+import { appendLog, endOnClosedPipe, keepRunningOnClosedPipe, runsDaemon } from "./pipes.js";
 
 const argv = process.argv.slice(2);
 const closed = new Set<NodeJS.WriteStream>();
 let logFile: string | undefined;
 /** The daemon's output once its terminal or log reader has gone: appended to a file in Orchid's home. */
-const toLog = (text: string) => {
-  try {
-    mkdirSync(path.dirname(logFile!), { recursive: true });
-    appendFileSync(logFile!, `${new Date().toISOString()} ${text}\n`);
-  } catch {
-    // Nowhere left to write: the daemon keeps running regardless.
-  }
-};
+const toLog = (text: string) => appendLog(logFile!, `${new Date().toISOString()} ${text}`);
 if (runsDaemon(argv)) {
   // `orchid supervise` (keeper and child) never stops because a pipe closed (#271).
   const { orchidHome } = await import("../update/update.js");
