@@ -109,9 +109,25 @@ export class Supervisor {
     alerted = new Set();
     /** The refused-sandbox reason already told in this run (a fresh start tells it again, #111). */
     sandboxTold;
+    /** Why the supervisor is halted and how to fix it, for an owner's resume that cannot run. */
+    haltText;
+    /** Inside resume(): a halt is the answer to the owner, not an alert. */
+    answering = false;
     /** How the owner resumes a halt, on the surface they use. */
     get resumeHow() {
-        return this.options.resumeHow ?? "send /orchid resume";
+        return this.options.terminal ? "restart orchid supervise" : "send /orchid resume";
+    }
+    /** Why it is halted, while it is. */
+    get haltReason() {
+        return this._state === "halted" ? this.haltText : undefined;
+    }
+    /** Stop with a reason; alert it unless it was told already or answers the owner's resume. */
+    halt(text, alert = true) {
+        this.session = undefined;
+        this.haltText = text;
+        this.setState("halted");
+        if (alert && !this.answering)
+            this.emit("alert", text);
     }
     orchestratorCwd() {
         const root = this.options.project.paths.root;
@@ -231,14 +247,15 @@ export class Supervisor {
         }
         if (this.ledger.getSetting("paused") === "1") {
             this.setState("paused");
-            this.emit("alert", "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+            // Only Discord pauses, and only Discord lifts a pause: a restart keeps it.
+            this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run, and only /orchid resume in Discord lifts a pause: nothing runs until then." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
             return;
         }
         const saved = this.ledger.getSetting(LIMIT_KEY);
         if (saved) {
             this.limit = JSON.parse(saved);
             this.setState("limited");
-            this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}. Send /orchid resume to try now.`);
+            this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try now")}`);
             this.startLimitTimer();
             return;
         }
@@ -258,9 +275,7 @@ export class Supervisor {
             const version = (this.options.claudeVersion ?? (() => readClaudeVersion(this.options.claudeExecutable)))();
             const problem = claudeVersionProblem(version, config.claudeCode);
             if (problem) {
-                this.session = undefined;
-                this.setState("halted");
-                this.emit("alert", `Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
+                this.halt(`Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
                 return;
             }
         }
@@ -270,12 +285,8 @@ export class Supervisor {
         this.sandboxPlan = plan;
         this.rootEntries = new Set(readdirSync(project.paths.root));
         if (plan.mode === "refused") {
-            this.session = undefined;
-            this.setState("halted");
-            if (this.sandboxTold !== plan.reason) {
-                this.sandboxTold = plan.reason;
-                this.emit("alert", `Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`);
-            }
+            this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`, this.sandboxTold !== plan.reason);
+            this.sandboxTold = plan.reason;
             return;
         }
         this.sandboxTold = undefined;
@@ -502,13 +513,11 @@ export class Supervisor {
         this.crashTimes = [...this.crashTimes.filter((t) => now - t < window), now];
         const max = this.options.maxCrashes ?? 3;
         if (!actorRuns(this.ledger, this.options.config, "crashRestart")) {
-            this.setState("halted");
-            this.emit("alert", `Orchestrator crashed (${error ?? "no error"}). Crash restart is off (actors.crashRestart); ${this.resumeHow} to start it.`);
+            this.halt(`Orchestrator crashed (${error ?? "no error"}). Crash restart is off (actors.crashRestart); ${this.resumeHow} to start it.`);
             return;
         }
         if (this.crashTimes.length >= max) {
-            this.setState("halted");
-            this.emit("alert", `Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; ${this.resumeHow} when it is safe.`);
+            this.halt(`Orchestrator crashed ${this.crashTimes.length} times in ${Math.round(window / 60_000)} minutes (${error ?? "no error"}). Stopped restarting; ${this.resumeHow} when it is safe.`);
             return;
         }
         const delay = (this.options.restartDelayMs ?? 5000) * 2 ** (this.crashTimes.length - 1);
@@ -828,6 +837,10 @@ export class Supervisor {
         this.pendingClear = "manual";
         void this.decide();
     }
+    /** Only Discord can try a usage limit early; a restart waits for the reset too. */
+    tryNow(what) {
+        return this.options.terminal ? "" : ` Send /orchid resume to ${what}.`;
+    }
     async pause() {
         this.ledger.setSetting("paused", "1");
         this.stopLimitTimer();
@@ -843,7 +856,13 @@ export class Supervisor {
         }
         if (this._state === "halted" || !this.session) {
             this.crashTimes = [];
-            this.launch("startup");
+            this.answering = true;
+            try {
+                this.launch("startup");
+            }
+            finally {
+                this.answering = false;
+            }
             return;
         }
         this.setState("running");
@@ -905,7 +924,7 @@ export class Supervisor {
         this.saveLimit();
         const tasks = pausedTasks.length ? ` Paused ${pausedTasks.length} task(s): ${pausedTasks.join(", ")}.` : "";
         const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
-        this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when} Send /orchid resume to try sooner.`);
+        this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when}${this.tryNow("try sooner")}`);
         this.startLimitTimer();
     }
     lastLimitAttempts;

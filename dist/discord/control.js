@@ -1743,6 +1743,9 @@ export class ControlBot {
                 {
                     const limited = sup.state === "limited";
                     await sup.resume();
+                    // The cause still holds: the reason and fix are the answer (#111).
+                    if (sup.state === "halted")
+                        return reply(sup.haltReason ?? "Still halted; the reason is in #alerts.");
                     return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
                 }
             case "clear":
