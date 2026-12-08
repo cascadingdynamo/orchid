@@ -96,7 +96,8 @@ this variant still lets fixes through:
   scheduled sweeps) are refused with the reason; a failing check with evidence is a bug.
 
 It ends when work that is not a fix is queued: a new ROADMAP task, any task you add or promote out
-of the inbox, or a roadmap section with no task. A ROADMAP issue filed on the forge arrives through
+of the inbox, or a roadmap section with no task. A section that any task ever covered, a long-finished one
+included, is not a section with no task. A ROADMAP issue filed on the forge arrives through
 the sync in the inbox, like any synced issue, and ends it once you queue it. The change is noticed
 at the next `orchid next` or sync pass; you can also resume. After you resume, the same roadmap does not put it back;
 it can enter again once new ROADMAP tasks exist and are done.

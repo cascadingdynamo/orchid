@@ -27,8 +27,9 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 ## Workflow
 
 - `npm test` runs the suite (vitest). `npm run typecheck` runs tsc.
-- Work phase by phase from ROADMAP.md. A phase is done only when its done criterion is
-  met and tested.
+- ROADMAP.md is the work list. A task waits only for the work it depends on; independent tasks
+  run in parallel. A task is done only when its Done when is met and tested, including its review. Before v1, releases
+  follow verified progress on main; v1.0.0 needs the owner's OK.
 - Record every design decision or deviation from the plan as its own file in docs/decisions/
   (`orchid adr add`, or by hand with a `description:` line), with the date and the reason.
 - README.md and CLAUDE.md are hubs: new detail goes in a `docs/guide/` topic file linked from
@@ -43,7 +44,8 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 
 - `src/discord/` chat interface, discord.js adapter, in-memory fake, hello bot (phase 1),
   control bot (phase 5), ntfy push fallback.
-- `src/ledger/` SQLite schema and migrations, ledger operations, reconcile, STATE.md.
+- `src/ledger/` SQLite schema and migrations, ledger operations, reconcile, STATE.md and the
+  bounded task view a fresh session gets (docs/guide/context.md).
 - `src/git/` worktree listing.
 - `src/hooks/` Claude Code hook handlers; `src/init.ts` and `src/templates.ts` for `orchid init`.
 - `src/orchestrator/` the fresh-orchestrator prompt.

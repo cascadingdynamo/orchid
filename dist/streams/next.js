@@ -7,6 +7,7 @@ import path from "node:path";
 import { usageBudget } from "./usage.js";
 import { holdReason, slotsReason } from "./usage-hold.js";
 import { accountAllows, accountFromEnv } from "./account.js";
+import { taskOrder } from "../ledger/rank.js";
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
  * what to do next; it asks `orchid next`, which works this out from the ledger.
@@ -40,26 +41,7 @@ export function takesNewWork(ledger, stream) {
     return stream.status !== "merged" && stream.status !== "dropped" && !awaitingMerge(ledger, stream) && !isSpikeStream(ledger, stream);
 }
 export { usageBudget } from "./usage.js";
-/**
- * Priority inheritance: a task that other unfinished tasks depend on ranks at least as
- * high as the highest of them.
- */
-export function effectivePriorities(tasks) {
-    const open = tasks.filter((t) => t.status !== "done" && t.status !== "dropped");
-    const eff = new Map(open.map((t) => [t.id, t.priority]));
-    for (let changed = true, rounds = 0; changed && rounds < open.length + 1; rounds++) {
-        changed = false;
-        for (const t of open) {
-            for (const dep of t.depends_on) {
-                if (eff.has(dep) && eff.get(dep) < eff.get(t.id)) {
-                    eff.set(dep, eff.get(t.id));
-                    changed = true;
-                }
-            }
-        }
-    }
-    return eff;
-}
+export { effectivePriorities } from "../ledger/rank.js";
 export function streamNotesPath(orchidDir, streamId) {
     return path.join(orchidDir, "streams", streamId, "NOTES.md");
 }
@@ -211,21 +193,7 @@ export function nextWork(ledger, config, orchidDir, root) {
         return { action: "wait", reason: `Orchid is idle: no new development until the owner resumes. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
     const allowed = (t) => !fixOnly || isFixWork(t);
     const tasks = ledger.listTasks();
-    const eff = effectivePriorities(tasks);
-    const rank = (t) => [
-        t.status === "paused" ? 0 : 1, // interrupted work first (usage limit, stalls)
-        t.severity === "critical" ? 0 : 1,
-        -(eff.get(t.id) ?? t.priority),
-        t.seq,
-    ];
-    const byRank = (a, b) => {
-        const ra = rank(a);
-        const rb = rank(b);
-        for (let i = 0; i < ra.length; i++)
-            if (ra[i] !== rb[i])
-                return ra[i] - rb[i];
-        return 0;
-    };
+    const byRank = taskOrder(tasks);
     // 1. An open stream without a working editor continues with its best task.
     const open = ledger.listStreams().filter((s) => s.status === "open");
     const candidates = [];
