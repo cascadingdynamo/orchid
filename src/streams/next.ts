@@ -330,9 +330,12 @@ function globToRegExp(glob: string): RegExp {
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
     if (c === "*" && glob[i + 1] === "*") {
-      re += ".*";
       i++;
-      if (glob[i + 1] === "/") i++;
+      // `**/` spans whole folders only: `**/generated/**` does not match `src/regenerated/`.
+      // A trailing `**/` is a plain `**`: it covers everything under it.
+      const slash = glob[i + 1] === "/";
+      if (slash) i++;
+      re += slash && i + 1 < glob.length ? "(?:.*/)?" : ".*";
     } else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");

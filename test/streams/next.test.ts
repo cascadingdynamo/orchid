@@ -205,6 +205,31 @@ describe("stream helpers", () => {
     expect(ownsPath(["web/**"], "webby/a.ts")).toBe(false);
   });
 
+  it("matches **/ on whole path segments, at any depth", () => {
+    expect(ownsPath(["**/generated/**"], "generated/a.ts")).toBe(true);
+    expect(ownsPath(["**/generated/**"], "src/x/generated/a.ts")).toBe(true);
+    expect(ownsPath(["**/generated/**"], "src/regenerated/a.ts")).toBe(false);
+    expect(ownsPath(["src/**/b.ts"], "src/b.ts")).toBe(true);
+    expect(ownsPath(["src/**/b.ts"], "src/x/y/b.ts")).toBe(true);
+    expect(ownsPath(["src/**/b.ts"], "src/xb.ts")).toBe(false);
+    expect(ownsPath(["**/*.d.ts"], "a.d.ts")).toBe(true);
+  });
+
+  it.each([
+    ["src/**/", "src/a.ts", true],
+    ["src/**/", "src/x/a.ts", true],
+    ["src/**/", "lib/a.ts", false],
+    ["**/", "a.ts", true],
+    ["**/", "x/y/a.ts", true],
+    ["**", "a.ts", true],
+    ["**", "x/y/a.ts", true],
+    ["**/x", "x", true],
+    ["**/x", "a/x", true],
+    ["**/x", "ax", false],
+  ])("a glob ending in **/ still covers what is under it: %s on %s is %s", (glob, file, owned) => {
+    expect(ownsPath([glob], file)).toBe(owned);
+  });
+
   it("lifts a dependency to the priority of the tasks waiting on it", () => {
     const t = (id: string, priority: number, depends_on: string[] = []) =>
       ({ id, priority, depends_on, status: "ready" }) as unknown as Parameters<typeof effectivePriorities>[0][number];
