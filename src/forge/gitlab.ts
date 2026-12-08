@@ -275,6 +275,17 @@ export class GlabPullRequests implements PullRequests {
   comments(number: number, limit: number): Promise<IssueComment[]> {
     return glNotes(this.gl, "merge_requests", number, limit);
   }
+
+  async branchHead(branch: string): Promise<string | undefined> {
+    let r: { name?: string; commit?: { id?: string } } | undefined;
+    try {
+      r = (await this.gl.api("GET", `${this.gl.project}/repository/branches/${encodeURIComponent(branch)}`)) as typeof r;
+    } catch (err) {
+      if (/404|Not Found/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return undefined;
+      throw err;
+    }
+    return r?.name === branch ? r.commit?.id : undefined;
+  }
 }
 
 /** GitLab releases have no prerelease flag; a prerelease is marked in its name. */

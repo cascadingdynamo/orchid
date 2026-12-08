@@ -100,7 +100,9 @@ talks to it through that host's own CLI, which keeps the login, so Orchid stores
 self-hosted server whose name doesn't say what it runs, set `"forge": {"kind": "gitlab"}`
 (or `github`, `gitea`); `forge.host` overrides the host, and `forge.login` picks one of
 several tea logins. For GitHub Enterprise, log in with `gh auth login --hostname` and set
-`GH_HOST`.
+`GH_HOST`. Off GitHub, name the forge in orchid.config.json (`forge.kind` and `forge.host`):
+Orchid reads where main really is only from a forge the config names, never from one the remote
+URL chose ([Where main really is](authority.md#where-main-really-is)).
 
 What a host lacks is turned off, and `orchid github doctor` says so:
 

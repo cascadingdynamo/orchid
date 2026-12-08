@@ -38,6 +38,12 @@ export interface PullRequests {
   changesRequested(number: number): Promise<string[]>;
   /** The last `limit` comments on the PR's conversation, oldest first. */
   comments(number: number, limit: number): Promise<IssueComment[]>;
+  /**
+   * The commit `branch` is at on the forge, asked of the forge's API: the one source of the base's
+   * real head (src/authority/real-base.ts), never git config, a remote URL or refs/remotes.
+   * Undefined when the forge has no such branch; throws when it cannot be read.
+   */
+  branchHead(branch: string): Promise<string | undefined>;
 }
 
 interface RawGhPull {
@@ -125,6 +131,18 @@ export class GhPullRequests implements PullRequests {
     }
   }
 
+  async branchHead(branch: string): Promise<string | undefined> {
+    let r: { object?: { sha?: string; type?: string } } | undefined;
+    try {
+      r = (await this.api(["-X", "GET", `repos/${this.repo}/git/ref/heads/${branch}`])) as typeof r;
+    } catch (err) {
+      if (/HTTP 404|Not Found/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) return undefined;
+      throw err;
+    }
+    // A prefix match returns a list: only the exact ref counts.
+    return !Array.isArray(r) && r?.object?.type === "commit" ? r.object.sha : undefined;
+  }
+
   comments(number: number, limit: number): Promise<IssueComment[]> {
     return ghComments((args) => this.run(this.bin, ["api", ...args]), this.repo, number, limit);
   }
@@ -186,6 +204,11 @@ export class FakePullRequests implements PullRequests {
   }
   async comments(number: number, limit: number): Promise<IssueComment[]> {
     return (this.conversation.get(number) ?? []).slice(-limit);
+  }
+  /** The forge's branch heads: `headOf`, which a test points at its bare remote. */
+  async branchHead(branch: string): Promise<string | undefined> {
+    this.calls.push(`head ${branch}`);
+    return this.headOf(branch);
   }
   /** An open PR follows its branch; a merged or closed one keeps the head it had. */
   private fresh(pr: PullRequestInfo): PullRequestInfo {
