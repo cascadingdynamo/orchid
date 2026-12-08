@@ -47,3 +47,13 @@ export function recordSpend(i: SpendInput): number {
   i.account?.addSpend(i.root, month, delta);
   return delta;
 }
+
+/** Dollars for a line: cents for spend, whole dollars for a whole budget. */
+export function usd(n: number, cents = false): string {
+  return `$${cents || !Number.isInteger(n) ? n.toFixed(2) : String(n)}`;
+}
+
+/** The one way spend against a budget is said: "API $12.40 of $50 this month". */
+export function apiLine(spent: number, budget: number): string {
+  return `API ${usd(spent, true)} of ${usd(budget)} this month`;
+}

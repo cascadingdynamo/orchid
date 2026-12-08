@@ -2328,6 +2328,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         notifier,
         log: deps.out,
         claudeExecutable: claude,
+        // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
+        login,
         env: deps.env,
         onRestart: opts.child ? () => restart?.() : undefined,
         checkUpdates: true,
