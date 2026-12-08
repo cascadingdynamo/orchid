@@ -58,12 +58,16 @@ describe("walkCommands", () => {
 
   it("keeps a subshell's cd inside it, and follows cd -, pushd and popd", () => {
     expect(dirs("(cd /tmp); here")).toEqual(["/start"]);
-    expect(dirs("(cd /tmp; here); here")).toEqual([native("/tmp"), "/start"]);
+    expect(dirs("(cd /tmp && here); here")).toEqual([native("/tmp"), "/start"]);
+    expect(dirs("(cd /tmp; here); here")).toEqual(["\0unknown", "/start"]);
     expect(dirs("cd /tmp | cat; here")).toEqual(["/start"]);
     expect(dirs("cd /tmp && cd - && here")).toEqual(["/start"]);
     expect(dirs("cd /a && cd /b && cd - && here")).toEqual([native("/a")]);
-    expect(dirs("pushd /tmp; popd; here")).toEqual(["/start"]);
-    expect(dirs("pushd /tmp; here; popd -n; here")).toEqual([native("/tmp"), "\0unknown"]);
+    expect(dirs("pushd /tmp && popd && here")).toEqual(["/start"]);
+    expect(dirs("pushd /tmp && here && popd -n && here")).toEqual([native("/tmp"), "\0unknown"]);
+    // A cd or pushd that may have failed: after `;` the folder is unknown (#226 round 9).
+    expect(dirs("pushd /tmp; popd; here")).toEqual(["\0unknown"]);
+    expect(dirs("cd /tmp; here")).toEqual(["\0unknown"]);
     expect(dirs("popd; here")).toEqual(["\0unknown"]);
   });
 
@@ -80,7 +84,7 @@ describe("walkCommands", () => {
     const seen: string[] = [];
     // On Windows, Git Bash's `/a` is drive A (`A:\`).
     const visit = (w: string[], at: { dir: string }) => void seen.push(`${w.join(" ")} @${at.dir === "/" ? "/" : at.dir === windowsPath("/a") ? "/a" : "?"}`);
-    walkCommands('case "$1" in\n  a|b) cd /a; ls ;;\n  (*) echo $(pwd) ;&\n  c) ;;& \n esac; git status', "/", visit, () => undefined);
+    walkCommands('case "$1" in\n  a|b) cd /a && ls ;;\n  (*) echo $(pwd) ;&\n  c) ;;& \n esac; git status', "/", visit, () => undefined);
     expect(seen).toEqual(["cd /a @/", "ls @/a", "pwd @/", "echo $(pwd) @/", "git status @?"]);
     expect(words(read("if true; then case x in y) git log;; esac; fi").list)).toEqual([["if", "true"], ["git", "log"], ["fi"]]);
   });

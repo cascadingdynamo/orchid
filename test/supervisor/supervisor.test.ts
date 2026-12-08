@@ -95,6 +95,19 @@ describe("Supervisor", () => {
     expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");
   });
 
+  it("starts the orchestrator, and so its workers, without CDPATH (#226 round 9)", async () => {
+    process.env.CDPATH = "/tmp";
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      expect("CDPATH" in env && env.CDPATH !== undefined).toBe(false);
+      await t.supervisor.stop();
+    } finally {
+      delete process.env.CDPATH;
+    }
+  });
+
   it("removes API key variables from the orchestrator's environment unless API billing is allowed", async () => {
     process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
     try {

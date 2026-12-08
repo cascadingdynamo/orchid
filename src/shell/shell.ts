@@ -83,6 +83,8 @@ export interface Pipeline {
   items: Item[];
   /** Ended by a lone `&`. */
   background: boolean;
+  /** Joined to the next pipeline by `&&` or `||`; absent after `;`, `&`, a newline or at the end. */
+  then?: "&&" | "||";
 }
 
 /** Pipelines joined by `&&`, `||`, `;` or newlines. */
@@ -203,6 +205,7 @@ class Parser {
       const op = this.s.slice(this.pos, this.pos + 2);
       if (op === "&&" || op === "||") {
         this.pos += 2;
+        pipeline.then = op;
         needCommand = true;
         while (this.skipSpace(), this.peek() === "\n") this.newline();
         if (this.done() || this.peek() === ")" || this.atClosingBrace()) this.fail(`${op} with no command after it`);

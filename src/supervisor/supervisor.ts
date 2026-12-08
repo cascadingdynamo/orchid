@@ -650,6 +650,9 @@ export class Supervisor {
         ...plan.env,
         // Only the daemon that serves this session's commands names its socket (options.env).
         ORCHID_DAEMON_SOCKET: undefined,
+        // CDPATH would send a bare `cd src` to any folder it lists, where Orchid's checks cannot follow
+        // (#226 round 9, src/shell/walk.ts Where.cdpath). Workers are this session's subagents and inherit it.
+        CDPATH: undefined,
         ...this.options.env,
         ORCHID_ROLE: "orchestrator",
         ORCHID_SUPERVISED: "1",

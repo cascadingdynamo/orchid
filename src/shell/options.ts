@@ -21,6 +21,28 @@ import path from "node:path";
  * option outside it, or one the reader cannot place, means the command is not auto-allowed
  * (unallowedOption). Listing the dangerous options instead missed each one nobody had listed yet
  * (rsync -F, tree --info, bsdtar -W).
+ *
+ * Round 9: where a program's grammar is irregular or differs by platform, Orchid refuses the risky
+ * forms wholesale instead of modelling them exactly. Refusing an unusual form of tar, zip or tree
+ * costs the agent a retry; letting one through may cost a credential.
+ * - `tar` is GNU tar on most Linux systems and bsdtar (libarchive) on macOS, Windows and some others,
+ *   and Orchid cannot see which one runs. So `tar` is read by both tables (TAR_READINGS): an option
+ *   is allowed only when both readings allow it, and a link-follow or a list of names counts when
+ *   either reading finds it. `gtar` is read as GNU tar and `bsdtar` as bsdtar.
+ * - tree takes a valued letter's value from the next word and keeps reading the bundle (`-Il x`
+ *   is -I x and -l). A bundle with letters after a valued one is refused, except `-L<digits>`.
+ *
+ * THE RULE FOR EVERY ALLOWLIST: an option that makes the program start another program whose name or
+ * command line it takes from its arguments, a file, an environment variable or a shell is never
+ * allowed (zip -T/--test runs `unzip -tqq` through the shell with the archive's name in it, and
+ * -TT/--unzip-command names the program; tar -I/--use-compress-program, --to-command,
+ * --checkpoint-action, --info-script, --rsh-command, --rmt-command; bsdtar --use-compress-program;
+ * rsync -e/--rsh, --rsync-path, and a remote `host:path` (it starts ssh); GNU tar -f `host:file`
+ * (it starts rsh)). Each allowlist below was audited against it (round 9). The one kept exception is
+ * the fixed compressor tar starts for -z, -j, -J, -Z and --zstd (gzip, bzip2, xz, ...), by name on
+ * the agent's PATH, with arguments it chooses itself: `tar czf` is tar's common use, Orchid starts
+ * agents with a PATH that has no relative or empty entries (src/supervisor/supervisor.ts
+ * sessionPath), and a command that changes PATH is refused (src/authority/bash.ts).
  */
 
 /** How one program reads its options. */
@@ -47,6 +69,14 @@ export interface OptionTable {
   twoLetter?: boolean;
   /** bsdtar's: `-W name[=value]` is the long option `--name[=value]`. */
   wLong?: boolean;
+  /** tree's: a valued letter takes its value from the next word and the bundle goes on (`-Il x` is `-I x -l`). Such a bundle is not placed: only `-L<digits>` is. */
+  valueNextWord?: boolean;
+  /** The options that make it follow the links it finds (tar -h, bsdtar -L). */
+  follows?: string[];
+  /** The options that make it read the names of what it reads from a list (tar -T). */
+  namesFrom?: string[];
+  /** bsdtar's: any archive it reads (x, t, r, u modes; an `@archive` operand) may be an mtree spec naming files to read. */
+  readsArchives?: boolean;
   /**
    * The options Orchid has judged for this program, by canonical name (`-r`, `--recursive`; a
    * negated zip option as `-y-`). Absent: the program is not read by an allowlist.
@@ -88,20 +118,22 @@ const ZIP: OptionTable = {
   ],
   abbreviate: true,
   twoLetter: true,
-  // Not: -m/--move (deletes what it stores), -TT/--unzip-command (runs a command), -@/--names-stdin
+  namesFrom: ["-@", "--names-stdin"],
+  // Not: -m/--move (deletes what it stores), -T/--test and -TT/--unzip-command (run a command
+  // through the shell, the archive's name in it: round 9), -@/--names-stdin
   // (names from a list), -f/--freshen, -u/--update and -FS/--filesync (re-read the files the archive
   // names, a list Orchid does not see), -U/--copy-entries, -DF, -FI/--fifo (reads pipes),
   // -UN/--unicode, any negation.
   allowed: [
     ..."0123456789".split("").map((n) => `-${n}`), "-A", "-b", "-c", "-d", "-D", "-db", "-dc", "-dd", "-dg", "-ds", "-du", "-dv", "-e", "-F", "-FF",
     "-fd", "-fz", "-g", "-h", "-h2", "-?", "-i", "-j", "-J", "-k", "-l", "-ll", "-L", "-la", "-lf", "-li", "-MM", "-n", "-nw", "-o", "-O", "-p", "-P", "-q", "-r",
-    "-R", "-RE", "-s", "-sb", "-sc", "-sd", "-sf", "-so", "-sp", "-su", "-sU", "-sv", "-t", "-tt", "-T", "-v", "-ws", "-x", "-X", "-y", "-z", "-Z",
+    "-R", "-RE", "-s", "-sb", "-sc", "-sd", "-sf", "-so", "-sp", "-su", "-sU", "-sv", "-t", "-tt", "-v", "-ws", "-x", "-X", "-y", "-z", "-Z",
     "--store", ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `--compress-${n}`), "--adjust-sfx", "--entry-comments", "--delete", "--display-bytes",
     "--display-counts", "--display-dots", "--display-globaldots", "--display-usize", "--display-volume", "--no-dir-entries", "--encrypt", "--fix", "--fixfix",
     "--force-descriptors", "--force-zip64", "--grow", "--help", "--more-help", "--junk-paths", "--DOS-names", "--to-crlf",
     "--from-crlf", "--log-append", "--log-info", "--license", "--must-match", "--no-wild", "--latest-time", "--paths", "--quiet", "--recurse-paths",
     "--recurse-patterns", "--regex", "--split-pause", "--split-verbose", "--split-bell", "--show-command", "--show-debug", "--show-files", "--show-options",
-    "--show-unicode", "--show-just-unicode", "--test", "--verbose", "--version", "--wild-stop-dirs", "--strip-extra", "--symlinks",
+    "--show-unicode", "--show-just-unicode", "--verbose", "--version", "--wild-stop-dirs", "--strip-extra", "--symlinks",
     "--archive-comment", "--temp-path", "--dot-size", "--logfile-path", "--suffixes", "--output-file", "--password", "--split-size", "--from-date",
     "--before-date", "--compression-method", "--include", "--exclude",
   ],
@@ -169,6 +201,8 @@ const GNU_TAR: OptionTable = {
   ],
   abbreviate: true,
   oldStyle: true,
+  follows: ["-h", "--dereference"],
+  namesFrom: ["-T", "--files-from"],
   allowed: GNU_TAR_ALLOWED,
 };
 
@@ -193,6 +227,9 @@ const BSDTAR: OptionTable = {
   abbreviate: true,
   oldStyle: true,
   wLong: true,
+  follows: ["-L", "-h", "--dereference"],
+  namesFrom: ["-T", "-I", "--files-from"],
+  readsArchives: true,
   // Not: --use-compress-program, --options, --passphrase (opaque or run a command); -P/--insecure,
   // --chroot (write anywhere on extract); -T/-I/--files-from (names from a list); --lrzip, --grzip.
   allowed: [
@@ -283,6 +320,7 @@ const RSYNC: OptionTable = {
     "--blocking-io", "--ipv4", "--ipv6", "--daemon", "--no-detach", "--trust-sender",
   ],
   abbreviate: false,
+  namesFrom: ["--files-from"],
   allowed: [
     ..."vqarlLkKHpEXAogDtUNOJSnWxzucbdRihPmys80I".split("").map((c) => `-${c}`), "-f", "-T", "-B", "-@",
     ...RSYNC_FLAGS, ...RSYNC_FLAGS.map((f) => `--no-${f.slice(2)}`),
@@ -304,6 +342,9 @@ const TREE: OptionTable = {
     "--acl", "--selinux",
   ],
   abbreviate: false,
+  valueNextWord: true,
+  follows: ["-l"],
+  namesFrom: ["--fromfile", "--fromtabfile"],
   // Not: -R (writes a page in every folder), --gitignore and --info (read a named file in every
   // folder), --fromfile/--fromtabfile/--fflinks (names from a list), --opt-toggle (turns options off).
   allowed: [
@@ -339,10 +380,24 @@ const TABLES: Record<string, OptionTable> = {
 /** A program's name as a command word gives it: its base name, `.exe` dropped, any case. */
 export const programName = (word: string) => path.basename(word).replace(/\.exe$/i, "").toLowerCase();
 
-/** The option table for a program, by its command word; undefined when Orchid has none. */
+/**
+ * The ways a program may read its options, when more than one binary answers to its name (round 9):
+ * `tar` is GNU tar or bsdtar, and Orchid cannot see which. Every check reads it both ways.
+ */
+const TAR_READINGS: Record<string, OptionTable[]> = { tar: [GNU_TAR, BSDTAR] };
+
+/** The option table for a program, by its command word; undefined when Orchid has none. For `tar`, GNU tar's (tables gives both). */
 export function optionTable(program: string): OptionTable | undefined {
   const name = programName(program);
   return Object.hasOwn(TABLES, name) ? TABLES[name] : undefined;
+}
+
+/** Every option table a program may be read by: both of tar's, one for the rest, none when Orchid has none. */
+export function optionTables(program: string): OptionTable[] {
+  const name = programName(program);
+  if (Object.hasOwn(TAR_READINGS, name)) return TAR_READINGS[name]!;
+  const table = optionTable(name);
+  return table ? [table] : [];
 }
 
 /**
@@ -377,9 +432,23 @@ function longCandidates(given: string, table: OptionTable): string[] {
  * permute), up to `--`. bsdtar's `-W name[=value]` is read as `--name[=value]`, its value the next
  * word when the option takes one and none is attached. Undefined when the program has no table.
  */
-export function readOptions(program: string, rawArgs: readonly string[]): { options: ReadOption[]; operands: string[] } | undefined {
-  const table = optionTable(program);
-  if (!table) return undefined;
+export function readOptions(program: string, rawArgs: readonly string[]): Reading | undefined {
+  return readings(program, rawArgs)[0];
+}
+
+/** One reading of a command's options, by one table. */
+export interface Reading {
+  table: OptionTable;
+  options: ReadOption[];
+  operands: string[];
+}
+
+/** A command's options read by each table its program may be read by (optionTables): two for `tar`, one for the rest, none without a table. */
+export function readings(program: string, rawArgs: readonly string[]): Reading[] {
+  return optionTables(program).map((table) => ({ table, ...readBy(table, rawArgs) }));
+}
+
+function readBy(table: OptionTable, rawArgs: readonly string[]): { options: ReadOption[]; operands: string[] } {
   const args = normalizeArgs(table, rawArgs);
   const options: ReadOption[] = [];
   const operands: string[] = [];
@@ -427,6 +496,15 @@ export function readOptions(program: string, rawArgs: readonly string[]): { opti
         }
         if (table.valued.includes(o)) {
           const rest = a.slice(j);
+          if (table.valueNextWord && rest !== "" && !(o === "L" && /^\d+$/.test(rest))) {
+            // tree: the value is the next word and the letters after it are more options (`-Il x`
+            // is -I x and -l). Not placed: the bundle is refused (round 9), and each letter in it
+            // counts as maybe given, so a link-follow among them is still seen.
+            doubt = true;
+            options.push({ could: [a], sure: false });
+            for (const c of a.slice(1)) options.push({ could: [`-${c}`], sure: false });
+            break;
+          }
           const value = rest !== "" ? (table.twoLetter && rest.startsWith("=") ? rest.slice(1) : rest) : args[++i];
           if (table.wLong && o === "W") {
             if (value === undefined) options.push({ could: ["-W"], sure: false });
@@ -459,8 +537,35 @@ export function readOptions(program: string, rawArgs: readonly string[]): { opti
 
 /** Whether any of `names` (`-h`, `--dereference`) may be given: a maybe counts (for an option that turns something dangerous on). */
 export function mayHave(program: string, args: readonly string[], names: readonly string[]): boolean {
-  const read = readOptions(program, args);
-  return read !== undefined && read.options.some((o) => o.could.some((c) => names.includes(c)));
+  return readings(program, args).some((read) => read.options.some((o) => o.could.some((c) => names.includes(c))));
+}
+
+/** Whether a command may follow the links it finds, by any reading's own names for that (OptionTable.follows). */
+export function mayFollowLinks(program: string, args: readonly string[]): boolean {
+  return readings(program, args).some((read) => read.options.some((o) => o.could.some((c) => (read.table.follows ?? []).includes(c))));
+}
+
+/** The archive-reading modes of bsdtar: in each it reads an archive, which may be an mtree spec. */
+const ARCHIVE_READS = ["-x", "-t", "-r", "-u", "--extract", "--list", "--append", "--update"];
+
+/**
+ * How a command may read the names of what it reads from a list Orchid does not see, by any reading
+ * (round 9): an option in its table's namesFrom (tar -T, zip -@), or, for bsdtar's reading, any archive
+ * it reads (an x, t, r or u mode, or an `@archive` operand), since an archive may be an mtree spec
+ * whose entries name files to read (`contents=~/.netrc`). The option or operand, and which program
+ * reads it so, for the refusal; undefined when none does.
+ */
+export function namesFromList(program: string, args: readonly string[]): { what: string; archive: boolean } | undefined {
+  for (const read of readings(program, args)) {
+    const named = read.options.find((o) => o.could.some((c) => (read.table.namesFrom ?? []).includes(c)));
+    if (named) return { what: named.could.find((c) => (read.table.namesFrom ?? []).includes(c))!, archive: false };
+    if (!read.table.readsArchives) continue;
+    const mode = read.options.find((o) => o.could.some((c) => ARCHIVE_READS.includes(c)));
+    if (mode) return { what: mode.could.find((c) => ARCHIVE_READS.includes(c))!, archive: true };
+    const at = read.operands.find((w) => w.length > 1 && w.startsWith("@"));
+    if (at !== undefined) return { what: at, archive: true };
+  }
+  return undefined;
 }
 
 /**
@@ -469,10 +574,12 @@ export function mayHave(program: string, args: readonly string[], names: readonl
  * links lead to whatever -y says).
  */
 export function surelyHas(program: string, args: readonly string[], names: readonly string[], cancels: readonly string[] = []): boolean {
-  const read = readOptions(program, args);
-  if (read === undefined) return false;
-  if (read.options.some((o) => o.could.some((c) => cancels.includes(c) || (o.negated && names.includes(c))))) return false;
-  return read.options.some((o) => o.sure && !o.negated && o.could.length === 1 && names.includes(o.could[0]!));
+  const all = readings(program, args);
+  if (!all.length) return false;
+  return all.every((read) => {
+    if (read.options.some((o) => o.could.some((c) => cancels.includes(c) || (o.negated && names.includes(c))))) return false;
+    return read.options.some((o) => o.sure && !o.negated && o.could.length === 1 && names.includes(o.could[0]!));
+  });
 }
 
 /**
@@ -482,12 +589,14 @@ export function surelyHas(program: string, args: readonly string[], names: reado
  * program has no allowlist.
  */
 export function unallowedOption(program: string, args: readonly string[]): string | undefined {
-  const allowed = optionTable(program)?.allowed;
-  const read = readOptions(program, args);
-  if (!allowed || !read) return undefined;
-  for (const o of read.options) {
-    const bad = o.could.find((c) => !allowed.includes(o.negated ? `${c}-` : c));
-    if (bad !== undefined) return o.negated ? `${bad}-` : bad;
+  // `tar`: an option is allowed only when both readings allow it.
+  for (const read of readings(program, args)) {
+    const allowed = read.table.allowed;
+    if (!allowed) continue;
+    for (const o of read.options) {
+      const bad = o.could.find((c) => !allowed.includes(o.negated ? `${c}-` : c));
+      if (bad !== undefined) return o.negated ? `${bad}-` : bad;
+    }
   }
   return undefined;
 }

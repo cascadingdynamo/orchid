@@ -163,7 +163,8 @@ describe("the programs a configured list may run are read by an allowlist of the
       ["tar", ["cPf", "o.tar", "a.md"], "-P"],
       ["bsdtar", ["-cf", "o.tar", "--use-compress-program=cat", "a.md"], "--use-compress-program"],
       ["bsdtar", ["-cf", "o.tar", "-W", "options=x", "a.md"], "--options"],
-      ["zip", ["-T", "-TT", "cat x", "o.zip", "a.md"], "-TT"],
+      ["zip", ["-T", "-TT", "cat x", "o.zip", "a.md"], "-T"],
+      ["zip", ["-TT", "cat x", "o.zip", "a.md"], "-TT"],
       ["zip", ["-m", "o.zip", "a.md"], "-m"],
       ["zip", ["-f", "o.zip"], "-f"],
       ["zip", ["-FS", "o.zip", "src"], "-FS"],
@@ -211,8 +212,8 @@ describe("the programs a configured list may run are read by an allowlist of the
       "rsync -r --cvs-exclude in/ out/",
       "rsync -e 'sh -c x' x:y out",
       "rsync --rsync-path='cat x' localhost:x out",
-      "tar -cf o.tar -I 'cat x #' a.md",
-      "tar -xf x.tar --to-command='cat x'",
+      "gtar -cf o.tar -I 'cat x #' a.md",
+      "gtar -xf x.tar --to-command='cat x'",
       "bsdtar -cf o.tar --use-compress-program='cat x' a.md",
       "zip -T -TT 'cat x #' o.zip a.md",
       "zip -TT='cat x;' -T o.zip a.md",
@@ -221,6 +222,8 @@ describe("the programs a configured list may run are read by an allowlist of the
       const asked = decidePermission("Bash", { command }, { root: place, cwd: place, restricted: true }, config);
       expect(asked, command).toMatchObject({ allow: false, ask: { kind: "restricted" } });
     }
+    // `tar` may be bsdtar, whose -I is a list of names and -x reads an archive (#226 round 9): refused outright.
+    for (const command of ["tar -cf o.tar -I 'cat x #' a.md", "tar -xf x.tar --to-command='cat x'"]) expectRefused(command, place);
   });
 
   it.skipIf(!posix)("refuses an rsync filter rule that merges a file, or reads one in every folder", () => {
