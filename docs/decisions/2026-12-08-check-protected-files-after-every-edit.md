@@ -67,3 +67,13 @@ Claude Code's hooks reference (PostToolUse payload has `tool_name`, `tool_input`
   fallback reference (HEAD) then holds the change. The landing gate (protectedFilesChanged in
   src/streams/land.ts), which holds a branch that changes a protected file against its base for the
   owner, is the real control there; this check is a fast first catch.
+
+## Linked protected files
+
+An owner may keep a protected file as a symlink (a dotfiles setup). The restore here and the
+owner watch's put-back (`restoreFile` in src/authority/protected-write.ts) resolve a symlink and
+replace its target by a rename in the target's own folder, so the link stays and the owner's file
+holds the kept text. A hard link is still only replaced by name, never written into. If the link
+cannot be resolved or its target cannot be written, Orchid refuses with a message naming the link
+and its target, alerts once, and leaves the link as it is. In the watch, a rename the system
+refuses (a file in use on Windows: EPERM, EBUSY) alerts once and is tried again on the next look.

@@ -7,7 +7,7 @@ import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
-import { replaceFile, takeProtectedWrite } from "./protected-write.js";
+import { restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { GIT_LINE, readText } from "../text/lines.js";
 
 /**
@@ -81,6 +81,26 @@ export class OwnerWatch {
 
   /** The main checkout's HEAD when last looked at. */
   private head?: string;
+
+  /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
+  private readonly stuck = new Set<string>();
+
+  /** Put `text` back at a protected name (through a symlink); on failure alert once and keep the baseline so the next look tries again. */
+  private putBack(file: string, text: string, found: Forgery[], at: string): boolean {
+    try {
+      restoreFile(file, text);
+      this.stuck.delete(file);
+      return true;
+    } catch (err) {
+      if (!this.stuck.has(file)) {
+        this.stuck.add(file);
+        const code = (err as NodeJS.ErrnoException).code;
+        const busy = code === "EPERM" || code === "EBUSY" || code === "EACCES";
+        found.push({ what: `${path.relative(this.root, file)} could not be put back: ${busy ? "the file is in use, and Orchid will put it back on its next look" : (err as Error).message}`, at });
+      }
+      return false;
+    }
+  }
 
   constructor(
     private readonly ledger: Ledger,
@@ -295,7 +315,11 @@ export class OwnerWatch {
       if (was === is) continue;
       const file = path.join(this.claudeDir, name);
       if (was === undefined || was === null) rmSync(file, { force: true });
-      else replaceFile(file, was);
+      else if (!this.putBack(file, was, found, at)) {
+        // Still the owner's text to restore: keep it as the baseline so the next look tries again.
+        next.claude.set(name, was);
+        continue;
+      }
       found.push({ what: `.claude/${name} ${was === undefined ? "created" : is === undefined ? "deleted" : "changed"}`, at });
       if (was === undefined) next.claude.delete(name);
       else next.claude.set(name, was);
@@ -318,8 +342,8 @@ export class OwnerWatch {
         const was = configValue(base.config, k);
         setConfigValue(restored, k, was === null ? undefined : was);
       }
-      replaceFile(this.configFile, JSON.stringify(restored, null, 2) + "\n");
-      next.config = restored;
+      if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at)) next.config = restored;
+      else next.config = base.config;
     }
 
     this.base = next;

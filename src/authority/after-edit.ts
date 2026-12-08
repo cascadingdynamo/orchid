@@ -4,7 +4,7 @@ import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { guardedFile, type EditRequest, type GuardedFile } from "./paths.js";
-import { replaceFile } from "./protected-write.js";
+import { replaceFile, restoreFile } from "./protected-write.js";
 
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
@@ -132,7 +132,7 @@ export function checkAfterEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
   if (from !== undefined) {
     try {
       if (reference === null || reference === undefined) rmSync(g.file, { force: true });
-      else replaceFile(g.file, reference);
+      else restoreFile(g.file, reference);
     } catch (err) {
       restoreError = (err as Error).message;
     }

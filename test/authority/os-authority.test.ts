@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { processVerdict, supervision, type ProcessView, type Supervision } from "../../src/authority/index.js";
@@ -209,6 +209,53 @@ describe("the watch puts a file back as a new file", () => {
       expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
       expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
       expect(readFileSync(victim, "utf8")).toBe('{"permissions":{"allow":["Bash(*)"]}}');
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+});
+
+describe("the watch puts a linked settings file back through the link", () => {
+  it("keeps the owner's symlink and restores its target", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    const target = path.join(tempDir(), "dotfiles-settings.json");
+    writeFileSync(target, '{"permissions":{}}');
+    symlinkSync(target, settings);
+    const l = ledgerOf(repo);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      writeFileSync(settings, '{"permissions":{"allow":["Bash(*)"]}}');
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(lstatSync(settings).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe('{"permissions":{}}');
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  it("refuses plainly, naming link and target, when the link's target is gone, and leaves the link", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    const target = path.join(tempDir(), "dotfiles-settings.json");
+    writeFileSync(target, '{"permissions":{}}');
+    symlinkSync(target, settings);
+    const l = ledgerOf(repo);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      rmSync(target);
+      const found = watch.check().map((f) => f.what);
+      expect(found.join("\n")).toMatch(/settings\.json could not be put back.*link/);
+      expect(lstatSync(settings).isSymbolicLink()).toBe(true);
+      // Alerted once, not at every look.
+      expect(watch.check()).toEqual([]);
     } finally {
       watch.stop();
       l.close();

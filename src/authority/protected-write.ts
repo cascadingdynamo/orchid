@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -66,5 +66,34 @@ export function replaceFile(file: string, text: string): void {
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;
+  }
+}
+
+/**
+ * Put the kept text back at a protected name the owner may have linked (a dotfiles setup). A plain
+ * file or a hard link is replaced by name, as `replaceFile` does. A symlink stays a symlink: it is
+ * resolved and its target is replaced, in the target's own folder, so the owner's file holds the
+ * kept text and the link is not broken. When the link cannot be resolved (dangling, a loop) or
+ * its target cannot be written, this throws a message naming the link and its target and changes
+ * nothing; the link is never silently replaced.
+ */
+export function restoreFile(file: string, text: string): void {
+  let isLink = false;
+  try {
+    isLink = lstatSync(file).isSymbolicLink();
+  } catch {
+    // Nothing there yet: a new file.
+  }
+  if (!isLink) return replaceFile(file, text);
+  let target: string;
+  try {
+    target = realpathSync(file);
+  } catch (err) {
+    throw new Error(`${file} is a link whose target cannot be found (${(err as Error).message}); Orchid left the link alone`);
+  }
+  try {
+    replaceFile(target, text);
+  } catch (err) {
+    throw new Error(`${file} is a link to ${target}, and Orchid could not write the target (${(err as Error).message}); Orchid left the link alone`);
   }
 }

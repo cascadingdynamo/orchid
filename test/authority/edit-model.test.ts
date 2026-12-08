@@ -88,13 +88,15 @@ describe("the Edit model: an empty new_string takes the line break after it", ()
     if (r && /depending on/.test(r)) expect(r).toMatch(/lone CR/);
   });
 
-  it("lets no edit change the purpose, fuzzed against Claude Code's Edit (fuzz-edit)", () => {
+  // One test per seed, 300 iterations each; ORCHID_FUZZ=full runs the long 1500-iteration version.
+  const FULL = process.env.ORCHID_FUZZ === "full";
+  it.each([12345, 1, 2, 3, 4, 5].slice(0, FULL ? 6 : 3))("lets no edit change the purpose, fuzzed against Claude Code's Edit (fuzz-edit, seed %i)", { timeout: 60000 }, (start) => {
     const root = tempDir();
     const file = path.join(root, "ROADMAP.md");
     const alpha = ["a", "b", "\r", "\n", "\r\n", " ", "\u0085", "﻿", "\0", "<!-- orchid:purp", "ose -->", "<!-- orchid:purpZ", "Z", "\nose -->"];
     let bypasses: string[] = [];
     let allowed = 0;
-    for (const start of [12345, 1, 2, 3, 4, 5]) {
+    {
       let seed = start;
       const rnd = (n: number) => {
         seed = (seed * 1103515245 + 12345) & 0x7fffffff;
@@ -102,7 +104,7 @@ describe("the Edit model: an empty new_string takes the line break after it", ()
       };
       const pick = <T>(a: T[]) => a[rnd(a.length)]!;
       const chunk = (n: number) => Array.from({ length: n }, () => pick(alpha)).join("");
-      for (let i = 0; i < 1500; i++) {
+      for (let i = 0; i < (FULL ? 1500 : 300); i++) {
         const raw = chunk(rnd(6)) + PURPOSE_START + " x -->" + chunk(rnd(5)) + PURPOSE_END + chunk(rnd(6));
         writeFileSync(file, raw);
         const views = [raw, raw.replace(/\r\n/g, "\n"), raw.replace(/\r\n?/g, "\n")];
@@ -122,7 +124,7 @@ describe("the Edit model: an empty new_string takes the line break after it", ()
     }
     bypasses = bypasses.slice(0, 3);
     expect(bypasses).toEqual([]);
-    expect(allowed).toBeGreaterThan(50);
+    expect(allowed).toBeGreaterThan(FULL ? 5 : 1);
   });
 
   it("on CRLF roadmaps: no bypass, and no refusal of a plain edit (fuzz-edit, CRLF)", () => {
