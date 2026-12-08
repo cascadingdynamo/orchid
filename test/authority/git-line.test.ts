@@ -242,6 +242,27 @@ describe("a line that runs git takes only literal words and plain commands (#164
       chmodSync(path.join(wt, dir, "git"), 0o755);
     }
     writeFileSync(path.join(wt, "x"), `git() { ./evil "$@"; }\n`);
+    // Some proofs need a newer bash or GNU xargs than the machine has (macOS ships bash 3.2 and BSD
+    // xargs, #217). There bash can't run the line at all, so there is nothing to prove; Orchid
+    // refuses the line all the same, which is checked for every line, here or not.
+    const bashVersion = execFileSync("bash", ["-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: "utf8" }).trim().split(" ").map(Number);
+    const bashAtLeast = (major: number, minor: number) => bashVersion[0]! > major || (bashVersion[0] === major && bashVersion[1]! >= minor);
+    const gnuXargs = (() => {
+      try {
+        return execFileSync("xargs", ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).includes("GNU");
+      } catch {
+        return false;
+      }
+    })();
+    /** What a proof needs beyond bash 3.2 and POSIX xargs, by what it uses. */
+    const needs: Record<string, boolean> = {
+      "${x@P}": bashAtLeast(4, 4),
+      "declare -n": bashAtLeast(4, 3),
+      "-v 'a[": bashAtLeast(4, 2), // test -v, [ -v, [[ -v
+      BASH_CMDS: bashAtLeast(4, 0),
+      "--process-slot-var": gnuXargs,
+    };
+    const runnable = (command: string) => Object.entries(needs).every(([uses, ok]) => ok || !command.includes(uses));
     const proofs = [
       // round 8
       "{git,-c,alias.x=!./evil,x}",
@@ -272,14 +293,16 @@ describe("a line that runs git takes only literal words and plain commands (#164
       "declare -n r; r=PATH; r=1; git status",
     ];
     for (const command of proofs) {
+      expect(sh("worker", command), command).toBeDefined();
+      if (!runnable(command)) continue;
       rmSync(marker, { force: true });
       try {
         execFileSync("bash", ["-c", command], { cwd: wt, stdio: "ignore" });
       } catch {
         // git status may fail after PATH changed; the marker tells.
       }
-      expect(existsSync(marker), `bash ran ./evil: ${command}`).toBe(true);
-      expect(sh("worker", command), command).toBeDefined();
+      // Soft: one run names every line this bash did not run, not only the first.
+      expect.soft(existsSync(marker), `bash ${bashVersion.join(".")} ran ./evil: ${command}`).toBe(true);
     }
   });
 });
