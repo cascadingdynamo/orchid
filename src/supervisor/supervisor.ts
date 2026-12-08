@@ -13,7 +13,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
-import { accountFromEnv } from "../streams/account.js";
+import { accountFor, type Account } from "../streams/account.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -309,8 +309,12 @@ export class Supervisor {
   }
 
 
+  /** The account database shared by the machine's projects, if Orchid runs with one: every account.db call goes through it (#216). */
+  private readonly account: Account | undefined;
+
   constructor(private readonly options: SupervisorOptions) {
     this.now = options.now ?? Date.now;
+    this.account = accountFor(options);
   }
 
   get state(): SupervisorState {
@@ -614,7 +618,7 @@ export class Supervisor {
             learnRatio(this.ledger, read("five_hour"), read("seven_day"));
           }
           // The account is shared by every project on this login: other projects pace by this too.
-          accountFromEnv(this.options.env ?? process.env)?.saveReading(JSON.parse(reading) as UsageReading);
+          this.account?.saveReading(JSON.parse(reading) as UsageReading);
         }
         if (event.limit.status === "allowed_warning" && this.warnedLimitWindow !== event.limit.window) {
           // Claude Code warns early; tell the owner only when the budget (pace, limits in the config) actually slows Orchid.
@@ -1217,7 +1221,7 @@ export class Supervisor {
 
   private saveLimit(): void {
     this.ledger.setSetting(LIMIT_KEY, this.limit ? JSON.stringify(this.limit) : undefined);
-    accountFromEnv(this.options.env ?? process.env)?.setLimit(this.limit?.resumeAt);
+    this.account?.setLimit(this.limit?.resumeAt);
   }
 
   private startLimitTimer(): void {
