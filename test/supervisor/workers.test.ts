@@ -9,6 +9,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
 import { handoffPath } from "../../src/streams/heal.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
+import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
 import { onCleanup, tempRepo, testProject } from "../helpers.js";
 
 const PLUGIN = path.resolve("plugin");
@@ -222,6 +223,84 @@ describe("the worker pool (#106)", () => {
     setSkillOverride(t.repo, "other", "off");
     await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
     expect(JSON.parse(readFileSync(path.join(t.a.worktree_path!, ".claude", "settings.local.json"), "utf8")).skillOverrides).toEqual({ probe: "off", other: "off" });
+  });
+
+  /** A pool whose socket server waits on a gate per start, so a test decides when each serve ends. */
+  function gatedPool(t: ReturnType<typeof setup>) {
+    t.runner.script = () => new Promise(() => {});
+    const gates: (() => void)[] = [];
+    const closed: string[] = [];
+    const pool = new WorkerPool({
+      project: t.project,
+      config: DEFAULT_CONFIG,
+      runner: t.runner,
+      pluginDir: () => PLUGIN,
+      serve: async (socket, bound) => {
+        await new Promise<void>((r) => gates.push(r));
+        const s = await serveAgents(socket, async () => 0, { bound });
+        return { path: s.path, close: () => (closed.push(s.path), s.close()) };
+      },
+      permissions: () => async () => ({ allow: true }),
+    });
+    onCleanup(() => pool.stopAll().then(() => undefined));
+    return { pool, gates, closed };
+  }
+
+  it("starts no session when Orchid stops while a worker is starting: its socket closes and its row goes back", async () => {
+    const t = setup();
+    const { pool, gates, closed } = gatedPool(t);
+    const starting = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    expect(await pool.stopAll()).toEqual(["wa"]);
+    gates[0]!();
+    await expect(starting).rejects.toThrow("Orchid stopped while wa was starting.");
+    expect(t.runner.sessions).toHaveLength(0);
+    expect(closed).toHaveLength(1);
+    expect(pool.list()).toEqual([]);
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "queued", session_id: null });
+    expect(t.ledger.listEvents({ kind: "worker.started" })).toEqual([]);
+  });
+
+  it("keeps a later start of the same agent when an earlier, stopped start ends", async () => {
+    const t = setup();
+    const { pool, gates } = gatedPool(t);
+    const first = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    await pool.stop("wa");
+    const second = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "y" });
+    gates[0]!();
+    await expect(first).rejects.toThrow("Orchid stopped while wa was starting.");
+    // The stopped start leaves the second's reservation and row alone.
+    expect(pool.list().map((w) => w.agent)).toEqual(["wa"]);
+    expect(t.ledger.getAgent("wa")!.status).toBe("running");
+    gates[1]!();
+    const info = await second;
+    expect(t.ledger.getAgent("wa")!.session_id).toBe(info.session);
+    expect(t.runner.sessions.map((s) => s.options.firstMessage)).toEqual(["y"]);
+  });
+
+  it("frees a blind reviewer's session claim when its start fails, so it can start again", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    t.ledger.registerAgent({ id: "wr", role: "worker", kind: "reviewer", worktree_path: t.place("r"), status: "queued" });
+    bindReviewer(t.ledger, "wr", "s1");
+    let fail = true;
+    const pool = new WorkerPool({
+      project: t.project,
+      config: DEFAULT_CONFIG,
+      runner: t.runner,
+      pluginDir: () => PLUGIN,
+      serve: async (socket, bound) => {
+        if (fail) throw new Error("the socket folder is full");
+        return serveAgents(socket, async () => 0, { bound });
+      },
+      permissions: () => async () => ({ allow: true }),
+    });
+    onCleanup(() => pool.stopAll().then(() => undefined));
+    await expect(pool.start({ agent: "wr", type: "orchid:blind-reviewer", prompt: "x" })).rejects.toThrow(/the socket folder is full/);
+    fail = false;
+    const info = await pool.start({ agent: "wr", type: "orchid:blind-reviewer", prompt: "x" });
+    // The second start's session is the one bound, and nothing can take it after.
+    expect(claimReviewerSession(t.ledger, "wr", "other")).toBe(false);
+    expect(t.ledger.getAgent("wr")!.session_id).toBe(info.session);
   });
 
   it("puts the agent row back when its session cannot start", async () => {
