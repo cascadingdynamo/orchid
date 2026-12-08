@@ -21,20 +21,6 @@ Done when: Orchid has supervised itself on this repo for several hours with at l
 clears and no lost work, every bug that run found is fixed or filed, CI is green on Ubuntu,
 and v0.1.0 is released with `orchid release`.
 
-### adopt drafts a config Orchid accepts (#19)
-
-The config `orchid adopt` writes fails Orchid's own validation (maxStreams 2 is below the
-lanes' 3 minimum slots), so adopt, apply, setup fails on every project. A large project is next.
-
-Done when: every config adopt or init can write passes `loadConfig`, with a test.
-
-### doctor names the real problem (#20)
-
-A bad config shows as "could not read `claude auth status`", sending the user to log in again.
-
-Done when: the config gets its own doctor line, the login check only reports login problems,
-and a test covers both.
-
 ### Supervise Orchid on its own repo, and fix what breaks
 
 The run itself is the test (old "Test locally" items 1 to 4): Discord control, hooks across
@@ -44,14 +30,6 @@ the log lines, then fix the ones that would hurt a long run on a large project f
 
 Done when: several hours of supervised work show at least two clears with checkpoints, no
 lost work, and no open bug that would stop a run on a large project.
-
-### Install the README way (#17)
-
-`npm install -g github:cascadingdynamo/orchid` fails on a clean machine. Make the README's
-install line work, on Ubuntu and Windows, checked by CI.
-
-Done when: a CI job installs Orchid exactly as the README says and runs `orchid --version`
-with no stderr.
 
 ### adopt counts tests by import, not by file name (#18)
 
@@ -71,7 +49,7 @@ on this repo. GitLab and Codeberg checks wait for phase 13.
 
 Done when: each check has passed once, or has an issue filed for what failed.
 
-### Release v0.1.0
+### Release v0.1.0 (#27)
 
 Turn on `release.enabled`, preview with `orchid release next`, then cut v0.1.0 with
 `orchid release` once everything above is done. Agents can't run a release: when the
@@ -86,7 +64,7 @@ The owner uses Windows as often as Linux.
 
 ### Windows tests green (#16)
 
-32 of 56 test files fail on Windows. Fix by class (temp-dir and database lifecycle, the
+66 of 109 test files fail on Windows. Fix by class (temp-dir and database lifecycle, the
 process-spawn layer, POSIX-only shell assumptions), then make the Windows CI jobs blocking.
 
 Done when: the Windows CI jobs pass and `continue-on-error` is gone from
@@ -103,7 +81,7 @@ Not before a large project runs well on Orchid.
 behind one entry file, with the tests unchanged. Drafted by `orchid adopt`; see
 `.orchid/adopt/ROADMAP.md`.
 
-Done when: no part of them is over 400 lines and the tests pass unchanged.
+Done when: each module has one job, judged by review, and the tests pass unchanged (400 lines is a hint for where to look, not a limit; #103).
 
 ### Real GitLab and Codeberg runs
 
