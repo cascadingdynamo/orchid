@@ -105,7 +105,7 @@ describe("restricted mode tiers", () => {
     const link = path.join(home, ".config", "orchid", "dashboard-link");
     mkdirSync(path.dirname(link), { recursive: true });
     writeFileSync(link, "http://127.0.0.1:7420/?t=x\n");
-    expect(credentialPath(link)).toBe("~/.config/orchid");
+    expect(credentialPath(link)).toBe(path.join(home, ".config", "orchid"));
     const root = path.join(tempDir(), "proj");
     mkdirSync(root, { recursive: true });
     const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {} });

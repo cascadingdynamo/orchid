@@ -4,12 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
 import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+import { appMenuDir } from "./setup/user-paths.js";
 
 /**
  * The dashboard's one-time link lives in one file only you can read, never in a terminal or a log
  * (docs/guide/dashboard.md#opening-it): `orchid supervise` may run as a service whose output goes
  * to the journal, which agents can read. The file is under ~/.config/orchid, which the agents'
- * sandbox denies (CREDENTIAL_PATHS in src/authority/sandbox.ts). The dashboard writes it; `orchid
+ * sandbox denies (credentialPaths in src/authority/sandbox.ts, from src/setup/user-paths.ts). The dashboard writes it; `orchid
  * dashboard --open`, run by you, reads it and opens the browser.
  */
 
@@ -96,7 +97,7 @@ export function openInBrowser(url: string): void {
 
 /** Where the Linux app-menu entry goes: ~/.local/share/applications/orchid-dashboard.desktop (XDG_DATA_HOME). */
 export function launcherFile(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
-  return path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "applications", "orchid-dashboard.desktop");
+  return path.join(appMenuDir(env, home), "orchid-dashboard.desktop");
 }
 
 /** The command that runs this Orchid, as absolute paths: node and the checkout's dist/cli/main.js. */
