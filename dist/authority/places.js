@@ -39,7 +39,7 @@ const cache = new Map();
  * when `file` (relative to `cwd`) lies inside the project, else why not.
  */
 export function placeProblem(root, cwd, file, what = file) {
-    return insidePlaces(path.resolve(cwd, file), projectPlaces(root)) ? undefined : `${what} is outside the project and its worktrees; agents' commands only read and write files there.`;
+    return insidePlaces(path.isAbsolute(file) ? file : cwd + path.sep + file, projectPlaces(root)) ? undefined : `${what} is outside the project and its worktrees; agents' commands only read and write files there.`;
 }
 /** Whether `file` (an existing file or folder, or a new one in an existing folder) lies inside one of `places`, links followed. */
 export function insidePlaces(file, places) {
@@ -56,7 +56,7 @@ export function insidePlaces(file, places) {
  * one outside the project and its worktrees. The owner's own commands may name any path.
  */
 export function agentPath(env, root, cwd, file) {
-    const resolved = path.resolve(cwd, file);
+    const resolved = path.isAbsolute(file) ? file : cwd + path.sep + file;
     if (!isAgentEnv(env))
         return resolved;
     const problem = placeProblem(root, cwd, file);
