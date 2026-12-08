@@ -13,7 +13,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { workerSandbox } from "./sandboxing.js";
-import { sessionEnv } from "./session-env.js";
+import { sessionStartOptions } from "./session-start.js";
 /**
  * One Claude Code session per worker (#106). The orchestrator asks for a worker with
  * `orchid agent start`; the pool starts it in its own place with a sandbox that writes only that
@@ -157,7 +157,7 @@ export class WorkerPool {
         const session = randomUUID();
         const socket = workerSocketPath(root, agent.id);
         const cache = sessionCacheDir(root, agent.id);
-        const plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
+        const plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, ledger, this.o.ownEnv);
         if (plan.mode === "refused")
             throw refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place);
         // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
@@ -200,30 +200,19 @@ export class WorkerPool {
                 r.info.socket = r.server.path;
             }
             stillOurs();
-            r.session = runner.start({
+            r.session = runner.start(sessionStartOptions({
+                config,
                 cwd: place,
                 sessionId: session,
                 systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand),
                 firstMessage: req.prompt,
-                sandbox: plan.settings,
-                env: sessionEnv({
-                    config,
-                    root,
-                    orchidDir: project.paths.dir,
-                    planEnv: plan.env,
-                    extra: this.o.env,
-                    identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path },
-                    pluginDir,
-                }),
+                plan,
+                env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path } },
+                pluginDir,
                 claudeExecutable: this.o.claudeExecutable,
-                permissionMode: config.permissionMode,
-                model: config.model,
-                allowedTools: config.allowedTools,
                 tools: type.tools,
-                plugins: pluginDir ? [pluginDir] : undefined,
-                settingSources: ["user", "project", "local"],
-                canUseTool: this.o.permissions({ role: "worker", agent: agent.id, session }),
-            });
+                hooks: this.o.hooks({ role: "worker", agent: agent.id, session }, plan),
+            }));
         }
         catch (err) {
             try {

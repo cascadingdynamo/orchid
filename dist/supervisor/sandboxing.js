@@ -13,11 +13,18 @@ import { readLoaded } from "../skills/skills.js";
  * what it sets up before a session starts, and what it does around each tool call.
  */
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+/**
+ * What every session's sandbox plan is made from (#317): the project, its config, and the plugin folders
+ * the last session reported loading, shown to commands so a skill's scripts run (#264, #266). The
+ * orchestrator's plan, its refresh and each worker's all start here, so none of them drops one.
+ */
+export function sandboxInput(root, config, support, ledger, env = process.env) {
+    const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
+    return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins };
+}
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root, config, support, ledger, env = process.env) {
-    // The plugin folders the last session reported loading are shown to commands too (#264, #266).
-    const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
-    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins });
+    const plan = sandboxPlan(sandboxInput(root, config, support, ledger, env));
     if (plan.mode !== "sandboxed")
         return plan;
     for (const d of plan.mkdirs)
@@ -27,15 +34,15 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
     const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
     ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins });
+    return sandboxPlan(sandboxInput(root, config, support, ledger, env));
 }
 /**
  * One worker session's sandbox (#106): it writes only its own place, cache and temp folder, and of
  * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
  * ignores a missing allowWrite path).
  */
-export function workerSandbox(root, config, support, session, env = process.env) {
-    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
+export function workerSandbox(root, config, support, session, ledger, env = process.env) {
+    const plan = sandboxPlan({ ...sandboxInput(root, config, support, ledger, env), session });
     if (plan.mode !== "refused")
         for (const d of plan.mkdirs)
             mkdirSync(d, { recursive: true });
