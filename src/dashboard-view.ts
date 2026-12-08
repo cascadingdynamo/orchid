@@ -230,7 +230,10 @@ export function queueLine(jobs: JobRow[]): string {
   const waiting = jobs.length - running.length;
   if (!jobs.length) return "Test queue: nothing running";
   const tasks = running.flatMap((j) => (j.task_id ? [j.task_id] : []));
-  return `Test queue: ${running.length} running${tasks.length ? ` (${tasks.join(", ")})` : ""}, ${waiting} waiting`;
+  // Why they wait, when every waiting job waits for the same thing ("waiting for 1.8 GB free").
+  const reasons = new Set(jobs.filter((j) => j.state !== "running").map((j) => j.wait_reason ?? "waiting"));
+  const why = reasons.size === 1 ? [...reasons][0]! : "waiting";
+  return `Test queue: ${running.length} running${tasks.length ? ` (${tasks.join(", ")})` : ""}${waiting ? `, ${waiting} ${why}` : ""}`;
 }
 
 /** Everything the page shows, for every project this process runs. */

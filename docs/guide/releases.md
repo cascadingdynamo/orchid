@@ -21,7 +21,7 @@ override any key.
   1. refuses unless the checkout is on `release.branch`, the tree is clean and the branch is up to date with the remote;
   2. refuses if the version is already inconsistent;
   3. computes the version;
-  4. refuses with broken docs (`release.requireFreshDocs`; correctness findings only, not advice) or a failing `release.checks` command;
+  4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command;
   5. where streams land through PRs, refuses unless the required CI checks all passed on the
      forge for this exact commit, naming the failed, running or unreported ones (see
      [Landing streams on main](merging.md));
@@ -88,7 +88,7 @@ instead of starting another. Why: [the decision](../decisions/2026-12-05-release
 | `branch`, `remote` | `main`, `origin` | Where releases are cut from and pushed to. |
 | `push`, `publish` | `true` | Push the commit and tag. Create the GitHub release (needs `github.repo` and `gh`). |
 | `checks` | `[]` (node preset: `npm test`) | Commands that must pass first. |
-| `requireFreshDocs` | `true` | No release while `orchid docs check` finds a correctness problem: broken references, out-of-date generated sections, decision topics, missing descriptions. Advice (staleness, size, orphans) never blocks. |
+| `requireFreshDocs` | `true` | No release while `orchid docs check` finds a correctness problem: broken references, out-of-date generated sections, decision topics, missing descriptions, in tracked docs. Advice (staleness, size, orphans) and anything in untracked working notes (`docs.notes`: plans, stream notes) never block: the release judges the committed tree. |
 | `proposeOnMilestone` | `true` | When every task in a milestone has landed on main (or was dropped), ask the owner whether to release. |
 | `commitMessage` | `"chore(release): {tag}"` | The release commit. `chore` releases nothing, so it never triggers another release. |
 
@@ -97,6 +97,24 @@ instead of starting another. Why: [the decision](../decisions/2026-12-05-release
 The release notes hold the changelog section and the closed issues, and with `github.repo` set
 they end with a compare link. Closed issues come from issue numbers named in the commits
 (`#12`, `Closes #12`) and from the issues of tasks finished since the last release.
+
+### Names the notes leave out
+
+Commit titles are permanent, so a title that names something you would rather not publish, such
+as another project of yours, would otherwise reach every changelog and release. List those names
+in the release file of Orchid's user folder, `~/.config/orchid/release.json` (`$XDG_CONFIG_HOME/orchid`,
+or `%APPDATA%\orchid` on Windows), next to the `.env` secrets file.
+
+```json
+{ "changelog": { "omit": ["acme", "acme[- ]?cloud"] } }
+```
+
+Each entry is a word or a regular expression, matched case-insensitively on whole words. Where one
+matches in a commit title, a scope or a closed issue's title, the changelog entry, the GitHub release
+notes and the release PR body say "another project" instead; the entry itself stays. The list
+applies to every project released from this machine. It lives outside every repository on purpose:
+a list in `orchid.config.json` would publish the very names it hides. A bad regular expression stops
+`orchid release` and `orchid release next` with a message naming the file and the entry.
 
 ## Milestones
 

@@ -2,7 +2,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { machineChecks, runDoctor } from "../../src/setup/doctor.js";
+import { machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -131,5 +131,17 @@ describe("which failed checks stop orchid setup (#40)", () => {
     const apiKey = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) } });
     const login = machineChecks({ root: repoWithConfig({}), env: env(), shell: apiKey });
     expect(login.find((c) => c.name === "Claude login")).toMatchObject({ level: "fail", blocking: true, detail: expect.stringContaining("API key") });
+  });
+});
+
+describe("orchid doctor's test-slot recommendation (#150)", () => {
+  it("recommends test slots from CPU threads and memory, with its reason, as a heuristic", () => {
+    expect(recommendTestSlots(8, 16 * 1024)).toEqual({ slots: 3, reason: "8 CPU threads, 16 GB: 3 test slots" });
+    expect(recommendTestSlots(4, 8 * 1024).slots).toBe(1);
+    expect(recommendTestSlots(32, 64 * 1024).slots).toBe(15);
+    expect(recommendTestSlots(16, 128 * 1024).slots).toBe(8);
+    const check = machineChecks({ root: repoWithConfig({ pools: { test: 2 } }), env: env(), shell: fakeShell(), threads: 8, totalMb: 16 * 1024 }).find((c) => c.name === "Test slots");
+    expect(check?.detail).toContain("8 CPU threads, 16 GB: 3 test slots recommended (a heuristic");
+    expect(check?.detail).toContain("pools.test is 2");
   });
 });

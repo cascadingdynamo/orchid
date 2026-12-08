@@ -14,10 +14,14 @@ export const SECRET_VARS = ["DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "NTFY_URL", "D
 
 export const ENV_KEYS = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_APP_ID", "NTFY_URL"] as const;
 
+/** Orchid's user-level folder, outside every repository: ~/.config/orchid (XDG_CONFIG_HOME), or %APPDATA%\orchid on Windows. */
+export function orchidUserDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (process.platform === "win32" && env.APPDATA) return path.join(env.APPDATA, "orchid");
+  return path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "orchid");
+}
+
 export function orchidEnvFile(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.ORCHID_ENV_FILE) return env.ORCHID_ENV_FILE;
-  if (process.platform === "win32" && env.APPDATA) return path.join(env.APPDATA, "orchid", ".env");
-  return path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "orchid", ".env");
+  return env.ORCHID_ENV_FILE || path.join(orchidUserDir(env), ".env");
 }
 
 export function parseEnv(text: string): Record<string, string> {

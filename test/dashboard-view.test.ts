@@ -98,9 +98,11 @@ describe("dashboard project view", () => {
 });
 
 describe("dashboard queue line", () => {
-  const job = (state: "running" | "waiting", task_id: string | null) => ({ state, task_id }) as JobRow;
+  const job = (state: "running" | "waiting", task_id: string | null, wait_reason: string | null = null) => ({ state, task_id, wait_reason }) as JobRow;
   it("says what runs and how many wait", () => {
     expect(queueLine([])).toBe("Test queue: nothing running");
     expect(queueLine([job("running", "T9"), job("waiting", null)])).toBe("Test queue: 1 running (T9), 1 waiting");
+    expect(queueLine([job("running", "T9"), job("waiting", null, "waiting for 1.8 GB free")])).toBe("Test queue: 1 running (T9), 1 waiting for 1.8 GB free");
+    expect(queueLine([job("waiting", null, "waiting for 1.8 GB free"), job("waiting", null)])).toBe("Test queue: 0 running, 2 waiting");
   });
 });

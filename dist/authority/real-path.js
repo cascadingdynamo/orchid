@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 /** A path Orchid cannot resolve (a symlink loop, or too many links): every caller refuses it. */
 export class UnresolvablePath extends Error {
@@ -18,6 +18,10 @@ const parts = (p) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * the components after it are read, so `link/..` is the link target's parent, not the link's
  * folder. Nothing is normalised as text first. Components past the last existing one are kept as
  * written. Throws UnresolvablePath past 40 links, so a loop is refused, never judged as written.
+ *
+ * Each existing component takes its on-disk letter case (#131): on a case-insensitive file system
+ * (macOS, Windows) `.ORCHID/backup.git` is `.orchid/backup.git`, and every protected-path rule
+ * compares names exactly, so the case is settled here, once, never per rule.
  */
 export function real(p) {
     const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
@@ -32,15 +36,18 @@ export function real(p) {
         }
         const next = path.join(done, part);
         let target;
+        let exists = false;
         try {
-            if (lstatSync(next).isSymbolicLink())
+            const st = lstatSync(next);
+            exists = true;
+            if (st.isSymbolicLink())
                 target = readlinkSync(next);
         }
         catch {
             target = undefined;
         }
         if (target === undefined) {
-            done = next;
+            done = exists ? onDiskCase(done, next) : next;
             continue;
         }
         if (++links > MAX_LINKS)
@@ -55,6 +62,19 @@ export function real(p) {
         }
     }
     return done;
+}
+/**
+ * `next` (an existing entry of the resolved folder `done`, not a link) with its name as the file
+ * system stores it. realpathSync.native returns the on-disk case on macOS and Windows (and the
+ * long form of a Windows 8.3 name); only its last component is taken, since `done` is settled.
+ */
+function onDiskCase(done, next) {
+    try {
+        return path.join(done, path.basename(realpathSync.native(next)));
+    }
+    catch {
+        return next;
+    }
 }
 /** real(), or undefined when the path cannot be resolved; the caller must treat that as a refusal. */
 export function tryReal(p) {

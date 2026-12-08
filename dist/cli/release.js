@@ -6,11 +6,12 @@ import path from "node:path";
 import { loadConfig } from "../config.js";
 import { blockingDocFindings, checkDocs } from "../docs/docs.js";
 import { checkVersioning, planRelease, runRelease } from "../release/release.js";
-import { completeReleases, pendingReleases, releaseInFlight } from "../release/through-pr.js";
+import { completeReleases, pendingByPr, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { realShell } from "../update/update.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
+import { userOmitList } from "../release/omit.js";
 function gitRoot(cwd) {
     try {
         return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -89,9 +90,9 @@ export function registerReleaseCommands(program, ctx) {
             // A release already waits on its PR: move it on now (the owner's run is their yes) instead of starting another.
             const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
             await completeReleases({ ledger, root, shell, config, pulls: deps.pulls ?? forge.pulls(), ci: deps.ci ?? forge.ci(), publisher: deps.releases ?? projectForge(root, config)?.releases() });
-            return deps.out(pendingReleases(ledger).find((p) => p.tag === waiting.tag)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
+            return deps.out(pendingByPr(pendingReleases(ledger), waiting.pr)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
         }
-        const prev = planRelease({ root, config: rc, shell, override: override(opts) }).previous;
+        const prev = planRelease({ root, config: rc, shell, override: override(opts), omit: [] }).previous;
         const r = await runRelease({
             root,
             config: rc,
@@ -101,6 +102,7 @@ export function registerReleaseCommands(program, ctx) {
             issues: finishedIssues(ctx, shell, root, prev?.tag),
             viaOrchid: config.attribution.orchid,
             compare: projectForge(root, config)?.compareUrl,
+            omit: userOmitList(deps.env),
             publisher: deps.releases ?? projectForge(root, config)?.releases(),
             docs: () => releaseDocProblems(program, root, config),
             ...releaseGates(root, config, () => {
@@ -131,7 +133,7 @@ export function registerReleaseCommands(program, ctx) {
         .action((opts) => {
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
-        const plan = planRelease({ root, config: config.release, shell, override: override(opts), repo: config.github?.repo, now: deps.now?.() });
+        const plan = planRelease({ root, config: config.release, shell, override: override(opts), repo: config.github?.repo, now: deps.now?.(), omit: userOmitList(deps.env) });
         if (opts.json)
             return ctx.json(plan);
         if (plan.version === "none")

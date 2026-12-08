@@ -47,7 +47,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs) {
         const queueHtml = queue
             ? `<section><h2>Test and build queue (this machine)</h2>${queue.length
                 ? `<table><tr><th></th><th>Pool/kind</th><th>Task</th><th>Command</th><th>Project</th></tr>${queue
-                    .map((j) => `<tr><td>${j.state === "running" ? "running" : "waiting"}</td><td>${escape(`${j.pool}/${j.kind}`)}</td><td>${escape(j.task_id ?? "")}</td><td><code>${escape(j.command)}</code></td><td>${escape(j.project)}</td></tr>`)
+                    .map((j) => `<tr><td>${j.state === "running" ? "running" : escape(j.wait_reason ?? "waiting")}</td><td>${escape(`${j.pool}/${j.kind}`)}</td><td>${escape(j.task_id ?? "")}</td><td><code>${escape(j.command)}</code></td><td>${escape(j.project)}</td></tr>`)
                     .join("")}</table>`
                 : "<p>Nothing running or waiting.</p>"}</section>`
             : "";
