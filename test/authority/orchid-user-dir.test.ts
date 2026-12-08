@@ -86,6 +86,8 @@ describe("Orchid's private user folder is one place, on both the write and the d
       expect(pathInCommand(command, place, (p) => credentialPath(p)), command).toBeDefined();
     }
     expect(pathInCommand("cat $XDG_CONFIG_HOME/other/x", place, (p) => credentialPath(p))).toBeUndefined();
+    // Bash expands `$XDG_CONFIG_HOME` before a prefix assignment applies, so only Orchid's own value counts.
+    expect(pathInCommand(`XDG_CONFIG_HOME=${tempDir()} cat $XDG_CONFIG_HOME/orchid/env`, place, (p) => credentialPath(p))).toBeDefined();
   });
 
   it("on Windows, %APPDATA%\\orchid is denied the same way (type and cat refused, Read refused)", () => {
