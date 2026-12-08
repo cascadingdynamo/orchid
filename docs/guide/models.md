@@ -1,0 +1,85 @@
+# Models per role
+
+<!-- orchid:description Which model each session runs on: tiers in config, per-role tiers, floors for critical work, the optional top tier, and where the model is shown. -->
+
+Without a `models` setting, every session runs on `model`, or on Claude Code's default when that
+is unset, as before. Add a `models` section to `orchid.config.json` to pick a model per role. This
+is stage A of [#242](https://github.com/cascadingdynamo/orchid/issues/242): a fixed tier per role,
+with floors. Choosing by how complex or risky a task turns out, and stepping up a model on the way,
+is stage B ([#257](https://github.com/cascadingdynamo/orchid/issues/257)). Why it works this way:
+[the decision](../decisions/2026-12-08-models-per-role.md).
+
+## Tiers
+
+Models are named by tier, and the tiers map to model names in one place, `models.tiers`. A new
+model lineup is a change there, not in Orchid. The defaults are Claude Code's aliases, which follow
+each family's newest model:
+
+| Tier | Default |
+|---|---|
+| `small` | `haiku` |
+| `standard` | `sonnet` |
+| `strong` | `opus` |
+| `top` | `fable`, used only while `models.allowTop` is `true` |
+
+## Roles
+
+Each session runs as a role. With `models` set and no override, a role starts on this tier:
+
+| Role | Tier |
+|---|---|
+| `orchestrator` | `strong` |
+| `implementer` | `standard` |
+| `reviewer` | `standard` |
+| `verifier` | `standard` |
+| `diagnoser` | `strong` |
+| `blind-reviewer` | `strong` |
+
+`models.roles` overrides a role's tier: `{"roles": {"verifier": "small"}}`. Workers get their role
+from their worker type when they run in sessions of their own
+([#106](https://github.com/cascadingdynamo/orchid/issues/106)). A worker that runs as the
+orchestrator's subagent runs on the orchestrator's model, and is shown with it.
+
+`model` and `models` can't both be set: both would pick the orchestrator's model.
+
+## Floors for critical work
+
+Critical work never starts below `models.floor` (default `strong`), whatever its role's tier says.
+Work is critical when it is:
+
+- a blind review;
+- a task with risk `high` or severity `critical`;
+- in a critical area: an area of `docs/doc-map.json` with `"review": "before-merge"`, or one named
+  in `models.criticalAreas`, judged by the files the task's plan names and the files its stream's
+  branch has changed.
+
+The floor is `small`, `standard` or `strong`, never `top`, because the top tier can decline work.
+
+## The top tier
+
+`models.allowTop` is `false` by default, and the ladder then ends at `strong`: a role set to `top`
+runs on `strong`. With it on, only roles you set to `top` use it. Such a session gets the `strong`
+model as Claude Code's fallback for when the top model is overloaded or unavailable. When the top
+model declines a request, Claude Code goes on with another model in the same session, so the
+conversation, the worktree and the task stay as they were, and no retry is used. Orchid records
+the decline, and later sessions for that task start on `strong`. A decline that ends the turn
+instead (Claude Code had no fallback for it) is recorded the same way. The dashboard header
+shows "Fable on" (the top tier's model) while it is on.
+
+## Where the model shows
+
+- `orchid status` prints `Models: orchestrator Opus 5.5, Parser Sonnet 5.`, and `--json` has a
+  `models` object with each model and why it was picked.
+- The dashboard shows a badge on each stream that has work running, and the reason in its tooltip.
+- The Discord board shows the badge after the stream's name.
+- A stream's thread gets one line when its model changes ("Now on Opus 5.5, was Sonnet 5: …").
+
+## What the ledger keeps
+
+Each session's row records its model, the reason in one line ("role default (implementer:
+standard)", "owner override (verifier: small)", "raised to the floor for high-risk work (strong)"),
+its role, agent and task. The model is first the one Orchid asked for, then the one Claude Code
+reports running. With the session's spend (`cost_usd`) and the task's outcome, that gives one
+measurement row per session for [#107](https://github.com/cascadingdynamo/orchid/issues/107). The
+task row keeps its implementer's latest model. The events are `model.selected` (each start),
+`model.fallback` (each decline) and `model.changed` (a stream's model changed).

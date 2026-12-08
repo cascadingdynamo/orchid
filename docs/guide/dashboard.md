@@ -43,7 +43,8 @@ The design and its reasons are in
   red once reached, or an amber "API budget not set" badge while the budget is 0
   ([Claude login and billing](setup.md#claude-login-and-billing)). A subscription login also
   shows the usage mode as the last badge: "Paced", "Pacing fixed" or "Pacing off", or an amber
-  "Spending freely" while that switch is on ([Usage pacing](operations.md#usage-pacing)). The
+  "Spending freely" while that switch is on ([Usage pacing](operations.md#usage-pacing)). While
+  `models.allowTop` is on, a badge names the top tier's model ("Fable on"). The
   slots badge's tooltip names the setting that lowered the cap and what to change. A badge turns amber or red when
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
@@ -52,8 +53,9 @@ The design and its reasons are in
   halted orchestrator, critical ones first. Each row is the question or problem, where it came
   from and how long it has waited, and the `orchid` command that answers it. Answering from the
   page is [#167](https://github.com/cascadingdynamo/orchid/issues/167).
-- **Streams**: one line per stream that is not merged, with its current task, a six-step track
-  (ready, running, in review, built, landed, verified) and the stage. Click a line, or press Enter
+- **Streams**: one line per stream that is not merged, with its current task, the model its work
+  runs on while something runs in it ([Models per role](models.md); the reason is in its tooltip),
+  a six-step track (ready, running, in review, built, landed, verified) and the stage. Click a line, or press Enter
   or Space on it, to see its tasks by stage.
 - **The footer** has the test queue, a link to the raw status as JSON (`/api/status`, for tools;
   the full state stays in `orchid status`) and when the page last updated.

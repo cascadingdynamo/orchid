@@ -48,6 +48,7 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 - `src/hooks/` Claude Code hook handlers; `src/init.ts` and `src/templates.ts` for `orchid init`.
 - `src/orchestrator/` the fresh-orchestrator prompt.
 - `src/supervisor/` session runner interface, Agent SDK adapter, scripted fake, supervisor.
+- `src/models/` the model per role: tiers, floors, the record per session (docs/guide/models.md).
 - `src/daemon.ts` runs supervisors and bots for one or more projects; `src/dashboard.ts`
   the read-only status page.
 - `src/cli/` the `orchid` command.

@@ -40,6 +40,10 @@ next calendar month (UTC) or until you raise it. It checks when an orchestrator 
 long turn, or workers running in parallel inside a turn, can overshoot the budget by more than a
 turn's worth; see [Claude login and billing](setup.md#claude-login-and-billing).
 
+`models` picks a model per role by capability tier, with floors for critical work and an
+optional top tier (default: unset, so every session runs on `model` or Claude Code's default); see
+[Models per role](models.md).
+
 `attribution` holds two switches for credit lines, both `true` by default: `claude` (Claude
 Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution.md).
 

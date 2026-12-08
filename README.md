@@ -70,6 +70,8 @@ Agents run Claude Code as your user, on your machine.
 - [Who may do what](docs/guide/authority.md): you, the orchestrator or a worker; what only you do, who answers questions, the files no agent edits.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
+- [Models per role](docs/guide/models.md): model tiers, a model per role, floors for critical
+  work, the optional top tier, and where each session's model is shown.
 - [Fresh stream worktrees](docs/guide/worktrees.md): dependencies installed once per worktree.
 - [Branch upkeep](docs/guide/branches.md): merged branches deleted, idle ones archived, `orchid branch restore` to undo.
 - [What the work serves](docs/guide/direction.md): release goals only you set, Next release,
