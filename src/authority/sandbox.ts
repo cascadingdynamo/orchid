@@ -374,54 +374,6 @@ const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
 /** A `tee` and its arguments, up to the end of its command. */
 const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
 
-/**
- * The command after quote removal, with $HOME and ${HOME} replaced by `home` where the shell expands
- * them (unquoted or in double quotes, not in single quotes or escaped), and for each character of
- * the result whether it was quoted or escaped, so a ~ the shell leaves alone is told apart (#296).
- * Close enough for spotting paths; the shell reader (src/shell) keeps no per-character quoting.
- */
-function homeExpanded(command: string, home: string): { text: string; quoted: boolean[] } {
-  let text = "";
-  const quoted: boolean[] = [];
-  const put = (s: string, q: boolean) => {
-    text += s;
-    for (let k = 0; k < s.length; k++) quoted.push(q);
-  };
-  let state: "none" | "single" | "ansi" | "double" = "none";
-  for (let i = 0; i < command.length; i++) {
-    const c = command.charAt(i);
-    if (state === "single" || state === "ansi") {
-      if (c === "'") state = "none";
-      else if (c === "\\" && state === "ansi") put(command.charAt(++i), true);
-      else put(c, true);
-      continue;
-    }
-    // In double quotes a backslash escapes only $ ` " \ and a newline; elsewhere any character.
-    if (c === "\\" && (state === "none" || /[$`"\\\n]/.test(command.charAt(i + 1)))) {
-      put(command.charAt(++i), true);
-      continue;
-    }
-    const name = /^\$(?:HOME(?!\w)|\{HOME\})/.exec(command.slice(i));
-    if (name) {
-      put(home, state === "double");
-      i += name[0].length - 1;
-      continue;
-    }
-    if (state === "double") {
-      if (c === '"') state = "none";
-      else put(c, true);
-      continue;
-    }
-    if (c === "'") state = "single";
-    else if (c === '"') state = "double";
-    else if (c === "$" && command[i + 1] === "'") {
-      state = "ansi";
-      i++;
-    } else put(c, false);
-  }
-  return { text, quoted };
-}
-
 /** A path the sandbox hid from a command (hiddenRead). */
 export interface HiddenHit {
   path: string;
@@ -450,15 +402,12 @@ export function hiddenRead(command: string, output: string, fs: { denyRead: stri
   const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
   if (!errors.length) return undefined;
   const expand = (word: string) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
-  const { text: cmd, quoted } = homeExpanded(command, home);
-  const targets = [...cmd.matchAll(REDIRECT), ...cmd.matchAll(TEE)].filter((m) => !quoted[m.index]).map((m): [number, number] => [m.index, m.index + m[0].length]);
-  const writes: string[] = [];
-  const reads: string[] = [];
-  for (const m of cmd.matchAll(PATH_WORDS)) {
-    // The shell expands ~ only unquoted and unescaped: a quoted one is the text "~", no path (#296).
-    if (m[0].startsWith("~") && quoted[m.index]) continue;
-    (targets.some(([a, b]) => m.index >= a && m.index < b) ? writes : reads).push(expand(m[0]));
-  }
+  // $HOME and ${HOME}, bare or in quotes, become the home path. Plain text, no quote tracking: it may
+  // over-match, which only alerts more (#321 tracks reading quoting properly).
+  const cmd = command.replace(/"\$HOME"|"\$\{HOME\}"|\$HOME(?!\w)|\$\{HOME\}/g, () => home);
+  const targets = [...(cmd.match(REDIRECT) ?? []), ...(cmd.match(TEE) ?? [])];
+  const writes = targets.flatMap((t) => t.match(PATH_WORDS) ?? []).map(expand);
+  const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
   const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
   const inError = inErrors.length > 0;
   const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
