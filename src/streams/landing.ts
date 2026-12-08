@@ -122,8 +122,15 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   } catch {
     return false;
   }
-  // git writes the URL shortened (no trailing / or .git), so compare both that way.
-  const norm = (u: string) => u.replace(/\/+$/, "").replace(/\.git$/, "");
+  // git writes the URL shortened (no trailing / or .git) and without `user@` (#73), so compare
+  // both as host/path: `git@github.com:o/r.git`, `ssh://git@github.com/o/r` and `https://github.com/o/r` match.
+  const norm = (u: string) =>
+    u
+      .replace(/\/+$/, "")
+      .replace(/\.git$/, "")
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+      .replace(/^[^/@]+@/, "")
+      .replace(/^([^/:]{2,}):(?!\/)/, "$1/");
   const forMerge = text.split("\n").filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
   return (
     forMerge.length > 0 &&
