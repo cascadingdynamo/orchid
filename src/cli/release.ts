@@ -111,6 +111,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         repo,
         issues: finishedIssues(ctx, shell, root, prev?.tag),
         viaOrchid: config.attribution.orchid,
+        setup: config.worktreeSetup,
         compare: projectForge(root, config)?.compareUrl,
         omit: userOmitList(deps.env),
         publisher: deps.releases ?? projectForge(root, config)?.releases(),

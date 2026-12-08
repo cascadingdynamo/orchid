@@ -22,11 +22,14 @@ override any key.
   2. refuses if the version is already inconsistent;
   3. computes the version;
   4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command.
-     The checks run on the tree as the release commit will hold it: Orchid writes the new
-     version into the version files and the changelog in your checkout, runs the checks, then
-     puts those files back. A test that compares two version files therefore fails here, before
-     any commit, tag or PR. If the run is killed during the checks, those files stay changed and
-     the next run asks for a clean tree: undo them with `git checkout -- <files>`;
+     The checks run on the tree as the release commit will hold it, in a temporary worktree of
+     the commit being released (an `orchid-release-*` folder in the system temp folder) with the
+     new version and changelog written in. Your checkout is never changed by the checks, so a
+     running Orchid never sees an unreleased version. A test that compares two version files
+     therefore fails here, before any commit, tag or PR. The worktree gets your checkout's
+     `node_modules` as a link; a project without one runs its `worktreeSetup` commands there
+     first. A release through a PR runs the checks in the worktree it makes the release commit
+     in. If a run is killed, the next run removes the worktree it left behind;
   5. where streams land through PRs, refuses unless the required CI checks all passed on the
      forge for this exact commit, naming the failed, running or unreported ones (see
      [Landing streams on main](merging.md));

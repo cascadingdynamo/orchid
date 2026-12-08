@@ -1,6 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { localRunRefused } from "../jobs/exec.js";
-import { posixShell, shellArgs } from "../shell/posix.js";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import type { Shell } from "../update/update.js";
@@ -10,6 +8,7 @@ import { protectedRejection, type PullRequests } from "../forge/pulls.js";
 import type { ForgeSetting } from "../forge/forge.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
+import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
 import {
@@ -404,6 +403,8 @@ export interface RunReleaseOptions {
   pulls?: () => PullRequests;
   /** The forge orchid.config.json names, where main's real head is read (src/authority/real-base.ts). */
   forgeConfig?: { github?: { repo: string }; forge?: ForgeSetting };
+  /** The project's worktreeSetup: run in the release tree before release.checks when the checkout has no node_modules to link. */
+  setup?: string[];
   /** Where a release waiting on its PR is recorded, so the land loop can finish it. */
   ledger?: Ledger;
   /** The milestone whose approved proposal this release is, settled when its PR finishes. */
@@ -419,40 +420,7 @@ export interface ReleaseResult {
   pr?: { number: number; url: string };
 }
 
-/** Put back the files `writeRelease` changed in the checkout: the version at HEAD, or gone if HEAD has none. */
-function undoRelease(shell: Shell, root: string, changed: string[]): void {
-  for (const file of changed) {
-    if (gitTry(shell, root, ["cat-file", "-e", `HEAD:${file}`]) !== undefined) git(shell, root, ["checkout", "-q", "HEAD", "--", file]);
-    else rmSync(path.join(root, file), { force: true });
-  }
-}
-
-/**
- * Run release.checks on the tree as the release commit will hold it (#187): the version files
- * and changelog are written in the checkout, where the project's dependencies are installed, and
- * put back afterwards whatever the checks say. A check that compares two version files then fails
- * here, before any commit, tag or PR. Returns the failure, or undefined when every check passed.
- */
-function checkBumpedTree(o: { shell: Shell; root: string; config: ReleaseConfig; plan: ReleasePlan; step: (s: string) => void }): string | undefined {
-  const { shell, root, config } = o;
-  if (!config.checks.length) return undefined;
-  // Project code: never in the daemon for an agent (src/jobs/exec.ts). A dry run there stops here.
-  const refused = localRunRefused();
-  if (refused) throw new Error(`${refused} Release checks run in the owner's own release, or preview with orchid release next.`);
-  const written = writeRelease(root, config, o.plan);
-  try {
-    for (const command of config.checks) {
-      const r = shell.run(posixShell(), shellArgs(command), root);
-      if (r.code !== 0) return `\`${command}\` failed on the tree with ${o.plan.version} written in, so no release:\n${(r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n")}`;
-      o.step(`\`${command}\` passed.`);
-    }
-    return undefined;
-  } finally {
-    undoRelease(shell, root, written);
-  }
-}
-
-/** Write the version files and the changelog in `dir` (the checkout, or a scratch worktree); returns what changed. */
+/** Write the version files and the changelog in `dir` (the checkout, or a release tree); returns what changed. */
 function writeRelease(dir: string, config: ReleaseConfig, plan: ReleasePlan): string[] {
   const changed: string[] = [];
   for (const f of versionFiles(dir, config)) if (writeFileVersion(dir, f, plan.version)) changed.push(filePath(f));
@@ -493,16 +461,22 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
     if (problems.length) throw new Error(`Docs are broken, so no release (release.requireFreshDocs):\n${problems.slice(0, 10).map((p) => `- ${p.file}: ${p.message}`).join("\n")}${problems.length > 10 ? `\n- and ${problems.length - 10} more` : ""}\nRun orchid docs check.`);
     step("Docs are correct.");
   }
-  const failed = checkBumpedTree({ shell, root, config, plan, step });
-  if (failed) throw new Error(failed);
+  const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
+  const viaPr = !!(o.landsThroughPr && config.push && bumps);
+  // release.checks run on the tree as the release commit will hold it (#187), in a release tree,
+  // never the checkout. A release PR runs them in the tree it commits from; anything else here.
+  const write = (dir: string) => writeRelease(dir, config, plan);
+  const check = (dir: string) => runChecks({ shell, root, dir, checks: config.checks, setup: o.setup ?? [], version: plan.version, step });
+  if (config.checks.length && !(viaPr && !o.dryRun)) {
+    const failed = inReleaseTree({ shell, root, from: git(shell, root, ["rev-parse", "HEAD"]).trim(), write }, (dir) => check(dir));
+    if (failed) throw new Error(failed);
+  }
   if (o.ci) {
     const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
     const notGreen = await o.ci(head);
     if (notGreen) throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
     step(`CI on ${head.slice(0, 7)} is green on the forge.`);
   }
-  const bumps = versionFiles(root, config).some((f) => readFileVersion(root, f).version !== plan.version) || !!(config.changelog && plan.changelogSection);
-  const viaPr = !!(o.landsThroughPr && config.push && bumps);
   if (viaPr && !(o.pulls && o.ledger)) {
     const why =
       `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI, but no ledger was open to record a release PR. ` +
@@ -527,7 +501,7 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
 
   const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
   if (viaPr) {
-    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write: (dir) => writeRelease(dir, config, plan), commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
+    const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls!(), ledger: o.ledger!, milestone: o.milestone, write, check, commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
     step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
     return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
   }

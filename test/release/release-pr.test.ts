@@ -157,6 +157,30 @@ describe("a release through a PR where main is protected", () => {
     expect(JSON.parse(git(w.remote, "show", `${tip}:package.json`)).version).toBe("0.1.0");
   });
 
+  it("runs the checks in the tree it commits from, never in the checkout", async () => {
+    const w = world();
+    const log = path.join(tempDir(), "cwd.log");
+    const config = JSON.parse(readFileSync(path.join(w.repo, "orchid.config.json"), "utf8"));
+    config.release.checks = [
+      `node -e "const fs = require('fs'); fs.appendFileSync(process.argv[1], process.cwd() + '\\n'); fs.writeFileSync('README.md', 'rewritten by a check'); process.exit(require('./package.json').version === '0.1.0' ? 0 : 1)" "${log.replace(/\\/g, "/")}"`,
+    ];
+    writeFileSync(path.join(w.repo, "orchid.config.json"), JSON.stringify(config));
+    git(w.repo, "commit", "-q", "-am", "chore: a check");
+    git(w.repo, "push", "-q", "origin", "main");
+    const head = git(w.repo, "rev-parse", "HEAD");
+    w.ci.set(head, "success");
+    const res = await w.orchid("release");
+    expect(res.err).toBe("");
+    const ran = readFileSync(log, "utf8").trim().split("\n");
+    expect(ran).toHaveLength(1);
+    expect(path.resolve(ran[0]!)).not.toBe(path.resolve(w.repo));
+    expect(git(w.repo, "status", "--porcelain")).toBe("");
+    expect(git(w.repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(w.repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(git(w.remote, "show", "--name-only", "--format=", tip).split("\n").sort()).toEqual(["CHANGELOG.md", "package.json"]);
+  });
+
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
     const w = world();
     await w.orchid("release");

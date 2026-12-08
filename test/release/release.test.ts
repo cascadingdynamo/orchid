@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { OWNER } from "../../src/authority/index.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -236,6 +237,98 @@ describe("every version file (#187)", () => {
     const ok = await release(r, { checks: ["node agree.js"], files: ["package.json", "package-lock.json", PLUGIN] });
     expect(ok.released).toBe(true);
     expect(read(r, PLUGIN).version).toBe("0.2.0");
+  });
+});
+
+describe("checks in a release tree, never in the checkout", () => {
+  const isBumped = `node -e "process.exit(require('./package.json').version === '0.2.0' && require('fs').readFileSync('CHANGELOG.md', 'utf8').includes('0.2.0') ? 0 : 1)"`;
+  /** A project at v0.1.0 with a feat on top and an installed package, node_modules/dep, that git ignores. */
+  function project() {
+    const r = repo("0.1.0");
+    writeFileSync(path.join(r, ".gitignore"), "node_modules/\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "chore: ignore packages");
+    git(r, "tag", "-a", "v0.1.0", "-m", "v0.1.0");
+    commit(r, "feat: a");
+    mkdirSync(path.join(r, "node_modules", "dep"), { recursive: true });
+    writeFileSync(path.join(r, "node_modules", "dep", "index.js"), "module.exports = 42;\n");
+    return r;
+  }
+  const read = (r: string, f: string) => JSON.parse(readFileSync(path.join(r, f), "utf8"));
+  const untouched = (r: string, head: string) => {
+    expect(git(r, "status", "--porcelain")).toBe("");
+    expect(git(r, "rev-parse", "HEAD")).toBe(head);
+    expect(read(r, "package.json").version).toBe("0.1.0");
+    expect(existsSync(path.join(r, "CHANGELOG.md"))).toBe(false);
+    expect(git(r, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect(readFileSync(path.join(r, "node_modules", "dep", "index.js"), "utf8")).toContain("42");
+  };
+
+  it("a passing check sees the bumped versions and the installed packages, and the checkout stays as it was", async () => {
+    const r = project();
+    const head = git(r, "rev-parse", "HEAD");
+    const dry = await release(r, { checks: [isBumped, `node -e "process.exit(require('dep') === 42 ? 0 : 1)"`] }, { dryRun: true });
+    expect(dry.steps.filter((s) => s.endsWith("passed."))).toHaveLength(2);
+    untouched(r, head);
+  });
+
+  it("a failing check leaves the checkout as it was", async () => {
+    const r = project();
+    const head = git(r, "rev-parse", "HEAD");
+    await expect(release(r, { checks: [isBumped, "exit 3"] })).rejects.toThrow(/`exit 3` failed/);
+    untouched(r, head);
+  });
+
+  it("a listed file missing from the commit stops the release before any check, and the checkout stays as it was", async () => {
+    const r = project();
+    // extra.json is in the checkout but not in the commit (ignored here), so the release tree has none.
+    writeFileSync(path.join(r, "extra.json"), JSON.stringify({ version: "0.1.0" }) + "\n");
+    writeFileSync(path.join(r, ".git", "info", "exclude"), "extra.json\n");
+    const head = git(r, "rev-parse", "HEAD");
+    await expect(release(r, { files: ["package.json", "extra.json"], checks: ["true"] })).rejects.toThrow(/extra.json/);
+    untouched(r, head);
+  });
+
+  it("a check that changes tracked files changes nothing in the checkout or the release commit", async () => {
+    const r = project();
+    const head = git(r, "rev-parse", "HEAD");
+    const ok = await release(r, { checks: [`node -e "require('fs').writeFileSync('README.md', 'rewritten by a check')"`] });
+    expect(ok.released).toBe(true);
+    expect(git(r, "status", "--porcelain")).toBe("");
+    expect(readFileSync(path.join(r, "README.md"), "utf8")).toBe("test\n");
+    expect(git(r, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(["CHANGELOG.md", "package.json"]);
+    expect(git(r, "rev-parse", "HEAD^")).toBe(head);
+  });
+
+  it("without installed packages, runs the setup commands in the release tree first", async () => {
+    const r = project();
+    rmSync(path.join(r, "node_modules"), { recursive: true });
+    const head = git(r, "rev-parse", "HEAD");
+    const setup = [`node -e "const fs = require('fs'); fs.mkdirSync('node_modules/dep', { recursive: true }); fs.writeFileSync('node_modules/dep/index.js', 'module.exports = 7;')"`];
+    const check = `node -e "process.exit(require('dep') === 7 ? 0 : 1)"`;
+    const dry = await release(r, { checks: [check] }, { dryRun: true, setup });
+    expect(dry.steps).toContain(`\`${check}\` passed.`);
+    expect(existsSync(path.join(r, "node_modules"))).toBe(false);
+    expect(git(r, "status", "--porcelain")).toBe("");
+    expect(git(r, "rev-parse", "HEAD")).toBe(head);
+    await expect(release(r, { checks: ["true"] }, { dryRun: true, setup: ["exit 4"] })).rejects.toThrow(/`exit 4` failed/);
+  });
+
+  it("clears a release tree left by a killed run, so its leftovers do not block the next", async () => {
+    const r = project();
+    const head = git(r, "rev-parse", "HEAD");
+    // A killed run: its temp folder, its worktree registration and the pid of a process that is gone.
+    const stale = mkdtempSync(path.join(tmpdir(), "orchid-release-"));
+    git(r, "worktree", "add", "-q", "--detach", path.join(stale, "wt"), "HEAD");
+    symlinkSync(path.join(r, "node_modules"), path.join(stale, "wt", "node_modules"), "junction");
+    writeFileSync(path.join(stale, "pid"), String(spawnSync(process.execPath, ["-e", ""]).pid));
+    const ok = await release(r, { checks: [isBumped] });
+    expect(ok.released).toBe(true);
+    expect(existsSync(stale)).toBe(false);
+    expect(git(r, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    expect(git(r, "status", "--porcelain")).toBe("");
+    expect(git(r, "rev-parse", "HEAD^")).toBe(head);
+    expect(readFileSync(path.join(r, "node_modules", "dep", "index.js"), "utf8")).toContain("42");
   });
 });
 
