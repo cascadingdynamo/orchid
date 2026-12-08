@@ -134,11 +134,12 @@ These are refused before they run, for the orchestrator and workers alike.
 
 ### A line that runs git
 
-A command line that runs git, or may (a command named by a variable, glob or braces, or git named
-anywhere on it), takes only literal words: no `$`, `$(...)`, backticks, arithmetic, globs, braces or
-`~` (quoted text and a `<<'EOF'` heredoc are fine), no variables set, and beside git only plain
-commands such as `cd`, `ls`, `grep`, `echo`, `test`, `set -e`, `command -v`, `npm`, `gh` and `make`,
-joined by `if`, `while`, `&&`, `||`, `;` and `|`. Refusing bash's tricks one by one never ended, so
+A command line that runs git, or may (a command whose name ends in a variable, glob or braces, git
+given to a program that may run it, or shell Orchid cannot read that holds git or any `$`, glob or
+`~`), takes only literal words: no `$`, `$(...)`, backticks, arithmetic, globs, braces or `~`
+(quoted text and a `<<'EOF'` heredoc are fine), no variables set, and beside git only plain
+commands such as `cd`, `ls`, `grep`, `echo`, `test`, `[[` (numbers only for `-eq` and the like),
+`set -e`, `command -v`, `npm`, `gh` and `make`, joined by `if`, `while`, `&&`, `||`, `;` and `|`. Refusing bash's tricks one by one never ended, so
 this is a short list of what is allowed; the OS sandbox stays the boundary (#106). Run git with its
 arguments written out (`git add a.ts b.ts`, `git add '*.ts'`, `git commit -F - <<'EOF'`), and set
 variables or loop in a separate command.
