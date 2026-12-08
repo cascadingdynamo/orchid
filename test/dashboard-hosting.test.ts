@@ -456,6 +456,31 @@ describe("dashboard setting", () => {
     expect(log).toContain("Dashboard off.");
   });
 
+  // #303 review, round 4 (N4): a setting that stays unreadable is said once, with why.
+  it("says once that it ignores a setting that stays unreadable, and why", async () => {
+    const f = file();
+    const log: string[] = [];
+    writeDashboardSettings(f, { on: false });
+    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 60_000, start: async () => createServer() });
+    cleanup.push(() => follower.stop());
+    await follower.check();
+    const ignored = () => log.filter((l) => l.startsWith("Orchid is ignoring the dashboard setting"));
+    const whole = readFileSync(f, "utf8");
+    writeFileSync(f, whole.slice(0, whole.length >> 1));
+    // One look that does not parse is most often a read during a write: nothing is said.
+    await follower.check();
+    expect(ignored()).toEqual([]);
+    for (let i = 0; i < 5; i++) await follower.check();
+    expect(ignored()).toHaveLength(1);
+    expect(ignored()[0]).toContain(`${f} is not a setting Orchid wrote`);
+    // Readable again, then unreadable again: said again, once.
+    writeFileSync(f, whole);
+    await follower.check();
+    writeFileSync(f, "{");
+    for (let i = 0; i < 5; i++) await follower.check();
+    expect(ignored()).toHaveLength(2);
+  });
+
   it("answers at proxy names only with a key, and warns about Tailscale Funnel", () => {
     const f = file();
     const noKey = { ...DEFAULT_SETTINGS, on: true, hosts: ["orchid.example.ts.net"] };
