@@ -4,7 +4,7 @@ import { crc32, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
 import { credentialPath } from "./agent-images.js";
 import { readInsideOnce } from "./images.js";
 import type { Ledger } from "./ledger.js";
-import { embeddedStreams, inflateWhole } from "./embedded.js";
+import { embeddedStreams, inflateWhole, type Span } from "./embedded.js";
 
 /**
  * Spike artifacts (#136): `orchid share` posts a file a spike made (an HTML prototype, a zip, a
@@ -331,11 +331,11 @@ const LOCAL_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
  * The files in a zip, unpacked, by every end record in it; throws when there is none, too many, or
  * one that cannot be read and checked.
  */
-function zipEntries(zip: Buffer, label: string, room: Unpacked, layers: Layer[]): Entry[] {
+function zipEntries(zip: Buffer, label: string, room: Unpacked, layers: Layer[], spans: Span[]): Entry[] {
   // Stray end records (in an entry's data, say) are skipped: an extractor that picks one finds no files.
   const ends = zipStructureEnds(zip);
   if (ends.length === 0 || ends.length > ZIP_ENDS_MAX) throw unreadableZip(label);
-  return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room, layers));
+  return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room, layers, spans));
 }
 
 /**
@@ -383,7 +383,8 @@ interface Listed {
  * directory with no gaps, and no local header may sit in a stub in front; each file's CRC and size
  * must match once unpacked. Anything else throws.
  */
-function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, layers: Layer[]): Entry[] {
+/** `spans` gets the byte range of each entry's data in the zip. */
+function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, layers: Layer[], spans: Span[]): Entry[] {
   const bad = () => unreadableZip(label);
   if (eocd >= 20 && zip.readUInt32LE(eocd - 20) === 0x07064b50) throw zip64(label);
   const disk = zip.readUInt16LE(eocd + 4);
@@ -435,6 +436,7 @@ function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, 
     if (!described && (zip.readUInt32LE(pos + 14) !== e.crc || zip.readUInt32LE(pos + 18) !== e.packed || zip.readUInt32LE(pos + 22) !== e.size)) throw bad();
     e.start = pos + 30 + nameLen + extraLen;
     let end = e.start + e.packed;
+    spans.push([e.start, end]);
     if (end > dirStart) throw bad();
     if (described) {
       const d = end + 4 <= dirStart && zip.readUInt32LE(end) === 0x08074b50 ? end + 4 : end;
@@ -510,7 +512,7 @@ function paxRecords(data: Buffer, unreadable: () => Error): Map<string, string> 
  * data, or a pax size that differs from the header's (tar would read the archive differently) is
  * refused.
  */
-function tarEntries(tar: Buffer, label: string, layers: Layer[]): Entry[] {
+function tarEntries(tar: Buffer, label: string, layers: Layer[], spans: Span[] = []): Entry[] {
   const unreadable = () => new Error(`${label} is not a tar Orchid can read.`);
   const out: Entry[] = [];
   // What the pax and GNU long-name headers say about the next entry.
@@ -542,6 +544,7 @@ function tarEntries(tar: Buffer, label: string, layers: Layer[]): Entry[] {
     if (at + 512 + size > tar.length) throw unreadable();
     const type = field(156, 1);
     const data = tar.subarray(at + 512, at + 512 + size);
+    if (size) spans.push([at + 512, at + 512 + size]);
     if (type === "x" || type === "g" || type === "L" || type === "K") {
       // Metadata, checked as content too (a comment or a link target can hold a secret).
       out.push({ name, data });
@@ -592,13 +595,18 @@ function contents(name: string, data: Buffer, label: string, room: Unpacked, lay
   if (kind === "file") return [{ name, data }, ...embedded(name, data, label, room, layers, depth)];
   if (depth > 0) throw new Error(`${label} holds another archive (${name}), which Orchid does not unpack to check. Put its files in the zip directly.`);
   layers.push(data);
-  // An archive's own bytes are read as a picture or PDF too: a PNG or PDF with a zip after it (a
-  // polyglot) opens as either, and a stored PDF's streams are in the zip's bytes as they are.
-  const outer = embedded(name, data, label, room, layers, depth);
   const inside = (e: Entry) => contents(e.name, e.data, label, room, layers, depth + 1);
-  // The files inside first, so a secret found in one is named by its file.
-  if (kind === "zip") return [...zipEntries(data, label, room, layers).flatMap(inside), ...outer];
-  if (kind === "tar") return [...tarEntries(data, label, layers).flatMap(inside), ...outer];
+  // An archive's own bytes are read as a picture or PDF too: a PNG or PDF with a zip after it (a
+  // polyglot) opens as either, and a stored PDF's streams are in the zip's bytes as they are. Each
+  // file the archive holds is a document of its own there, by the range the archive gives it.
+  if (kind === "zip" || kind === "tar") {
+    const spans: Span[] = [];
+    const files = kind === "zip" ? zipEntries(data, label, room, layers, spans) : tarEntries(data, label, layers, spans);
+    const outer = embedded(name, data, label, room, layers, depth, spans);
+    // The files inside first, so a secret found in one is named by its file.
+    return [...files.flatMap(inside), ...outer];
+  }
+  const outer = embedded(name, data, label, room, layers, depth);
   const inner = room.inflate(gunzipSync, data);
   layers.push(inner);
   const unzipped = name.replace(/\.svgz$/i, ".svg").replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
@@ -613,8 +621,8 @@ const MAX_ATTACHMENT_DEPTH = 8;
  * What a file holds in compressed streams and encoded strings (src/ledger/embedded.ts), scanned as
  * the file; a PDF's attachment is checked as a file of its own, one level down.
  */
-function embedded(name: string, data: Buffer, label: string, room: Unpacked, layers: Layer[], depth: number): Entry[] {
-  return embeddedStreams(data, label, (raw) => room.inflate(inflateWhole, raw)).flatMap((e) => {
+function embedded(name: string, data: Buffer, label: string, room: Unpacked, layers: Layer[], depth: number, spans: Span[] = []): Entry[] {
+  return embeddedStreams(data, label, (raw) => room.inflate(inflateWhole, raw), spans).flatMap((e) => {
     if (!e.attachment) return [{ name, data: e.data }];
     if (depth >= MAX_ATTACHMENT_DEPTH) throw new Error(`${label} has PDF attachments nested too deep for Orchid to check.`);
     return contents(`${name} (attachment)`, e.data, label, room, layers, depth + 1);

@@ -92,6 +92,21 @@ describe("compressed text inside plain files (#229)", () => {
     expect(artifactProblem("bundle.zip", storedZip({ "docs/report.pdf": inner }))).toMatch(/docs\/report\.pdf in bundle\.zip contains what looks like a GitHub token/);
   });
 
+  it("reads each PDF a zip stores as a document of its own, by the zip's entry ranges, and one file as one document", () => {
+    const a = pdf([{ dict: "/Filter /FlateDecode", data: deflateSync(page("first")) }]);
+    const b = pdf([{ dict: "", data: page("second") }, { dict: "", data: page("third") }]);
+    // Both define object 1 0, differently: fine in two files, refused in one.
+    expect(artifactProblem("bundle.zip", storedZip({ "a.pdf": a, "b.pdf": b }))).toBeUndefined();
+    expect(artifactProblem("joined.pdf", Buffer.concat([a, b]))).toMatch(/defines object 1 0 more than once/);
+  });
+
+  it("reads the strings in picture data it leaves packed, and the strings inside a string", () => {
+    const hex = Buffer.from(FAKE.ghp).toString("hex");
+    const jpeg = Buffer.from(`\xff\xd8\xff\xe0 <${hex}> \xff\xd9`, "latin1");
+    expect(artifactProblem("report.pdf", pdf([{ dict: "/Subtype /Image /Filter /DCTDecode", data: jpeg }]))).toMatch(/GitHub token/);
+    expect(artifactProblem("report.pdf", pdf([{ dict: `/Note (x <${hex}> y)`, data: page("fine") }]))).toMatch(/GitHub token/);
+  });
+
   it("shares a PDF with clean Flate text and pictures", () => {
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
     expect(
@@ -136,8 +151,9 @@ describe("compressed text inside plain files (#229)", () => {
     expect(artifactProblem("report.pdf", pdf([{ dict: "/Filter /ASCIIHexDecode", data: Buffer.from("zz>") }]))).toMatch(/not hex/);
   });
 
-  it("refuses a file with a PDF keyword outside any object, with the reason", () => {
-    expect(artifactProblem("notes.md", Buffer.from("A PDF stream ends with the endstream keyword.\n"))).toMatch(/notes\.md is a PDF Orchid cannot read with certainty \(an endstream at byte \d+/);
+  it("shares text that only names PDF keywords, and refuses a PDF object with a stray keyword, with the reason", () => {
+    expect(artifactProblem("notes.md", Buffer.from("A PDF stream ends with the endstream keyword.\n"))).toBeUndefined();
+    expect(artifactProblem("notes.md", Buffer.from("1 0 obj\n<< /A 1 >>\nendobj\nA PDF stream ends with the endstream keyword.\n"))).toMatch(/notes\.md is a PDF Orchid cannot read with certainty \(an endstream at byte \d+/);
   });
 
   it("counts what a PDF's streams unpack to against the limit", () => {

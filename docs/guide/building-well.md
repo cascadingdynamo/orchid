@@ -58,8 +58,10 @@ thrown away.
   private-key header or token prefix in the content, inside zips, gzips and tars too, in a
   PDF's streams, strings and attachments, and in a PNG's compressed text and pixels), archives and
   PDFs Orchid cannot read with certainty, encrypted PDFs, and HTML that uses the common ways a page
-  reaches other hosts (best effort, not a sandbox). The check fails closed: a file that only
-  mentions a PDF keyword (`endstream`) outside a PDF object is refused too. Not detected: secrets
+  reaches other hosts (best effort, not a sandbox). The check fails closed: a PDF that defines an
+  object twice, or hides one inside picture data or another stream, is refused. A file is read as a
+  PDF once it has an object header (`1 0 obj`); notes, code and logs that only name `stream`,
+  `endstream` or `%PDF-` are shared. Not detected: secrets
   written in UTF-16 or base64, text a PDF draws as glyph IDs (subset or CID fonts, where the
   letters come from the font's own tables), and a zip with more than 64 KB of bytes after its
   end record (#297). A zip made by streaming (`zip out.zip -`) is refused as zip64. Over Discord's upload
