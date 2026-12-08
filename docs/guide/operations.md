@@ -192,7 +192,11 @@ place of an installed skill such as Superpowers.
   in docs become a cleanup task. `orchid skill residue <name>` shows it without asking.
 - `orchid skill disable|enable <name>` turns one skill off or on for the project
   (`skillOverrides` in `.claude/settings.local.json`). Claude Code does not let one plugin
-  skill be turned off on its own; turn its plugin off instead.
+  skill be turned off on its own; turn its plugin off instead. Orchid copies that file (and
+  `CLAUDE.local.md`) into the orchestrator's place and a worker's place each time a session starts
+  there, so a turned-off skill stays off for every agent; git in those places ignores the copies.
+  A session that is already running keeps the settings it started with: a change reaches each
+  agent at its next session.
 
 ## Archive, never delete
 

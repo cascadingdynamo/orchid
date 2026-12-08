@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ownerResume } from "../../src/actors/index.js";
@@ -45,7 +45,7 @@ function setup(o: Setup = {}) {
   // On disk too: a manual resume reads the budget again from there.
   writeFileSync(path.join(project.paths.root, "orchid.config.json"), JSON.stringify({ allowApiBilling: true, apiBudget }));
   const config: OrchidConfig = { ...DEFAULT_CONFIG, allowApiBilling: true, apiBudget };
-  const supervisor = testSupervisor({ project, config, runner, billing: o.billing ?? "api", checkpointTimeoutMs: 500, restartDelayMs: 5, limitCheckMs: 5, idleCheckMs: 5, now: () => clock.now, env: o.env });
+  const supervisor = testSupervisor({ project, config, runner, billing: o.billing ?? "api", checkpointTimeoutMs: 500, restartDelayMs: 5, limitCheckMs: 5, idleCheckMs: 5, now: () => clock.now, env: o.env, pluginDir: path.resolve("plugin") });
   /** Alerts chat would post: an alert marked told was posted in an earlier run. */
   const alerts: string[] = [];
   supervisor.on({ alert: (t, opt) => !t.startsWith("Context window:") && !opt?.told && alerts.push(t) });
@@ -66,6 +66,19 @@ async function stopped(t: ReturnType<typeof setup>): Promise<void> {
 }
 
 describe("API budget (#142)", () => {
+  it("stops all work when a worker's own session goes over the budget (#106)", async () => {
+    // The orchestrator spends nothing; the worker's one turn spends $12 of the $10.
+    const t = setup({ script: (_m, s) => (s.options.env.ORCHID_ROLE === "worker" ? ((s.cost = 12), undefined) : ((s.cost = 0), undefined)), clock: { now: Date.now() } });
+    await t.supervisor.start();
+    const place = path.join(t.project.paths.root + "-worktrees", "s1");
+    mkdirSync(place, { recursive: true });
+    t.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
+    await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
+    await stopped(t);
+    expect(t.supervisor.status().limit).toMatchObject({ kind: "budget" });
+    expect(t.supervisor.workers.list()).toEqual([]);
+  });
+
   it("stops a project over its monthly budget through the usage-limit path, with one alert and no question", async () => {
     const t = setup();
     t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });

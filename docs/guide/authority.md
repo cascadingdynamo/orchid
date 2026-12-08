@@ -386,9 +386,10 @@ None of the checks above hold against an agent that sets out to get around them:
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system
 sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) closes most of that
 gap: agents' shell commands cannot write the ledger, the lock or the main checkout, read your
-logins, or reach sites past the package registry. Acting through the daemon (above) keeps every
-`orchid` command working inside it. In every mode, deleting work and rewriting history ask you
-first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
+logins, or reach sites past the project's package registry (none when Orchid finds no registry
+for the project; `orchid doctor` then says how to set `allowedDomains` under `agentSandbox`).
+Acting through the daemon (above) keeps every `orchid` command working inside it. In every mode,
+deleting work and rewriting history ask you first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
 no agents unless you choose restricted mode, and says so on every start.
 [The agent sandbox](sandbox.md) has what it covers and what it does not.
 

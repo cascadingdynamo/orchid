@@ -22,10 +22,10 @@ export function freshAgentWork(p, cmd) {
     const out = [];
     const toVerify = awaitingVerification(p.ledger);
     if (toVerify.length) {
-        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
+        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
     }
     const pending = pendingBlindReviews(p.ledger);
-    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and spawn a fresh orchid:blind-reviewer subagent there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
+    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
     const pre = pending.filter((r) => r.when === "before-merge");
     if (pre.length)
         out.push(`Also: ${pre.length} stream PR(s) touch critical areas and wait for a blind review before they can merge: ${pre.slice(0, 3).map((r) => r.stream).join(", ")}. ${spawn}`);
