@@ -14,16 +14,20 @@ fixed once in shared code (the class table is on the issue).
 1. **One spelling per folder.** Windows names one folder several ways: an 8.3 short name (TEMP
    is often `C:\Users\RUNNER~1`), the long name git reports, any case, `/` or `\`. `real()`
    (src/authority/real-path.ts), the one resolver for where a path leads, ends with the OS's
-   own spelling of the part that exists (`realpathSync.native`); every other realpath in src is
+   own spelling of the part that exists (`realpathSync.native`, which also maps a subst drive to
+   its folder). The part not made yet keeps the case it was given, so every rule compares paths
+   through one key, `pathKey()` (lower case on macOS and Windows, and on Windows without trailing
+   dots and spaces); a name not made yet that ends in a dot or space is refused. Every other realpath in src is
    the native one, and "same place" is one function, `samePlace`. git's own path output
    (`--show-toplevel`) goes through the resolver before it is compared or shown.
 2. **Command lines are POSIX shell on every OS.** `orchid run` joins its words with sh quoting,
    and agents write commands in Claude Code's Bash tool, which on Windows is Git for Windows'
    bash. So project commands (`orchid run`, health metric commands, release checks) run in
    `posixShell()` (src/shell/posix.ts): /bin/sh, or Git's bash.exe, found where Claude Code
-   looks (`CLAUDE_CODE_GIT_BASH_PATH`) or beside git.exe; never a bare `bash`, which on Windows
-   can be WSL's. Both are read from Orchid's own environment first, so the command's env (which
-   an agent can set) never picks the bash Orchid runs (#180). cmd.exe (what `shell: true` picks) reads quotes and `&&` differently. The
+   looks (`CLAUDE_CODE_GIT_BASH_PATH`), beside git.exe on PATH, or in Git's install folders
+   (Program Files\Git, %LOCALAPPDATA%\Programs\Git); never a bare `bash`, which on Windows
+   can be WSL's. All are read from Orchid's own environment only, never the command's env (which
+   an agent can set), so an agent never picks the bash Orchid runs (#180). cmd.exe (what `shell: true` picks) reads quotes and `&&` differently. The
    `.orchid/bin/orchid` shim is written on Windows too, since that bash runs it by its `#!` line.
 3. **The shell checks read paths as Git Bash writes them.** bash reads an unquoted `\` as an
    escape, so the checks keep doing so; on Windows `/c/Users/x` is `C:\Users\x` (what bash's
