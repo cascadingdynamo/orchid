@@ -12,7 +12,7 @@ import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
-import { spikeNeverLands } from "./spike.js";
+import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
@@ -429,7 +429,8 @@ export function afterMerged(ledger: Ledger, name: string, root?: string): void {
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });
     // Only streams with work left need main now; a finished one gets it when it merges
     // (round 4: 12 of 23 workers only merged main into finished streams).
-    if (other.status === "open" && holdsSlot(ledger, other) && !awaitingMerge(ledger, other)) {
+    // A spike stream never lands, so main is never merged into it, and normal work never joins it (#136).
+    if (other.status === "open" && holdsSlot(ledger, other) && !awaitingMerge(ledger, other) && !isSpikeStream(ledger, other)) {
       const id = `${other.id}-sync-${name}`;
       if (!ledger.getTask(id)) ledger.addTask({ id, title: `Merge main into ${other.id} (after ${name} merged)`, status: "ready", lane: other.lane, stream_id: other.id, priority: 1 });
     }

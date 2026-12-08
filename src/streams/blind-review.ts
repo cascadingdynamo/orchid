@@ -6,6 +6,7 @@ import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
+import { isSpikeStream } from "./spike.js";
 
 /**
  * A blind adversarial review of every stream that lands. A fresh agent (the orchid:blind-reviewer
@@ -255,7 +256,8 @@ export function recordFinding(ledger: Ledger, stream: string, f: { title: string
   const prefix = pre ? `PRE-${stream}-` : `REV-${stream}-`;
   const n = ledger.listTasks().filter((t) => t.id.startsWith(prefix)).length + 1;
   const parent = ledger.listTasks().find((t) => t.stream_id === stream);
-  const task = pre
+  // A spike stream takes no normal work (#136): a finding there goes to the inbox like a post-merge one.
+  const task = pre && !isSpikeStream(ledger, stream)
     ? ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "ready", lane: "fix", stream_id: stream, ...(parent ? { parent: parent.id } : {}) })
     : ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "inbox", lane: "fix", ...(parent ? { parent: parent.id } : {}) });
   ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null, ...(pre ? { when: "before-merge" } : {}) }));

@@ -7,7 +7,8 @@ import { loadConfig } from "../../src/config.js";
 import { FakePullRequests } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { landReady, landStream } from "../../src/streams/land.js";
-import { mergeStreamPr, openStreamPr } from "../../src/streams/merge.js";
+import { afterMerged, mergeStreamPr, openStreamPr } from "../../src/streams/merge.js";
+import { recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { isSpikeStream } from "../../src/streams/spike.js";
 import { awaitingMerge, holdsSlot, streamNotesPath, takesNewWork } from "../../src/streams/next.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
@@ -281,5 +282,27 @@ describe("a spike cannot launder work past the gates (#136 review)", () => {
     expect((await w.orchid("stream", "pr", "loose")).err).toContain("never lands");
     // The owner may still change a locked kind; the lock is for agents.
     expect((await w.orchid("task", "kind", "N", "feature")).code).toBe(0);
+  });
+});
+
+describe("nothing adds normal work to a spike stream (#136 review)", () => {
+  it("a merge elsewhere gives open normal streams a sync task, but not the spike stream", async () => {
+    const w = await world();
+    const l = w.env.ledger;
+    l.updateTask("S1", { status: "running" });
+    l.addStream({ id: "parser", lane: "feature" });
+    l.addTask({ id: "N1", title: "Parser", stream_id: "parser", status: "running" });
+    l.addStream({ id: "done-one", lane: "feature" });
+    afterMerged(l, "done-one");
+    expect(l.listTasks().filter((t) => t.id.includes("-sync-")).map((t) => t.stream_id)).toEqual(["parser"]);
+  });
+
+  it("a pre-merge review finding on a spike stream goes to the inbox, not into the stream", async () => {
+    const w = await world();
+    const l = w.env.ledger;
+    requestPreMergeReview(l, "try-ui", { head: "a".repeat(40), areas: ["authority"] });
+    const t = recordFinding(l, "try-ui", { title: "x", scenario: "y", evidence: "z" }, "owner");
+    expect(t.stream_id).toBeNull();
+    expect(t.status).toBe("inbox");
   });
 });
