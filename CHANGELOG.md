@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 - 2026-12-08
+
+### Added
+
+- **direction:** Plan from the owner's intent, approved piece by piece (#97) (#205) (1823a95)
+- **archive:** List what points at a path before archiving it (#98) (#209) (347d873)
+- **docs:** Doc-map areas say what a change hits and doesn't (#100) (#206) (51f70b3)
+
+### Fixed
+
+- **archive:** Refuse case-only name collisions in adopt and archive moves (#99) (#202) (561d9c6)
+- **authority:** Git's writes are judged, and a line that runs git is literal-only (#164) (#199) (18853ca)
+
 ## 0.2.0 - 2026-12-08
 
 ### Added
