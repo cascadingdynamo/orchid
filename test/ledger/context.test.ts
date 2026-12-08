@@ -6,7 +6,7 @@ import { loadConfig } from "../../src/config.js";
 import { setGoal } from "../../src/direction/goals.js";
 import { CONTEXT_TASK_CAP, contextTasks, listTaskPage, moreLine, SELECTION_SQL } from "../../src/ledger/context.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
-import { codeSpan, quoteLine } from "../../src/sandbox/sandbox.js";
+import { codeSpan, quoteLine } from "../../src/cli/hint.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { FakeSessionProbe, tempRepo, testProject } from "../helpers.js";
 import { buildHistory, OPEN_QUESTIONS } from "../orchestrator/history-ledger.js";
