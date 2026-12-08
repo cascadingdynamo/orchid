@@ -14,6 +14,10 @@ interface Job {
   heapMb: number;
 }
 
+// The daemon went away (killed, crashed, or done with this check): stop at once, worker and all,
+// rather than finish a check nobody will read.
+process.on("disconnect", () => process.exit(1));
+
 process.once("message", (job: Job) => {
   let done = false;
   const send = (m: object) => process.send!(m);

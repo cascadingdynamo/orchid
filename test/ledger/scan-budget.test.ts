@@ -2,7 +2,8 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { SCAN_QUEUE_MAX, scanArtifact, scanArtifactMeasured } from "../../src/ledger/artifact-scan.js";
+import { fork } from "node:child_process";
+import { SCAN_QUEUE_MAX, scanArtifact, scanArtifactMeasured, scanEntry } from "../../src/ledger/artifact-scan.js";
 import { artifactProblem, readArtifact } from "../../src/ledger/artifacts.js";
 import { tempDir } from "../helpers.js";
 import { SCAN_LIMITS, ScanBudget } from "../../src/ledger/scan-budget.js";
@@ -154,6 +155,17 @@ describe("the check runs in a bounded child process, one at a time, and fails cl
     expect(results.map((r) => r.problem)).toEqual([undefined, undefined, undefined]);
     const sorted = [...results].sort((a, b) => a.startedAt - b.startedAt);
     for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.startedAt).toBeGreaterThanOrEqual(sorted[i - 1]!.startedAt + sorted[i - 1]!.ms);
+  });
+});
+
+describe("the check's child process", () => {
+  it("exits as soon as the daemon goes away (its channel closes), job or not", async () => {
+    const { file, execArgv } = scanEntry("artifact-scan-child");
+    const child = fork(file, [], { execArgv, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    await new Promise((r) => child.once("spawn", r));
+    const exited = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
+    child.disconnect();
+    expect(await exited).toBe(1);
   });
 });
 
