@@ -100,6 +100,20 @@ export function bugFingerprint(text: string): { fingerprint: string; title: stri
   return { fingerprint, title: headTitle ?? title! };
 }
 
+/**
+ * Fingerprint a report someone chose to file (#39): its error lines when it has any, else
+ * the whole text normalised, titled with its first line. So a bug that is not a crash gets
+ * in, and the same report again is a recurrence. Undefined only when the text is empty.
+ */
+export function reportFingerprint(text: string): { fingerprint: string; title: string } | undefined {
+  const fp = bugFingerprint(text);
+  if (fp) return fp;
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+  if (!lines.length) return undefined;
+  const fingerprint = createHash("sha256").update(lines.map(normalizeLine).join("\n")).digest("hex").slice(0, 16);
+  return { fingerprint, title: lines[0]!.slice(0, 140) };
+}
+
 /** A run is flaky when the same command on the same commit has both passed and failed. */
 export function isFlaky(ledger: Ledger, run: Pick<Run, "kind" | "command" | "commit_sha">): boolean {
   if (!run.commit_sha) return false;
@@ -152,6 +166,8 @@ export interface RecordInput {
   run_id?: number;
   commit_sha?: string;
   flaky?: boolean;
+  /** Someone filed it on purpose (`orchid bug add`): plain text with no error lines is a bug too. */
+  report?: boolean;
 }
 
 export type RecordOutcome =
@@ -162,7 +178,8 @@ export type RecordOutcome =
 
 /** Record one failure. Escalates or reopens as the rules say, and logs what it did. */
 export function recordBug(ledger: Ledger, config: OrchidConfig, input: RecordInput, now = new Date()): RecordOutcome {
-  const fp = bugFingerprint(input.text);
+  // A failed run's log with no error lines says nothing about which bug; a report always does.
+  const fp = input.report ? reportFingerprint(input.text) : bugFingerprint(input.text);
   if (!fp) return { action: "ignored" };
   const at = now.toISOString();
   const task = input.task_id ? ledger.getTask(input.task_id) : undefined;

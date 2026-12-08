@@ -89,7 +89,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid reuse`: Search before create.
 - `orchid reuse justify <file>`: Before a new file in a protected folder: name what you checked and why none of it fits.
 - `orchid bug`: Bugs by class: the same failure seen twice is one bug with two hits.
-- `orchid bug add [text]`: Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.
+- `orchid bug add [text]`: Report a bug: an error, stack trace, failing output or a plain description (from the text, --file, or stdin). Recurrences are counted, not filed again.
 - `orchid bug list`
 - `orchid bug show <id>`
 - `orchid bug lesson <id> <text>`: Record what to remember from a fix. It goes into the owning stream's notes, which every new agent there reads.
