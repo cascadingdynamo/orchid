@@ -42,11 +42,22 @@ const NAMELESS_WORKER = { role: "worker" };
  * The identity a call runs as. On a bound socket, the bound one: what the client sent is ignored,
  * except `jobHeld`, which says the client already holds a queue slot (not who it is). With shared
  * claims, the client's labels as before. Otherwise a nameless worker, never the orchestrator.
+ *
+ * Known gap, for #106 step 7: `jobHeld` is the client's claim even on a bound socket, so a worker
+ * that sets ORCHID_JOB_HELD=1 skips the job queue and its memory admission. The daemon should know
+ * which calls hold a slot instead.
  */
 export function callIdentity(claimed, socket) {
     const held = claimed.jobHeld ? { jobHeld: true } : {};
     if (socket.bound !== undefined) {
-        const bound = typeof socket.bound === "function" ? socket.bound() : socket.bound;
+        let bound;
+        try {
+            bound = typeof socket.bound === "function" ? socket.bound() : socket.bound;
+        }
+        catch {
+            // A lookup that fails (a ledger read error) fails closed: a nameless worker, and the daemon keeps serving.
+            bound = undefined;
+        }
         return { ...(bound ? { role: bound.role, session: bound.session, agent: bound.agent, task: bound.task } : NAMELESS_WORKER), ...held };
     }
     if (socket.sharedClaims)
