@@ -451,6 +451,16 @@ describe("a read the sandbox hid (#264)", () => {
     expect(hiddenRead("node /home/u/.claude/plugins/cache/m/s.js", "Error: Cannot find module '/home/u/.claude/plugins/cache/m/s.js'", fs, "/home/u")).toMatchObject({ path: "/home/u/.claude/plugins/cache/m/s.js" });
   });
 
+  it("names a read through $HOME even when the home path has spaces or shell characters", () => {
+    for (const h of ["/home/my user", "/home/a$b(c)+.*", "/home/a$&b"]) {
+      const f = { denyRead: [h + "/.ssh"], allowRead: [] as string[] };
+      for (const c of ["cat $HOME/.ssh/id", 'cat "$HOME/.ssh/id"', 'cat "$HOME"/.ssh/id', "cat ${HOME}/.ssh/id", 'cat "${HOME}"/.ssh/id', "cat ~/.ssh/id"]) {
+        expect(hiddenRead(c, "cat: nothing: No such file or directory", f, h), `${h}: ${c}`).toMatchObject({ named: true });
+      }
+      expect(hiddenRead("ls $HOME", "ls: x: No such file or directory", { denyRead: [h], allowRead: [] }, h)).toMatchObject({ named: true });
+    }
+  });
+
   it("marks whether the command itself named the hidden path, so text the agent does not control is told apart", () => {
     const h = "/home/u";
     // Output of a command that names no hidden path: recorded, never confirmed.

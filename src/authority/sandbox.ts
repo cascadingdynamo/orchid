@@ -402,9 +402,10 @@ export function hiddenRead(command: string, output: string, fs: { denyRead: stri
   const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
   if (!errors.length) return undefined;
   const expand = (word: string) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
-  // $HOME and ${HOME}, bare or in quotes, become the home path. Plain text, no quote tracking: it may
-  // over-match, which only alerts more (#321 tracks reading quoting properly).
-  const cmd = command.replace(/"\$HOME"|"\$\{HOME\}"|\$HOME(?!\w)|\$\{HOME\}/g, () => home);
+  // $HOME and ${HOME}, bare or in quotes, become `~/`, never the home path itself: a home with a space,
+  // quote or other path-word break would lose the read. expand() joins the real home later. Plain text,
+  // no quote tracking: it may over-match, which only alerts more (#321 tracks reading quoting properly).
+  const cmd = command.replace(/"?\$(?:HOME(?!\w)|\{HOME\})"?\/?/g, "~/");
   const targets = [...(cmd.match(REDIRECT) ?? []), ...(cmd.match(TEE) ?? [])];
   const writes = targets.flatMap((t) => t.match(PATH_WORDS) ?? []).map(expand);
   const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
