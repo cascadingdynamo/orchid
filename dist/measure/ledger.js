@@ -18,9 +18,12 @@ export function measureLedger(file) {
         throw new Error(`No ledger at ${file}.`);
     const tmp = mkdtempSync(path.join(os.tmpdir(), "orchid-measure-"));
     const copy = path.join(tmp, "orchid.db");
-    copyFileSync(file, copy);
+    // The log first, then the database: a checkpoint between the two moves pages from the log into
+    // the database, so the database copied after it still holds them. Copied the other way round,
+    // those pages could be in neither copy. The arm must be stopped all the same (collectRun).
     if (existsSync(`${file}-wal`))
         copyFileSync(`${file}-wal`, `${copy}-wal`);
+    copyFileSync(file, copy);
     const ledger = new Ledger(copy);
     try {
         return read(ledger);

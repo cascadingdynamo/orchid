@@ -1,6 +1,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 const DIFFICULTIES = ["easy", "medium", "hard"];
+const ID = /^[a-z0-9-]+$/;
+/** Task ids and arm names become folder names: lower-case letters, digits and "-" only. */
+export function checkId(id, what) {
+    if (typeof id !== "string" || !ID.test(id) || id.length > 60)
+        throw new Error(`${what} must be lower-case letters, digits and "-" only (such as t1-word-count or claude-code); got ${JSON.stringify(id)}.`);
+}
 function argv(v, what) {
     if (!Array.isArray(v) || !v.length || !v.every((a) => typeof a === "string" && a.length))
         throw new Error(`${what} must be a non-empty list of words.`);
@@ -8,6 +14,7 @@ function argv(v, what) {
 }
 export function loadTask(dir) {
     const abs = path.resolve(dir);
+    checkId(path.basename(abs), "A task folder's name");
     const file = path.join(abs, "task.json");
     let raw;
     try {
