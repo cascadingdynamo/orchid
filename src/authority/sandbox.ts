@@ -5,7 +5,7 @@ import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
-import { tryReal } from "./real-path.js";
+import { pathKey, tryReal } from "./real-path.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -114,8 +114,13 @@ export function credentialPath(file: string, extra: string[] = [], home = os.hom
   // Judged where it really leads (links followed, `link/..` as the OS walks it) and as written.
   const real = tryReal(path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw);
   if (real === undefined) return file;
-  const judge = (abs: string) => {
-    const under = (dir: string) => abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+  // Compared by pathKey (#180): on Windows and macOS `~/.SSH/id_rsa` is ~/.ssh/id_rsa, made yet or not.
+  const judge = (at: string) => {
+    const abs = pathKey(at);
+    const under = (place: string) => {
+      const dir = pathKey(place);
+      return abs === dir || abs.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+    };
     // Orchid's own install lives under ~/.local/share/orchid (the keeper's copy) and must stay readable.
     if (allowed.some((a) => under(path.resolve(expandHome(a, home))))) return undefined;
     return [...CREDENTIAL_PATHS, ...extra].find((c) => under(path.resolve(expandHome(c, home))));

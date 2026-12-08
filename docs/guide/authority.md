@@ -105,7 +105,12 @@ plain path, and one that names no drive (a volume GUID, a device) is refused. Ev
 (`\\server\share\...`, `\\?\UNC\...`) is refused too, since this machine answers to more names
 than Orchid can list (`\\127.1\C$`, its full name or LAN address, a share of the project folder),
 and so is a file name with a `:` (an alternate data stream, such as `.orchid::$INDEX_ALLOCATION`)
-(#180). So a project on a network share is not supported for agents: opened by its UNC path, or
+(#180). A file not made yet is judged in any case on macOS and Windows (`.claude\SETTINGS.LOCAL.JSON`
+is the settings file), and on Windows one whose name ends in a dot or space (`settings.json.`) is
+refused, since Windows drops those or keeps them depending on the program writing it. A subst
+drive is judged as the folder it maps to, and a drive that does not exist is refused, since a
+command can map it first. A device name (`NUL`, `CON`, `COM1`, `aux.txt`) is never a write target;
+write to `/dev/null` instead. So a project on a network share is not supported for agents: opened by its UNC path, or
 on a mapped drive the OS reports as one, every edit, write and delete there is refused or asked. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,

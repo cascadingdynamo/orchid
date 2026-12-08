@@ -5,7 +5,7 @@ import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js"
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { shellWriteProblem } from "./paths.js";
-import { real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 
 /**
  * What no agent's shell command may do, whatever programs its role may run: the shell side of
@@ -90,7 +90,7 @@ function underOrchid(word: string, dir: string, root: string): boolean {
   const at = tryReal(p);
   if (top === undefined || at === undefined) return true;
   const rel = path.relative(top, at).split(path.sep);
-  return rel[0] === ".orchid";
+  return pathKey(rel[0] ?? "") === ".orchid";
 }
 
 /** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { real, UnresolvablePath } from "./real-path.js";
-export { real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, UnresolvablePath } from "./real-path.js";
+export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
 
@@ -107,7 +107,10 @@ function ownerKeys(text: string): string | undefined {
 }
 
 /**
- * The one protected-paths list. `partial` marks files an edit may change in part (Orchid reads
+ * The one protected-paths list. A rule is handed the path's key (pathKey: on Windows and macOS in
+ * lower case, on Windows without trailing dots and spaces) and compares it with the key of its own
+ * names, so `.CLAUDE\Settings.json` meets the settings rule; only protectedHit() runs the rules.
+ * `partial` marks files an edit may change in part (Orchid reads
  * the result and compares the owner's part); a shell write cannot be read first, so for the
  * shell those are refused whole. Paths are relative to a checkout (the main one or a worktree).
  */
@@ -118,8 +121,10 @@ interface Protected {
 }
 
 const segments = (rel: string) => rel.split("/");
+const CONFIG = pathKey("orchid.config.json");
+const ROADMAP = pathKey("ROADMAP.md");
 
-export const PROTECTED: readonly Protected[] = [
+const PROTECTED: readonly Protected[] = [
   { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
   // Git's own config can name programs git runs (aliases with !, pagers, hooks).
   { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it." },
@@ -133,12 +138,35 @@ export const PROTECTED: readonly Protected[] = [
   },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
-    match: (rel) => path.posix.basename(rel) === "orchid.config.json",
+    match: (rel) => path.posix.basename(rel) === CONFIG,
     why: () => `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")} and the permission lists in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
-  { match: (rel) => path.posix.basename(rel) === "ROADMAP.md", why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+  { match: (rel) => path.posix.basename(rel) === ROADMAP, why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
+
+/**
+ * The one place a path meets the PROTECTED rules (#180): the rule that holds for `rel` (relative to
+ * a checkout, `/`-separated) and the key it was matched as, which the partial checks compare too.
+ */
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): { hit: Protected; key: string } | undefined {
+  const key = pathKey(rel);
+  const hit = PROTECTED.find((p) => p.match(key, kind, mainCheckout));
+  return hit && { hit, key };
+}
+
+/**
+ * On Windows, a file name that is a device whatever its folder or extension (`NUL`, `con.txt`,
+ * `COM1.log`, `CONIN$`): writing it reaches the device, not a file in the folder judged (#180).
+ */
+const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(\.[^\\/]*)?$/i;
+function deviceProblem(file: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  const name = file.split(/[\\/]/).pop() ?? "";
+  return DEVICE_NAME.test(name.replace(/[. ]+$/, "").replace(/ +(?=\.)/, ""))
+    ? `${name} is a Windows device name (CON, NUL, COM1 ...), which reaches a device rather than a file; write to /dev/null or name the file otherwise.`
+    : undefined;
+}
 
 /** A path relative to the main checkout or the worktree, or as written when it is in neither. */
 function relativeTo(file: string, root: string, worktree?: string): { rel: string; mainCheckout: boolean } {
@@ -170,9 +198,10 @@ function refuseUnresolvable(judge: () => string | undefined): string | undefined
 }
 
 function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
+  const device = deviceProblem(file);
+  if (device) return device;
   const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-  const hit = PROTECTED.find((p) => p.match(rel, scope.kind, mainCheckout));
-  return hit ? hit.why(rel) : undefined;
+  return protectedHit(rel, scope.kind, mainCheckout)?.hit.why(rel);
 }
 
 /**
@@ -182,16 +211,17 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel: string, before: string | undefined, after: string | undefined): string | undefined {
-  const hit = PROTECTED.find((p) => p.match(rel, "orchestrator", true));
-  if (!hit) return undefined;
+  const found = protectedHit(rel, "orchestrator", true);
+  if (!found) return undefined;
+  const { hit, key } = found;
   if (hit.partial === "config") {
-    if (rel !== "orchid.config.json") return undefined;
+    if (key !== CONFIG) return undefined;
     const a = ownerKeys(before ?? "{}");
     const b = ownerKeys(after ?? "{}");
     return a !== undefined && a === b ? undefined : hit.why(rel);
   }
   if (hit.partial === "purpose") {
-    if (rel !== "ROADMAP.md") return undefined;
+    if (key !== ROADMAP) return undefined;
     return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
   }
   return hit.why(rel);
@@ -205,22 +235,25 @@ export function editProblem(req: EditRequest): string | undefined {
 function editProblemIn(req: EditRequest): string | undefined {
   const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
   if (!file) return undefined;
+  const device = deviceProblem(file);
+  if (device) return device;
   const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
   const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
   if (req.kind === "worker" && req.worktree && inTree === undefined) return `${file} is outside your worktree (${req.worktree}). Workers edit only inside their own worktree.`;
   const rel = inTree ?? inside(req.root, abs);
   if (rel === undefined) return req.kind === "worker" ? undefined : `${file} is outside the project.`;
   const mainCheckout = inTree === undefined;
-  const hit = PROTECTED.find((p) => p.match(rel, req.kind, mainCheckout));
-  if (!hit) return undefined;
-  if (hit.partial === "config" && rel === "orchid.config.json") {
+  const found = protectedHit(rel, req.kind, mainCheckout);
+  if (!found) return undefined;
+  const { hit, key } = found;
+  if (hit.partial === "config" && key === CONFIG) {
     if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
     const after = contentAfter(req.tool, req.input, current);
     if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current)) return hit.why(rel);
     return undefined;
   }
-  if (hit.partial === "purpose" && rel === "ROADMAP.md") {
+  if (hit.partial === "purpose" && key === ROADMAP) {
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
     const after = contentAfter(req.tool, req.input, current);
     if (after === undefined || purposeOf(after) !== purposeOf(current)) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";

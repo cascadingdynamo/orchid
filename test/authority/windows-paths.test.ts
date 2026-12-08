@@ -14,12 +14,21 @@ vi.mock("node:path", async (load) => {
   const actual = await load<typeof import("node:path")>();
   return { ...actual.win32, default: actual.win32 };
 });
+/** Drives C: and D: exist (the OS spells their roots `C:\\`); any other letter is a drive nobody mapped. */
+vi.mock("node:fs", async (load) => {
+  const actual = await load<typeof import("node:fs")>();
+  const native = (p: string, o?: never) => (/^[cd]:[\\/]$/i.test(String(p)) ? String(p)[0]!.toUpperCase() + ":\\" : actual.realpathSync.native(p, o));
+  const realpathSync = Object.assign((p: string, o?: never) => actual.realpathSync(p, o), { native });
+  const mocked = { ...actual, realpathSync };
+  return { ...mocked, default: mocked };
+});
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 Object.defineProperty(process, "platform", { ...platform, value: "win32" });
 afterAll(() => Object.defineProperty(process, "platform", platform));
 
 vi.resetModules();
-const { real, editProblem, shellWriteProblem, UnresolvablePath } = await import("../../src/authority/paths.js");
+const { real, editProblem, protectedChange, shellWriteProblem, UnresolvablePath } = await import("../../src/authority/paths.js");
+const { credentialPath } = await import("../../src/authority/sandbox.js");
 const { destructiveCommand } = await import("../../src/authority/destructive.js");
 const { driveRelative, expandPath, UNKNOWN } = await import("../../src/shell/walk.js");
 
@@ -141,5 +150,96 @@ describe("a drive-relative path cannot be judged ahead (#180)", () => {
     const v = destructiveCommand("rm -rf C:foo", { root, worktree: wt, cwd: wt, base: "main", state, tmp: "C:\\tmp" });
     expect(v).toBeDefined();
     expect(v).not.toMatchObject({ class: "archive" });
+  });
+});
+
+/**
+ * Windows writes the same file whatever the case of its name, and drops a name's trailing dots
+ * and spaces. real() settles both for the parts of a path that exist; these are the files not
+ * made yet (nothing exists under C:\\proj here), where the rules must still see the file Windows
+ * would write.
+ */
+describe("a file not made yet, in any case or with trailing dots and spaces (#180)", () => {
+  const BYPASSES = [
+    ".claude\\SETTINGS.LOCAL.JSON",
+    ".claude\\settings.local.json.",
+    ".claude\\settings.local.json ",
+    ".claude\\Settings.json",
+    ".CLAUDE\\settings.json",
+    ".claude.\\settings.json",
+    ".gitconfig.",
+    ".GITCONFIG",
+    ".Config\\Git\\config",
+    ".orchid\\Supervisor.json",
+    ".ORCHID\\orchid.db",
+    ".orchid\\ORCHID.DB-wal",
+    ".orchid\\Backup.git\\HEAD",
+    ".Git\\config",
+    ".git.\\config",
+    ".git \\hooks\\pre-commit",
+  ];
+  it("refuses the orchestrator's edits", () => {
+    for (const rel of BYPASSES) expect(orchestratorWrite(`${root}\\${rel}`), rel).toBeDefined();
+  });
+  it("refuses a worker's edits in its worktree", () => {
+    for (const rel of BYPASSES) expect(workerWrite(`${wt}\\${rel}`), rel).toBeDefined();
+  });
+  it("refuses shell writes, in a checkout, outside both, and judged by name", () => {
+    for (const rel of BYPASSES) {
+      expect(shellWriteProblem(`${root}\\${rel}`, { kind: "orchestrator", root }), rel).toBeDefined();
+      expect(shellWriteProblem(`${wt}\\${rel}`, { kind: "worker", root, worktree: wt }), rel).toBeDefined();
+      expect(shellWriteProblem(rel, { kind: "worker", root, worktree: wt }), rel).toBeDefined();
+      expect(shellWriteProblem(rel.replace(/\\\\/g, "/"), { kind: "worker", root, worktree: wt }), rel).toBeDefined();
+    }
+    for (const file of ["C:\\home\\.gitconfig.", "C:\\home\\.GITCONFIG", "C:\\home\\.gitconfig ", "D:\\x\\.Claude\\Settings.Local.Json"]) {
+      expect(shellWriteProblem(file, { kind: "worker", root, worktree: wt }), file).toBeDefined();
+    }
+  });
+  it("keeps the owner's part of the config and the roadmap in any case", () => {
+    expect(orchestratorWrite(`${root}\\ORCHID.CONFIG.JSON`)).toBeDefined();
+    expect(orchestratorWrite(`${root}\\orchid.config.json.`)).toBeDefined();
+    expect(workerWrite(`${wt}\\Orchid.Config.json`)).toBeDefined();
+    expect(shellWriteProblem(`${root}\\Roadmap.md`, { kind: "orchestrator", root })).toBeDefined();
+    const gates = (on: boolean) => JSON.stringify({ gates: on ? ["npm test"] : [] });
+    expect(protectedChange("ORCHID.CONFIG.JSON", gates(true), gates(false))).toBeDefined();
+    expect(protectedChange(".CLAUDE/settings.json", undefined, "{}")).toBeDefined();
+    expect(protectedChange(".Orchid/supervisor.json", undefined, "{}")).toBeDefined();
+    expect(protectedChange("Roadmap.md", "<!-- orchid:purpose a <!-- /orchid:purpose -->", "<!-- orchid:purpose b <!-- /orchid:purpose -->")).toBeDefined();
+  });
+  it("still lets agents edit their own files in any case", () => {
+    expect(orchestratorWrite(`${root}\\.orchid\\PLANS\\t1.md`)).toBeUndefined();
+    expect(orchestratorWrite(`${root}\\.Orchid\\streams\\s1.md`)).toBeUndefined();
+    expect(workerWrite(`${wt}\\SRC\\A.ts`)).toBeUndefined();
+    expect(shellWriteProblem(`${wt}\\Src\\a.ts`, { kind: "worker", root, worktree: wt })).toBeUndefined();
+  });
+  it("refuses a name ending in a dot or space it cannot resolve, rather than guess what Windows makes of it", () => {
+    for (const p of ["C:\\proj\\a.txt.", "C:\\proj\\a.txt ", "C:\\proj\\dir \\a.txt", "C:\\proj\\dir.\\a.txt", "C:\\proj\\...", "C:\\proj\\. .\\a"]) {
+      expect(() => real(p), p).toThrow(UnresolvablePath);
+    }
+    expect(workerWrite(`${wt}\\src\\a.ts.`)).toBeDefined();
+  });
+  it("refuses a path on a drive that does not exist: a command can map it (subst) to any folder", () => {
+    expect(() => real("Q:\\proj\\.orchid\\orchid.db")).toThrow(UnresolvablePath);
+    expect(() => real("q:/x")).toThrow(UnresolvablePath);
+    expect(workerWrite("Q:\\.orchid\\orchid.db")).toBeDefined();
+    expect(shellWriteProblem("Q:\\.orchid\\orchid.db", { kind: "orchestrator", root })).toBeDefined();
+    expect(real("d:\\x")).toBe("D:\\x");
+  });
+  it("refuses a device name as a write target, whatever its case or extension", () => {
+    for (const name of ["NUL", "nul", "CON", "con.txt", "PRN.log", "Aux.json", "COM1", "com9.txt", "LPT1", "lpt9.tar.gz", "CONIN$", "conout$", "COM\u00b9"]) {
+      expect(workerWrite(`${wt}\\src\\${name}`), name).toBeDefined();
+      expect(shellWriteProblem(`${wt}\\${name}`, { kind: "worker", root, worktree: wt }), name).toBeDefined();
+    }
+    for (const name of ["console.txt", "nullable.ts", "com10.txt", "lpt.txt", "auxiliary.md", "connect.ts"]) {
+      expect(workerWrite(`${wt}\\src\\${name}`), name).toBeUndefined();
+    }
+  });
+  it("finds a credential path in any case, and refuses one with a trailing dot", () => {
+    const home = "C:\\Users\\me";
+    expect(credentialPath("C:\\Users\\me\\.SSH\\id_rsa", [], home)).toBeDefined();
+    expect(credentialPath("C:\\USERS\\ME\\.ssh\\id_rsa", [], home)).toBeDefined();
+    expect(credentialPath("C:\\Users\\me\\.Claude\\.Credentials.json", [], home)).toBeDefined();
+    expect(credentialPath("C:\\Users\\me\\.ssh.\\id_rsa", [], home)).toBeDefined();
+    expect(credentialPath("C:\\Users\\me\\src\\a.ts", [], home)).toBeUndefined();
   });
 });
