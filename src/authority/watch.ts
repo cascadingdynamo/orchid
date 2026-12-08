@@ -1,3 +1,4 @@
+import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -125,7 +126,7 @@ export class OwnerWatch {
   /** A change Orchid itself made through writeProtected: accepted, and recorded in the ledger. */
   private ownWrite(file: string, text: string | null | undefined): boolean {
     if (typeof text !== "string" || !takeProtectedWrite(file, text)) return false;
-    this.ledger.logEvent("authority.protected_written", { file: path.relative(this.root, file) }, "supervisor");
+    this.ledger.logEvent("authority.protected_written", { file: repoRelative(this.root, file) }, "supervisor");
     return true;
   }
 
