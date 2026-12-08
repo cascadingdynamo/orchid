@@ -5,6 +5,7 @@ import { accountFromEnv } from "./streams/account.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard } from "./streams/board.js";
 import { awaitingMerge } from "./streams/next.js";
 import { staleReading, usageReadings } from "./streams/usage.js";
+import { holdReason, modeBadge } from "./streams/usage-hold.js";
 import { billingKind } from "./supervisor/auth.js";
 import { monthOf } from "./streams/spend.js";
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -23,7 +24,7 @@ export function healthBadges(h) {
     if (h.context !== undefined)
         out.push({ text: `Context ${pct(h.context)}`, tone: "plain", title: "How full the orchestrator's context is" });
     const lowered = h.cap < h.maxStreams;
-    out.push({ text: `Slots ${h.slots} of ${h.cap}`, tone: lowered ? "warn" : "plain", title: lowered ? `Your cap is ${h.maxStreams}; ${h.capReason ?? "usage lowered it"}` : "Streams open of the streams allowed" });
+    out.push({ text: `Slots ${h.slots} of ${h.cap}`, tone: lowered ? "warn" : "plain", title: lowered ? `Your cap is ${h.maxStreams}. ${h.capReason ?? "Usage lowered it."}` : "Streams open of the streams allowed" });
     for (const w of [...h.windows].sort((a, b) => a.window.localeCompare(b.window))) {
         const tone = w.used >= h.hardLimit ? "crit" : w.used >= h.softLimit ? "warn" : "plain";
         out.push({ text: `${WINDOW_NAMES[w.window] ?? `${w.window.replace(/_/g, " ")} limit`} ${pct(w.used)}`, tone, title: w.resetsAt ? `Resets ${utc(w.resetsAt)}` : undefined });
@@ -37,6 +38,9 @@ export function healthBadges(h) {
         else
             out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
     }
+    // Last, so its text changing (Paced, Spending freely) moves no other badge.
+    if (h.mode)
+        out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
     return out;
 }
 const oneLine = (s) => s.split("\n")[0].trim();
@@ -114,7 +118,9 @@ export function projectView(src, now) {
         slots: board.slots,
         cap: board.budget.cap,
         maxStreams: board.maxStreams,
-        capReason: board.budget.reason,
+        capReason: holdReason(board.budget, config.usage, { cmd: config.hookCommand }) ?? board.budget.reason,
+        // Pacing applies to subscription limits only; API billing has its budget badge instead.
+        mode: api ? undefined : modeBadge(board.budget, config.usage, config.hookCommand),
         windows: api ? [] : windows,
         api: api ? { budget: config.apiBudget.monthlyUsd, spent: ledger.apiSpent(monthOf(now)) } : undefined,
         // A stop at the API budget shows as the budget badge, red.

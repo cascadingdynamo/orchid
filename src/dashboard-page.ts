@@ -19,7 +19,7 @@ export function waitedFor(minutes: number): string {
   return `waiting ${Math.floor(minutes / 1440)} days`;
 }
 
-const badge = (b: Badge) => `<span class="b ${b.tone}"${b.title ? ` title="${escape(b.title)}"` : ""}>${escape(b.text)}</span>`;
+const badge = (b: Badge) => `<span class="b ${b.tone}${b.kind ? ` ${b.kind}` : ""}"${b.title ? ` title="${escape(b.title)}"` : ""}>${escape(b.text)}</span>`;
 const critBadge = (t: StreamTask) => `${t.critical ? ' <span class="b crit">critical</span>' : ""}${t.blocked ? ' <span class="b warn">blocked</span>' : ""}`;
 
 function healthHtml(p: ProjectView): string {
@@ -82,7 +82,7 @@ export type PageAccess = "act" | "needs-link" | "read-only";
 
 const DISABLED_TITLE: Record<Exclude<PageAccess, "act">, string> = {
   "needs-link": "Open the dashboard from Orchid dashboard in your app menu to change this",
-  "read-only": "Open the page at 127.0.0.1 on this machine to change this",
+  "read-only": "Change this on the computer Orchid runs on",
 };
 
 /** The state button. Read-only it still shows the state, disabled. */
@@ -124,10 +124,10 @@ function projectHtml(p: ProjectView, i: number, canStop: boolean, access: PageAc
 }
 
 /** The whole page. It carries no secret: actions are allowed by the session cookie (src/dashboard.ts). */
-export function renderPage(view: DashboardView, opts: { access: PageAccess; canStop: boolean }): string {
+export function renderPage(view: DashboardView, opts: { access: PageAccess; canStop: boolean; signOut?: boolean }): string {
   const canStop = opts.access === "act" && opts.canStop;
   const hint = opts.access === "needs-link" ? `<span class="ro">${READ_ONLY_HINT}</span>` : "";
-  const foot = `<footer class="foot">${hint}${view.queue !== null ? `<span data-region="queue">${escape(view.queue)}</span>` : ""}<a href="/api/status">Raw status (JSON)</a><span class="upd" id="upd" aria-live="off">Updated 0 s ago</span></footer>`;
+  const foot = `<footer class="foot">${hint}${view.queue !== null ? `<span data-region="queue">${escape(view.queue)}</span>` : ""}<a href="/api/status">Raw status (JSON)</a><span class="upd" id="upd" aria-live="off">Updated 0 s ago</span>${opts.signOut ? SIGN_OUT : ""}</footer>`;
   const confirm = canStop
     ? '<dialog id="confirm" aria-labelledby="confirm-h"><p><strong id="confirm-h">Stop Orchid?</strong> Running agents stop, their work is saved, and Orchid exits. Start it again with <code>orchid supervise</code>.</p><div class="row"><button class="btn" type="button" value="cancel" autofocus>Cancel</button><button class="btn stop" type="button" value="stop">Stop</button></div></dialog>'
     : "";
@@ -138,11 +138,17 @@ export function renderPage(view: DashboardView, opts: { access: PageAccess; canS
 <script>${PAGE_SCRIPT}</script></body></html>`;
 }
 
+/** Signed in with the access key from another device: end that session here (src/dashboard.ts /logout). */
+const SIGN_OUT = '<form class="out" method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>';
+
 /** The line a read-only page opened on this machine shows: how to get the button working. */
 const READ_ONLY_HINT = "Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.";
 
-const CSS = `:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--mut:#6b5f7a;--surf:#f5eafc;--line:#e2d6f2;--acc:#8060b7;--accInk:#fff;--ok:#1f7a4d;--okbg:#e3f4ea;--crit:#a3122a;--critbg:#fde4e7;--warn:#8a5a00;--warnbg:#fbefd5;--track:#e2d6f2;--okL:#1f9d5c;--idleL:#d99a0b;--focus:#8060b7}
-@media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--mut:#C0B5D0;--surf:#35294a;--line:#46365f;--acc:#a78bd4;--accInk:#1d1629;--ok:#8fe0b4;--okbg:#1f3a2d;--crit:#ffb3be;--critbg:#4a1621;--warn:#f3cf7a;--warnbg:#43341a;--track:#4b3b66;--okL:#4fd18b;--idleL:#f3c04a;--focus:#a78bd4}}
+/** The page's colours, light and dark: the login page (src/dashboard-login.ts) uses the same. */
+export const PALETTE_CSS = `:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--mut:#6b5f7a;--surf:#f5eafc;--line:#e2d6f2;--acc:#8060b7;--accInk:#fff;--ok:#1f7a4d;--okbg:#e3f4ea;--crit:#a3122a;--critbg:#fde4e7;--warn:#8a5a00;--warnbg:#fbefd5;--track:#e2d6f2;--okL:#1f9d5c;--idleL:#d99a0b;--focus:#8060b7}
+@media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--mut:#C0B5D0;--surf:#35294a;--line:#46365f;--acc:#a78bd4;--accInk:#1d1629;--ok:#8fe0b4;--okbg:#1f3a2d;--crit:#ffb3be;--critbg:#4a1621;--warn:#f3cf7a;--warnbg:#43341a;--track:#4b3b66;--okL:#4fd18b;--idleL:#f3c04a;--focus:#a78bd4}}`;
+
+const CSS = `${PALETTE_CSS}
 *{box-sizing:border-box;min-width:0}html{scrollbar-gutter:stable;background:var(--bg)}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .d{max-width:1100px;margin:0 auto;padding:18px 20px 16px}
@@ -162,7 +168,7 @@ header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
 .menu button{width:100%;text-align:left;border:0;background:none;border-radius:6px;padding:8px 10px;min-height:44px;cursor:pointer;color:var(--crit);font:600 13px system-ui,sans-serif}
 .menu button small{display:block;font-weight:400;color:var(--mut);font-size:12px}.menu button:hover,.menu button:focus-visible{background:var(--critbg);outline:none}
 .b{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;background:var(--surf);color:var(--ink);font-size:12.5px;font-weight:550;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle}
-.b.ok{background:var(--okbg);color:var(--ok)}.b.crit{background:var(--critbg);color:var(--crit)}.b.warn{background:var(--warnbg);color:var(--warn)}
+.b.mode{min-width:10em;justify-content:center}.b.ok{background:var(--okbg);color:var(--ok)}.b.crit{background:var(--critbg);color:var(--crit)}.b.warn{background:var(--warnbg);color:var(--warn)}
 h2{font-size:13px;font-weight:650;margin:16px 0 8px;display:flex;align-items:center;gap:8px;height:24px}
 .need{background:var(--surf);border-radius:12px;padding:4px 14px}
 .it{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:4px 12px;align-items:center;min-height:64px;padding:10px 0;border-bottom:1px solid var(--line)}.it:last-child{border-bottom:0}
@@ -187,6 +193,7 @@ h2{font-size:13px;font-weight:650;margin:16px 0 8px;display:flex;align-items:cen
 .empty{color:var(--mut);margin:0;height:44px;display:flex;align-items:center;padding:0 6px}
 .foot{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);color:var(--mut);font-size:13px}
 .foot a{color:var(--mut);min-height:24px;display:inline-flex;align-items:center}.foot a:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:4px}
+.foot .out{margin:0}
 .upd{margin-left:auto;font-variant-numeric:tabular-nums;min-width:36ch;text-align:right}.upd.late{color:var(--warn)}
 dialog{inset:64px 16px auto auto;margin:0;width:min(320px,calc(100vw - 32px));background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:14px;box-shadow:0 8px 28px rgb(0 0 0 / .18)}
 dialog::backdrop{background:rgb(0 0 0 / .15)}dialog p{margin:0 0 12px;font-size:13.5px}dialog .row{display:flex;justify-content:flex-end;gap:6px}

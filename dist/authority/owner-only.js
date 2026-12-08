@@ -29,6 +29,8 @@ export const OWNER_ONLY = {
     "bug.wontfix": "Only the owner closes a bug as won't fix.",
     "archive.now": "--now is for the owner. Ask with `orchid question ask`.",
     sandbox: "Choosing a sandbox is for the owner. Ask with `orchid question ask`.",
+    /** "Spend freely until the reset" and back to paced (#232): `orchid usage`, /orchid usage. */
+    "usage.free": "Only the owner turns spending freely on or off. Ask with `orchid question ask`.",
     "skills.toggle": "Turning skills on or off is for the owner. Ask with `orchid question ask`.",
     /** Restoring files or refs from an undo point or a snapshot (src/authority/backup.ts). */
     undo: "Only the owner restores from an undo point or a snapshot. Ask with `orchid question ask`.",
@@ -40,8 +42,8 @@ export const OWNER_ONLY = {
     "agent.identity": "Only the owner or the orchestrator changes an agent's session or worktree; a worker reports its status and summary only.",
     /** Recording a blind review (`orchid review finding` and `done`) as the owner, not as its registered reviewer (src/streams/blind-review.ts). */
     "review.record": "Only a registered reviewer or the owner records a blind review.",
-    /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, and merge.requirePr and merge.requiredChecks. */
-    config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks or release.remote/branch in orchid.config.json is for the owner. Ask with `orchid question ask`.",
+    /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, merge.requirePr and merge.requiredChecks, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling, apiBudget). */
+    config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks, release.remote/branch, maxStreams, lanes, usage, allowApiBilling or apiBudget in orchid.config.json is for the owner. Ask with `orchid question ask`.",
 };
 /**
  * An owner-only command from a terminal while a supervisor runs: it does not act, the CLI asks the

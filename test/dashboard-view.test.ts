@@ -34,9 +34,9 @@ describe("dashboard health badges", () => {
   });
 
   it("marks a lowered cap and a usage limit", () => {
-    const b = healthBadges({ ...base, cap: 2, capReason: "ahead of pace", limitResetAt: Date.parse("2026-12-07T14:00:00Z") });
+    const b = healthBadges({ ...base, cap: 2, capReason: "Held by usage.mode \"pace\".", limitResetAt: Date.parse("2026-12-07T14:00:00Z") });
     expect(b[0]).toMatchObject({ text: "Usage limit, resumes 14:00 UTC", tone: "crit" });
-    expect(b[1]).toMatchObject({ text: "Slots 2 of 2", tone: "warn", title: "Your cap is 4; ahead of pace" });
+    expect(b[1]).toMatchObject({ text: "Slots 2 of 2", tone: "warn", title: 'Your cap is 4. Held by usage.mode "pace".' });
   });
 });
 
@@ -93,8 +93,8 @@ describe("dashboard project view", () => {
     const ledger = ledgerFor();
     ledger.setSetting("usage.window.five_hour", JSON.stringify({ window: "five_hour", utilization: 0.5, resetsAt: NOW + 3_600_000, at: new Date(NOW - 60_000).toISOString() }));
     const texts = (allowApiBilling: boolean) => projectView({ name: "app", ledger, config: { ...DEFAULT_CONFIG, allowApiBilling }, login: "subscription", env: {} }, NOW).health.map((b) => b.text);
-    expect(texts(false)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
-    expect(texts(true)).toEqual(["Slots 0 of 4", "5-hour limit 50%"]);
+    expect(texts(false)).toEqual(["Slots 0 of 4", "5-hour limit 50%", "Paced"]);
+    expect(texts(true)).toEqual(["Slots 0 of 4", "5-hour limit 50%", "Paced"]);
   });
 
   it("shows an API login only its budget badge, never the subscription's limits", () => {

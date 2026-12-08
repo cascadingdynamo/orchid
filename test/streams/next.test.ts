@@ -60,7 +60,7 @@ describe("orchid next and the stream cap", () => {
 
     // Two of two slots in use.
     next = await orchid(repo, ["next"]);
-    expect(next.out).toContain("Nothing to start: ready work is waiting for a slot (feature: 2 of 2 stream slots in use)");
+    expect(next.out).toContain("Nothing to start: ready work is waiting for a slot (feature: 2 of 2 stream slots in use (maxStreams is 2): new work waits for a stream to finish, or raise maxStreams)");
     expect(next.out).toContain("streams with an editor at work: parser, board");
     const refused = await orchid(repo, ["stream", "open", "export", "--task", "T3"]);
     expect(refused.code).toBe(1);
@@ -131,13 +131,15 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["next"])).out).toMatch(/Open a fix stream for B1/);
     await orchid(repo, ["stream", "open", "fixes", "--lane", "fix", "--task", "B1"]);
     await orchid(repo, ["agent", "register", "--role", "worker", "--task", "B1", "--status", "running"]);
-    expect((await orchid(repo, ["next"])).out).toContain("usage past the soft limit (80% of the five-hour window): half the cap, fix lane only");
-    expect((await orchid(repo, ["stream", "list"])).out).toContain("Stream slots: 1 of 2 (your cap 4;");
+    expect((await orchid(repo, ["next"])).out).toContain('Held by usage.mode "fixed" (it slows streams at 75% when usage.softLimit is not set): 80% of the 5-hour limit is used, so 2 streams, fix lane only (the feature lane waits). Raise usage.softLimit, or set usage.mode to "off"');
+    const list = (await orchid(repo, ["stream", "list"])).out;
+    expect(list).toContain("Stream slots: 1 of 2 (your cap is 4).");
+    expect(list).toContain('Held by usage.mode "fixed"');
 
     l = ledgerOf(repo);
     l.setSetting("usage.last", JSON.stringify({ status: "allowed", utilization: 0.95 }));
     l.close();
-    expect((await orchid(repo, ["next"])).out).toContain("usage at the hard limit (95% of the usage window): no new streams");
+    expect((await orchid(repo, ["next"])).out).toContain("Held by usage.hardLimit 0.9: 95% of the usage limit is used, so no new streams. To use more before the reset, raise usage.hardLimit (at most 0.98)");
   });
 
   it("follows softLimit and hardLimit, not Claude Code's own warning, when the reading has a figure", async () => {

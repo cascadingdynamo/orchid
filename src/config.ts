@@ -9,7 +9,7 @@ import { AGENT_STATE } from "./authority/paths.js";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
-import { DEFAULT_USAGE, type UsageConfig } from "./streams/usage-config.js";
+import { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES, type UsageConfig } from "./streams/usage-config.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/index.js";
@@ -17,6 +17,18 @@ import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } fr
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
+
+/** A config error that knows its fix, for doctor's fix line. */
+export class ConfigError extends Error {
+  constructor(
+    /** The problem alone; `message` adds the fix. */
+    readonly detail: string,
+    readonly fix: string,
+  ) {
+    super(`${detail} ${fix}`);
+    this.name = "ConfigError";
+  }
+}
 
 /** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
@@ -518,8 +530,15 @@ export function loadConfig(root: string): OrchidConfig {
   const rawUsage = ((raw as Partial<OrchidConfig>).usage ?? {}) as Partial<UsageConfig>;
   config.usage = { ...DEFAULT_USAGE, ...rawUsage, pace: { ...DEFAULT_USAGE.pace, ...(rawUsage.pace ?? {}) } };
   const u = config.usage;
-  if (u.mode !== "pace" && u.mode !== "fixed") throw new Error(`${CONFIG_FILE}: usage.mode must be "pace" or "fixed"`);
-  if (!(u.hardLimit > 0 && u.hardLimit <= 1)) throw new Error(`${CONFIG_FILE}: usage.hardLimit must be above 0 and at most 1`);
+  if (!(USAGE_MODES as readonly unknown[]).includes(u.mode)) throw new ConfigError(`${CONFIG_FILE}: usage.mode must be "pace", "fixed" or "off" (it is ${JSON.stringify(u.mode)}).`, `Set usage.mode in ${CONFIG_FILE} to "pace", "fixed" or "off".`);
+  if (!(typeof u.hardLimit === "number" && u.hardLimit > 0 && u.hardLimit <= MAX_HARD_LIMIT)) {
+    // Before #232 up to 1 (and a string) loaded; name the fix, since an older config stops here.
+    throw new ConfigError(
+      `${CONFIG_FILE}: usage.hardLimit must be a number above 0 and at most ${MAX_HARD_LIMIT} (it is ${JSON.stringify(u.hardLimit)}). At 1, sessions run into your account's usage limit and wait for the reset, the orchestrator's too.`,
+      `Set usage.hardLimit in ${CONFIG_FILE} to ${MAX_HARD_LIMIT} or lower, as a number without quotes (such as 0.9).`,
+    );
+  }
+  if (u.mode === "off" && u.softLimit !== undefined) throw new ConfigError(`${CONFIG_FILE}: usage.softLimit does nothing when usage.mode is "off".`, `Remove usage.softLimit from ${CONFIG_FILE}, or set usage.mode to "fixed" to slow streams at it.`);
   if (!(u.share >= 0)) throw new Error(`${CONFIG_FILE}: usage.share must be 0 or more`);
   if (!Number.isInteger(u.priority)) throw new Error(`${CONFIG_FILE}: usage.priority must be a whole number`);
   if (u.accountStreams !== undefined && !(Number.isInteger(u.accountStreams) && u.accountStreams >= 1)) throw new Error(`${CONFIG_FILE}: usage.accountStreams must be a whole number of at least 1`);
