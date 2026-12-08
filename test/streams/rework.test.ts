@@ -2,8 +2,10 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
+import { runCli } from "../../src/cli/app.js";
 import { landedOutcomes, measureRework, refreshRework, reworkLine, reworkRatio } from "../../src/streams/rework.js";
-import { git, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo } from "../helpers.js";
+import { JobQueue } from "../../src/jobs/queue.js";
 
 function commit(repo: string, file: string, text: string, message: string) {
   writeFileSync(path.join(repo, file), text);
@@ -55,5 +57,30 @@ describe("rework ratio", () => {
     ledger.addStream({ id: "clean-revert", branch: "revert/clean" });
     expect(landedOutcomes(ledger, "clean")).toEqual({ landed: true, foundAfterLanding: 1, reverted: true });
     expect(reworkLine(reworkRatio(ledger, "clean"), landedOutcomes(ledger, "clean"))).toBe("rework 2 of 4 · 1 found after landing · reverted");
+  });
+
+  it("orchid status shows a landed stream's rework to the owner, never to an agent", async () => {
+    const repo = tempRepo();
+    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l.addStream({ id: "lex", branch: "orchid/lex" });
+    l.addStream({ id: "wip", branch: "orchid/wip" });
+    l.updateStream("lex", { status: "merged" });
+    const r = { rework: 1, total: 4, ratio: 0.25, commits: [] };
+    l.setSetting("stream.rework:lex", JSON.stringify(r));
+    l.setSetting("stream.rework:wip", JSON.stringify(r));
+    l.close();
+    const status = async (env: NodeJS.ProcessEnv) => {
+      const out: string[] = [];
+      const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+      await runCli(["status", "--no-reconcile"], { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => out.push(t), jobs, jobPollMs: 10, echoRuns: false });
+      jobs.close();
+      return out.join("\n");
+    };
+    const owner = await status({});
+    expect(owner).toContain("lex: rework 1 of 4 · 0 found after landing · not reverted");
+    // A stream that has not landed has no outcome to set it beside yet.
+    expect(owner).not.toMatch(/wip: rework/);
+    expect(await status({ ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" })).not.toMatch(/rework/);
+    expect(await status({ ORCHID_ROLE: "orchestrator" })).not.toMatch(/rework/);
   });
 });

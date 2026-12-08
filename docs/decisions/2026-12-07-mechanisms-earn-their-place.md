@@ -50,7 +50,7 @@ principle below as a fourth).
    review, the merge checks, file deletion, identity) or a required verification (self-check,
    close verification, evidence, repro) is never offered for turning off; the only question is
    whether its threat is gone. Turning any gate off is the owner's call, one at a time.
-6. **No counted targets.** The rework ratio is owner context on the status page once a stream
+6. **No counted targets.** The rework ratio is owner context in `orchid status` once a stream
    has landed, beside findings after landing and a revert: review fixes don't count, there is no
    "high" flag, and agents don't see it. File size is a graduated hint (building-well.md), the self-check's failure
    modes are in proportion, and the third-copy and cross-area warnings say a reason is enough.

@@ -80,7 +80,7 @@ lets the task through. A project can set either gate to `warn` or `off` in `gate
 
 ## Rework ratio
 
-The status page shows each stream's rework, for the owner only, once the stream has landed: how
+`orchid status` shows each stream's rework, for the owner only, once the stream has landed: how
 many of its commits fix its own earlier commits, next to the outcomes it stands for, findings the
 blind review reproduced after landing and whether the stream was reverted. It is context, never a
 score (#103 rule 6): there is no "high" flag, and agents don't see it (`orchid stream list` and

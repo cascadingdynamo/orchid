@@ -6,7 +6,6 @@ import { warningLine } from "../ledger/warnings.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { activeEditor, holdsSlot, usageBudget, type Budget } from "./next.js";
 import { workState } from "./work-state.js";
-import { landedOutcomes, reworkLine, reworkRatio } from "./rework.js";
 
 /** Finished work is split into built, landed and verified (work-state.ts); there is no done column. */
 export const BOARD_STAGES = ["ready", "running", "verifying", "built", "landed", "verified"] as const;
@@ -30,8 +29,6 @@ export interface BoardRow {
   editor: { id: string; task: string | null } | null;
   /** The stream's gate modes, in one line. */
   gates: string;
-  /** For the owner, once the stream has landed: commits that fix the stream's own earlier ones, beside findings after landing and a revert (rework.ts); empty before. */
-  rework: string;
   /** Tasks per stage; paused and blocked tasks sit with ready. */
   stages: Record<(typeof BOARD_STAGES)[number], BoardCard[]>;
 }
@@ -61,7 +58,7 @@ export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
     const stage = (t: Task): (typeof BOARD_STAGES)[number] => (t.status === "done" ? workState(ledger, t)! : t.status === "running" || t.status === "verifying" ? t.status : "ready");
     const stages = Object.fromEntries(BOARD_STAGES.map((st) => [st, mine.filter((t) => stage(t) === st).map(card)])) as BoardRow["stages"];
     const editor = activeEditor(ledger, s.id);
-    return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), rework: reworkLine(reworkRatio(ledger, s.id), landedOutcomes(ledger, s.id)), stages };
+    return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), stages };
   });
   const loose = tasks.filter((t) => !t.stream_id);
   return {

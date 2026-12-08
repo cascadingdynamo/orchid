@@ -124,7 +124,7 @@ export function landedOutcomes(ledger: Ledger, stream: string): LandedOutcomes {
   return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
 }
 
-/** One short line for the owner's status page once the stream has landed: "rework 2 of 5 · 1 found after landing · not reverted"; empty before. */
+/** One short line for the owner in `orchid status` once the stream has landed: "rework 2 of 5 · 1 found after landing · not reverted"; empty before. */
 export function reworkLine(r: Rework | undefined, outcomes: LandedOutcomes): string {
   if (!r?.total || !outcomes.landed) return "";
   return `rework ${r.rework} of ${r.total} · ${outcomes.foundAfterLanding} found after landing · ${outcomes.reverted ? "reverted" : "not reverted"}`;
