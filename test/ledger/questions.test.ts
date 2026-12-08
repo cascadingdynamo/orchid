@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { asksToRunCommand, referencedQuestions } from "../../src/ledger/questions.js";
+import { asksToRunCommand, referencedQuestions, reminderPings } from "../../src/ledger/questions.js";
 import { ownerAction } from "../../src/ledger/owner-actions.js";
 import { tempRepo, testProject } from "../helpers.js";
 
@@ -142,5 +142,33 @@ describe("dedup against answered decisions (#285 F2)", () => {
     ask(t, "Should the API use REST or RPC for the task list?");
     t.ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'REST', answered_by = 'agent' WHERE id = 1").run();
     expect(ask(t, "Should the API use REST or RPC for the task list?").id).toBe(2);
+  });
+});
+
+describe("reminders weigh the work a question holds (#285 F5)", () => {
+  const q = (more: Partial<Parameters<typeof reminderPings>[0]> = {}) => ({ kind: "confirm" as const, agent_id: null, unblocks: null, ...more });
+  const task = (severity: "critical" | "normal" | "minor", status = "blocked") => ({ severity, status }) as Parameters<typeof reminderPings>[1];
+
+  it("pings for a question that holds a task, unless the task is low impact or finished", () => {
+    expect(reminderPings(q({ agent_id: "heal:T1" }), task("normal"))).toBe(true);
+    expect(reminderPings(q({ agent_id: "heal:T1" }), task("critical"))).toBe(true);
+    expect(reminderPings(q({ agent_id: "heal:T1" }), task("minor"))).toBe(false);
+    expect(reminderPings(q({ agent_id: "plan:T1" }), task("normal", "done"))).toBe(false);
+  });
+
+  it("pings for Orchid's own questions that hold work by nature: a landing, a command approval, the first plan", () => {
+    for (const agent_id of ["land:web", "approval:7", "terminal:confirm", "intent:purpose", "piece:goal/m3", "release:M2"]) expect(reminderPings(q({ agent_id }), undefined), agent_id).toBe(true);
+  });
+
+  it("an agent's question pings when it says what it unblocks, and stays quiet when it holds nothing", () => {
+    expect(reminderPings(q({ agent_id: "orchestrator", unblocks: "the web stream" }), undefined)).toBe(true);
+    expect(reminderPings(q({ agent_id: "orchestrator" }), undefined)).toBe(false);
+  });
+
+  it("non-urgent matters stay in Waiting on you without a ping: polls, update offers, skill proposals and retirements, decision merges", () => {
+    expect(reminderPings(q({ kind: "poll", unblocks: "the review slot" }), task("critical"))).toBe(false);
+    for (const agent_id of ["orchid-update:v1.2.0", "skill-proposal:orchid-forms", "archive:3", "decision-merge:4", "maintenance-poll:2"]) {
+      expect(reminderPings(q({ agent_id }), undefined), agent_id).toBe(false);
+    }
   });
 });

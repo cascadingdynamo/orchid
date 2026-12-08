@@ -1,3 +1,4 @@
+import { questionTaskId, reminderPings } from "../ledger/questions.js";
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
@@ -1585,7 +1586,8 @@ export class Supervisor {
 
   /**
    * An orchestrator waiting on an answer goes quiet. Once a question has been open for
-   * `questionReminderMinutes` while the orchestrator is idle, remind the owner, once per question.
+   * `questionReminderMinutes` while the orchestrator is idle, remind the owner, once per question,
+   * when the work it holds warrants a ping (reminderPings); the rest wait in Waiting on you.
    */
   private remindOpenQuestions(): void {
     const minutes = this.options.config.questionReminderMinutes;
@@ -1594,6 +1596,8 @@ export class Supervisor {
     for (const q of this.ledger.listQuestions("open")) {
       if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff) continue;
       this.reminded.add(q.id);
+      const taskId = questionTaskId(q, (a) => this.ledger.getAgent(a)?.task_id);
+      if (!reminderPings(q, taskId ? this.ledger.getTask(taskId) : undefined)) continue;
       // Once per question across restarts. Discord turns it into an edit of "Waiting on you" and one ping, not an alert.
       if (this.ledger.listEvents({ kind: "question.reminded", limit: 10_000 }).some((e) => e.payload.id === q.id)) continue;
       this.ledger.logEvent("question.reminded", { id: q.id, minutes }, "supervisor");

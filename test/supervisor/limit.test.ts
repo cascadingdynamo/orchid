@@ -347,7 +347,10 @@ describe("open question reminder", () => {
   it("reminds once when the orchestrator has been idle on a question for 30 minutes", async () => {
     const t = setup();
     t.clock.now = Date.now();
-    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?", recommend: "approve", why: "Test reason." });
+    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?", unblocks: "the disk space the next streams need", recommend: "approve", why: "Test reason." });
+    // Non-urgent: a poll, and an update offer that holds no work (#285 F5). They stay in Waiting on you, unpinged.
+    t.ledger.askQuestion({ text: "Which weekday suits the weekly review?", kind: "poll", options: ["Monday", "Friday"], recommend: "Friday", why: "Test reason." });
+    t.ledger.askQuestion({ text: "Orchid 9.9.9 is out. Update now?", agent_id: "orchid-update:v9.9.9", recommend: "approve", why: "Test reason." });
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     await new Promise((r) => setTimeout(r, 20));

@@ -439,6 +439,31 @@ export function questionTaskId(q: { agent_id: string | null }, agentTask: (agent
   return agentTask(q.agent_id) ?? undefined;
 }
 
+/**
+ * Orchid's questions that hold no work while they wait: an update offer, a skill proposal or
+ * retirement, an archive request, a decision merge, a maintenance poll.
+ */
+const QUIET_TAGS = ["orchid-update:", "skill-proposal:", "archive:", "decision-merge:", "maintenance-poll:"];
+
+/**
+ * Whether a question that waited `questionReminderMinutes` pings the owner (#285 F5): by the
+ * impact and urgency of the work it holds, from the question's own fields. A poll or a quiet tag
+ * holds nothing. A question about a task holds it, unless the task is finished or minor. Without
+ * a task, Orchid's own questions hold work by their tag (a landing, a command approval, the first
+ * plan, a release), and an agent's holds what its --unblocks says. A question that does not ping
+ * still stays in Waiting on you.
+ */
+export function reminderPings(
+  q: { kind: QuestionKind; agent_id: string | null; unblocks: string | null },
+  held: { status: string; severity: string } | undefined,
+): boolean {
+  if (q.kind === "poll") return false;
+  if (q.agent_id && QUIET_TAGS.some((t) => q.agent_id!.startsWith(t))) return false;
+  if (held) return held.status !== "done" && held.status !== "dropped" && held.severity !== "minor";
+  if (isTagged(q.agent_id)) return true;
+  return !!q.unblocks;
+}
+
 /** Whether an answered question is still inside its change window. */
 export function changeable(q: { status: string; answered_at: string | null }, windowMs: number, now: number): boolean {
   if (q.status !== "answered" || !q.answered_at || windowMs <= 0) return false;

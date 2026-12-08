@@ -40,7 +40,11 @@ reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a l
 question. It is edited in place, never reposted, and says "Nothing needs you right now" when
 nothing does. The bot's status shows the count ("2 waiting on you") or what Orchid is doing
 ("working", "paused"). Once a question has waited `questionReminderMinutes` while the
-orchestrator is idle, its line gets ⏰ and you get one ping for it; there are no other reminders.
+orchestrator is idle, its line gets ⏰ and you get one ping for it, if the work it holds is worth
+a ping: a task that is not minor, a landing, a command waiting for your Allow, the first plan, a
+release, or what an agent's question says it unblocks. Polls, update offers, skill proposals and
+retirements, archive requests, decision merges and questions that hold a minor task or nothing
+stay in the list without a ping. There are no other reminders.
 
 ## When Orchid asks
 
