@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { protectedRejection } from "../forge/pulls.js";
@@ -328,6 +328,35 @@ function writeRelease(dir, config, plan) {
     }
     return changed;
 }
+/**
+ * The direct path: write the release into the checkout and commit it. If writing or committing
+ * fails, every file it may have touched is put back as it was (new ones removed, staged changes
+ * dropped) before the error goes on, so a failed release never leaves a half-written version.
+ */
+function commitInCheckout(o, plan, message) {
+    const { root, config, shell } = o;
+    const touched = [...versionFiles(root, config).map(filePath), ...(config.changelog ? [config.changelog.file] : [])];
+    const before = new Map(touched.map((f) => [f, existsSync(path.join(root, f)) ? readFileSync(path.join(root, f)) : undefined]));
+    try {
+        const changed = writeRelease(root, config, plan);
+        if (changed.length) {
+            git(shell, root, ["add", "--", ...changed]);
+            git(shell, root, ["commit", "-q", "-m", message]);
+        }
+        return changed;
+    }
+    catch (err) {
+        gitTry(shell, root, ["reset", "-q", "--", ...touched]);
+        for (const [f, content] of before) {
+            const full = path.join(root, f);
+            if (content === undefined)
+                rmSync(full, { force: true });
+            else
+                writeFileSync(full, content);
+        }
+        throw err;
+    }
+}
 export async function runRelease(o) {
     const { root, config, shell } = o;
     const steps = [];
@@ -413,12 +442,9 @@ export async function runRelease(o) {
         step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
         return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
     }
-    const changed = writeRelease(root, config, plan);
-    if (changed.length) {
-        git(shell, root, ["add", "--", ...changed]);
-        git(shell, root, ["commit", "-q", "-m", message]);
+    const changed = commitInCheckout(o, plan, message);
+    if (changed.length)
         step(`Committed ${changed.join(", ")}.`);
-    }
     git(shell, root, ["tag", "-a", plan.tag, "-m", `Release ${plan.tag}`]);
     const target = git(shell, root, ["rev-parse", "HEAD"]).trim();
     step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);
