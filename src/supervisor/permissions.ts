@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
+import { credentialJudge, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
@@ -389,9 +389,10 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
   }
   // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
   if (READERS.has(tool)) {
+    const credential = credentialJudge(extraDeny, undefined, [], context.env);
     for (const [target, judged] of readTargets(tool, input, context.cwd ?? context.root ?? process.cwd())) {
       if (judged === undefined) return { allow: false, reason: `Orchid denied this: it cannot tell which paths ${target} reaches (over ${BRACE_CAP} brace alternatives), so it may reach the owner's credentials, which no agent reads.` };
-      const hit = credentialPath(judged, extraDeny, undefined, [], context.env);
+      const hit = credential(judged);
       if (hit) return { allow: false, reason: `Orchid denied this: ${target} ${tool === "Grep" || tool === "Glob" ? "reaches" : "holds"} the owner's credentials (${hit}), which no agent reads.` };
     }
   }
@@ -468,7 +469,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   const cwd = context.cwd ?? place ?? ".";
   const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
   const extra = config.agentSandbox?.extraDenyRead ?? [];
-  const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env));
+  const secret = pathInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env));
   if (secret) return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it). No agent reads them.` };
   const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env));
   if (denied) return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env) ?? "", context.env) };

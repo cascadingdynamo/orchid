@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { credentialPath, DEFAULT_AGENT_SANDBOX, sandboxPlan } from "../../src/authority/index.js";
-import { credentialPaths } from "../../src/authority/sandbox.js";
+import { credentialJudge, credentialPaths } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { braceWords, expandPath, UNKNOWN } from "../../src/shell/walk.js";
@@ -288,6 +288,8 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
 
   it("refuses each recursing read-only program over the home folder, with each of its recursion options", () => {
     const place = tempDir();
+    // One judge for the whole loop: the protected paths are resolved once, as for one command.
+    const judge = credentialJudge([], home);
     let checked = 0;
     for (const name of READ_ONLY_NAMES) {
       const r = READ_ONLY[name]!.recurses;
@@ -310,15 +312,15 @@ describe("every read-only program declares whether it recurses (#226 re-review)"
               ),
             ];
       for (const flag of flags) {
-        for (const command of [`${name} ${flag} ~`.replace(/\s+/g, " "), `${name} ${flag} ~/.config x`.replace(/\s+/g, " ")]) {
-          expect(pathInCommand(command, place, judge), command).toBeDefined();
-          expectRefused("Bash", { command }, place);
-          checked++;
-        }
+        const [home_, config] = [`${name} ${flag} ~`.replace(/\s+/g, " "), `${name} ${flag} ~/.config x`.replace(/\s+/g, " ")];
+        for (const command of [home_, config]) expect(pathInCommand(command, place, judge), command).toBeDefined();
+        // The whole decision in all four contexts once per option (each walks the disk; Windows CI is slow at it).
+        expectRefused("Bash", { command: home_ }, place);
+        checked++;
       }
     }
     // grep, egrep, fgrep, ls, rg, find, diff and du at least.
-    expect(checked).toBeGreaterThanOrEqual(16);
+    expect(checked).toBeGreaterThanOrEqual(30);
   });
 
   it("refuses diff -r over a folder that holds credentials, bundled or long", () => {

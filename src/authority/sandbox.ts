@@ -178,10 +178,22 @@ function protectedForms(list: string[], home: string): { name: string; forms: st
  * `~/.ssh/id_*` and `~/.git-credential?` are hits, `<worktree>/*.md` and `~/notes*` are not.
  */
 function pathUnder(file: string, list: string[], home: string, allowed: string[], unresolved: "hit" | "pass" = "hit"): string | undefined {
-  const raw = expandHome(file, home);
-  const abs = path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw;
-  // The protected places are resolved once per call, for the path and a pattern's folder alike.
-  return judgeUnder(file, abs, protectedForms(list, home), allowed.map((a) => path.resolve(expandHome(a, home))), unresolved);
+  return judgeAgainst(list, home, allowed, unresolved)(file);
+}
+
+/**
+ * pathUnder as a function of the path, with the protected places resolved once (each walked on
+ * disk, so this is the costly part): for a check that judges many paths at once, such as every
+ * word of one command. Build one per check, never keep one across checks: a link may change.
+ */
+function judgeAgainst(list: string[], home: string, allowed: string[], unresolved: "hit" | "pass" = "hit"): (file: string) => string | undefined {
+  const places = protectedForms(list, home);
+  const free = allowed.map((a) => path.resolve(expandHome(a, home)));
+  return (file) => {
+    const raw = expandHome(file, home);
+    const abs = path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw;
+    return judgeUnder(file, abs, places, free, unresolved);
+  };
 }
 
 /** pathUnder for an absolute path or pattern, with the protected places and allowed folders already resolved. */
@@ -221,7 +233,12 @@ function judgeUnder(file: string, abs: string, places: { name: string; forms: st
 
 /** Whether `file` is one of the credential paths (or under one), for restricted mode and the Read tool. */
 export function credentialPath(file: string, extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return pathUnder(file, [...credentialPaths(env, home), ...extra], home, allowed);
+  return credentialJudge(extra, home, allowed, env)(file);
+}
+
+/** credentialPath for many paths in one check (every word of a command), the credential paths resolved once. */
+export function credentialJudge(extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env): (file: string) => string | undefined {
+  return judgeAgainst([...credentialPaths(env, home), ...extra], home, allowed);
 }
 
 /** Whether `file` is in a folder no agent writes (writeDeniedPaths), for the Write/Edit tools and Bash. */
