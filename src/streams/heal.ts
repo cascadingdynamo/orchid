@@ -57,7 +57,11 @@ export function failedAttempts(ledger: Ledger, taskId: string): Agent[] {
     .filter((a) => (a.status === "stalled" || a.status === "failed" || a.status === "abandoned") && !NOT_A_FAILURE.test(a.last_summary ?? ""));
 }
 
-const HEAL_CHOICES = { options: ["Try again", "Drop it", "I'll look at it"], recommend: "I'll look at it" };
+/**
+ * A heal card recommends an outcome Orchid can carry out, a re-plan, not "I'll look at it": finding
+ * the cause is the diagnoser's job, and its finding replaces the card (#285 F4).
+ */
+const HEAL_CHOICES = { options: ["Re-plan the task", "Try again", "Drop it", "I'll look at it"], recommend: "Re-plan the task" };
 
 /**
  * An agent stalled or failed. Put its task back at the front of the stream for a fresh agent,
@@ -80,7 +84,7 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
       subject: `heal:${task.id}`,
       text: `${task.id} (${task.title}) has failed ${attempts} times (latest: ${agent.id} ${why}). It is paused. What next?`,
       ...HEAL_CHOICES,
-      why: `It failed ${attempts} times; another try without a change usually fails the same way.`,
+      why: `It failed ${attempts} times; another try without a change usually fails the same way, so re-plan it (the diagnoser's finding replaces this card when it has one).`,
     });
     ledger.transaction(() => {
       ledger.updateTask(task.id, { status: "blocked" });
@@ -134,7 +138,7 @@ export function checkRepeatedFailure(ledger: Ledger, config: OrchidConfig, run: 
     subject: `heal:${task.id}`,
     text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
     ...HEAL_CHOICES,
-    why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it.`,
+    why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it; re-plan it (the diagnoser's finding replaces this card when it has one).`,
   });
   ledger.transaction(() => {
     ledger.updateTask(task.id, { status: "blocked" });

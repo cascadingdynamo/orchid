@@ -671,9 +671,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const q = p.ledger.askQuestion({
       agent_id: `followups:${parentId}`,
       text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
-      options: ["Carry on", "Drop the follow-ups", "I'll look"],
-      recommend: "I'll look",
-      why: `${children.length} follow-ups on one task usually means its scope grew; worth a look before more pile up.`,
+      // A re-plan is an outcome Orchid carries out; "I'll look" hands the review back to the owner (#285 F4).
+      options: ["Re-plan with the follow-ups", "Carry on", "Drop the follow-ups", "I'll look"],
+      recommend: "Re-plan with the follow-ups",
+      why: `${children.length} follow-ups on one task usually means its scope grew; a re-plan folds them into its plan, so the scope is checked once.`,
     });
     p.ledger.updateTask(parentId, { status: "blocked" });
     p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });

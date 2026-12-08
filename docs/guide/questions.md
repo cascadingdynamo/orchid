@@ -54,7 +54,11 @@ for your Promote on their card; agents do not ask about them.
 
 An escalation is one card. When a task fails past its retry budget, or fails the same way three
 runs in a row, Orchid asks what next on the task's card; the diagnoser's root cause, asked with
-`--about heal:<task>`, replaces that card instead of adding a second one. An answer on an
+`--about heal:<task>`, replaces that card instead of adding a second one. Escalations recommend
+an outcome Orchid carries out, never "I'll look at it": a failing task and a task with too many
+follow-ups recommend a re-plan (or the diagnoser's fix, once it has one), and an issue the
+verifier could not reproduce recommends a re-plan from the verifier's finding. Looking yourself
+stays an option. An answer on an
 escalation also covers the action it named, and nothing more ([ratchets](quality.md#code-health-budgets-and-ratchets)).
 
 ## How you answer questions

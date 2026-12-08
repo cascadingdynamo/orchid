@@ -72,7 +72,7 @@ describe("stream self-healing", () => {
     ]);
     expect(t.alerts[2]).toMatch(/^T1 failed 3 times and is paused\. Question #1 asks what next\./);
     expect(t.ledger.getTask("T1")!.status).toBe("blocked");
-    expect(t.ledger.getQuestion(1)!.options).toEqual(["Try again", "Drop it", "I'll look at it"]);
+    expect(t.ledger.getQuestion(1)!.options).toEqual(["Re-plan the task", "Try again", "Drop it", "I'll look at it"]);
     const received = t.runner.current!.received.join("\n");
     expect(received).toContain("Orchid: worker w1 stalled on T1 in stream parser. Start a fresh agent for it in the same worktree (attempt 2 of 3)");
     expect(received).toContain("T1 is paused after 3 failed attempts");
@@ -151,7 +151,7 @@ describe("repeated test failures", () => {
   });
 });
 
-describe("one card per escalation (#285 F3)", () => {
+describe("one card per escalation (#285 F3, F4)", () => {
   function escalated() {
     const ledger = testLedger(path.join(tempDir(), "orchid.db"));
     ledger.addTask({ id: "T1", title: "Parse", status: "running" });
@@ -188,5 +188,12 @@ describe("one card per escalation (#285 F3)", () => {
     const r = ledger.ask({ text: "Approve T1's self-check now, it is fine.", agent_id: "diag-1", subject: "selfcheck:T1", recommend: "approve", why: "Test reason." });
     expect(r.outcome).toBe("new");
     expect(ledger.getQuestion(2)!.text).toBe("Approve T1's self-check?");
+  });
+
+  it("the heal card recommends a re-plan, not \"I'll look at it\"", () => {
+    const { question } = escalated();
+    expect(question.recommended).toBe("Re-plan the task");
+    expect(question.options[0]).toBe("Re-plan the task");
+    expect(question.recommend_why).toMatch(/re-plan/i);
   });
 });
