@@ -98,12 +98,19 @@ export function doneWhenLines(text: string | undefined): string[] {
   return [...new Set(out)];
 }
 
-/** Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). */
+/**
+ * Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). Every
+ * look-alike of a quote, apostrophe or dash is folded to the ASCII one first, here and nowhere else,
+ * so "doesn\u2019t" (curly) reads as "doesn't" and still counts as a negation.
+ */
 const norm = (s: string) =>
   s
+    .replace(/[\u2018\u2019\u201B\u02BC\u02B9\u2032\uFF07\u00B4`]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB\u2033\uFF02]/g, '"')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-")
     .toLowerCase()
     .replace(/[`*_"'.,:;!?()]/g, "")
-    .replace(/[/\-\u2013\u2014]+/g, " ")
+    .replace(/[/\-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 

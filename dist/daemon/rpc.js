@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { localExec } from "../jobs/exec.js";
@@ -35,6 +35,17 @@ export function agentSocketPath(root) {
     if (process.platform === "win32")
         return `\\\\.\\pipe\\orchid-agent-${createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 16)}`;
     return path.join(root, ".orchid", "run", "agent.sock");
+}
+/**
+ * Where the daemon listens for one worker session (#106): `<root>/.orchid/run/w-<agent>.sock`, bound
+ * to that worker, and the only socket its sandbox shows. On Windows a named pipe per worker, which
+ * is not a boundary: any process of the owner's user can open any pipe (docs/guide/sandbox.md).
+ */
+export function workerSocketPath(root, agent) {
+    const name = agent.replace(/[^A-Za-z0-9_.-]/g, "_");
+    if (process.platform === "win32")
+        return `${agentSocketPath(root)}-${name}`;
+    return path.join(root, ".orchid", "run", `w-${name}.sock`);
 }
 /** A worker with no name: the most an unbound socket, or a bound one whose session is unknown, grants. */
 const NAMELESS_WORKER = { role: "worker" };
@@ -237,9 +248,13 @@ export async function serveAgents(socketPath, handler, options = {}) {
         mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
         chmodSync(path.dirname(socketPath), 0o700);
         if (existsSync(socketPath)) {
-            if (await answers(socketPath))
-                throw new Error(`Another Orchid daemon already listens at ${socketPath}.`);
-            unlinkSync(socketPath);
+            if (await answers(socketPath)) {
+                // A bound socket is one worker's. Within one pool a restart waits for the previous start's socket,
+                // so what answers is that start still closing, or another Orchid daemon on the same project.
+                throw new Error(options.bound !== undefined ? `Something still serves this worker's socket at ${socketPath} (its previous start, or another Orchid daemon); start it again once that has ended.` : `Another Orchid daemon already listens at ${socketPath}.`);
+            }
+            // Gone already when something else removed the stale file meanwhile.
+            rmSync(socketPath, { force: true });
         }
     }
     const server = net.createServer((socket) => serveConnection(socket, handler, o));
@@ -257,14 +272,10 @@ export async function serveAgents(socketPath, handler, options = {}) {
         path: socketPath,
         close: () => new Promise((resolve) => {
             server.close(() => resolve());
-            if (unix) {
-                try {
-                    unlinkSync(socketPath);
-                }
-                catch {
-                    // Already gone.
-                }
-            }
+            // libuv removes a listening socket's file as it closes, whoever's file it is by then: one
+            // worker's starts therefore take turns on its path (WorkerPool waits for a stopped start).
+            if (unix)
+                rmSync(socketPath, { force: true });
         }),
     };
 }

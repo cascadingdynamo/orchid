@@ -1,0 +1,51 @@
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { agentGitEnv } from "../git/safe.js";
+import { SOCKET_VAR } from "../daemon/rpc.js";
+import { SECRET_VARS } from "../setup/env.js";
+import { sessionPath } from "../shell/command-name.js";
+import { API_KEY_VARS } from "./auth.js";
+export function sessionEnv(input) {
+    const binDir = writeOrchidShim(input.orchidDir, input.config.hookCommand);
+    const id = input.identity;
+    return {
+        // The daemon's git runs no worktree hooks (src/git/safe.ts); agents' own git keeps them,
+        // and finds no bare repository an agent planted (#164).
+        ...agentGitEnv(process.env),
+        // Agents' own package caches (src/authority/sandbox.ts).
+        ...input.planEnv,
+        ...input.extra,
+        // Only the daemon names a session's socket, and only its own (src/daemon/rpc.ts).
+        [SOCKET_VAR]: id.socket,
+        ORCHID_ROLE: id.role,
+        ORCHID_SUPERVISED: "1",
+        ORCHID_SESSION_ID: id.session,
+        ORCHID_AGENT_ID: id.agent,
+        ORCHID_TASK_ID: id.task,
+        ORCHID_ROOT: input.root,
+        // The plugin copy this session loads; hooks from any other copy stand down.
+        ...(input.pluginDir ? { ORCHID_PLUGIN_DIR: input.pluginDir } : {}),
+        // A bare `orchid` works in the session even when it is not installed on PATH.
+        // Orchid's PATH without relative or empty entries, so a bare `orchid` is never one in the agent's folder.
+        PATH: sessionPath(binDir),
+        // Run on the Claude Code subscription login, not API billing (see auth.ts).
+        ...(input.config.allowApiBilling ? {} : Object.fromEntries(API_KEY_VARS.map((k) => [k, undefined]))),
+        // Orchid's own secrets (the bot token, the push URL) never reach an agent.
+        ...Object.fromEntries(SECRET_VARS.map((k) => [k, undefined])),
+    };
+}
+/**
+ * Write `.orchid/bin/orchid`, a shell script that runs the configured command, and return its
+ * folder. Skipped when the command is plain `orchid`. On Windows too: agents' commands run in Git
+ * for Windows' bash there (src/shell/posix.ts), which runs the script by its #! line.
+ */
+export function writeOrchidShim(orchidDir, command) {
+    if (command === "orchid")
+        return undefined;
+    const dir = path.join(orchidDir, "bin");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "orchid");
+    writeFileSync(file, `#!/bin/sh\nexec ${command} "$@"\n`);
+    chmodSync(file, 0o755);
+    return dir;
+}

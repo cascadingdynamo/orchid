@@ -115,6 +115,16 @@ describe("the done self-check", () => {
     // Matching negations still cover, copied or reworded.
     expect(covers("never deletes an unmerged branch", "it never deletes an unmerged branch")).toBe(true);
     expect(covers("don't stop the agent", "do not stop the agent")).toBe(true);
+    // Curly, modifier, fullwidth and backtick apostrophes are the same apostrophe.
+    for (const q of ["\u2019", "\u2018", "\u02BC", "\uFF07", "`"]) {
+      expect(covers(`don${q}t stop the agent`, "stop the agent")).toBe(false);
+      expect(covers("stop the agent", `don${q}t stop the agent`)).toBe(false);
+      expect(covers("stops the agent", `can${q}t stop the agent`)).toBe(false);
+      expect(covers(`doesn${q}t post twice`, "does not post twice")).toBe(true);
+    }
+    // Typographic dashes and quotes split and strip like the ASCII ones.
+    expect(covers("reads re-run results", "reads re\u2011run results")).toBe(true);
+    expect(covers("shows \"x\" and y", "shows \u201Cx\u201D and y")).toBe(true);
     expect(covers("ships without checks", "ships without checks, as before")).toBe(true);
   });
 

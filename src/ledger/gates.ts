@@ -201,7 +201,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       // An issue's task is worked only once a fresh verifier has reproduced the issue (verify.ts).
       if (needsReproduction(ctx.ledger, task)) {
-        return { ok: false, reason: `Issue #${task.issue} is not reproduced yet. Spawn the orchid:verifier subagent (not the implementer) to reproduce it and record the proof: orchid task repro ${task.id} --command "<command or test>" --output "<what is wrong>".`, patch, gate: "repro" };
+        return { ok: false, reason: `Issue #${task.issue} is not reproduced yet. Start an orchid:verifier worker (not the implementer) to reproduce it and record the proof: orchid task repro ${task.id} --command "<command or test>" --output "<what is wrong>".`, patch, gate: "repro" };
       }
       return { ok: true, patch };
     }
@@ -264,7 +264,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
             reason:
               `${task.id} is strict and needs a clean adversarial review of ${state.commit.slice(0, 10)}` +
               (review ? ` (the last one was ${review.verdict} on ${review.commit?.slice(0, 10) ?? "an unknown commit"})` : "") +
-              `. Have the orchid:reviewer subagent review it adversarially, then \`orchid task review ${task.id} --adversarial --verdict clean\`.`,
+              `. Have an orchid:reviewer worker review it adversarially, then \`orchid task review ${task.id} --adversarial --verdict clean\`.`,
             gate: "review",
           };
         }
