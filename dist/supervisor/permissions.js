@@ -218,44 +218,69 @@ const RECURSIVE_OTHERS = {
 };
 /**
  * Whether a command reads every file under the folders it is given (#226): each read-only program
- * says so in READ_ONLY (grep -r, rg, find, diff -r, ls -R, du), the rest in RECURSIVE_OTHERS. Such
+ * says so in READ_ONLY (grep, rg, find, diff -r, ls -R, du), the rest in RECURSIVE_OTHERS. Such
  * a folder is judged as a search root, like the Grep tool's: refused when a protected path lies
  * under it.
  */
 export function recursiveReader(words) {
-    const name = path.basename(words[0] ?? "").replace(/\.exe$/i, "").toLowerCase();
+    const name = programName(words);
     const r = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name].recurses : Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name] : "never";
     return recurses(words.slice(1), r);
 }
+const programName = (words) => path.basename(words[0] ?? "").replace(/\.exe$/i, "").toLowerCase();
+function reachOf(words) {
+    const ro = Object.hasOwn(READ_ONLY, programName(words)) ? READ_ONLY[programName(words)] : undefined;
+    const recursive = recursiveReader(words);
+    return { program: words[0] ?? "", recursive, whole: recursive || ro?.reads === "contents", follows: ro?.followsLinks?.(words.slice(1)) ?? false };
+}
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
 const everythingUnder = (dir) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
+const isDirectory = (p) => {
+    try {
+        return statSync(p).isDirectory();
+    }
+    catch {
+        return false;
+    }
+};
+/**
+ * The first path a command names that `judge` flags, or that reaches where Orchid cannot judge. Every
+ * word of every command is a path from the folder it runs in (#226 round 5): a bare name after `cd`
+ * (`cd ~ && cat .netrc`) as much as `~/.netrc`; an option's value too, after `=` (`--file=x`) or
+ * attached to a short option (`-fx`, `-nfx`: each place it may start). A redirect target likewise.
+ * A relative path from a folder Orchid cannot follow (after a `cd` in a case arm, or to a glob) may
+ * be anywhere, so it is a hit; as is a folder given to a program that follows the links in it.
+ */
 export function pathInCommand(command, cwd, judge) {
     let hit;
     const win = process.platform === "win32";
-    // A word that may name a path: a separator, `~`, a glob (`*.md`, `.git-credential?`), or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
-    const pathLike = (v) => /[/~*?[]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
+    const absolute = (w) => w.startsWith("~") || path.isAbsolute(windowsPath(w));
     /**
      * Judge one word as every path bash may make of it (#226): braces first (`{,~/.ssh/}id_rsa`), then
      * `~` and `~name`, each alternative a path or a pattern judged by its literal part (`~/.ssh/id_*`).
-     * A folder a recursive reader is given is judged as `<folder>/*`. A word Orchid cannot judge
-     * (too many alternatives, a `~name` it cannot look up) is a hit. A
-     * redirect target is always a path (`any`); an argument only when it looks like one.
+     * A folder a program reads whole is judged as `<folder>/*`. A word Orchid cannot judge (too many
+     * alternatives, a `~name` it cannot look up, a relative path from an unknown folder) is a hit.
      */
-    const judgeWord = (dir, text, recursive, any = false) => {
+    const judgeWord = (dir, text, reach) => {
         const alts = braceWords(text);
         if (alts === undefined) {
             hit ??= text;
             return;
         }
         for (const alt of alts) {
-            if (!any && !pathLike(alt))
-                continue;
-            const w = win ? windowsWord(alt) : alt;
-            if (w === undefined)
+            let w = win ? windowsWord(alt) : alt;
+            if (w === undefined || w === "")
                 continue;
             // Drive-relative: no place to judge; unplacedInCommand refuses it, after the checks that can name a place.
             if (win && driveRelativeWord(w))
                 continue;
+            if (dir === UNKNOWN && !absolute(w)) {
+                hit ??= `${alt} (from a folder Orchid cannot follow)`;
+                continue;
+            }
+            // A bare name on Windows is the file Win32 makes of it: trailing dots and spaces dropped, a `:` stream its file.
+            if (win && !/[\\/]/.test(w) && !/^\.+$/.test(w))
+                w = w.replace(/:.*$/, "").replace(/[. ]+$/, "") || w;
             const places = expandWord(dir, w);
             if (places === undefined) {
                 hit ??= alt;
@@ -263,26 +288,49 @@ export function pathInCommand(command, cwd, judge) {
             }
             for (const p of places) {
                 hit ??= judge(p) ? p : undefined;
-                if (recursive)
+                if (reach.whole)
                     hit ??= judge(everythingUnder(p)) ? p : undefined;
+                if (reach.follows && (isDirectory(p) || /[*?[]/.test(p)))
+                    hit ??= `${p} (${reach.program} follows the links in it, which may lead anywhere)`;
             }
         }
     };
+    const plain = { program: "", recursive: false, whole: false, follows: false };
     walkCommands(command, cwd, (words, at) => {
-        const recursive = recursiveReader(words);
+        const reach = reachOf(words);
+        let operands = false;
         for (const word of words.slice(1)) {
             const w = expandDirs(word);
-            const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") && !w.startsWith("{") ? w.slice(w.indexOf("=") + 1) : w;
-            // A recursive reader's every operand may be a folder (`rg token homelink`), with or without a separator.
-            judgeWord(at.dir, v, recursive, recursive && !v.startsWith("-"));
+            if (!operands && w === "--") {
+                operands = true;
+                continue;
+            }
+            if (!operands && /^-./.test(w)) {
+                // An option: the value it carries, after `=` or attached to a short option, is judged like an operand.
+                if (w.startsWith("--")) {
+                    if (w.includes("="))
+                        judgeWord(at.dir, w.slice(w.indexOf("=") + 1), reach);
+                }
+                else
+                    for (let j = 2; j < w.length; j++)
+                        judgeWord(at.dir, w.slice(j), reach);
+                continue;
+            }
+            judgeWord(at.dir, w, reach);
+            // `name=value` (make, dd if=...): the value too.
+            if (w.includes("=") && !/^[/~{]/.test(w))
+                judgeWord(at.dir, w.slice(w.indexOf("=") + 1), reach);
         }
-        // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -r token`);
+        // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`);
         // which operand is its pattern and which a folder is not told apart, so the folder it runs in is judged always.
-        if (recursive && at.dir !== UNKNOWN)
-            hit ??= judge(everythingUnder(at.dir)) ? at.dir : undefined;
+        if (reach.recursive) {
+            hit ??= at.dir === UNKNOWN ? `${words[0]} (in a folder Orchid cannot follow)` : judge(everythingUnder(at.dir)) ? at.dir : undefined;
+            if (reach.follows)
+                hit ??= `${at.dir === UNKNOWN ? "." : at.dir} (${reach.program} follows the links in it, which may lead anywhere)`;
+        }
         return undefined;
     }, () => undefined, 0, (r, at) => {
-        judgeWord(at.dir, expandDirs(r.target.text), false, true);
+        judgeWord(at.dir, expandDirs(r.target.text), plain);
         return undefined;
     });
     // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative
@@ -422,7 +470,7 @@ function beyondPolicy(command, worker, context, config) {
     const extra = config.agentSandbox?.extraDenyRead ?? [];
     const secret = pathInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env));
     if (secret)
-        return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it). No agent reads them.` };
+        return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
     const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env));
     if (denied)
         return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env) ?? "", context.env) };

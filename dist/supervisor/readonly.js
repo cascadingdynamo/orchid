@@ -9,8 +9,18 @@
  * argument, or its check must allow only options known to be safe (`parseOptions`): GNU tools
  * take any prefix of a long option, so refusing named options is walked around by abbreviating
  * them. The programs with `anyArgs` have no option that writes or runs anything, so no
- * abbreviation can reach one. find's predicates and rg's options are not abbreviated by those
- * programs, so their refusals are exact.
+ * abbreviation can reach one. rg's options are not abbreviated by rg, so its refusals are exact.
+ *
+ * In Claude Code's Bash tool, which supervised agents use, `grep` and `find` are shell functions
+ * that run Claude Code's own ugrep (`-G --ignore-files --hidden -I`) and bfs, on Linux, macOS and in
+ * Git Bash; elsewhere they are GNU's. So grep's and find's options are allowed only where both
+ * readings are known (#226 round 5), and grep counts as always recursing: ugrep reads a folder it
+ * is given without -r, and recurses on `-NUM` and with no file at all.
+ *
+ * Links: no allowed option makes a program follow a symlink it finds inside a folder (grep -R/-S,
+ * rg -L, find -L/-follow, ls -L, du -L are refused); a link named on the command line is judged
+ * where it leads. GNU diff follows the links in a folder it compares by default, so a folder given
+ * to diff without --no-dereference counts as reaching anywhere (`followsLinks`).
  *
  * awk is not here: its program reads any file (`getline < f`), runs commands (`system()`, `| cmd`),
  * writes (`print > f`) and prints the environment (ENVIRON), and gawk adds `@include` and `-f`, so
@@ -233,7 +243,6 @@ const uniqCheck = (args) => {
         return "Run uniq with its counting and comparing options only.";
     return parsed.positional.length > 1 ? "Give uniq one input at most; it writes to a second name." : undefined;
 };
-const FIND_ADVICE = "Use find only to list, without -exec, -ok, -delete or -fprint; read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
 /**
  * Whether `given` (`--dir`, the part before any `=`) may be GNU getopt's abbreviation of `name`:
  * getopt takes any prefix of at least `--x` that is unambiguous. Ambiguity is not judged: a prefix
@@ -293,7 +302,93 @@ function refuseFiles0(program) {
         return undefined;
     };
 }
-const GREP = { check: anyArgs, recurses: { short: "rR", long: ["--recursive", "--dereference-recursive"], valued: [{ short: "d", long: "--directories", values: ["recurse"] }] } };
+const GREP_ADVICE = "Run grep with its common options only (-r -i -n -l -c -v -w -x -o -E -F -e -f -A -B -C -m --include --exclude ...): not -R or -S, which follow links out of the folder, nor -d, -D, --depth or any option Orchid does not list.";
+/**
+ * The grep options that read the same in GNU grep and in Claude Code's ugrep, and only read. Not
+ * -R/--dereference-recursive or ugrep's -S/--dereference-files (follow links), -d/-D/--depth
+ * (ugrep's recursion and devices), -z/-Z (ugrep: archives and fuzzy), ugrep's --filter, --pager,
+ * --view, --config, --save-config, -Q (run programs or write a file), --from and --include-from
+ * (read names from a file Orchid does not see), or anything else. `-NUM` is context in GNU grep
+ * and a recursion depth in ugrep: grep counts as always recursing, so either is judged.
+ */
+const GREP_OPTIONS = {
+    flags: "abcEFGHhIiLlnoqsTvwxPr0123456789",
+    valued: "efmABC",
+    long: [
+        "--text", "--count", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--with-filename", "--no-filename",
+        "--ignore-case", "--no-ignore-case", "--files-with-matches", "--files-without-match", "--line-number", "--only-matching", "--quiet",
+        "--silent", "--no-messages", "--initial-tab", "--invert-match", "--word-regexp", "--line-regexp", "--recursive", "--byte-offset",
+        "--null", "--line-buffered", "--color", "--colour", "--help", "--version",
+    ],
+    longValued: ["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--include", "--exclude", "--exclude-dir", "--label", "--binary-files"],
+    longOptional: ["--color", "--colour"],
+};
+const grepCheck = (args) => ("unknown" in parseOptions(args, GREP_OPTIONS) ? GREP_ADVICE : undefined);
+const GREP = { check: grepCheck, recurses: "always", reads: "contents", followsLinks: (args) => GREP_FOLLOWS(args) };
+const FIND_ADVICE = "Use find only to list, with its tests (-name, -path, -type, -size, -mtime, -newer, ...), -maxdepth, -prune and -print/-print0/-printf/-ls: not -L or -follow, -exec, -ok, -delete, -rm, -fprint, -fls or -files0-from. Read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
+/**
+ * find's primaries that only test or print to stdout, in GNU find and in bfs (Claude Code's find),
+ * by exact name (neither abbreviates). Global options first: -H and -P (links on the command line
+ * only, which the credential check judges where they lead), -O<level>, and bfs's -E -X -s -x -d.
+ * Not -L or -follow (follow every link), -exec/-execdir/-ok/-okdir (run), -delete/-rm (delete),
+ * -fprint/-fprint0/-fprintf/-fls (write a file), -files0-from (names from a file), -D, -exit, or
+ * anything else. A primary listed as taking no value never hides the next word; one that takes a
+ * value takes exactly the next word, as both programs do.
+ */
+const FIND_LEADING = /^-(?:[HPEXsxd]|O\d)$/;
+const FIND_FLAGS = new Set([
+    "!", "(", ")", ",", "-not", "-and", "-or", "-a", "-o", "-depth", "-d", "-xdev", "-mount", "-noleaf", "-ignore_readdir_race", "-noignore_readdir_race",
+    "-daystart", "-warn", "-nowarn", "-empty", "-executable", "-readable", "-writable", "-true", "-false", "-nouser", "-nogroup", "-prune", "-quit",
+    "-print", "-print0", "-ls", "-printx", "-hidden", "-nohidden", "-sparse", "-xattr", "-noerror", "-status", "-unique", "-color", "-nocolor",
+    "-exclude", "-help", "-version", "--help", "--version",
+]);
+const FIND_VALUED = new Set([
+    "-maxdepth", "-mindepth", "-regextype", "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname",
+    "-ilname", "-type", "-xtype", "-size", "-perm", "-user", "-group", "-uid", "-gid", "-links", "-inum", "-samefile", "-newer", "-anewer",
+    "-cnewer", "-Bnewer", "-amin", "-atime", "-cmin", "-ctime", "-mmin", "-mtime", "-Bmin", "-Btime", "-used", "-fstype", "-printf", "-context",
+    "-since", "-asince", "-Bsince", "-csince", "-msince", "-xattrname", "-limit",
+]);
+const FIND_OPERATORS = new Set(["!", "(", ")", ","]);
+function findCheck(args) {
+    let i = 0;
+    while (i < args.length && FIND_LEADING.test(args[i]))
+        i++;
+    // The folders to search: every word before the first that starts the expression.
+    while (i < args.length && !args[i].startsWith("-") && !FIND_OPERATORS.has(args[i]))
+        i++;
+    for (; i < args.length; i++) {
+        const a = args[i];
+        if (FIND_FLAGS.has(a))
+            continue;
+        if (FIND_VALUED.has(a) || /^-newer[aBcmt][aBcmt]$/.test(a)) {
+            if (++i >= args.length)
+                return FIND_ADVICE;
+            continue;
+        }
+        return FIND_ADVICE;
+    }
+    return undefined;
+}
+/** Refused options: short letters (also bundled) and long names, each in any abbreviation GNU accepts (gnuLong). */
+function refuseOptions(options, advice) {
+    return (args) => (recurses(args, options) ? advice : undefined);
+}
+/** Every check in turn; the first refusal. */
+function allOf(...checks) {
+    return (args) => checks.map((c) => c(args)).find((r) => r !== undefined);
+}
+/** GNU diff compares a link it finds in a folder as the file it leads to, unless --no-dereference (any abbreviation). */
+const diffFollows = (args) => {
+    const end = args.indexOf("--");
+    return !(end < 0 ? args : args.slice(0, end)).some((a) => gnuLong(a.split("=")[0], "--no-dereference"));
+};
+/** The options that make a program follow every link it finds (GNU abbreviations included), as a followsLinks test. */
+const followsWith = (options) => (args) => recurses(args, options);
+const GREP_FOLLOWS = followsWith({ short: "RS", long: ["--dereference-recursive", "--dereference-files"] });
+const RG_FOLLOWS = followsWith({ short: "L", long: ["--follow"] });
+/** ls -L and du -L: -H and --dereference-command-line follow only the links named, which are judged where they lead. */
+const LS_FOLLOWS = { short: "L", long: ["--dereference"] };
+const findFollows = (args) => args.includes("-L") || args.includes("-follow");
 /**
  * jq reads files its program names, not only its operands (#226): `import "x" as $m` and
  * `include "x"` load a module from the library path (-L, and ~/.jq by default), so `-L ~` with
@@ -357,42 +452,43 @@ const jqCheck = (args) => {
  * home folder.
  */
 export const READ_ONLY = {
-    cat: { check: anyArgs, recurses: "never" },
-    head: { check: anyArgs, recurses: "never" },
-    tail: { check: anyArgs, recurses: "never" },
-    wc: { check: refuseFiles0("wc"), recurses: "never" },
-    ls: { check: anyArgs, recurses: { short: "R", long: ["--recursive"] } },
+    cat: { check: anyArgs, recurses: "never", reads: "contents" },
+    head: { check: anyArgs, recurses: "never", reads: "contents" },
+    tail: { check: anyArgs, recurses: "never", reads: "contents" },
+    wc: { check: refuseFiles0("wc"), recurses: "never", reads: "contents" },
+    ls: { check: refuseOptions(LS_FOLLOWS, "Run ls without -L or --dereference, which follow links out of the folder."), recurses: { short: "R", long: ["--recursive"] }, reads: "names", followsLinks: followsWith(LS_FOLLOWS) },
     grep: GREP,
     egrep: GREP,
     fgrep: GREP,
-    // --pre runs a program on every file it searches, and --hostname-bin runs a program to
-    // name the host for hyperlinks. rg does not accept abbreviated long options.
-    rg: { check: refuseFlags(["--pre", "--hostname-bin"], "Run rg without --pre or --hostname-bin."), recurses: "always" },
-    find: { check: refuseFlags(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"], FIND_ADVICE), recurses: "always" },
-    // diff -r compares two folders file by file and prints what differs: their contents.
-    diff: { check: anyArgs, recurses: { short: "r", long: ["--recursive"] } },
-    cmp: { check: anyArgs, recurses: "never" },
-    comm: { check: anyArgs, recurses: "never" },
-    jq: { check: jqCheck, recurses: "never" },
-    sort: { check: sortCheck, recurses: "never" },
-    uniq: { check: uniqCheck, recurses: "never" },
-    sed: { check: sedCheck, recurses: "never" },
-    cut: { check: anyArgs, recurses: "never" },
-    tr: { check: anyArgs, recurses: "never" },
-    nl: { check: anyArgs, recurses: "never" },
-    column: { check: anyArgs, recurses: "never" },
-    stat: { check: anyArgs, recurses: "never" },
-    du: { check: refuseFiles0("du"), recurses: "always" },
-    df: { check: anyArgs, recurses: "never" },
-    realpath: { check: anyArgs, recurses: "never" },
-    readlink: { check: anyArgs, recurses: "never" },
-    basename: { check: anyArgs, recurses: "never" },
-    dirname: { check: anyArgs, recurses: "never" },
-    pwd: { check: anyArgs, recurses: "never" },
-    which: { check: anyArgs, recurses: "never" },
-    echo: { check: anyArgs, recurses: "never" },
-    printf: { check: refuseFlags(["-v"], "Run printf without -v."), recurses: "never" },
-    true: { check: anyArgs, recurses: "never" },
+    // --pre runs a program on every file it searches, --hostname-bin runs a program to name the host
+    // for hyperlinks, and -L/--follow follow links out of the folder. rg does not abbreviate options.
+    rg: { check: refuseFlags(["--pre", "--hostname-bin", "-L", "--follow"], "Run rg without --pre, --hostname-bin or -L/--follow."), recurses: "always", reads: "contents", followsLinks: RG_FOLLOWS },
+    find: { check: findCheck, recurses: "always", reads: "names", followsLinks: findFollows },
+    // diff -r compares two folders file by file and prints what differs: their contents. Without -r
+    // it compares the files two folders share, and it follows the links in them unless --no-dereference.
+    diff: { check: anyArgs, recurses: { short: "r", long: ["--recursive"] }, reads: "contents", followsLinks: diffFollows },
+    cmp: { check: anyArgs, recurses: "never", reads: "contents" },
+    comm: { check: anyArgs, recurses: "never", reads: "contents" },
+    jq: { check: jqCheck, recurses: "never", reads: "contents" },
+    sort: { check: sortCheck, recurses: "never", reads: "contents" },
+    uniq: { check: uniqCheck, recurses: "never", reads: "contents" },
+    sed: { check: sedCheck, recurses: "never", reads: "contents" },
+    cut: { check: anyArgs, recurses: "never", reads: "contents" },
+    tr: { check: anyArgs, recurses: "never", reads: "names" },
+    nl: { check: anyArgs, recurses: "never", reads: "contents" },
+    column: { check: anyArgs, recurses: "never", reads: "contents" },
+    stat: { check: anyArgs, recurses: "never", reads: "names" },
+    du: { check: allOf(refuseFiles0("du"), refuseOptions(LS_FOLLOWS, "Run du without -L or --dereference, which follow links out of the folder.")), recurses: "always", reads: "names", followsLinks: followsWith(LS_FOLLOWS) },
+    df: { check: anyArgs, recurses: "never", reads: "names" },
+    realpath: { check: anyArgs, recurses: "never", reads: "names" },
+    readlink: { check: anyArgs, recurses: "never", reads: "names" },
+    basename: { check: anyArgs, recurses: "never", reads: "names" },
+    dirname: { check: anyArgs, recurses: "never", reads: "names" },
+    pwd: { check: anyArgs, recurses: "never", reads: "names" },
+    which: { check: anyArgs, recurses: "never", reads: "names" },
+    echo: { check: anyArgs, recurses: "never", reads: "names" },
+    printf: { check: refuseFlags(["-v"], "Run printf without -v."), recurses: "never", reads: "names" },
+    true: { check: anyArgs, recurses: "never", reads: "names" },
 };
 export const READ_ONLY_NAMES = Object.keys(READ_ONLY);
 /** Undefined when `words` is a read-only program with safe arguments; else why not, or null when it is no read-only program. */
