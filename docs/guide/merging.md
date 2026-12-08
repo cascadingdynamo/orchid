@@ -80,6 +80,9 @@ with the diff pinned before cleanup can delete the branch ([blind review](honest
 A run's commit that the default branch already had when the run was recorded is never counted
 as the task's own work, with or without a stream.
 
+A spike stream never lands: Orchid does not push it, open its PR or merge it, and `orchid stream
+update --status merged` refuses it even with `--force` ([spikes](building-well.md#spikes)).
+
 ## The main-landing refusal
 
 A pre-tool-use hook refuses, for every session, any command that would move main locally, and

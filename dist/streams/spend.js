@@ -19,14 +19,17 @@ export function nextMonthStart(now) {
 export function recordSpend(i) {
     const before = i.last.get(i.sessionId) ?? 0;
     const delta = Math.max(0, i.cost >= before ? i.cost - before : i.cost);
-    i.last.set(i.sessionId, i.cost);
-    if (delta <= 0)
+    if (delta <= 0) {
+        i.last.set(i.sessionId, i.cost);
         return { delta: 0 };
+    }
     const month = monthOf(i.now);
     i.ledger.transaction(() => {
         i.ledger.setSessionCost(i.sessionId, (i.ledger.getSession(i.sessionId)?.cost_usd ?? 0) + delta);
         i.ledger.addSpent(month, i.billing, delta);
     });
+    // Only once the ledger has it: a failed write leaves the turn to be counted with the next total.
+    i.last.set(i.sessionId, i.cost);
     // The account database is shared and may fail; the project's own record and budget check go on without it.
     try {
         i.account?.addSpend(i.root, month, delta, i.billing);

@@ -164,6 +164,15 @@ Every project reads and writes the same file:
 - **The job queue** (`orchid run`) has always been machine-wide, so test runs and the one heavy
   slot are shared by every project.
 
+## What a spike shows you
+
+A spike's agent posts what it made in the spike's thread with `orchid share <file> --note "..."`:
+the file with its note on what to evaluate, and a revision as "revision 2" in the same thread.
+Replies there reach the agent. A file over the server's upload limit is gzipped once; if it
+still does not fit, the thread gets its path and size (and a preview, when there is one) and
+#alerts tells you. At its budget the thread says once that the agent was told to stop. Details
+and what is refused: [spikes](building-well.md#spikes).
+
 ## Channels by id, in a category
 
 Orchid finds each channel by name only the first time. It then saves the ids of the category,

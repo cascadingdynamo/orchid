@@ -1,0 +1,9 @@
+{
+  "name": "tally",
+  "version": "1.0.0",
+  "description": "Count lines, words and characters in text files.",
+  "type": "module",
+  "bin": { "tally": "src/cli.js" },
+  "scripts": { "test": "node --test test/tally.test.js" },
+  "license": "MIT"
+}

@@ -28,6 +28,18 @@ export class Account {
       CREATE TABLE IF NOT EXISTS claims (root TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS spend (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
     `);
+        // A spend table from before the billing column (#142's first version): its rows were API spend.
+        const columns = this.db.prepare("PRAGMA table_info(spend)").all().map((c) => c.name);
+        if (!columns.includes("billing")) {
+            this.db.exec(`
+        BEGIN;
+        CREATE TABLE spend_new (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
+        INSERT INTO spend_new (root, month, billing, usd) SELECT root, month, 'api', usd FROM spend;
+        DROP TABLE spend;
+        ALTER TABLE spend_new RENAME TO spend;
+        COMMIT;
+      `);
+        }
     }
     saveReading(r) {
         this.db.prepare("INSERT INTO readings (window, value) VALUES (?, ?) ON CONFLICT(window) DO UPDATE SET value = excluded.value").run(r.window ?? "usage", JSON.stringify(r));
@@ -72,6 +84,10 @@ export class Account {
     }
     close() {
         this.db.close();
+        // The next accountFromEnv for this file opens it afresh instead of handing out a closed one.
+        for (const [file, a] of open)
+            if (a === this)
+                open.delete(file);
     }
 }
 const open = new Map();
@@ -86,6 +102,15 @@ export function accountFromEnv(env = process.env) {
         open.set(file, a);
     }
     return a;
+}
+/**
+ * The account for a part of Orchid that takes extra environment (`options.env`): the process's
+ * own environment, which `orchid supervise` gives ORCHID_ACCOUNT_DB, with `options.env` on top.
+ * Extra environment adds to the process's and never hides its account: the daemon gives each
+ * supervisor only its agents' socket (#216). Resolve it once and keep the handle.
+ */
+export function accountFor(options = {}) {
+    return accountFromEnv({ ...process.env, ...options.env });
 }
 /** Each active project's fair share of `total` slots, by weight. Active: it holds a slot or wants one. */
 export function fairShares(total, claims) {

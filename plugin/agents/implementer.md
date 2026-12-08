@@ -37,6 +37,13 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
    your work is landed or fixed; it lands when its PR merges.
 8. Finish with a handoff (the orchid-handoff skill), then
    `orchid agent update <your id> --status done --summary "..."`.
+9. A spike (`orchid task show <task>` says kind spike) answers its plan's question; its code is
+   thrown away and never lands. Skip production tests, docs, health work, the self-check and
+   follow-up tasks. Show the owner what you made: `orchid share <file> --note "<what to evaluate,
+   and its limits>"` (a self-contained HTML page, a zip, a diagram, a report) or `orchid image`,
+   and iterate on their replies in the thread. Finish with what it taught:
+   `orchid task done <task> --finding "<what you learned>"`. At its budget Orchid tells you once:
+   then record the finding and stop. An ADR only for a meaningful architectural decision.
 
 Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):
 

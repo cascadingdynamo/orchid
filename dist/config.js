@@ -30,6 +30,7 @@ export const DEFAULT_CONFIG = {
     retryBudget: 2,
     repeatFailureLimit: 3,
     followUpCap: 3,
+    spikes: { budget: { minutes: 45, toolCalls: 60 } },
     bugs: DEFAULT_BUGS,
     orchestratorEditable: [...AGENT_STATE, "ROADMAP.md", "docs/"],
     requireLedgerEntryForAgents: true,
@@ -129,6 +130,13 @@ export function loadConfig(root) {
     config.discord = { ...DEFAULT_CONFIG.discord, ...(discord ?? {}) };
     if (typeof config.discord.showAgentImages !== "boolean")
         throw new Error(`${CONFIG_FILE}: discord.showAgentImages must be true or false`);
+    const spikes = raw.spikes;
+    config.spikes = { budget: { ...DEFAULT_CONFIG.spikes.budget, ...(spikes?.budget ?? {}) } };
+    for (const key of ["minutes", "toolCalls"]) {
+        const v = config.spikes.budget[key];
+        if (!Number.isInteger(v) || v < 1)
+            throw new Error(`${CONFIG_FILE}: spikes.budget.${key} must be a whole number, 1 or more`);
+    }
     config.branches = { ...DEFAULT_CONFIG.branches, ...(raw.branches ?? {}) };
     if (typeof config.branches.cleanup !== "boolean")
         throw new Error(`${CONFIG_FILE}: branches.cleanup must be true or false`);

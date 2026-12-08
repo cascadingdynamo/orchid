@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ownerResume } from "../../src/actors/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import type { Project } from "../../src/ledger/project.js";
@@ -190,15 +190,59 @@ describe("API budget (#142)", () => {
 
   it("still checks the budget, and alerts once, when the account total cannot be written", async () => {
     const env = { ORCHID_ACCOUNT_DB: path.join(tempDir(), "account.db") };
-    // The database the supervisor would write to is closed: every write fails.
-    accountFromEnv(env)!.close();
     const t = setup({ env });
+    // The supervisor's own handle (the shared one) is closed under it: every write fails.
+    accountFromEnv(env)!.close();
     await t.supervisor.start();
     await turns(t, 1);
     await stopped(t);
     const failed = t.alerts.filter((a) => a.includes("account total"));
     expect(failed).toHaveLength(1);
     expect(t.alerts.some((a) => a.startsWith("API budget reached: $12.00 of $10"))).toBe(true);
+  });
+
+  it("stops API work, with one alert, when the account database cannot be opened; a subscription goes on", async () => {
+    const dir = tempDir();
+    writeFileSync(path.join(dir, "not-a-folder"), "");
+    const env = { ORCHID_ACCOUNT_DB: path.join(dir, "not-a-folder", "account.db") };
+    const t = setup({ env });
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.runner.sessions).toHaveLength(0);
+    expect(t.alerts).toEqual([expect.stringContaining("the account database could not be opened")]);
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("over-budget");
+
+    const sub = setup({ env, billing: "subscription" });
+    await sub.supervisor.start();
+    expect(sub.supervisor.state).toBe("running");
+    expect(sub.alerts.filter((a) => a.includes("account database"))).toHaveLength(1);
+  });
+
+  it("stops API work when ending a turn throws, records nothing twice, and resumes once it is fixed", async () => {
+    const t = setup();
+    const failing = vi.spyOn(t.ledger, "setSessionCost").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+    await t.supervisor.start();
+    await stopped(t);
+    expect(t.runner.sessions[0]!.closed).toBe(true);
+    expect(t.alerts).toEqual([expect.stringContaining("disk I/O error")]);
+    expect(t.supervisor.budgetReason).toContain("disk I/O error");
+    failing.mockRestore();
+    expect(await ownerResume(t.ledger, t.supervisor, "owner")).toBe("resumed");
+    expect(t.supervisor.state).toBe("running");
+  });
+
+  it("refuses to start a turn once the month's spend is over the budget, whoever added it", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    await waitFor(() => t.ledger.apiSpent("2026-12") === 6 && !t.supervisor.status().turnActive, "the first turn");
+    // Spend added outside this session's turns (another session of this project, say).
+    t.ledger.addApiSpent("2026-12", 5);
+    t.supervisor.sendFromHuman("go");
+    await stopped(t);
+    expect(t.runner.sessions[0]!.received).not.toContain("go");
+    expect(t.alerts.filter((a) => a.includes("API budget"))).toEqual([expect.stringContaining("API budget reached: $11.00 of $10")]);
   });
 
   it("counts only API-billed spend: a project that moves from the subscription mid-month starts at its API spend", async () => {

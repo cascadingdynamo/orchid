@@ -12,6 +12,7 @@ import type { CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
+import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
@@ -174,6 +175,9 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   if (!s) throw new Error(`No stream ${stream}.`);
   if (!s.branch) throw new Error(`Stream ${stream} has no branch. Set it with orchid stream update ${stream} --branch <branch>.`);
   if (s.status === "merged" || s.status === "dropped") throw new Error(`Stream ${stream} is ${s.status}.`);
+  // Before the push: a spike's code never leaves this machine for main.
+  const spike = spikeNeverLands(ledger, stream);
+  if (spike) throw new Error(spike);
   const base = baseOf(config);
   if (s.branch === base) throw new Error(`Stream ${stream} is on ${base} itself; a PR needs a branch of its own.`);
   const remote = remoteOf(config);
@@ -311,6 +315,8 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
   const out: MergeOutcome = { merged: false, problems: [], warnings: [] };
+  const spike = spikeNeverLands(ledger, stream);
+  if (spike) return { ...out, problems: [spike] };
   const pr = await currentPr(ledger, pulls, stream);
   out.pr = pr;
   if (!pr) {
@@ -423,7 +429,8 @@ export function afterMerged(ledger: Ledger, name: string, root?: string): void {
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });
     // Only streams with work left need main now; a finished one gets it when it merges
     // (round 4: 12 of 23 workers only merged main into finished streams).
-    if (other.status === "open" && holdsSlot(ledger, other) && !awaitingMerge(ledger, other)) {
+    // A spike stream never lands, so main is never merged into it, and normal work never joins it (#136).
+    if (other.status === "open" && holdsSlot(ledger, other) && !awaitingMerge(ledger, other) && !isSpikeStream(ledger, other)) {
       const id = `${other.id}-sync-${name}`;
       if (!ledger.getTask(id)) ledger.addTask({ id, title: `Merge main into ${other.id} (after ${name} merged)`, status: "ready", lane: other.lane, stream_id: other.id, priority: 1 });
     }

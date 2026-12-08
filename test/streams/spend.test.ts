@@ -1,5 +1,6 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import Database from "../../src/db/sqlite.js";
 import { Account } from "../../src/streams/account.js";
 import { monthOf, nextMonthStart, recordSpend } from "../../src/streams/spend.js";
 import { onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
@@ -41,6 +42,12 @@ describe("API spend (#142)", () => {
     expect(ledger.apiSpent("2026-12")).toBeNaN();
     ledger.setSetting("api.spent.2026-12", "-3");
     expect(ledger.apiSpent("2026-12")).toBeNaN();
+    for (const bad of ["Infinity", "", "  ", "1e999"]) {
+      ledger.setSetting("api.spent.2026-11", bad);
+      expect(ledger.apiSpent("2026-11"), JSON.stringify(bad)).toBeNaN();
+    }
+    // No value yet is no spend.
+    expect(ledger.apiSpent("2026-10")).toBe(0);
     // A corrupt value is left as it is, for the owner to see, never overwritten.
     ledger.addSpent("2026-12", "api", 1);
     expect(ledger.getSetting("api.spent.2026-12")).toBe("-3");
@@ -82,6 +89,34 @@ describe("API spend (#142)", () => {
     expect(ledger.getSession("s1")!.cost_usd).toBeCloseTo(0.95);
     expect(ledger.apiSpent("2026-12")).toBeCloseTo(0.95);
     expect(account.spent("2026-12")).toBeCloseTo(0.95);
+  });
+
+  it("keeps the last running total only once the ledger has the turn, so a failed write is counted on the next turn", () => {
+    const { ledger, paths } = testProject(tempRepo());
+    const last = new Map<string, number>();
+    const rec = (cost: number) => recordSpend({ ledger, root: paths.root, sessionId: "s1", cost, last, now: Date.parse("2026-12-08T10:00:00Z"), billing: "api" }).delta;
+    expect(rec(1)).toBe(1);
+    vi.spyOn(ledger, "transaction").mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    });
+    expect(() => rec(3)).toThrow(/SQLITE_BUSY/);
+    // The failed turn's $2 is not lost: the next total counts from the last one recorded.
+    expect(rec(3.5)).toBe(2.5);
+    expect(ledger.apiSpent("2026-12")).toBe(3.5);
+  });
+
+  it("an account database from before the billing column keeps its rows as API spend", () => {
+    const file = path.join(tempDir(), "account.db");
+    const old = new Database(file);
+    old.exec("CREATE TABLE spend (root TEXT NOT NULL, month TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month)); INSERT INTO spend VALUES ('/p/a', '2026-12', 4);");
+    old.close();
+    const a = new Account(file);
+    onCleanup(() => a.close());
+    expect(a.spent("2026-12")).toBe(4);
+    a.addSpend("/p/a", "2026-12", 1, "api");
+    a.addSpend("/p/a", "2026-12", 2, "subscription");
+    expect(a.spent("2026-12")).toBe(5);
+    expect(a.spent("2026-12", undefined, "subscription")).toBe(2);
   });
 
   it("works without an account database", () => {

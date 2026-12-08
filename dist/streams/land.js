@@ -5,10 +5,10 @@ import { protectedChange } from "../authority/index.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
-import { spikeHold } from "../maintenance/ratchet.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
+import { isSpikeStream, spikeNeverLands } from "./spike.js";
 /** Tasks whose risk tier means the owner approves the landing. */
 export function highRiskTasks(ledger, stream) {
     return streamTasks(ledger, stream).filter((t) => t.risk === "high");
@@ -133,15 +133,15 @@ export async function finishMerge(env, stream) {
     return after;
 }
 /**
- * Land one stream: the spike ratchets, then every merge check, then the pre-merge blind review of
+ * Land one stream: never a spike stream (spike.ts); then every merge check, then the pre-merge blind review of
  * a PR touching a critical area (pre-merge.ts, for everyone, the owner too), then (for high-risk
  * work or protected files) the owner's yes, then the merge through the forge and what follows it.
  * `owner` is true when the owner runs it themselves, which is their yes.
  */
 export async function landStream(env, stream, o = {}) {
-    const spike = spikeHold(env.ledger, env.config, stream);
-    if (spike.block)
-        return { merged: false, problems: [spike.block], warnings: spike.notes, after: [] };
+    const spike = spikeNeverLands(env.ledger, stream);
+    if (spike)
+        return { merged: false, problems: [spike], warnings: [], after: [] };
     const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
     let asked;
     const r = await mergeStreamPr(env, stream, (pr) => {
@@ -161,7 +161,7 @@ export async function landStream(env, stream, o = {}) {
         asked = held.question;
         return held.hold;
     });
-    const out = { ...r, warnings: [...spike.notes, ...r.warnings], asked, after: [] };
+    const out = { ...r, warnings: r.warnings, asked, after: [] };
     if (!r.merged)
         return out;
     out.after = await finishMerge(env, stream);
@@ -170,7 +170,8 @@ export async function landStream(env, stream, o = {}) {
 /**
  * The daemon's pass: every finished stream (all tasks done, waiting to merge) gets its PR opened
  * if it has none, its links written if they are missing, and is merged once it may be. Where
- * streams don't land through PRs this does nothing. Reports only what changed since last pass.
+ * streams don't land through PRs this does nothing, and a spike stream (spike.ts) is never
+ * touched. Reports only what changed since last pass.
  */
 export async function landReady(env) {
     const { ledger, root, config, pulls } = env;
@@ -178,7 +179,7 @@ export async function landReady(env) {
         return [];
     const out = [];
     for (const s of ledger.listStreams()) {
-        if (!s.branch || !awaitingMerge(ledger, s) || !streamTasks(ledger, s.id).length)
+        if (!s.branch || !awaitingMerge(ledger, s) || !streamTasks(ledger, s.id).length || isSpikeStream(ledger, s))
             continue;
         let report;
         try {

@@ -88,7 +88,9 @@ import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
-import { healthOn, healthRecord, isSpike, ratchetFailures, spikeHold } from "../maintenance/ratchet.js";
+import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { shareArtifact } from "../ledger/artifacts.js";
+import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
@@ -563,8 +565,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.err(outcome.warning);
       return false;
     }
-    // At done, warnings raised while the task was worked on need a reason too, or a fix.
-    if (outcome.applied && to === "done" && !opts.force) {
+    // At done, warnings raised while the task was worked on need a reason too, or a fix. Not for
+    // a spike: no production gate applies to code that is thrown away (#136).
+    if (outcome.applied && to === "done" && !opts.force && !isSpikeTask(p.ledger, id)) {
       // Findings fixed on a newer commit drop out first, so only what is still there is listed.
       const cwd = taskWorktree(ctx, task);
       refreshReview(p.ledger, config, task, cwd, gitState(cwd).commit);
@@ -591,7 +594,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             agent_id: `ratchet-escalation:${id}`,
             kind: "choose",
             text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
-            options: ["Re-plan the task", "Grant an exception", "Make it a spike", "Drop it"],
+            // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
+            options: ["Re-plan the task", "Grant an exception", "Drop it"],
             recommend: "Re-plan the task",
             why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
           });
@@ -617,13 +621,31 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const a of p.ledger.listAgents().filter((x) => x.task_id === id && x.status === "stalled")) {
         p.ledger.updateAgent(a.id, { status: "done", last_summary: `${id} was finished by another agent.` });
       }
+      spikeFinished(task.stream_id);
     }
     refresh();
     // Done on a branch is built: the word "done" alone claims more than the gate checked.
-    deps.out(`${id}: ${to === "done" ? statusLabel(p.ledger, p.ledger.getTask(id)!) : to}`);
+    deps.out(`${id}: ${to === "done" ? (isSpikeTask(p.ledger, id) ? "done (a spike: its finding is in the stream notes)" : statusLabel(p.ledger, p.ledger.getTask(id)!)) : to}`);
     return true;
   };
   let taskExit = 0;
+
+  /** An agent working on one task posts for that task only: a --task naming another is refused (the owner may name any). */
+  const ownTaskOnly = (named: string | undefined, command: string) => {
+    const own = deps.env.ORCHID_TASK_ID;
+    if (named && own && named !== own && me().kind !== "owner") throw new Error(`Refused: you work on ${own}, so orchid ${command} posts for ${own} only, not ${named}.`);
+  };
+
+  /** A spike stream with every task done or dropped is finished: dropped, branch archived here, slot free (#136). */
+  const spikeFinished = (stream: string | null | undefined) => {
+    if (!stream) return;
+    const p = open();
+    const config = loadConfig(p.paths.root);
+    const r = finishSpikeStream(p.ledger, { root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, stream);
+    if (!r) return;
+    const branch = r.branch ? (r.archive ? ` Branch ${r.branch} is kept, archived here as ${r.archive}.` : ` Branch ${r.branch} is kept (${r.problem ?? "not archived"}).`) : "";
+    deps.out(`Spike stream ${stream} is finished: nothing from it lands on main, and its slot is free.${branch}`);
+  };
 
   /** The roadmap phase (level-2 heading) a roadmap reference sits under: the goal roadmap work serves. */
   const roadmapPhaseOf = (ref: string): string | undefined => {
@@ -723,6 +745,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         stream = open().ledger.listStreams().find((x) => takesNewWork(open().ledger, x) && ownsPath(x.owned_paths, rel))?.id;
       }
       if (stream && !open().ledger.getStream(stream)) throw new Error(`No stream ${stream}`);
+      const mixed = stream ? kindMix(open().ledger, stream, [{ task: id, spike: opts.kind === "spike" }]) : undefined;
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       // An agent filing work while on a task files it as that task's follow-up.
       const parent: string | undefined = opts.parent ?? (me().kind !== "owner" && deps.env.ORCHID_TASK_ID ? deps.env.ORCHID_TASK_ID : undefined);
       let milestone: string | undefined = opts.milestone;
@@ -785,7 +809,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((id: string, kind: string) => {
       if (!(TASK_KINDS as string[]).includes(kind)) throw new Error(`kind must be one of ${TASK_KINDS.join(", ")}`);
       const p = open();
-      if (!p.ledger.getTask(id)) throw new Error(`No task with id ${id}`);
+      const t = p.ledger.getTask(id);
+      if (!t) throw new Error(`No task with id ${id}`);
+      requireKindChange(p.ledger, me(), t, taskKind(p.ledger, id), kind);
+      const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: kind === "spike" }]) : undefined;
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       setTaskKind(p.ledger, id, kind as TaskKind);
       refresh();
       deps.out(`${id} is a ${kind} task.${kind === "feature" || kind === "foundation" ? " Its plan needs a spec: orchid spec template." : ""}`);
@@ -852,8 +880,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((id: string, opts: { reason?: string }) => {
       const t = open().ledger.updateTask(id, { status: "dropped" });
       open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
-      refresh();
       deps.out(`${t.id}: dropped`);
+      spikeFinished(t.stream_id);
+      refresh();
     });
 
   task
@@ -881,12 +910,30 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   task
     .command("done <id>")
-    .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree.")
+    .description("verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.")
     .option("--force", "owner only: move past the gate anyway (logged)")
     .option("--reason <text>", "in warn mode, why it is right to go past the warnings (one line, logged)")
-    .action((id: string, opts: { force?: boolean; reason?: string }) => {
+    .option("--finding <text>", "for a spike: what it taught, in a sentence or two (added to the stream notes)")
+    .action((id: string, opts: { force?: boolean; reason?: string; finding?: string }) => {
+      if (opts.finding !== undefined) recordFinding(id, opts.finding);
       if (!move(id, "done", { force: opts.force, reason: opts.reason })) taskExit = 1;
     });
+
+  /** A spike's finding: one line in its stream's notes (which fresh agents read) and the event the done gate reads. */
+  const recordFinding = (id: string, text: string) => {
+    const p = open();
+    const t = p.ledger.getTask(id);
+    if (!t) throw new Error(`No task with id ${id}`);
+    if (!isSpikeTask(p.ledger, id)) throw new Error(`${id} is not a spike; --finding is for spikes. Put notes in orchid stream note <stream> "...".`);
+    if (!text.trim()) throw new Error("--finding needs the finding: what the spike taught, in a sentence or two.");
+    const line = findingLine(id, text);
+    if (t.stream_id) {
+      const notes = streamNotesPath(p.paths.dir, t.stream_id);
+      mkdirSync(path.dirname(notes), { recursive: true });
+      appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: ${line}\n`);
+    }
+    p.ledger.logEvent(SPIKE_FINDING, { task: id, stream: t.stream_id, text: text.replace(/\s+/g, " ").trim() });
+  };
 
   const warn = program.command("warn").description("Warn-mode warnings: each names the file, line, rule and fix; going past one takes a one-line reason.");
   warn
@@ -1187,6 +1234,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const config = loadConfig(p.paths.root);
       const tasks: string[] = opts.task ?? [];
+      const mixed = kindMix(p.ledger, name, tasks.map((t) => ({ task: t, spike: isSpikeTask(p.ledger, t) })));
+      if (mixed) throw new Error(`Refused: ${mixed}`);
       const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
       const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
       if (!waitingOn.length) {
@@ -1301,6 +1350,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.status === "merged") requireOwner(me(), "stream.merged");
       if (opts.force) requireOwner(me(), "force");
       if (!p.ledger.getStream(name)) throw new Error(`No stream with id ${name}`);
+      // A dropped spike stream was finished by design: reopening it is the owner's (#136).
+      const current = p.ledger.getStream(name)!;
+      if (opts.status && opts.status !== current.status && (current.status === "dropped" || current.status === "merged") && spikeStreamEver(p.ledger, name)) requireOwner(me(), "stream.reopen-spike");
+      // A spike never lands, so it is never recorded as merged either; --force does not change that.
+      const spike = opts.status === "merged" ? spikeNeverLands(p.ledger, name) : undefined;
+      if (spike) {
+        deps.err(`Refused: ${spike}`);
+        taskExit = 1;
+        return;
+      }
       const worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
       const at = worktree ? streamPlaceCheck(p.ledger, p.paths.root, name, worktree, false) : undefined;
       if (at && "problem" in at) {
@@ -1356,7 +1415,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           }
         }
       }
-      if (opts.status === "merged" && spikeHeld(name, !!opts.force)) return;
       const updated = p.ledger.updateStream(name, {
         status: opts.status as StreamStatus | undefined,
         owned_paths: opts.owns,
@@ -1373,17 +1431,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (const l of tidy.left) deps.err(l);
       }
     });
-
-  /** A spike skips ratchets while it explores, but cannot reach main until they pass. True when held. */
-  const spikeHeld = (name: string, force: boolean): boolean => {
-    const p = open();
-    const hold = spikeHold(p.ledger, loadConfig(p.paths.root), name, force);
-    for (const n of hold.notes) deps.err(n);
-    if (!hold.block) return false;
-    deps.err(hold.block);
-    taskExit = 1;
-    return true;
-  };
 
   const mergeEnv = () => {
     const p = open();
@@ -1450,7 +1497,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const r = tidyBranches(
         { root: p.paths.root, remote: remoteOf(config), base: baseOf(config) },
-        { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, me().id) },
+        { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), localOnly: spikeBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, me().id) },
       );
       if (!r.done.length && !r.left.length) return deps.out("Nothing to tidy.");
       for (const l of r.done) deps.out(l);
@@ -1460,11 +1507,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   branch
     .command("restore <name>")
-    .description("Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote.")
+    .description("Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote (a spike's branch here only).")
     .action((name: string) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name));
+      // A spike branch comes back here only: spike code is never pushed (#136).
+      const msg = restoreBranch({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, name, removedTip(p.ledger, name), { local: spikeBranches(p.ledger).has(name) });
       p.ledger.logEvent("branch.restored", { branch: name }, me().id);
       deps.out(msg);
     });
@@ -1921,6 +1969,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--question <id>", "show it in #inbox with this question", parseIntStrict)
     .action((file: string, opts: { caption?: string; task?: string; stream?: string; question?: number }) => {
       const p = open();
+      ownTaskOnly(opts.task, "image");
       const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
       const task = taskId ? p.ledger.getTask(taskId) : undefined;
       if (taskId && !task) throw new Error(`No task ${taskId}.`);
@@ -1938,6 +1987,46 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const post = postImage(p.ledger, p.paths.dir, roots, path.resolve(deps.cwd, file), { caption: opts.caption, stream, task: taskId, question: opts.question, agent }, me().kind === "owner" ? "cli" : "agent");
       const where = post.question ? `#inbox with question #${post.question}` : post.stream ? `stream ${post.stream}'s thread` : "#orchestrator";
       deps.out(`Image ${post.id} (${post.name}) will appear in ${where}.`);
+    });
+
+  program
+    .command("share <file>")
+    .description("Spikes: share a file the spike made (an HTML prototype, a zip, a diagram, a report, data) in the spike's Discord thread, with a note on what to evaluate. Refused: files that hold or look like secrets, and HTML using common ways a page reaches other hosts (best effort).")
+    .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
+    .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
+    .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
+    .action((file: string, opts: { note: string; task?: string; preview?: string }) => {
+      const p = open();
+      ownTaskOnly(opts.task, "share");
+      const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
+      if (!taskId) throw new Error("Which spike? Pass --task <id>.");
+      const task = p.ledger.getTask(taskId);
+      if (!task) throw new Error(`No task ${taskId}.`);
+      if (!isSpikeTask(p.ledger, taskId)) throw new Error(`${taskId} is not a spike; orchid share is for spikes. Share a picture with orchid image.`);
+      if (!task.stream_id) throw new Error(`${taskId} has no stream, so it has no thread to share in. Open one: orchid stream open <name> --task ${taskId}.`);
+      // The same places a picture may come from (orchid image).
+      const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root };
+      const roots = [
+        p.paths.root,
+        ...p.ledger.listStreams().flatMap((x) => (x.worktree ? [x.worktree] : [])),
+        ...p.ledger.listAgents().flatMap((a) => (a.worktree_path ? [a.worktree_path] : [])),
+        taskWorktree(ctx, task),
+      ];
+      const rel = (real: string) => {
+        for (const r of [...roots].sort((a, b) => b.length - a.length)) {
+          const base = tryReal(r) ?? r;
+          const x = path.relative(base, real);
+          if (x && !x.startsWith("..") && !path.isAbsolute(x)) return x.split(path.sep).join("/");
+        }
+        return path.basename(real);
+      };
+      const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
+      const post = shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
+      // The record is the stream notes, not the Discord message.
+      const notes = streamNotesPath(p.paths.dir, task.stream_id);
+      mkdirSync(path.dirname(notes), { recursive: true });
+      appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: artifact: ${post.file} — posted ${post.name}${post.revision > 1 ? ` (revision ${post.revision})` : ""}${post.kept ? " (too large to check or upload; kept here)" : ""}: ${post.note}\n`);
+      deps.out(post.kept ? `${post.name} is too large to check, so it stays here (${post.file}); its path and size go to stream ${task.stream_id}'s thread.` : `${post.name} (artifact ${post.id}) will appear in stream ${task.stream_id}'s thread.`);
     });
 
   const gates = program.command("gates").description("The task and code gates.");

@@ -107,8 +107,11 @@ it does not start the orchestrator and says so once.
   before starting one); nothing stops a turn while it runs. One long turn, or several workers
   running in parallel inside one turn, can spend well past the budget before that check. Set
   the budget with that room in mind, and keep a hard limit on the API account itself.
-- **When the count cannot be read.** If this month's spend in the ledger is not a number, Orchid
-  stops as if over the budget, and one alert names the setting to fix.
+- **When spend cannot be counted.** If this month's spend in the ledger is not a number, the
+  shared account database does not open, or recording a turn's spend fails, Orchid stops API work
+  as if over the budget, and one alert names the cause. Fix it, then resume. With
+  `apiBudget.accountMonthlyUsd` set, a failed write to the account total stops work too; without
+  it, one alert says the account total missed that turn.
 - **When it starts again.** At the start of the next month (UTC), or when you raise the budget in
   `orchid.config.json` and send `/orchid resume` (or restart `orchid supervise`). A resume while
   still over the budget answers with the amount and the setting to raise, and starts nothing.

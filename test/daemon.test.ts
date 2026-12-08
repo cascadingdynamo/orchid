@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
 import { FakeChatClient } from "../src/discord/fake.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
+import { Account, accountFromEnv } from "../src/streams/account.js";
+import { usageReadings, type SavedReading } from "../src/streams/usage.js";
 import { tempDir, tempRepo } from "./helpers.js";
 
 const OWNER = "owner-1";
@@ -97,6 +99,40 @@ describe("daemon", () => {
     expect(lines).toContain("[app] Discord: created Orchid (category), #orchestrator, #alerts, #activity, tasks (forum).");
     expect(lines).toContain("[app] Discord: moved #inbox into the category.");
     await daemon.stop();
+  });
+
+  it("puts one project's usage reading and reached limit in the account database, where another project reads them (#216)", async () => {
+    const a = tempRepo();
+    const b = tempRepo();
+    // As `orchid supervise` starts it: the account database named in the daemon's environment.
+    const file = path.join(tempDir(), "account.db");
+    const env: NodeJS.ProcessEnv = { ...process.env, ORCHID_ACCOUNT_DB: file };
+    const resetsAt = Date.now() + 2 * 3_600_000;
+    let first = true;
+    const runner = new FakeSessionRunner((_message, session) => {
+      if (!first) return;
+      first = false;
+      session.emit({ type: "rate_limit", limit: { status: "allowed", utilization: 0.42, resetsAt: resetsAt + 86_400_000, window: "seven_day" } });
+      session.emit({ type: "rate_limit", limit: { status: "rejected", resetsAt, window: "five_hour" } });
+      session.endTurn(false, "usage limit reached");
+    });
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a }, { name: "site", root: b, supervise: false }], runner, pollMs: 0, watchMs: 0, env, log: () => {} });
+    const other = new Account(file);
+    try {
+      const app = daemon.projects[0]!.supervisor!;
+      const start = Date.now();
+      while (app.state !== "limited" && Date.now() - start < 3000) await new Promise((r) => setTimeout(r, 5));
+      expect(app.state).toBe("limited");
+      const week = other.readings().find((r) => r.window === "seven_day") as SavedReading | undefined;
+      expect(week).toMatchObject({ utilization: 0.42, from: path.basename(a) });
+      expect(other.limitedUntil()).toBeDefined();
+      // The other project's pacing reads it through the account.
+      expect(usageReadings(daemon.projects[1]!.project.ledger, other).find((r) => r.window === "seven_day")).toMatchObject({ from: path.basename(a) });
+    } finally {
+      await daemon.stop();
+      other.close();
+      accountFromEnv(env)?.close();
+    }
   });
 
   it("prints a halt's reason and fix on every fresh start without Discord, and never says supervising (#111)", async () => {

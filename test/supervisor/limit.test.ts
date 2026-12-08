@@ -9,7 +9,8 @@ import { RESUME_NOW } from "../../src/supervisor/supervisor.js";
 import { setPaused } from "../../src/actors/index.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { accountFromEnv } from "../../src/streams/account.js";
+import { onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -317,6 +318,28 @@ describe("saved usage readings", () => {
     await waitFor(() => t.ledger.getSetting("usage.window.five_hour") !== undefined, "reading");
     expect(JSON.parse(t.ledger.getSetting("usage.window.five_hour")!)).toMatchObject({ at: "2026-12-04T19:00:00.000Z", from: path.basename(t.repo) });
     await t.supervisor.stop();
+  });
+
+  it("reach the account Orchid runs with when the supervisor has its own extra environment (#216)", async () => {
+    // `orchid supervise` names the account in its own environment; the daemon adds only its socket.
+    const file = path.join(tempDir(), "account.db");
+    const was = process.env.ORCHID_ACCOUNT_DB;
+    process.env.ORCHID_ACCOUNT_DB = file;
+    onCleanup(() => {
+      if (was === undefined) delete process.env.ORCHID_ACCOUNT_DB;
+      else process.env.ORCHID_ACCOUNT_DB = was;
+    });
+    const resetsAt = T0 + 2 * HOUR;
+    const project = testProject(tempRepo());
+    const runner = new FakeSessionRunner(hitsLimit({ status: "rejected", resetsAt, window: "five_hour", utilization: 1 }));
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, restartDelayMs: 5, limitCheckMs: 60_000, now: () => T0, env: { ORCHID_DAEMON_SOCKET: path.join(tempDir(), "agents.sock") } });
+    await supervisor.start();
+    await waitFor(() => supervisor.state === "limited", "limited");
+    await supervisor.stop();
+    const account = accountFromEnv()!;
+    onCleanup(() => account.close());
+    expect(account.readings().find((r) => r.window === "five_hour")).toMatchObject({ status: "rejected", from: path.basename(project.paths.root) });
+    expect(account.limitedUntil(T0)).toBeDefined();
   });
 });
 

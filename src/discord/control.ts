@@ -9,6 +9,8 @@ import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
+import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
+import { ARTIFACT_POSTED, COMPRESSED, gzipCopy, type ArtifactPost } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
 import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { withOwnerInteraction } from "../authority/applied.js";
@@ -980,6 +982,9 @@ export class ControlBot {
       case "image.posted":
         await this.postImage(p as unknown as ImagePost);
         break;
+      case ARTIFACT_POSTED:
+        await this.postArtifact(p as unknown as ArtifactPost);
+        break;
       case IMAGE_SEEN:
         this.agentImages.add(p as unknown as SeenImage);
         break;
@@ -997,6 +1002,12 @@ export class ControlBot {
       case "stream.not_now":
         await this.onNotNowDone(p as unknown as NotNowResult);
         break;
+      case SPIKE_BUDGET_REACHED: {
+        // One line, once per spike: the agent was told; nothing was stopped (#136).
+        const b = (p.budget ?? {}) as { minutes?: number; toolCalls?: number };
+        if (p.stream) await this.streamLine(String(p.stream), `Spike ${String(p.task)} reached its budget (${String(b.minutes)} minutes or ${String(b.toolCalls)} tool calls). ${String(p.agent)} was told to record its finding and stop; nothing was stopped.`);
+        break;
+      }
       case "maintenance.report":
         await this.post("activity", String(p.text ?? ""));
         break;
@@ -1077,6 +1088,48 @@ export class ControlBot {
     }
   }
 
+  /**
+   * A spike's artifact (#136), in the spike's thread with its note. Over the server's upload limit
+   * (or refused by Discord as too large) it is gzipped once; if that does not fit either, the
+   * thread gets its path and size (and the preview, when there is one) and #alerts tells the owner
+   * once. The record is the stream notes; this is only the view.
+   */
+  private async postArtifact(a: ArtifactPost): Promise<void> {
+    const task = this.ledger.getTask(a.task);
+    const head = `${a.agent ?? "Orchid"} shared \`${a.name}\`${a.revision > 1 ? ` (revision ${a.revision})` : ""} for ${task ? this.taskName(task) : a.task}: ${a.note}`.slice(0, 1700);
+    const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
+    try {
+      const thread = await this.streamThread(a.stream);
+      if (!thread || !this.client.postFilesInThread) {
+        await this.post("activity", `${head} (no thread to upload it to; it is at ${a.file})`);
+        return;
+      }
+      const limit = await this.client.uploadLimit?.(thread).catch(() => undefined);
+      const fits = (bytes: number) => limit === undefined || bytes <= limit;
+      const upload = async (file: { path: string; name: string }, text: string): Promise<boolean> => {
+        try {
+          await this.client.postFilesInThread!(thread, text, [file]);
+          return true;
+        } catch (err) {
+          if (/too large|entity|\b413\b|40005/i.test((err as Error).message)) return false;
+          throw err;
+        }
+      };
+      if (!a.kept && fits(a.bytes) && (await upload({ path: a.file, name: a.name }, head))) return;
+      if (!a.kept && !COMPRESSED.test(a.name)) {
+        const gz = gzipCopy(a.file);
+        if (fits(gz.bytes) && (await upload({ path: gz.file, name: `${a.name}.gz` }, `${head}\nCompressed to ${a.name}.gz (${mb(gz.bytes)}) to fit Discord's upload limit.`))) return;
+      }
+      const kept = `\`${a.name}\` is too large to upload (${mb(a.bytes)}${limit !== undefined ? `; the limit here is ${mb(limit)}` : ""}), so it stays on this machine: ${a.file}`;
+      const previewed = a.preview && fits(a.preview.bytes) ? await upload({ path: a.preview.file, name: a.preview.name }, `${head}\n${kept}\nA smaller preview is attached.`) : false;
+      if (!previewed) await this.streamLine(a.stream, `${head}\n${kept}${a.preview ? ` The preview (${a.preview.name}) did not fit either.` : ""}`);
+      await this.post("alerts", `Spike ${a.task}: ${kept}.`);
+    } catch (err) {
+      console.error("uploading an artifact failed:", (err as Error).message);
+      await this.post("alerts", `Could not upload ${a.name} for spike ${a.task}: ${(err as Error).message}. It is at ${a.file}.`);
+    }
+  }
+
   // ---- #orchestrator: the feed and the board --------------------------------------------
 
   /** A task by name, for people: "**Add sum.js** (M1)". */
@@ -1093,7 +1146,7 @@ export class ControlBot {
     const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
     const line: Partial<Record<string, string>> = {
       running: `Started ${this.taskName(task)}${where}.`,
-      done: `Built: ${this.taskName(task)}${where}, not landed yet.`,
+      done: isSpikeTask(this.ledger, task.id) ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
       blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
@@ -1982,7 +2035,9 @@ export class ControlBot {
     if (!to.status) return;
     // After Not now, its badge is the one notice in the thread.
     const notNowed = to.status === "dropped" && this.ledger.listEvents({ kind: "stream.not_now", limit: 100_000 }).some((e) => e.payload.stream === id);
-    if (!notNowed) await this.streamLine(id, `Stream is now ${to.status}.`);
+    // A finished spike is dropped by design (#136): say so, not just "dropped".
+    const spike = to.status === "dropped" && isSpikeStream(this.ledger, id);
+    if (!notNowed) await this.streamLine(id, spike ? `Spike finished: nothing from it lands on main. Its findings are in the stream notes (orchid stream notes ${id}).` : `Stream is now ${to.status}.`);
     const thread = this.ledger.getSetting(`forum:stream:${id}`);
     if (!thread || !this.forum) return;
     const stream = this.ledger.getStream(id);
