@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } 
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { orchidEnvFile } from "../../src/setup/env.js";
+import { userReleaseFile } from "../../src/release/omit.js";
 import { canonical, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR } from "../global-setup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
@@ -120,3 +122,14 @@ describe("a run started from a supervised session", () => {
     expect(written.filter((p) => p.split(path.sep).includes("orchid"))).toEqual([]);
   }, 120_000);
 });
+
+describe("user-level config in tests", () => {
+  it("resolves Orchid's user folder, and the release omit list, inside the test sandbox", () => {
+    const sandbox = process.env[SANDBOX_VAR]!;
+    expect(sandbox).toBeTruthy();
+    const folder = process.platform === "win32" ? path.join(sandbox, "appdata") : path.join(sandbox, "config");
+    expect(canonical(userReleaseFile())).toBe(canonical(path.join(folder, "orchid", "release.json")));
+    expect(canonical(orchidEnvFile()).startsWith(canonical(sandbox) + path.sep)).toBe(true);
+  });
+});
+
