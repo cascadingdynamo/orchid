@@ -11,6 +11,7 @@ import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution } from "./attribution/attribution.js";
+import { LINE_BREAK, readText, rewriteText } from "./text/lines.js";
 /** Claude Code's TypeScript language server plugin, from the official marketplace. */
 export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
 export const ORCHID_REPO = "cascadingdynamo/orchid";
@@ -139,9 +140,9 @@ export function initProject(options) {
     writeIfMissing(path.join(root, ".github", "pull_request_template.md"), PR_TEMPLATE, report, root);
     // .gitignore: the ledger is local state, never committed.
     const gitignore = path.join(root, ".gitignore");
-    const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
-    if (!existing.split("\n").some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
-        writeFileSync(gitignore, existing + (existing && !existing.endsWith("\n") ? "\n" : "") + ".orchid/\n");
+    const existing = existsSync(gitignore) ? readText(gitignore) : "";
+    if (!existing.split(LINE_BREAK).some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
+        rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
         (existing ? report.updated : report.created).push(".gitignore");
     }
     else {

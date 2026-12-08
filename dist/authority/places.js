@@ -2,6 +2,7 @@ import { execGit, placesIn } from "../git/daemon-git.js";
 import { tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Where an agent's command may point Orchid: the main checkout and its git worktrees. The daemon
  * carries out agents' commands with the owner's full access (src/daemon/rpc.ts), while the
@@ -16,7 +17,7 @@ export function projectPlaces(root) {
     const places = [root];
     try {
         const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-        for (const line of out.split("\n"))
+        for (const line of out.split(LINE_BREAK))
             if (line.startsWith("worktree "))
                 places.push(line.slice("worktree ".length));
     }

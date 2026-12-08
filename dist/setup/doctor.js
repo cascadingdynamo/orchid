@@ -16,6 +16,7 @@ import { emptyDir } from "./empty-dir.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /** Where to get git, by platform. */
 export const GIT_INSTALL = process.platform === "win32"
     ? "Install it from https://git-scm.com/download/win (or: winget install Git.Git)."
@@ -83,7 +84,7 @@ export function plainEnv(env) {
 const which = (shell, cmd, env) => {
     // `where` looks in its working folder first: Orchid's empty folder, not the temp folder agents write to (#184).
     const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], emptyDir(env), env && plainEnv(env));
-    return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
+    return r.code === 0 ? r.stdout.split(LINE_BREAK)[0]?.trim() : undefined;
 };
 function readConfig(root) {
     if (!root || !existsSync(path.join(root, CONFIG_FILE)))
@@ -213,9 +214,9 @@ export function projectChecks(o) {
     }
     out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
     out.push(usagePacingCheck(config));
-    const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
+    const ignore = existsSync(path.join(root, ".gitignore")) ? readText(path.join(root, ".gitignore")) : "";
     out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
-    const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "")).join("\n");
+    const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n");
     const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
     out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });
     const credit = claudeAttributionProblem(root, config.attribution);
@@ -269,7 +270,7 @@ export function githubLoginCheck(o, config) {
         return [{ name: "GitHub login", level: "warn", detail: `Orchid uses your gh login for ${repo}; a fine-grained token for this repo only is recommended, in ${file} as ${GITHUB_TOKEN_VAR} (docs/guide/github.md#a-narrow-github-token).` }];
     if (admin === false)
         return [{ name: "GitHub login", level: "ok", detail: `the token in ${file}, with no admin rights on ${repo}` }];
-    const why = (r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`;
+    const why = (r.stderr || r.stdout).trim().split(LINE_BREAK)[0] || `exit ${r.code}`;
     return [{ name: "GitHub login", level: "warn", detail: `could not read what the token in ${file} may do in ${repo} (${why})`, fix: `Check that the token is for ${repo}, has not expired, and has read access to metadata.` }];
 }
 /**

@@ -7,6 +7,7 @@ import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/w
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
@@ -61,7 +62,7 @@ export function gitRunsPrograms(place) {
     for (const f of ["config", "config.worktree"]) {
         const text = read(path.join(gitdir, f)) ?? "";
         let section = "";
-        for (const raw of text.split("\n")) {
+        for (const raw of text.split(LINE_BREAK)) {
             const line = raw.trim();
             const head = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(.*)")?\s*\]/.exec(line);
             if (head) {

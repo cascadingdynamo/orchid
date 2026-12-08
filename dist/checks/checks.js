@@ -1,7 +1,7 @@
 import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { gateMode } from "../config.js";
 import { fileAt } from "../maintenance/diff.js";
@@ -9,6 +9,7 @@ import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
 import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
 /** Added lines per file between the merge base and the working tree. */
 export function addedLines(cwd, base) {
@@ -29,7 +30,7 @@ export function addedLines(cwd, base) {
     const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", mergeBase);
     let file;
     let lineNo = 0;
-    for (const l of diff.split("\n")) {
+    for (const l of diff.split(LINE_BREAK)) {
         if (l.startsWith("+++ ")) {
             file = l.startsWith("+++ b/") ? l.slice(6) : undefined;
             continue;
@@ -145,13 +146,13 @@ export function duplicateFindings(root, config, added, before = () => undefined)
             continue;
         let text;
         try {
-            text = readFileSync(path.join(root, file), "utf8");
+            text = readText(path.join(root, file));
         }
         catch {
             continue;
         }
         const mine = addedSet.get(file);
-        const lines = text.split("\n").map((t, i) => ({ line: i + 1, text: t })).filter((l) => !mine?.has(l.line));
+        const lines = text.split(LINE_BREAK).map((t, i) => ({ line: i + 1, text: t })).filter((l) => !mine?.has(l.line));
         for (const w of windows(lines, size))
             if (!index.has(w.hash))
                 index.set(w.hash, { file, line: w.line });
@@ -205,7 +206,7 @@ export function runChecks(cwd, config, streams, base) {
             const lineText = key.slice(file.length + 2);
             const stillThere = (() => {
                 try {
-                    return readFileSync(path.join(cwd, file), "utf8").split("\n").some((l) => l.trim() === lineText);
+                    return readText(path.join(cwd, file)).split(LINE_BREAK).some((l) => l.trim() === lineText);
                 }
                 catch {
                     return false;
@@ -251,7 +252,7 @@ export function formatFindings(findings) {
 }
 /** The text a Write, Edit or MultiEdit call adds, as lines (line 0 when the position is unknown). */
 export function editedLines(tool, input) {
-    const split = (t, numbered) => (typeof t === "string" ? t.split("\n").map((text, i) => ({ line: numbered ? i + 1 : 0, text })) : []);
+    const split = (t, numbered) => (typeof t === "string" ? t.split(LINE_BREAK).map((text, i) => ({ line: numbered ? i + 1 : 0, text })) : []);
     if (tool === "Write")
         return split(input.content, true);
     if (tool === "Edit")

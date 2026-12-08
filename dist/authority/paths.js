@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathKey, real, UnresolvablePath } from "./real-path.js";
+import { toLf } from "../text/lines.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * What an agent may not edit, for the orchestrator and workers alike: one list, read by the
@@ -83,7 +84,9 @@ export function contentAfter(tool, input, current) {
         return input.edits.reduce(apply, current);
     return undefined;
 }
-function purposeOf(text) {
+function purposeOf(raw) {
+    // A CRLF roadmap and an LF edit of it hold the same purpose (#165).
+    const text = toLf(raw);
     const a = text.indexOf(PURPOSE_START);
     const b = text.indexOf(PURPOSE_END);
     return a >= 0 && b > a ? text.slice(a, b) : a >= 0 ? text.slice(a) : "";
@@ -231,6 +234,7 @@ function editProblemIn(req) {
     if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
         if (mainCheckout)
             return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
+        // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
         const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
         const after = contentAfter(req.tool, req.input, current);
         if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current))

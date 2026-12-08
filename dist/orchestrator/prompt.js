@@ -1,5 +1,5 @@
 import { worktreesRoot } from "../authority/sandbox.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
@@ -9,6 +9,7 @@ import { listGoals } from "../direction/goals.js";
 import { getIntent, intentTag } from "../direction/intent.js";
 import { listPieces } from "../direction/plan-pieces.js";
 import { getPurpose } from "../direction/purpose.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /**
  * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
@@ -83,7 +84,7 @@ export function buildOrchestratorPrompt(project, config) {
     // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
     let roadmapText;
     try {
-        roadmapText = readFileSync(path.join(root, config.roadmap), "utf8");
+        roadmapText = readText(path.join(root, config.roadmap));
     }
     catch {
         roadmapText = undefined;
@@ -94,7 +95,7 @@ export function buildOrchestratorPrompt(project, config) {
         parts.push("", "## Roadmap sections without a task", "", `Add these before anything else, one \`${cmd} task add <id> "<title>" --ref "<section>"\` each (with --depends where needed):`, ...gaps.map((g) => `- ${g}`));
     }
     // STATE.md's body without its own title line, reused so both views agree.
-    const state = renderStateMarkdown(snapshot).split("\n").slice(3).join("\n").replace(/^## /gm, "### ");
+    const state = renderStateMarkdown(snapshot).split(LINE_BREAK).slice(3).join("\n").replace(/^## /gm, "### ");
     parts.push("", `## Current state (\`${cmd} status\`)`, "", state.trim());
     return parts.join("\n") + "\n";
 }

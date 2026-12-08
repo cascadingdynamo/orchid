@@ -2,6 +2,7 @@ import { execGit } from "../git/daemon-git.js";
 import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
 import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Review before merge for critical areas (#110). An area of docs/doc-map.json with
  * `"review": "before-merge"` (permissions and authority, hooks, ledger migrations, release
@@ -26,7 +27,7 @@ function gitOut(root, args) {
 export function changedAgainstBase(root, config, headSha, baseSha) {
     const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
     const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
-    const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split("\n").filter(Boolean) : [];
+    const names = from ? (gitOut(root, ["diff", "--name-only", "--no-renames", from, headSha]) ?? "").split(LINE_BREAK).filter(Boolean) : [];
     return { base, from, names };
 }
 const MAP = "docs/doc-map.json";

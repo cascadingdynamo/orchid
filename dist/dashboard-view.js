@@ -8,6 +8,7 @@ import { staleReading, usageReadings } from "./streams/usage.js";
 import { holdReason, modeBadge } from "./streams/usage-hold.js";
 import { billingKind } from "./supervisor/auth.js";
 import { monthOf } from "./streams/spend.js";
+import { LINE_BREAK } from "./text/lines.js";
 const pct = (x) => `${Math.round(x * 100)}%`;
 const utc = (ms) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 const WINDOW_NAMES = {
@@ -43,7 +44,7 @@ export function healthBadges(h) {
         out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
     return out;
 }
-const oneLine = (s) => s.split("\n")[0].trim();
+const oneLine = (s) => s.split(LINE_BREAK)[0].trim();
 const minutesSince = (iso, now) => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
 /** A command argument, quoted only when the shell needs it. */
 const arg = (s) => (/^[\w.:/@%+=-]+$/.test(s) ? s : `"${s.replace(/(["\\$`])/g, "\\$1")}"`);

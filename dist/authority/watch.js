@@ -6,6 +6,7 @@ import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applie
 import { OWNER_ACTION_EVENT } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { takeProtectedWrite } from "./protected-write.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
 const UNDO = {
     release: "A release may have been cut: see the newest tag (`git tag --sort=-creatordate | head -1`); undo with `git push --delete origin <tag>`, `git tag -d <tag>`, and delete the release on the forge.",
@@ -72,7 +73,7 @@ export class OwnerWatch {
                 // An unreadable config in the tree: keep the old baseline.
             }
         }
-        const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split("\n").map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
+        const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split(LINE_BREAK).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
         for (const n of names) {
             const text = this.git(["show", `${head}:.claude/${n}`]);
             if (text !== undefined)
@@ -108,7 +109,7 @@ export class OwnerWatch {
             try {
                 // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
                 // where the committed baseline has LF, and line endings change no setting.
-                out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8").replace(/\r\n/g, "\n"));
+                out.set(n, readText(path.join(this.claudeDir, n)));
             }
             catch {
                 out.set(n, null);

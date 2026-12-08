@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { LINE_BREAK } from "../text/lines.js";
 const KEY = (id) => `warning:${id}`;
 const INDEX = "warnings.index";
 export function warningId(w) {
@@ -92,7 +93,7 @@ export function acknowledge(ledger, id, reason, by) {
     const w = getWarning(ledger, id);
     if (!w)
         throw new Error(`No warning ${id}. \`orchid warn list\` shows them.`);
-    const line = reason.trim().split("\n")[0];
+    const line = reason.trim().split(LINE_BREAK)[0];
     if (line.length < 8)
         throw new Error("Give a real reason, in one line: why is going ahead right here?");
     const done = { ...w, reason: line, by, reasonAt: new Date().toISOString() };

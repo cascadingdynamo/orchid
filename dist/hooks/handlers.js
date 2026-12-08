@@ -30,6 +30,7 @@ import { normalizePath } from "../git/worktrees.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 export const HOOK_EVENTS = {
     "session-start": "SessionStart",
     "session-end": "SessionEnd",
@@ -111,7 +112,7 @@ export function sessionStart(payload, ctx) {
 export function lastAssistantText(transcriptPath, maxChars = 2000) {
     if (!transcriptPath || !existsSync(transcriptPath))
         return undefined;
-    const lines = readFileSync(transcriptPath, "utf8").trimEnd().split("\n");
+    const lines = readText(transcriptPath).trimEnd().split(LINE_BREAK);
     for (let i = lines.length - 1; i >= 0; i--) {
         try {
             const entry = JSON.parse(lines[i]);
@@ -308,6 +309,7 @@ function commentWarnings(payload, ctx, file, tool, input) {
             : [{ text: String(input.new_string ?? ""), old: String(input.old_string ?? "") }];
     let current = "";
     try {
+        // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
         current = readFileSync(path.resolve(root, file), "utf8");
     }
     catch {
@@ -317,9 +319,9 @@ function commentWarnings(payload, ctx, file, tool, input) {
     const shown = [];
     for (const e of edits) {
         // Only lines the edit adds: a comment already there is the stale-comment check's business.
-        const before = new Set((e.old ?? "").split("\n").map((l) => l.trim()));
+        const before = new Set((e.old ?? "").split(LINE_BREAK).map((l) => l.trim()));
         const at = e.old ? current.indexOf(e.old) : -1;
-        const first = at >= 0 ? current.slice(0, at).split("\n").length : 1;
+        const first = at >= 0 ? current.slice(0, at).split(LINE_BREAK).length : 1;
         for (const f of commentsInText(rel, e.text, first)) {
             if (before.has(f.spot))
                 continue;

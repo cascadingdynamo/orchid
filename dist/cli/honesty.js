@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
-import { readFileSync } from "node:fs";
 import { actor, agentPath } from "../authority/index.js";
 import { changedSinceBase } from "../bugs/bugs.js";
 import { reachLines } from "../docs/hits.js";
@@ -12,6 +11,7 @@ import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, reco
 import { baseHead, baseOf } from "../streams/landed.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
+import { readText } from "../text/lines.js";
 /** Who runs the command: a worker is named by its session or worktree, so independence holds. */
 const callerHere = (deps, p) => actor(deps.env, p ? { agents: () => p.ledger.listAgents(), root: p.paths.root, cwd: deps.cwd } : {});
 const actorOf = (deps, p) => {
@@ -57,7 +57,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const doneWhen = taskDoneWhen(p.ledger, t);
         if (opts.template || !opts.file)
             return deps.out(selfCheckTemplate(doneWhen, docs));
-        const check = { ...parseSelfCheck(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8")), commit: gitState(cwd).commit ?? undefined };
+        const check = { ...parseSelfCheck(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file))), commit: gitState(cwd).commit ?? undefined };
         recordSelfCheck(p.ledger, id, check, actorOf(deps));
         const problems = selfCheckProblems(check, doneWhen, docs);
         ctx.refresh();
@@ -119,7 +119,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const problem = independenceProblem(p.ledger, t, callerHere(deps, p));
         if (problem)
             throw new Error(problem);
-        const report = parseVerification(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8"));
+        const report = parseVerification(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file)));
         if (!report.proof)
             throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
         const commit = opts.commit ?? baseHead(p.paths.root, config);

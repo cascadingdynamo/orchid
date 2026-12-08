@@ -2,6 +2,9 @@
 import { processVerdict } from "../authority/os.js";
 import { runCli } from "./app.js";
 import { runThroughDaemon, sendsToDaemon } from "./agent-client.js";
+import { endQuietlyOnClosedPipe } from "./pipes.js";
+// `orchid ... | head -1`: a reader that closes early ends the command quietly (#271).
+endQuietlyOnClosedPipe([process.stdout, process.stderr], (code) => process.exit(code));
 const deps = {
     cwd: process.cwd(),
     env: process.env,

@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * `p` (from `base`) where it really leads, links followed as the OS walks them (src/authority/
  * real-path.ts), so /var and /private/var compare equal and what is stored is what was checked:
@@ -27,7 +28,7 @@ export function parseWorktreePorcelain(output) {
     const blocks = output.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
     blocks.forEach((block, index) => {
         const wt = { path: "", bare: false, detached: false, main: index === 0, prunable: false };
-        for (const line of block.split("\n")) {
+        for (const line of block.split(LINE_BREAK)) {
             const space = line.indexOf(" ");
             const key = space === -1 ? line : line.slice(0, space);
             const value = space === -1 ? "" : line.slice(space + 1);

@@ -3,6 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 export const DEFAULT_ATTRIBUTION = { claude: true, orchid: true };
 /** The line Orchid adds to the PRs and releases it creates while `attribution.orchid` is on. */
 export const VIA_ORCHID = "via Orchid";
@@ -77,7 +78,7 @@ const ORCHID_LINE = /^\s*via Orchid\s*$/im;
 /** Credit lines in `text` whose switch is off. */
 export function creditLines(text, a) {
     const out = [];
-    text.split("\n").forEach((l, i) => {
+    text.split(LINE_BREAK).forEach((l, i) => {
         if (!a.claude && CLAUDE_LINES.some((re) => re.test(l)))
             out.push({ switch: "claude", line: i + 1, text: l.trim() });
         else if (!a.orchid && new RegExp(ORCHID_LINE.source, "i").test(l))
@@ -105,7 +106,7 @@ export function branchCreditLines(cwd, a, base) {
         const [sha, body] = entry.trim().split("\x00");
         if (!sha || body === undefined)
             continue;
-        const subject = body.split("\n")[0].trim();
+        const subject = body.split(LINE_BREAK)[0].trim();
         for (const c of creditLines(body, a))
             out.push({ ...c, commit: sha, subject });
     }
