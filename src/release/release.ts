@@ -48,7 +48,7 @@ function gitTry(shell: Shell, root: string, args: string[]): string | undefined 
 const AUTO_FILES = ["package.json", "package-lock.json", "pyproject.toml", "Cargo.toml"];
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
 
-export function versionFiles(root: string, config: ReleaseConfig): VersionFile[] {
+export function versionFiles(root: string, config: Pick<ReleaseConfig, "files">): VersionFile[] {
   return config.files === "auto" ? AUTO_FILES.filter((f) => existsSync(path.join(root, f))) : config.files;
 }
 

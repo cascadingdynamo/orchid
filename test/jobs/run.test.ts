@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { joinCommand, runJob } from "../../src/jobs/run.js";
-import { unwrappedKind } from "../../src/jobs/kinds.js";
+import { hasShellControl, shellParts, unwrappedKind } from "../../src/jobs/kinds.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 
 import { git, selfChecked, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
@@ -157,6 +157,33 @@ describe("unwrapped test commands", () => {
     expect(unwrappedKind("git log | head", config)).toBeUndefined();
     expect(unwrappedKind('echo "a && npm test"', config)).toBeUndefined();
     expect(unwrappedKind("orchid run test -- npm test", config)).toBeUndefined();
+  });
+
+  it("split at unquoted operators only, by one shared reading of the shell line (#250)", () => {
+    expect(shellParts("a && b || c; d | e & f\ng")).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(shellParts("npm test -- --grep 'a|b' \"c && d\" e\\;f")).toHaveLength(1);
+    for (const t of [" || true", " && true", "; true", " | cat", " &", "\ntrue", " (x)", " `x`", ' "$(x)"', " &> out.log", " |& cat"]) expect(hasShellControl(t), t).toBe(true);
+    for (const t of [" -- --grep 'a|b'", ' -- "x && y"', " -- 'a (b)'", " -- a\\;b", " 2>&1", " >&2", " >| out.log"]) expect(hasShellControl(t), t).toBe(false);
+  });
+
+  it("an ANSI-C quote or a quote inside a comment hides no operator (#250)", () => {
+    // bash reads `$'\''` as one quoted quote, so `|| true` is unquoted; any `$'` counts as control.
+    for (const t of [" $'\\'' || true #'", " $'a'", " #'\ntrue #'", " # a\ntrue"]) expect(hasShellControl(t), t).toBe(true);
+    // An unquoted comment counts as control: whether the shell reads a `#` as one turns on escapes,
+    // blanks and expansions (`x\\ #; evil`, `${x:-a #}; evil` run `evil`), so it is never trusted.
+    for (const t of [" # comment", " # a && b", " -- 'a #b' # c | d", " x\\ #; evil", " x\r#; evil", " ${x:-a #}; evil", " ${x}"]) expect(hasShellControl(t), t).toBe(true);
+    for (const t of [" -- 'a #b'", " -- a#b", " -- \\#x"]) expect(hasShellControl(t), t).toBe(false);
+    expect(shellParts("npm test # a; b")).toEqual(["npm test"]);
+    expect(shellParts("npm test -- $'a;b' && make")).toEqual(["npm test -- $'a b'", "make"]);
+    expect(shellParts("echo a#b; c")).toEqual(["echo a#b", "c"]);
+  });
+
+  it("finds a command the shell runs even where the line reads as a comment (#250)", () => {
+    // The shell does not read these `#` as a comment, so `npm test` runs.
+    for (const c of ["echo x\\ #; npm test", "echo x\r#; npm test", "echo ${x:-a #}; npm test", "echo '' #'; npm test"]) expect(unwrappedKind(c, config), JSON.stringify(c)).toBe("test");
+    // And a real comment ends at its line's end, whatever quotes it holds.
+    expect(unwrappedKind("ls #'\nnpm test #'", config)).toBe("test");
+    expect(unwrappedKind("git log # a note", config)).toBeUndefined();
   });
 });
 
