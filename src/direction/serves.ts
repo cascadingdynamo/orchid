@@ -1,5 +1,6 @@
-import { bugHits, getBug } from "../bugs/bugs.js";
-import type { Ledger, Task } from "../ledger/ledger.js";
+import { bugHits, getBug, isFlaky } from "../bugs/bugs.js";
+import type { OrchidConfig } from "../config.js";
+import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import type { TaskStatus } from "../ledger/schema.js";
 import { issueAuthor } from "../streams/verify.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
@@ -126,18 +127,46 @@ export interface Admission {
 export interface Admitted {
   goal: string;
   parent: string;
-  /** The recorded failure in the parent's work, for people: "failed run #42", "bug #3 (2 hits)". */
+  /** The recorded failure in the parent's work, for people: "`npm test` failed on 1a2b3c4 (run #42)". */
   evidence: string;
+}
+
+/** The project's own checks: what the owner configured, which a run must be to prove a failure. */
+export type ProjectChecks = Pick<OrchidConfig, "release" | "jobKinds">;
+
+/**
+ * Whether a failed run is evidence the agent could not have made up (#286 D2). An agent picks
+ * any command for `orchid run`, so `orchid run test -- false` proves nothing. A run counts when:
+ *
+ * - Orchid made it itself (a `ci` run read from the forge, or an `orchid check`: neither has a
+ *   log, which every `orchid run` has), or it ran one of the project's configured checks
+ *   (`release.checks`, or a command of the test kind exactly as configured, such as `npm test`);
+ * - the tree had no uncommitted changes, on a known commit;
+ * - it is not flaky (the same command on that commit has not also passed).
+ */
+export function provesFailure(ledger: Ledger, checks: ProjectChecks, r: Run): boolean {
+  if (r.exit_code === null || r.exit_code === 0 || r.clean !== 1 || !r.commit_sha) return false;
+  const command = r.command.trim();
+  const system = (r.kind === "ci" || r.kind === "check") && r.log_path === null;
+  const configured = checks.release.checks.some((c) => c.trim() === command) || (r.kind === "test" && (checks.jobKinds.test?.patterns ?? []).includes(command));
+  return (system || configured) && !isFlaky(ledger, r);
+}
+
+/** A failed run for people: "`npm test` failed on 1a2b3c4 (run #42)", or "CI failed on ..." for the forge's checks. */
+export function describeFailure(r: Run): string {
+  const what = r.kind === "ci" && r.log_path === null ? "CI" : `\`${r.command.trim()}\``;
+  return `${what} failed on ${r.commit_sha ? r.commit_sha.slice(0, 7) : "an unknown commit"} (run #${r.id})`;
 }
 
 /**
  * Whether a follow-up fixes a proven failure in its parent's own approved work (#286 D2), and so
  * goes straight to planned work. All of these must hold; the agent's word (its lane, its title, a
- * cited goal) counts for none of them:
+ * cited goal, a command it chose to run) counts for none of them:
  *
- * - it serves a recorded failure (`bug:run:<id>`, a run that exited non-zero, or `bug:bug#<n>`, a
- *   bug class with real hits) and that failure belongs to the parent: the run or hit is on the
- *   parent task, or on the parent's stream;
+ * - it serves a recorded failure (`bug:run:<id>`, or `bug:bug#<n>` through a hit from such a run)
+ *   that proves something (provesFailure: Orchid's own check, or a configured project check, on a
+ *   clean tree, not flaky), and that failure belongs to the parent: the run is on the parent task,
+ *   or on the parent's stream;
  * - the parent serves a release goal the owner accepted;
  * - the parent is not done, or is done in a stream that has not landed (merged or dropped), so the
  *   fix finishes the work already approved rather than starting new work;
@@ -145,7 +174,7 @@ export interface Admitted {
  *
  * Unrelated maintenance, features and scope expansion fail the first test and wait for Promote.
  */
-function admissionFor(ledger: Ledger, record: ServesRecord, parentId: string, kind: string): Admitted | undefined {
+function admissionFor(ledger: Ledger, checks: ProjectChecks, record: ServesRecord, parentId: string, kind: string): Admitted | undefined {
   if (kind !== "normal" || record.kind !== "bug") return undefined;
   const parent = ledger.getTask(parentId);
   if (!parent || parent.status === "dropped") return undefined;
@@ -155,17 +184,22 @@ function admissionFor(ledger: Ledger, record: ServesRecord, parentId: string, ki
   const stream = parent.stream_id ? ledger.getStream(parent.stream_id) : undefined;
   if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped")) return undefined;
   const ours = (at: { task_id: string | null; stream_id: string | null }) => at.task_id === parent.id || (!!parent.stream_id && at.stream_id === parent.stream_id);
+  const proof = (id: number | null) => {
+    const r = id === null ? undefined : ledger.getRun(id);
+    return r && ours(r) && provesFailure(ledger, checks, r) ? r : undefined;
+  };
   const run = /^run:(\d+)$/.exec(record.ref);
   if (run) {
-    const r = ledger.getRun(Number(run[1]));
-    if (!r || r.exit_code === null || r.exit_code === 0 || !ours(r)) return undefined;
-    return { goal: goal.name, parent: parent.id, evidence: `failed run #${r.id}` };
+    const r = proof(Number(run[1]));
+    return r ? { goal: goal.name, parent: parent.id, evidence: describeFailure(r) } : undefined;
   }
   const bug = /^bug#(\d+)$/.exec(record.ref);
   if (bug) {
-    const hits = bugHits(ledger, Number(bug[1])).filter((h) => !h.flaky && (h.run_id !== null || h.source !== "agent") && ours(h));
-    if (!hits.length) return undefined;
-    return { goal: goal.name, parent: parent.id, evidence: `bug #${bug[1]} (${hits.length} hit${hits.length === 1 ? "" : "s"})` };
+    // Only hits from a run that proves a failure count: an agent's report, an owner's note with no
+    // run, and an ad-hoc command's failure do not.
+    const runs = bugHits(ledger, Number(bug[1])).flatMap((h) => (h.flaky ? [] : (proof(h.run_id) ?? [])));
+    if (!runs.length) return undefined;
+    return { goal: goal.name, parent: parent.id, evidence: `bug #${bug[1]}, ${runs.length} hit${runs.length === 1 ? "" : "s"}: ${describeFailure(runs.at(-1)!)}` };
   }
   return undefined;
 }
@@ -180,12 +214,12 @@ function admissionFor(ledger: Ledger, record: ServesRecord, parentId: string, ki
  * that goal and the parent's work, so finishing it lies within that approval. Citing a parent,
  * or calling itself a fix, is not enough: anything else still waits for Promote.
  */
-export function admitAgentTask(ledger: Ledger, input: ServesInput & { wanted: TaskStatus; milestone?: string; followUp: boolean; parent?: string; kind?: string }): Admission {
+export function admitAgentTask(ledger: Ledger, checks: ProjectChecks, input: ServesInput & { wanted: TaskStatus; milestone?: string; followUp: boolean; parent?: string; kind?: string }): Admission {
   const verdict = judgeServes(ledger, input, false);
   if ("note" in verdict) return { status: "inbox", note: verdict.why };
   if (!verdict.ok) return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
   if (verdict.unproven) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A typed command and output are not proof: run it with orchid run (then --serves bug:run:<id>), or the verifier reproduces it.` };
-  const admitted = input.followUp && input.parent ? admissionFor(ledger, verdict.record, input.parent, input.kind ?? "normal") : undefined;
+  const admitted = input.followUp && input.parent ? admissionFor(ledger, checks, verdict.record, input.parent, input.kind ?? "normal") : undefined;
   if (admitted) return { status: "planned", milestone: admitted.goal, record: verdict.record, admitted };
   if (input.followUp) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: "Follow-ups wait in Next release until the owner promotes them." };
   return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };

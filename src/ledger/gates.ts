@@ -69,7 +69,7 @@ export function checkPlan(text: string): PlanCheck {
 export const HIGH_RISK_MEANS =
   "High risk means it touches security, permissions or sandboxing; spending; publishing; the owner's config or protected files; " +
   "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
-  "or a compatibility break or data migration that users or their data can't easily undo. " +
+  "or a compatibility break or data migration that is hard to undo for users or their data. " +
   "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
 
 export const PLAN_TEMPLATE = `# <task id>: <title>

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { acceptanceIds, approvalTag, checkSpec, planDeparture, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
+import { acceptanceIds, approvalTag, checkSpec, departsFrom, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
 import { ownerHold } from "../../src/streams/land.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -141,18 +141,51 @@ describe("specs", () => {
 
   it("the plan digest ignores a pure file-path list change, but counts prose under Files or Test plan and new headings (#286 D3)", () => {
     const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
-    const digest = planFingerprint(HIGH);
+    const departs = (text: string) => departsFrom(planDigest(HIGH), text);
     // Adding or removing bare path lines, in any list style, and whitespace: the same plan.
-    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nsrc/format.js\n- `lib/csv/quote.ts`\n*   test/export.test.js"))).toBe(digest);
-    expect(planFingerprint(HIGH.replace("## Files\nexport.js\n", "## Files\n"))).toBe(digest);
-    expect(planFingerprint(HIGH.replace("## Scope\nCSV export.", "## Scope\n  CSV   export.  \n"))).toBe(digest);
+    expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nsrc/format.js\n- `lib/csv/quote.ts`\n*   test/export.test.js"))).toBe(false);
+    expect(departs(HIGH.replace("## Files\nexport.js\n", "## Files\n"))).toBe(false);
+    expect(departs(HIGH.replace("## Scope\nCSV export.", "## Scope\n  CSV   export.  \n"))).toBe(false);
     // The reviewer's probes: each departs from the approved plan.
-    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nAlso move signing keys into the release bucket."))).not.toBe(digest);
-    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nexport.js — and rewrite the key store"))).not.toBe(digest);
-    expect(planFingerprint(HIGH.replace("node --test", "node --test\nAlso ships key rotation to every user."))).not.toBe(digest);
-    expect(planFingerprint(HIGH.replace("## Files\nexport.js", "## Files\nEverything."))).not.toBe(digest);
-    expect(planFingerprint(HIGH.replace("node --test", "node --test\nnpm run e2e"))).not.toBe(digest);
-    expect(planFingerprint(HIGH.replace("CSV export.", "CSV export.\n### Test plan\nRotate every key and delete the old ones."))).not.toBe(digest);
+    expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nexport.js\nAlso move signing keys into the release bucket."))).toBe(true);
+    expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nexport.js — and rewrite the key store"))).toBe(true);
+    expect(departs(HIGH.replace("node --test", "node --test\nAlso ships key rotation to every user."))).toBe(true);
+    expect(departs(HIGH.replace("## Files\nexport.js", "## Files\nEverything."))).toBe(true);
+    expect(departs(HIGH.replace("CSV export.", "CSV export.\n### Test plan\nRotate every key and delete the old ones."))).toBe(true);
+  });
+
+  it("adding a bare test command is not a departure; prose, or removing or editing an approved test line, is (#286 D3)", () => {
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.").replace("node --test", "- `node --test`\nRun the suite twice on a clean tree.") + SPEC;
+    const departs = (text: string) => departsFrom(planDigest(HIGH), text);
+    expect(departs(HIGH)).toBe(false);
+    // Bare commands added: backticked, or an orchid run line with nothing after the command.
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\n- `npm run e2e`"))).toBe(false);
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\norchid run test --task H1 -- npm run e2e"))).toBe(false);
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\n`CI=1 npm run e2e`"))).toBe(false);
+    // Prose added, even backticked or after a command, is a departure.
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\nAlso rotate keys"))).toBe(true);
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\n`Also rotate keys`"))).toBe(true);
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\norchid run test -- npm test, then rotate keys."))).toBe(true);
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test`\nnpm run e2e"))).toBe(true);
+    // Removing or editing an approved line, command or prose, is a departure.
+    expect(departs(HIGH.replace("- `node --test`\n", ""))).toBe(true);
+    expect(departs(HIGH.replace("- `node --test`", "- `node --test --only smoke`"))).toBe(true);
+    expect(departs(HIGH.replace("Run the suite twice on a clean tree.\n", ""))).toBe(true);
+  });
+
+  it("re-wrapping a paragraph, moving a section, or rewording template comments is the same plan; renaming a section is not (#286 D3)", () => {
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.\n<!-- High risk means it touches security. -->") + SPEC;
+    const departs = (text: string) => departsFrom(planDigest(HIGH), text);
+    expect(departs(HIGH.replace("Users want their data out.", "Users want\ntheir data\n  out."))).toBe(false);
+    expect(departs(HIGH.replace("<!-- High risk means it touches security. -->", "<!--\nHigh risk now means anything hard to undo.\n-->"))).toBe(false);
+    expect(departs(HIGH.replace("<!-- High risk means it touches security. -->\n", ""))).toBe(false);
+    const nonGoals = "## Non-goals\nExcel.\n\n";
+    expect(departs(nonGoals + HIGH.replace(nonGoals, ""))).toBe(false);
+    // Text moved from one section to another, or a renamed section, is a different plan.
+    expect(departs(HIGH.replace("## Non-goals", "## Goals"))).toBe(true);
+    expect(departs(HIGH.replace("Excel.", "").replace("Users want their data out.", "Users want their data out. Excel."))).toBe(true);
+    // Text hidden in a comment never reads as the plan, so it cannot widen it either way.
+    expect(planFingerprint(HIGH.replace("CSV export.", "CSV export. <!-- and keys -->"))).toBe(planFingerprint(HIGH));
   });
 
   it("a gate forced after the plan approval is a departure from it; no approval at all still asks (#286 D3)", () => {

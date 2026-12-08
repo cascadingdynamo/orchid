@@ -38,12 +38,19 @@ since both are the same file: the spec question is skipped while the plan reads 
 the owner was asked. Landing then needs no new yes: the plan approval covers it until the work
 departs materially from the plan, risk or authority. That means the plan reads differently from
 when the owner was asked, a gate on the task was forced past after the yes, or no approval is on
-record. The plan is compared as a digest of every line, whitespace aside, headings included
-(`planFingerprint` in src/ledger/spec.ts). Only a bare path line under ## Files is left out, so
-adding or removing a file to touch is not a departure on its own; prose under Files, any change
-to the Test plan and any added heading (a `### Test plan` inside Scope, say) are, since they can
-widen the scope. (Amended after review: the first version left Files and Test plan out entirely,
-so scope written there slipped past the approval.)
+record. What counts as the plan (`planDigest` in src/ledger/spec.ts) is read so that only a
+material change departs from it. HTML comments are left out: they carry the template's guidance
+(the high-risk definition), so rewording that asks nothing. Each section counts as its heading and
+its text with whitespace collapsed across the section, so re-wrapping a paragraph is the same
+plan; sections are compared as a set, so moving one is too, while renaming, adding or removing one
+(a `### Test plan` inside Scope, say) is not. Under ## Files a line that only names a path is left
+out, so adding or removing a file to touch is not a departure on its own; prose there counts.
+Under ## Test plan a bare command (one backticked command, or an `orchid run ... -- <command>` line
+with nothing after it) may be added without a departure, since more tests never widen the scope;
+removing or editing an approved line, command or prose, departs, and so does added prose,
+backticked or not. (Amended after review, twice: the first version left Files and Test plan out
+entirely, so scope written there slipped past the approval; the second counted every Test plan
+line and every re-wrapped line, so adding a test or reflowing a paragraph asked the owner again.)
 Only then does landing ask, once per head commit, naming what departed. The adversarial review,
 the evidence on the final commit, the protected-file question and the release question are
 unchanged.
@@ -53,7 +60,7 @@ unchanged.
 The owner defined high risk proportionately. Work is high risk when it touches security,
 permissions or sandboxing; spending; publishing; the owner's config or protected files; when it
 can lose data; or when it is a consequential architecture change that is hard to reverse, or a
-compatibility break or data migration that users or their data can't easily undo. "Where
+compatibility break or data migration that is hard to undo for users or their data. "Where
 justified" is part of the definition: a compatibility change or migration that is easy to undo
 is not high risk on that account. Ordinary engineering work, such as refactors, internal changes
 and tests, is not high risk. The definition lives in one constant

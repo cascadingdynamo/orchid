@@ -85,36 +85,91 @@ export function planApproval(ledger: Ledger, taskId: string): Question | undefin
  */
 const isBarePath = (line: string) => /^[\w./@*{}[\]+~-]+$/.test(line) && /\/|\.\w+$|\*/.test(line);
 
+/** A command's first word, after any `VAR=value` settings: lower case, a path or a tool name, never a capitalised word of prose. */
+const COMMAND_START = /^(?:[A-Z_][A-Z0-9_]*=\S*\s+)*[a-z0-9_./@-]+(?:\s|$)/;
+
 /**
- * What the owner approves in a high-risk plan, as a digest of every line in order, whitespace
- * aside, headings included (#286 D3). One thing is left out: a line under ## Files that only names
- * a path, so touching a different set of files is not a departure on its own. Anything else in
- * Files, all of Test plan, and any added heading count, since prose there can widen the scope.
+ * A line under ## Test plan that is only a command, with no prose: one backticked command
+ * (`` `npm run e2e` ``) or an `orchid run ... -- <command>` line. "Also rotate keys" is prose,
+ * backticked or not, and so is a command with a sentence after it.
  */
-export function planFingerprint(text: string): string {
-  const kept: string[] = [];
-  let section: string | undefined;
-  for (const raw of text.split(/\r?\n/)) {
+export function isBareCommand(line: string): boolean {
+  const l = line.replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
+  const ticked = /^`([^`]+)`$/.exec(l);
+  if (ticked) return COMMAND_START.test(ticked[1]!.trim());
+  return /^orchid run \S+(?: --task \S+)? -- \S[^`]*$/.test(l) && !/[,;:]\s|\.\s|\.$/.test(l.slice(l.indexOf(" -- ") + 4));
+}
+
+/** What the owner approved in a high-risk plan: a digest of its content, and the bare test commands it listed. */
+export interface PlanDigest {
+  digest: string;
+  /** The Test plan's bare commands, whitespace collapsed: removing or editing one departs from the plan. */
+  tests: string[];
+}
+
+/**
+ * What the owner approves in a high-risk plan (#286 D3), read so that only a material change
+ * departs from it:
+ *
+ * - HTML comments are left out: they are the template's guidance (the high-risk definition), not
+ *   the plan, so rewording them asks nothing;
+ * - each section counts as its heading and its text with whitespace collapsed across the section,
+ *   so re-wrapping a paragraph is the same plan; sections are compared as a set, so moving one is
+ *   too, while renaming, adding or removing one is not;
+ * - under ## Files, a line that only names a path is left out, so touching a different set of
+ *   files is not a departure on its own; any other line there counts;
+ * - under ## Test plan, a bare command (isBareCommand) may be added without a departure, but
+ *   removing or editing an approved one departs (`tests`); prose there counts like anywhere else.
+ */
+export function planDigest(text: string): PlanDigest {
+  const sections: { heading: string; lines: string[] }[] = [{ heading: "", lines: [] }];
+  const tests: string[] = [];
+  for (const raw of text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").split(/\r?\n/)) {
     const line = raw.replace(/\s+/g, " ").trim();
     if (!line) continue;
     const h = /^#{1,6} (.+)$/.exec(line);
-    if (h) section = h[1]!.toLowerCase();
-    else if (section === "files" && isBarePath(line.replace(/^[-*+] /, "").replace(/`/g, ""))) continue;
-    kept.push(line);
+    if (h) {
+      sections.push({ heading: h[1]!.toLowerCase(), lines: [] });
+      continue;
+    }
+    const at = sections.at(-1)!;
+    if (at.heading === "files" && isBarePath(line.replace(/^[-*+] /, "").replace(/`/g, ""))) continue;
+    if (at.heading === "test plan" && isBareCommand(line)) {
+      tests.push(line.replace(/^(?:[-*+]|\d+[.)])\s+/, ""));
+      continue;
+    }
+    at.lines.push(line);
   }
-  return createHash("sha256").update(kept.join("\n")).digest("hex").slice(0, 16);
+  const perLine = (heading: string) => heading === "files" || heading === "test plan";
+  const parts = sections
+    .filter((s, i) => i > 0 || s.lines.length)
+    .map((s) => `## ${s.heading}\n${perLine(s.heading) ? s.lines.join("\n") : s.lines.join(" ")}`)
+    .sort();
+  return { digest: createHash("sha256").update(parts.join("\n\n")).digest("hex").slice(0, 16), tests: [...new Set(tests)].sort() };
+}
+
+/** The plan's digest alone (planDigest). */
+export function planFingerprint(text: string): string {
+  return planDigest(text).digest;
+}
+
+/** Whether `text` departs from the plan the owner approved: its content changed, or an approved test command went. */
+export function departsFrom(approved: PlanDigest, text: string): boolean {
+  const now = planDigest(text);
+  return now.digest !== approved.digest || approved.tests.some((t) => !now.tests.includes(t));
 }
 
 const askedKey = (taskId: string) => `plan.asked:${taskId}`;
 
 /** Keep what the plan said when the owner was asked to approve it, so a later departure is seen. */
 export function recordPlanAsked(ledger: Ledger, taskId: string, question: number, planText: string): void {
-  ledger.setSetting(askedKey(taskId), JSON.stringify({ question, digest: planFingerprint(planText) }));
+  ledger.setSetting(askedKey(taskId), JSON.stringify({ question, ...planDigest(planText) }));
 }
 
-function askedRecord(ledger: Ledger, taskId: string): { question: number; digest: string } | undefined {
+function askedRecord(ledger: Ledger, taskId: string): ({ question: number } & PlanDigest) | undefined {
   try {
-    return JSON.parse(ledger.getSetting(askedKey(taskId)) ?? "null") ?? undefined;
+    const r = JSON.parse(ledger.getSetting(askedKey(taskId)) ?? "null");
+    return r ? { ...r, tests: Array.isArray(r.tests) ? r.tests : [] } : undefined;
   } catch {
     return undefined;
   }
@@ -124,7 +179,7 @@ function askedRecord(ledger: Ledger, taskId: string): { question: number; digest
 export function approvedAsWritten(ledger: Ledger, taskId: string, planText: string): boolean {
   const q = planApproval(ledger, taskId);
   const asked = askedRecord(ledger, taskId);
-  return !!q && asked?.question === q.id && asked.digest === planFingerprint(planText);
+  return !!q && asked?.question === q.id && !departsFrom(asked, planText);
 }
 
 /**
@@ -138,7 +193,7 @@ export function planDeparture(ledger: Ledger, task: Task): string | undefined {
   const asked = askedRecord(ledger, task.id);
   const text = task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined;
   if (!asked || asked.question !== q.id || text === undefined) return `${task.id}'s plan as approved (#${q.id}) is not on record`;
-  if (planFingerprint(text) !== asked.digest) return `${task.id}'s plan changed since you approved it (#${q.id})`;
+  if (departsFrom(asked, text)) return `${task.id}'s plan changed since you approved it (#${q.id})`;
   const forced = ledger.listEvents({ kind: "gate.forced", limit: 100_000 }).find((e) => e.payload.task === task.id && e.ts >= (q.answered_at ?? ""));
   if (forced) return `${task.id} was forced past the ${String(forced.payload.gate ?? "")} gate after you approved its plan`;
   return undefined;

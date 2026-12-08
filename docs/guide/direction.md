@@ -43,7 +43,8 @@ Accept:
   how many more are asked on their own), fixed when it is asked: it never changes while you read
   it, so Accept covers exactly what the card shows. A task drafted, retitled or moved to another
   goal after the question was asked is not added; it is asked on its own once the goal is
-  accepted. Each task can still be changed or dropped on its own afterwards. Accept on a task
+  accepted. Each task can still be changed or dropped on its own afterwards. A task's title is
+  one line of at most 100 characters, so the card shows every title in full. Accept on a task
   adds it as planned work that serves its goal.
 - **Change** asks how it should read, with the draft as the recommended answer; your wording is
   accepted as it stands. Write a goal as "name: what it is for". After Change on a goal, its
@@ -104,10 +105,15 @@ in #inbox, or `orchid task promote`).
 
 The exception: a follow-up that fixes a proven failure in its parent's own work goes straight to
 planned work for the parent's goal. It must serve a recorded failure, `bug:run:<id>` (a run that
-failed) or `bug:bug#<n>` (a bug class with real hits), from the parent task or its stream; the
+failed) or `bug:bug#<n>` (a bug class with a hit from such a run), from the parent task or its
+stream. The run must be one an agent could not have made up: Orchid's own (CI read from GitHub,
+or `orchid check`) or one of your configured checks (a `release.checks` command, or the test
+kind's command exactly as configured, such as `npm test`), on a clean tree, and not flaky. A
+command the agent picked, such as `orchid run test -- false`, does not count. The
 parent must serve a release goal you accepted, and must not be done unless its stream is still
 open. You approved the goal and the parent's work, so fixing what failed in it is inside that
-approval. #inbox gets a notice that needs no answer, naming the failure, with a Drop button that
+approval. #inbox gets a notice that needs no answer, naming the failure ("`npm test` failed on
+1a2b3c4 (run #42)"), with a Drop button that
 works until work on it starts. Naming a parent, or calling a task a fix (`--lane fix`), is not
 enough: a follow-up without that proof, for another goal, a new feature, unrelated upkeep or
 anything that widens the scope still waits for Promote. The follow-up cap still pauses a parent that

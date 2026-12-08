@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { actor, askerTag, editProblem, isReservedTag, OWNER, OWNER_ONLY, RESERVED_TAG_PREFIXES, requireOwner } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { servesOf } from "../../src/direction/record.js";
 import { admitAgentTask } from "../../src/direction/serves.js";
 import { Ledger } from "../../src/ledger/ledger.js";
@@ -135,11 +136,11 @@ describe("finding 4: an agent's task serves only what the owner asked for", () =
 
   it("bug evidence is a failed orchid run, not a claimed command and output", () => {
     const ledger = new Ledger(":memory:");
-    const claimed = admitAgentTask(ledger, { serves: "bug:parser", repro: "npm test", observed: "it failed", wanted: "planned", followUp: false });
+    const claimed = admitAgentTask(ledger, DEFAULT_CONFIG, { serves: "bug:parser", repro: "npm test", observed: "it failed", wanted: "planned", followUp: false });
     expect(claimed.status).toBe("inbox");
     const run = ledger.startRun({ command: "npm test", kind: "test", cwd: "/tmp" });
     ledger.finishRun(run.id, 1, 10);
-    expect(admitAgentTask(ledger, { serves: `bug:run:${run.id}`, wanted: "planned", followUp: false }).status).toBe("planned");
+    expect(admitAgentTask(ledger, DEFAULT_CONFIG, { serves: `bug:run:${run.id}`, wanted: "planned", followUp: false }).status).toBe("planned");
   });
 });
 

@@ -17,7 +17,7 @@ New gates start in warn mode. Modes come in layers:
   medium one is at least block. High risk means the work touches security, permissions or
   sandboxing; spending; publishing; your config or protected files; or it can lose data; or it
   is a consequential architecture change that is hard to reverse, or a compatibility break or
-  data migration that users or their data can't easily undo. Ordinary engineering (refactors, internal changes, tests) is not high risk. The
+  data migration that is hard to undo for users or their data. Ordinary engineering (refactors, internal changes, tests) is not high risk. The
   plan template, drafted plans and the gate's message carry this definition.
 
 Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfcheck` (the worker's

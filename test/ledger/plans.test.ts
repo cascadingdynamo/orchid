@@ -258,7 +258,7 @@ describe("what high risk means (#286 D4)", () => {
       "the owner's config or protected files",
       "it can lose data",
       "a consequential architecture change that is hard to reverse",
-      "a compatibility break or data migration that users or their data can't easily undo",
+      "a compatibility break or data migration that is hard to undo for users or their data",
     ])
       expect(HIGH_RISK_MEANS).toContain(area);
     // Not every compatibility change or migration: only one that can't easily be undone.

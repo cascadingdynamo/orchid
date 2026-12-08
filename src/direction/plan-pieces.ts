@@ -76,6 +76,8 @@ export interface Piece {
   unclear?: string;
 }
 
+/** A task piece's title at most, in characters: the goal's question lists titles in full. */
+export const TITLE_MAX = 100;
 /** Task drafts a goal's question lists at most; more are asked on their own once it is accepted. */
 export const LISTED_MAX = 10;
 /** Open piece questions at once: few enough to answer in one sitting. */
@@ -182,8 +184,10 @@ export function proposeGoal(ledger: Ledger, input: { name: string; text?: string
 /** Propose a task piece under a goal that is proposed or set. */
 export function proposeTask(ledger: Ledger, input: { task: string; title: string; goal: string; text?: string; why?: string }, by: string): Piece {
   const task = input.task.trim();
-  const title = input.title.trim();
+  const title = clean(input.title) ?? "";
   if (!task || !title) throw new Error("A task needs an id and a title.");
+  // The goal's question lists each title in full, so a title is kept short enough to read there.
+  if (title.length > TITLE_MAX) throw new Error(`The title is ${title.length} characters; keep it to ${TITLE_MAX} or fewer, and put the detail in --text.`);
   if (ledger.getTask(task)) throw new Error(`There is already a task ${task}.`);
   const goal = getGoal(ledger, input.goal);
   const goalPiece = getPiece(ledger, goalPieceId(input.goal));
@@ -230,7 +234,7 @@ function pieceAsk(p: Piece): string {
     return [
       head,
       `Accept makes it a release goal and adds these ${p.listed.length} task${p.listed.length === 1 ? "" : "s"} as planned work for it:`,
-      ...p.listed.map((t) => `- ${t.task} "${cut(t.title, 100)}"`),
+      ...p.listed.map((t) => `- ${t.task} "${t.title}"`),
       ...more,
       "Each can still be changed or dropped on its own afterwards; a task drafted or reworded after this question is asked on its own. Change lets you reword the goal (its tasks are then asked one by one). Drop discards it with its tasks.",
     ].join("\n");

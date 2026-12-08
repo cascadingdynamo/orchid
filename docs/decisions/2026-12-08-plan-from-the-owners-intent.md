@@ -55,12 +55,18 @@ already delegated. So `--ref` roadmap work for a release goal keeps starting pla
 tasks an agent adds start planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md)),
 and so does a follow-up that fixes a proven failure in its parent's own approved work. All of
 these must hold (`admissionFor` in src/direction/serves.ts): it serves a recorded failure
-(`bug:run:<id>`, a run that exited non-zero, or `bug:bug#<n>`, a bug class with real hits) that
-belongs to the parent task or the parent's stream; the parent serves a release goal the owner
+(`bug:run:<id>`, or `bug:bug#<n>` through a hit from such a run) that the agent could not have
+made up (`provesFailure`): Orchid ran it itself (a `ci` run read from the forge, or `orchid
+check`), or it ran one of the project's configured checks (a `release.checks` command, or a test
+kind command exactly as configured, such as `npm test`); on a clean tree at a known commit; and
+not flaky. That failure belongs to the parent task or the parent's stream; the parent serves a release goal the owner
 accepted; the parent is not done, or is done in a stream that has not merged or been dropped; and
 it is kind normal. It then goes in the parent's goal. Citing a parent alone is not enough (the
 owner's refinement), and neither is the agent's own word: the first version trusted `--lane fix`,
-which an agent sets itself, and was changed after review. A follow-up without such proof, for
+which an agent sets itself, and was changed after review. The second version took any failed
+run as proof, so `orchid run test -- false` admitted "Add a brand new plugin marketplace"; a
+command the agent picks, a dirty tree, a flaky run and a bug hit with no such run no longer count.
+The notice and the CLI line name the evidence, such as "`npm test` failed on 1a2b3c4 (run #42)". A follow-up without such proof, for
 another goal, a feature, a spike, a foundation, unrelated upkeep or a scope expansion still waits
 for Promote. An admitted follow-up logs `task.admitted` and posts a notice in #inbox that needs no
 answer and keeps a Drop button; the follow-up cap still applies.

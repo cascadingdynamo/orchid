@@ -53,6 +53,23 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     expect(ledger.listQuestions()).toHaveLength(1);
   });
 
+  it("a task title is one line of at most 100 characters, so the goal's card lists every title in full", () => {
+    const { ledger } = project();
+    proposeGoal(ledger, { name: "G" }, "orchestrator");
+    expect(() => proposeTask(ledger, { task: "T1", title: "x".repeat(101), goal: "G" }, "orchestrator")).toThrow(
+      "The title is 101 characters; keep it to 100 or fewer, and put the detail in --text.",
+    );
+    expect(getPiece(ledger, taskPieceId("T1"))).toBeUndefined();
+    const long = `Cache\n  dependencies   ${"y".repeat(70)}`;
+    proposeTask(ledger, { task: "T2", title: long, goal: "G" }, "orchestrator");
+    const title = `Cache dependencies ${"y".repeat(70)}`;
+    expect(getPiece(ledger, taskPieceId("T2"))!.name).toBe(title);
+    proposeTask(ledger, { task: "T3", title: "z".repeat(100), goal: "G" }, "orchestrator");
+    askPieces(ledger);
+    const text = question(ledger, goalPieceId("G")).text;
+    expect(text).toContain(`- T2 "${title}"\n- T3 "${"z".repeat(100)}"`);
+  });
+
   it("the card's list is frozen when it is asked: a task drafted, retitled or moved while it is open is not added, and is asked on its own", () => {
     const { ledger, paths } = project();
     proposeGoal(ledger, { name: "G" }, "orchestrator");

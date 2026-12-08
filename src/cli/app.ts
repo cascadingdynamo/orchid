@@ -750,7 +750,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (agent) {
         const phase = milestone ?? (opts.ref ? roadmapPhaseOf(opts.ref) : undefined);
         const claim = opts.serves ?? (phase ? `goal:${phase}` : undefined);
-        const admitted = admitAgentTask(open().ledger, { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, kind: opts.kind });
+        const admitted = admitAgentTask(open().ledger, loadConfig(open().paths.root), { serves: claim, repro: opts.repro, observed: opts.observed, wanted: status, milestone: phase, followUp: !!parent, parent, kind: opts.kind });
         if (admitted.note) {
           const actor = deps.env.ORCHID_TASK_ID || whoHere().id;
           deps.err(noteAgentFinding(open().ledger, title, actor, admitted.note));

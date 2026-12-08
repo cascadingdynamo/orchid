@@ -27,8 +27,11 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    it was opened, and merges it through the forge once the checks below pass. Nobody is asked
    per PR. High-risk work (a task with risk `high`) lands on your approval of its plan, given
    once when the task became ready. Orchid asks you again in #inbox only when the work departs
-   from that plan: the plan reads differently from when you approved it (adding or removing a
-   bare file path under Files does not count; any other wording there or in the Test plan does),
+   from that plan materially: the plan reads differently from when you approved it. Adding or
+   removing a bare file path under Files, adding a bare test command (`` `npm run typecheck` ``) under
+   Test plan, re-wrapping text, moving a section and editing the template's comments do not
+   count; other wording under Files, prose added to the Test plan, and removing or changing an
+   approved test line do,
    a gate on it was forced past after your yes, or it has no approval
    on record. That question is asked once per push. The protected-file question and the release
    question stay separate. In restricted mode (agents without
