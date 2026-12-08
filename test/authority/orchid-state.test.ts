@@ -784,8 +784,12 @@ describe("git pointed at planted config or programs, and git lfs (#164)", () => 
       }
       expect(sh("function f { local PATH=$PWD/bin; git fetch origin; }; f"), kind).toMatch(/separate command/);
       for (const a of assigns.filter((x) => !/GIT_|unset/.test(x))) expect(sh(`${a}; npm test`), `${kind}: ${a}; npm test`).toBeUndefined();
-      for (const command of ["PATH=x; npm test", "PATH=$PATH:./node_modules/.bin npm test", "GIT_FOO=1; npm test", "GIT_DIR=x npm test", "declare -p PATH; git status", "read -r line <<< x; git status", "let n=1; git status", "(( n = 1 )); git status", "printf -v out %s x; git status", "for f in a b; do git status; done"]) {
+      for (const command of ["PATH=x; npm test", "PATH=$PATH:./node_modules/.bin npm test", "GIT_FOO=1; npm test", "GIT_DIR=x npm test"]) {
         expect(sh(command), `${kind}: ${command}`).toBeUndefined();
+      }
+      // A line that runs git sets no variables at all (round 8), lowercase ones included.
+      for (const command of ["declare -p PATH; git status", "read -r line <<< x; git status", "let n=1; git status", "(( n = 1 )); git status", "printf -v out %s x; git status", "for f in a b; do git status; done"]) {
+        expect(sh(command), `${kind}: ${command}`).toBeDefined();
       }
     }
   });

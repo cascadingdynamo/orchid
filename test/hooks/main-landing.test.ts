@@ -399,9 +399,10 @@ describe("refusing local landings on main", () => {
     for (const command of ["echo $((1<<2))\ngit push origin main", "echo x | xargs git push", "flock /tmp/l git push origin main", "flock /tmp/l -c 'git push origin main'", "fish -c 'git push origin main'", "echo x | git update-ref --stdin", "watch git push origin main"]) {
       expect(landsOnBase(command, wt, "main", "origin"), command).toBeDefined();
     }
-    const unreadable = await bash(repo, repo, "case x in *) git merge feat/x;; esac");
-    expect(unreadable.decision).toBe("deny");
-    expect(unreadable.reason).toContain("cannot read");
+    // case ... esac is read: the merge in its arm is seen.
+    const inCase = await bash(repo, repo, "case x in *) git merge feat/x;; esac");
+    expect(inCase.decision).toBe("deny");
+    expect(inCase.reason).toContain("would land work on main");
     // Everyday commands with expansions still pass.
     for (const command of ["B=feat; echo $B", `git log "$X"`, "cd /tmp && cd - && git status", `git commit -m "$(date)"`, "echo $((1<<2))", "case x in *) ls;; esac"]) {
       expect(landsOnBase(command, wt, "main", "origin"), command).toBeUndefined();
