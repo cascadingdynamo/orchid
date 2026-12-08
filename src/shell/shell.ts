@@ -7,7 +7,7 @@
  * It reads words with bash's quoting, `&&`, `||`, `;`, newlines and `&` between pipelines, `|`
  * within them, `( )` subshells and `{ }` groups, redirects and heredocs, comments, and the
  * expansions: `$VAR`, `${...}`, `$(...)` and backticks (parsed, so callers can look inside),
- * `$((...))`, `$'...'`, and brace expansion. A word that holds an expansion is marked, because
+ * `$((...))`, `$[...]`, `$'...'`, and brace expansion. A word that holds an expansion is marked, because
  * its value is known only when it runs; callers treat it as unknown. Input it cannot read (an
  * unclosed quote, `case ... esac`) is an error, and callers refuse on an error.
  */
@@ -47,6 +47,12 @@ export interface Group {
   kind: "subshell" | "brace";
   body: List;
   redirects: Redirect[];
+  /**
+   * `(( ... ))` written as one: bash reads it as arithmetic first (`((PATH=1))` sets PATH in this
+   * shell), and as two subshells only when that fails. The text between, for callers that look at
+   * what it assigns; the body is still read as subshells.
+   */
+  arith?: string;
 }
 
 export type Item = Command | Group;
@@ -219,10 +225,11 @@ class Parser {
     this.skipSpace();
     if (this.peek() === "(") {
       this.info.subshells.push("(");
-      this.pos++;
+      const start = this.pos++;
       const body = this.parseList(")");
+      const arith = this.s[start + 1] === "(" && this.s[this.pos - 1] === ")" ? this.s.slice(start + 2, this.pos - 1) : undefined;
       this.pos++;
-      return { kind: "subshell", body, redirects: this.trailingRedirects() };
+      return arith === undefined ? { kind: "subshell", body, redirects: this.trailingRedirects() } : { kind: "subshell", body, redirects: this.trailingRedirects(), arith };
     }
     if (this.peek() === "{" && isBreak(this.peek(1))) {
       this.info.groups = true;
@@ -406,6 +413,12 @@ class Parser {
       this.expansion(w, start);
     } else if (n !== undefined && /[0-9@*#?$!-]/.test(n)) {
       this.pos += 2;
+      this.expansion(w, start);
+    } else if (n === "[") {
+      // `$[...]`: bash's old arithmetic, which may assign as $((...)) does.
+      const end = this.s.indexOf("]", this.pos + 2);
+      if (end < 0) this.fail("an unclosed $[");
+      this.pos = end + 1;
       this.expansion(w, start);
     } else {
       // A lone $ (before a space, a quote or the end) is a literal dollar.

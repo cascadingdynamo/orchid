@@ -734,6 +734,85 @@ describe("git pointed at planted config or programs, and git lfs (#164)", () => 
     }
   });
 
+  // Every way bash assigns, unsets or exports a variable, with git on the line and without (#164 review).
+  const assigns = [
+    "declare PATH=$PWD/bin:$PATH",
+    "declare -g HOME=$PWD/h",
+    "typeset PATH=$PWD/bin:$PATH",
+    "readonly PATH=$PWD/bin:$PATH",
+    "local PATH=$PWD/bin",
+    "export PATH=$PWD/bin:$PATH",
+    "declare -n r=PATH; r=$PWD/bin",
+    "printf -v PATH %s $PWD/bin",
+    "printf -vPATH %s $PWD/bin",
+    "read PATH <<< $PWD/bin",
+    "read -r x HOME <<< 'a b'",
+    "read -ra PATH <<< $PWD/bin",
+    "read -a PATH <<< $PWD/bin",
+    "IFS= read -d '' -r EDITOR <<< ./evil",
+    "mapfile PATH <<< $PWD/bin",
+    "mapfile -t PATH <<< $PWD/bin",
+    "readarray -t HOME <<< $PWD/h",
+    "let PATH=1",
+    "let 'HOME = 1'",
+    "((HOME=1))",
+    "(( PATH = 1 ))",
+    "((PATH++))",
+    "echo $((HOME=1))",
+    "echo $[HOME=1]",
+    ": ${XDG_CONFIG_HOME:=$PWD/x}",
+    "unset HOME",
+    "unset -v PATH",
+    "PATH[0]=$PWD/bin",
+    "PATH+=:$PWD/bin",
+    "for PATH in $PWD/bin; do :; done",
+    "select PATH in $PWD/bin; do break; done",
+    "getopts a: HOME",
+    "function f { local PATH=$PWD/bin; }",
+    "GIT_SSH_COMMAND=./evil",
+    "declare GIT_SSH_COMMAND=./evil",
+    "printf -v GIT_DIR %s x",
+  ];
+
+  it("refuses every assignment form of git's variables on a line that runs git, and allows it without git", () => {
+    const { repo, wt } = project();
+    for (const kind of ["worker", "orchestrator"] as const) {
+      const sh = (command: string) => shellAuthorityProblem(command, { kind, root: repo, worktree: kind === "worker" ? wt : undefined, cwd: kind === "worker" ? wt : repo });
+      for (const a of assigns) {
+        expect(sh(`${a}; git fetch origin`), `${kind}: ${a}; git fetch origin`).toMatch(/Run git without it|Leave them as they are/);
+        expect(sh(`${a}\ngit status`), `${kind}: ${a} (newline) git status`).toMatch(/Run git without it|Leave them as they are/);
+      }
+      expect(sh("function f { local PATH=$PWD/bin; git fetch origin; }; f"), kind).toMatch(/Run git without it/);
+      for (const a of assigns.filter((x) => !/GIT_|unset/.test(x))) expect(sh(`${a}; npm test`), `${kind}: ${a}; npm test`).toBeUndefined();
+      for (const command of ["PATH=x; npm test", "PATH=$PATH:./node_modules/.bin npm test", "GIT_FOO=1; npm test", "GIT_DIR=x npm test", "declare -p PATH; git status", "read -r line <<< x; git status", "let n=1; git status", "(( n = 1 )); git status", "printf -v out %s x; git status", "for f in a b; do git status; done"]) {
+        expect(sh(command), `${kind}: ${command}`).toBeUndefined();
+      }
+    }
+  });
+
+  it("refuses config that runs a shell command or names a file git writes: imap.tunnel, trace2 targets", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    for (const command of [
+      "git -c imap.tunnel='sh -c x' imap-send",
+      "git config imap.tunnel 'sh -c x'",
+      "git -c trace2.eventTarget=.git/hooks/pre-commit status",
+      "git -c trace2.normalTarget=/tmp/x status",
+      "git -c trace2.perfTarget=af_unix:/tmp/s status",
+      "git config --global trace2.eventTarget /tmp/x",
+    ]) {
+      expect(work(command), command).toMatch(/program|file/);
+    }
+  });
+
+  it("judges credential-store --file as a file git writes", () => {
+    const { repo, wt } = project();
+    const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+    expect(work("git credential-store --file=orchid.config.json store")).toMatch(/protected file|writes/);
+    expect(work("git credential-store --file .git/config store")).toBeDefined();
+    expect(work("git credential-store --file=creds.txt get")).toBeUndefined();
+  });
+
   it("reads variable names as Windows does: case-insensitively", () => {
     const { repo, wt } = project();
     const work = (command: string) => shellAuthorityProblem(command, { kind: "worker", root: repo, worktree: wt, cwd: wt });

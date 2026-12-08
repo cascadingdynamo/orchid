@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
+import { assignedVariables, expandPath, UNKNOWN, UNKNOWN_VARIABLE, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
@@ -64,6 +64,10 @@ const EXEC_KEYS = [
   /^help\.browser$/,
   // Not a program, but a file git writes the cookies to.
   /^http\.(.+\.)?cookiefile$/,
+  // `git imap-send` runs the tunnel as a shell command.
+  /^imap\.tunnel$/,
+  // Not programs, but a file (or socket) git writes its trace to, wherever the value names.
+  /^trace2\.(event|normal|perf)target$/,
 ];
 
 const execKey = (key: string) => EXEC_KEYS.some((re) => re.test(key.toLowerCase()));
@@ -471,7 +475,7 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       // checkout-index writes `<prefix><path>`: `--prefix=.cla ude/settings.json` is .claude/settings.json (#164).
       outputs.push({ word: v, folder: true });
       prefix = v;
-    } else if (o.name === "--to" && sub === "lfs checkout") {
+    } else if ((o.name === "--to" && sub === "lfs checkout") || (o.name === "--file" && sub === "credential-store")) {
       outputs.push({ word: v, folder: false });
     } else if (o.name === "--repo" && sub === "push") {
       repos.push(v);
@@ -563,12 +567,15 @@ function targetOf(args: string[]): string[] {
 /** Shell builtins that export a variable with `-x` (and un-export it with `+x`). */
 const DECLARES = new Set(["declare", "typeset", "local"]);
 
-/** `runsGit`: the whole command runs git somewhere, so an export of git's variables reaches it. */
-function commandProblem(words: string[], at: Where, scope: ShellScope, runsGit: boolean): string | undefined {
+/**
+ * `runsGit`: the whole command runs git somewhere, so a change to git's variables anywhere in it
+ * may reach that git. `dynamic` marks the words that hold an expansion.
+ */
+function commandProblem(words: string[], at: Where, scope: ShellScope, runsGit: boolean, dynamic?: boolean[]): string | undefined {
   const env = Object.keys(at.env);
   const marker = env.find((k) => (AGENT_MARKERS as readonly string[]).includes(k) || k === "ORCHID_ACTOR");
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
-  const gitVar = env.find(gitVariable);
+  const gitVar = runsGit ? env.find(gitVariable) : undefined;
   if (gitVar) return `\`${gitVar}=...\` can make git run a program or use another repository. Run git without it.`;
   const name = path.basename(words[0] ?? "");
   const programVar = name === "git" ? env.find(gitProgramVariable) : undefined;
@@ -584,13 +591,19 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, runsGit: 
       if (out) return out;
     }
   }
+  // Every way the shell sets, unsets or (un)exports a variable (assignedVariables), judged once.
+  const assigned = assignedVariables(words, dynamic);
   // `declare -x` and its kin export like `export`; `declare +x` un-exports like `export -n`.
-  const exports = name === "export" || (DECLARES.has(name) && args.some((a) => /^[-+][a-zA-Z]*x/.test(a)));
-  if ((name === "unset" || exports) && args.some((a) => /^ORCHID_/.test(a) || gitVariable(a) || (name === "export" && a === "-n"))) {
+  const exports = name === "export" || name === "unset" || (DECLARES.has(name) && args.some((a) => /^[-+][a-zA-Z]*x/.test(a)));
+  const orchidVar = assigned.find((a) => /^ORCHID_/.test(a));
+  if (orchidVar || (exports && (assigned.some(gitVariable) || (name === "export" && args.includes("-n"))))) {
     return `\`${name}\` of Orchid's or git's variables changes who Orchid thinks is calling. Leave them as they are.`;
   }
-  const exported = exports && runsGit ? args.find((a) => gitProgramVariable(a.split("=")[0]!)) : undefined;
-  if (exported) return `\`${name} ${exported.split("=")[0]}\` points the git this command runs at config or programs Orchid never saw. Run git without it.`;
+  const changed = runsGit ? assigned.find((a) => a === UNKNOWN_VARIABLE || gitProgramVariable(a)) : undefined;
+  if (changed) {
+    const what = changed === UNKNOWN_VARIABLE ? "a variable Orchid cannot name" : changed;
+    return `\`${name}\` changes ${what}, which can point the git this command runs at config or programs Orchid never saw. Run git without it.`;
+  }
   if (name === "set" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a === "allexport" && /^-[a-zA-Z]*o$/.test(args[i - 1] ?? "")))) {
     return "`set -a` exports every variable set after it, git's and Orchid's too, where Orchid cannot see them. Export the variables you need by name.";
   }
@@ -628,7 +641,7 @@ export function shellAuthorityProblem(command: string, scope: ShellScope): strin
   return walkCommands<string | undefined>(
     command,
     start,
-    (words, at) => commandProblem(words, at, scope, runsGit),
+    (words, at, _depth, dynamic) => commandProblem(words, at, scope, runsGit, dynamic),
     () => undefined,
     0,
     (r, at) => {

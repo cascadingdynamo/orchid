@@ -131,17 +131,22 @@ These are refused before they run, for the orchestrator and workers alike:
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
   `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program`,
   `init.templateDir`, `submodule.<name>.update` (a `!command` value), `lfs.customtransfer.*`,
-  `lfs.extension.*`, `help.browser`, `http.cookieFile` (a file git writes) and similar keys (also
-  through `clone -c`), and `GIT_*` variables, whether set before a command or exported (`export`,
-  `declare -x`, `typeset -x`, `local -x`). `set -a` is refused: it exports every variable set after
-  it.
+  `lfs.extension.*`, `help.browser`, `imap.tunnel` (a shell command `git imap-send` runs),
+  `http.cookieFile` and `trace2.eventTarget`/`normalTarget`/`perfTarget` (files git writes) and
+  similar keys (also through `clone -c`), and `GIT_*` variables set in a command that runs git, or
+  exported anywhere (`export`, `declare -x`, `typeset -x`, `local -x`). `set -a` is refused: it
+  exports every variable set after it. `git credential-store --file` is judged as a file git writes.
 - Pointing git at config or programs through the environment: `HOME`, `XDG_CONFIG_HOME`, `PATH`,
   `EDITOR`, `VISUAL`, `PAGER` and `SSH_ASKPASS` (with git's own `GIT_PAGER`, `GIT_ASKPASS`,
   `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` ...). `HOME=$PWD/h git status`
   reads a planted `h/.gitconfig` that runs a program; `PATH=$PWD/bin:$PATH git fetch` runs a planted
-  `ssh`. They are refused for git when set before it (also through `env`), set alone earlier in the
-  same command (`PATH=...; git ...`), or exported in a command that runs git. Other programs keep
-  them. On Windows the names are matched in any case (`git_dir`, `Path`), as Windows reads them.
+  `ssh`. They are refused for git when set before it (also through `env`), and refused anywhere
+  in a command that runs git when it changes them some other way: set alone (`PATH=...; git ...`,
+  `PATH+=...`, `PATH[0]=...`), through `declare`, `typeset`, `local`, `readonly` or `export` (any
+  flags, a `declare -n` reference included), `printf -v`, `read`, `mapfile`/`readarray`, `let`,
+  `(( ))`, `$(( ))`, `${VAR:=...}`, `for`/`select`, `getopts` or `unset`. Commands without git
+  keep them (`PATH=$PATH:./node_modules/.bin npm test`). On Windows the names are matched in any
+  case (`git_dir`, `Path`), as Windows reads them.
 - Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
   `declare +x`, `VAR=value`.
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
@@ -317,6 +322,11 @@ by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the 
 | The lock | | Put back within seconds, with an alert | |
 
 ## The limit, and the sandbox
+
+The shell check is a first layer. It reads the command line an agent sends, and nothing that line
+runs: a script it calls (`source ./env.sh`, `bash run.sh`, `npm test`) can set any variable or run
+any git, and the check does not open it. Keeping what those scripts do in bounds is the OS
+sandbox's job.
 
 None of the checks above hold against an agent that sets out to get around them: it runs as you,
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system

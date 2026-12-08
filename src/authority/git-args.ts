@@ -131,6 +131,8 @@ const SUBCOMMANDS: Record<string, string> = {
   "lfs fetch": "-I,--include= -X,--exclude= -a,--all -p,--prune -r,--recent --refetch",
   "lfs pull": "-I,--include= -X,--exclude=",
   "lfs track": "--filename -l,--lockable --not-lockable --dry-run -v,--verbose --no-modify-attrs --no-excluded",
+  // `store` and `erase` write the credentials file --file names.
+  "credential-store": "!--file=",
   grep: "-e= -f= -A,--after-context= -B,--before-context= -C,--context= -m,--max-count= --max-depth= --threads= !-O,--open-files-in-pager",
 };
 
