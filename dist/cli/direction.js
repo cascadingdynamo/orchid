@@ -107,7 +107,7 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         .requiredOption("--goal <name>", "the goal it serves")
         .option("--text <text>", "what it does, in a line")
         .option("--why <line>", "why you recommend accepting it, in a line")
-        .option("--lane <lane>", "fix or feature (default: fix when its own wording or its goal is a bug report, else feature)")
+        .option("--lane <lane>", "fix or feature (default: fix when its own wording is a bug report, else feature)")
         .action((id, title, opts) => {
         const ledger = ctx.open().ledger;
         drafter();

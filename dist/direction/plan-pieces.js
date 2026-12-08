@@ -130,7 +130,7 @@ export function proposeTask(ledger, input, by) {
         if (goalPiece.status === "dropped")
             throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
         if (goalPiece.status === "accepted")
-            throw new Error(`The owner dropped the goal "${goalPiece.name}" after accepting it; no task goes under it until it is accepted again. To plan for it, propose the goal again: orchid plan propose-goal "${goalPiece.name}".`);
+            throw new Error(`The owner dropped the goal "${goalPiece.name}" after accepting it; no task goes under it until it is accepted again: propose it again only if the owner asks for it.`);
     }
     const id = taskPieceId(task);
     const before = getPiece(ledger, id);
@@ -305,7 +305,7 @@ function acceptInLedger(ledger, p, q, by) {
         ledger.logEvent("piece.skipped", { id: p.id, reason, question: q.id }, by);
         return { piece: next, outcome: "skipped", question: q.id, reason };
     }
-    const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(p, goal) });
+    const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(p) });
     setFoundBy(ledger, task.id, "owner");
     recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
     const next = save(ledger, { ...p, status: "accepted" });
@@ -314,12 +314,12 @@ function acceptInLedger(ledger, p, q, by) {
 }
 /**
  * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task's own
- * wording or its goal reads as a bug report, else feature. The owner's answer about the next release
- * does not decide it: one answer can ask for a fix and features at once, so the first-plan prompt
+ * wording reads as a bug report, else feature. Neither its goal nor the owner's answer about the
+ * next release decides it: either can ask for a fix and features at once, so the first-plan prompt
  * tells the drafter to pass `--lane fix` on the fix task instead (fix is opt-in).
  */
-export function pieceLane(p, goal) {
-    return laneFor({ lane: p.lane, wording: [p.name, p.text, goal?.name, goal?.text] });
+export function pieceLane(p) {
+    return laneFor({ lane: p.lane, wording: [p.name, p.text] });
 }
 function drop(ledger, p, q, by) {
     const next = save(ledger, { ...p, status: "dropped" });
