@@ -61,6 +61,17 @@ turns items 1 to 6 into tasks.
      `orchid restore --worktree <name> --at 5m` and check the file is back.
    - Check `.orchid/backup.git` has `refs/snapshots/<worktree>/...` refs taken before each
      command, and that a worker cannot write there.
+10. **Docker and SSH stream sandboxes (opt-in, separate from the OS sandbox).** Only for a
+    project you trust ([Sandboxed streams](operations.md#sandboxed-streams)). Add a `sandboxes`
+    entry to `orchid.config.json` (`{ "kind": "docker", "image": "node:22", "network": "none" }`,
+    or `{ "kind": "ssh", "host": "...", "path": "..." }` on a host with rsync) and turn it on for
+    one stream with `orchid sandbox set <stream> <name>`.
+    - `orchid sandbox show <name> ls` prints the `docker run --rm` or `ssh` command Orchid would run.
+    - Have that stream's worker run `ls` and `npm test`: they run in the container or on the host,
+      `orchid` commands stay on this machine (and git too, for SSH), and `orchid run test`
+      evidence still lands.
+    - SSH: files the command writes are copied back, and nothing here is deleted by the sync.
+    - `orchid sandbox set <stream> off` puts the stream's commands back on this machine.
 
 ## Known gaps
 
