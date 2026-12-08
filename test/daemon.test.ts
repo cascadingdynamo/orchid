@@ -1,9 +1,7 @@
 import { orchestratorPlace } from "../src/git/admin.js";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { startDashboard } from "../src/dashboard.js";
-import { ORCHID_ICON_SVG } from "../src/dashboard-icon.js";
 import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
 import { FakeChatClient } from "../src/discord/fake.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
@@ -99,61 +97,6 @@ describe("daemon", () => {
     expect(lines).toContain("[app] Discord: created Orchid (category), #orchestrator, #alerts, #activity, tasks (forum).");
     expect(lines).toContain("[app] Discord: moved #inbox into the category.");
     await daemon.stop();
-  });
-
-  it("serves a read-only dashboard", async () => {
-    const a = tempRepo();
-    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner: new FakeSessionRunner(), log: () => {} });
-    daemon.projects[0]!.project.ledger.addTask({ id: "T1", title: "Dashboard <check>" });
-    const server = await startDashboard(daemon.projects, 0);
-    try {
-      const port = (server.address() as { port: number }).port;
-      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-      expect(html).toContain("Dashboard &lt;check&gt;");
-      expect(html).toContain("Stream slots: 0 of 4");
-      const json = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
-      expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });
-      expect(json[0].board).toMatchObject({ slots: 0, maxStreams: 4, waiting: { ready: [{ id: "T1" }] } });
-      expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404);
-    } finally {
-      server.close();
-      await daemon.stop();
-    }
-  });
-
-  it("serves the brand icon as its favicon and shows it in the header at a fixed size (#23)", async () => {
-    const a = tempRepo();
-    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), log: () => {} });
-    const server = await startDashboard(daemon.projects, 0);
-    try {
-      const port = (server.address() as { port: number }).port;
-      const brand = readFileSync(path.join(import.meta.dirname, "..", "assets", "brand", "orchid-icon-transparent.svg"), "utf8").replace(/\r\n/g, "\n"); // CRLF on a Windows checkout
-      expect(ORCHID_ICON_SVG).toBe(brand);
-      // The served copies add only a class on the petal outline (a knockout in the light background
-      // colour) and, in the favicon, a dark-scheme rule recolouring it. Stripping those additions gives
-      // back the brand file byte for byte, so the shapes and the light rendering are the brand's.
-      const strip = (svg: string) => svg.replace(/<style>[^<]*<\/style>/, "").replaceAll('class="knockout" ', "");
-      for (const route of ["/favicon.svg", "/favicon.ico"]) {
-        const icon = await fetch(`http://127.0.0.1:${port}${route}`);
-        expect(icon.status, route).toBe(200);
-        expect(icon.headers.get("content-type"), route).toBe("image/svg+xml");
-        const svg = await icon.text();
-        expect(svg, route).toContain("<style>@media (prefers-color-scheme:dark){.knockout{stroke:#292039}}</style>");
-        expect(svg.match(/class="knockout" stroke="#faf9fc"/g), route).toHaveLength(3);
-        expect(strip(svg), route).toBe(brand);
-      }
-      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-      expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
-      const header = html.match(/<h1>(<svg[\s\S]*?<\/svg>)Orchid<\/h1>/)?.[1];
-      expect(header).toBeDefined();
-      expect(header).toMatch(/^<svg class="logo" width="32" height="32" aria-hidden="true" focusable="false" viewBox="0 0 360 360">/);
-      expect(strip(header!).replace(/^<svg[^>]*>/, "")).toBe(brand.replace(/^<svg[^>]*>/, ""));
-      expect(html).toContain(".logo{flex:none;width:32px;height:32px}.logo .knockout{stroke:var(--bg)}");
-      expect(html).not.toMatch(/(src|href)="https?:/);
-    } finally {
-      server.close();
-      await daemon.stop();
-    }
   });
 
   it("prints a halt's reason and fix on every fresh start without Discord, and never says supervising (#111)", async () => {

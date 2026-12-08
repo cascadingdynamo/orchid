@@ -48,9 +48,9 @@ actors.
 ## Idle
 
 Idle keeps the orchestrator on as a chatbot, with its context (no clear), and stops
-development. Turn it on with `orchid idle`, `/orchid idle`, or by setting `idle.after` to a
+development. Turn it on with `orchid idle`, `/orchid idle`, the dashboard's [state button](dashboard.md#the-state-button), or by setting `idle.after` to a
 release tag (such as `"v0.1.0"`): Orchid goes idle once that tag exists, once per tag. Leave it
-with `/orchid resume`, the **Resume work** button on the Idle notice, or `orchid idle off`. Only
+with `/orchid resume`, the **Resume work** button on the Idle notice, the state button, or `orchid idle off`. Discord and the dashboard share one code path for both (`src/actors/owner-state.ts`). Only
 you turn it on or off; the state is kept in the ledger, so it survives a restart.
 
 While idle, Orchid itself refuses new development, whatever the orchestrator tries:

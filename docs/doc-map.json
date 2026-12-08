@@ -22,6 +22,7 @@
     { "name": "attribution", "code": ["src/attribution/**"], "docs": ["docs/guide/attribution.md", "docs/guide/setup.md"] },
     { "name": "sandbox", "code": ["src/authority/sandbox.ts", "src/authority/destructive.ts", "src/authority/approval.ts", "src/authority/undo.ts", "src/backup/**", "src/git/admin.ts", "src/supervisor/sandboxing.ts", "src/supervisor/restricted.ts", "src/cli/undo.ts"], "docs": ["docs/guide/sandbox.md", "docs/guide/test-locally.md"] },
     { "name": "authority", "code": ["src/authority/**", "src/daemon/**", "src/cli/agent-client.ts", "src/jobs/exec.ts", "src/git/safe.ts"], "docs": ["docs/guide/authority.md"] },
-    { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/checklist.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts"], "docs": ["docs/guide/honesty.md"] }
+    { "name": "honesty", "code": ["src/streams/work-state.ts", "src/streams/claims.ts", "src/streams/verify.ts", "src/streams/checklist.ts", "src/streams/blind-review.ts", "src/streams/rework.ts", "src/ledger/selfcheck.ts", "src/cli/honesty.ts"], "docs": ["docs/guide/honesty.md"] },
+    { "name": "dashboard", "code": ["src/dashboard.ts", "src/dashboard-view.ts", "src/dashboard-page.ts", "src/dashboard-icon.ts"], "docs": ["docs/guide/dashboard.md"] }
   ]
 }

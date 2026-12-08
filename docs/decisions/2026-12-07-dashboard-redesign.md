@@ -2,7 +2,7 @@
 description: The dashboard answers, in order, is anything waiting on me, is everything healthy, what's moving; Waiting on you is a to-do panel whose rows read as sentences with answer buttons; one stoplight state button (Active/Idle toggle, Stop in its menu, confirmed); one line per stream that expands in place; no board grid or raw dump; health badges only for limits the account has; updates in place, paused while hidden.
 topic: dashboard layout redesign state button waiting on you
 status: active
-areas: src/dashboard.ts, src/dashboard-icon.ts
+areas: src/dashboard.ts, src/dashboard-view.ts, src/dashboard-page.ts, src/dashboard-icon.ts, src/actors/owner-state.ts
 ---
 # 2026-12-07: The dashboard redesign
 

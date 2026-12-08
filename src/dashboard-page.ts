@@ -73,9 +73,16 @@ const STATE_TEXT: Record<Exclude<ControlState, null>, { text: string; label: str
   paused: { text: "Paused", label: "Paused: resume" },
 };
 
-function controlHtml(p: ProjectView, canStop: boolean): string {
+/**
+ * The state button. Read-only (`canAct` false: the page was reached by a name other than this
+ * machine's loopback address, so it carries no secret) it still shows the state, disabled.
+ */
+function controlHtml(p: ProjectView, canStop: boolean, canAct: boolean): string {
   if (!p.control) return "";
   const s = STATE_TEXT[p.control];
+  if (!canAct) {
+    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="Open the page at 127.0.0.1 on this machine to change this"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
+  }
   const menu = canStop
     ? `<button class="car" type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${CARET}</button></div>` +
       '<div class="menu" role="menu" hidden><button role="menuitem" type="button" data-action="stop">Stop Orchid…<small>Stops agents, saves their work, and exits. Asks first.</small></button></div>'
@@ -98,23 +105,26 @@ export function renderRegions(view: DashboardView): Regions {
   };
 }
 
-function projectHtml(p: ProjectView, i: number, canStop: boolean): string {
+function projectHtml(p: ProjectView, i: number, canStop: boolean, canAct: boolean): string {
   return (
     `<section class="proj" data-project="${escape(p.key)}"><header><h1 class="name">${ORCHID_HEADER_SVG}<span>${escape(p.name)}</span></h1>` +
-    `${controlHtml(p, canStop)}<div class="health" data-region="health">${healthHtml(p)}</div></header>` +
+    `${controlHtml(p, canStop, canAct)}<div class="health" data-region="health">${healthHtml(p)}</div></header>` +
     `<div data-region="waiting">${waitingHtml(p)}</div><h2>Streams</h2><div class="streams" data-region="streams">${streamsHtml(p, i)}</div></section>`
   );
 }
 
+/** The whole page. An empty `token` makes it read-only (see controlHtml). */
 export function renderPage(view: DashboardView, opts: { token: string; canStop: boolean }): string {
+  const canAct = opts.token !== "";
+  const canStop = canAct && opts.canStop;
   const foot = `<footer class="foot">${view.queue !== null ? `<span data-region="queue">${escape(view.queue)}</span>` : ""}<a href="/api/status">Raw status (JSON)</a><span class="upd" id="upd" aria-live="off">Updated 0 s ago</span></footer>`;
-  const confirm = opts.canStop
+  const confirm = canStop
     ? '<dialog id="confirm" aria-labelledby="confirm-h"><p><strong id="confirm-h">Stop Orchid?</strong> Running agents stop, their work is saved, and Orchid exits. Start it again with <code>orchid supervise</code>.</p><div class="row"><button class="btn" type="button" value="cancel" autofocus>Cancel</button><button class="btn stop" type="button" value="stop">Stop</button></div></dialog>'
     : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="orchid-token" content="${escape(opts.token)}"><title>${escape(view.title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>${CSS}</style></head>
-<body><main class="d">${view.projects.map((p, i) => projectHtml(p, i, opts.canStop)).join("")}${foot}</main>${confirm}
+<body><main class="d">${view.projects.map((p, i) => projectHtml(p, i, canStop, canAct)).join("")}${foot}</main>${confirm}
 <script>${SCRIPT}</script></body></html>`;
 }
 
@@ -131,7 +141,7 @@ header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
 .ctl{position:relative}
 .sb{display:flex;height:32px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg)}
 .sb button{border:0;background:none;color:var(--ink);font:600 13px system-ui,sans-serif;cursor:pointer;display:flex;align-items:center;gap:7px;padding:0 12px}
-.sb .state{width:96px}.sb button:hover{background:var(--surf)}.sb button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}.sb button[aria-busy=true]{cursor:progress}
+.sb .state{width:96px}.sb button:hover{background:var(--surf)}.sb button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}.sb button[aria-busy=true]{cursor:progress}.sb button:disabled{cursor:default;background:none}
 .sb .car{border-left:1px solid var(--line);padding:0;width:32px;justify-content:center;color:var(--mut)}
 .lamp{flex:none;width:10px;height:10px;border-radius:50%;background:var(--okL);box-shadow:0 0 0 3px color-mix(in srgb,var(--okL) 25%,transparent)}
 [data-state=idle] .lamp,[data-state=paused] .lamp{background:var(--idleL);box-shadow:0 0 0 3px color-mix(in srgb,var(--idleL) 25%,transparent)}

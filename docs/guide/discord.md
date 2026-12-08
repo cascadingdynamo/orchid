@@ -39,7 +39,7 @@ set -a; . /path/to/orchid/.env; set +a
 cd /path/to/your/project
 orchid supervise                    # Discord + orchestrator
 orchid supervise --no-discord       # terminal only
-orchid supervise --dashboard 7420   # plus a read-only page on 127.0.0.1:7420
+orchid supervise --dashboard 7420   # plus the status page on 127.0.0.1:7420 (docs/guide/dashboard.md)
 ```
 
 Run it on a machine that stays awake. The supervisor answers the orchestrator's permission
