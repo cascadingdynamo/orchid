@@ -1,0 +1,81 @@
+import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+/**
+ * The dashboard setting (docs/guide/dashboard.md#the-dashboard-setting): whether `orchid
+ * supervise` serves the dashboard, on which port, whether other devices on your network may open
+ * it, and the hash of the access key they sign in with. It is one machine-wide file in Orchid's
+ * private folder (~/.config/orchid/dashboard.json, 0600), beside the secrets file and never in a
+ * project's config: agents can neither read the key's hash nor turn sharing on, since the
+ * sandbox denies that folder (src/setup/user-paths.ts). `orchid dashboard on|off|key` writes it;
+ * a running Orchid follows it within a few seconds.
+ */
+export const DEFAULT_PORT = 7420;
+export const DEFAULT_SETTINGS = { on: false, port: DEFAULT_PORT, network: false, hosts: [] };
+/** Shared on the network, the page listens on all of this machine's IPv4 addresses; 127.0.0.1 stays one of them, so the one-time link still works. */
+export const NETWORK_BIND = "0.0.0.0";
+export function dashboardSettingsFile(env = process.env) {
+    return path.join(orchidUserDir(env), "dashboard.json");
+}
+/** The setting, or the defaults (off) when the file is missing or unreadable. */
+export function readDashboardSettings(file) {
+    let raw;
+    try {
+        raw = JSON.parse(readFileSync(file, "utf8"));
+    }
+    catch {
+        return { ...DEFAULT_SETTINGS };
+    }
+    const key = raw.key && typeof raw.key.salt === "string" && typeof raw.key.hash === "string" ? { salt: raw.key.salt, hash: raw.key.hash, made: String(raw.key.made ?? "") } : undefined;
+    return {
+        on: raw.on === true,
+        port: Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536 ? raw.port : DEFAULT_PORT,
+        network: raw.network === true,
+        hosts: Array.isArray(raw.hosts) ? raw.hosts.filter((h) => typeof h === "string" && !!h).map((h) => h.toLowerCase()) : [],
+        ...(key ? { key } : {}),
+    };
+}
+/** Change the setting: merged into what is there and written readable only by you. */
+export function writeDashboardSettings(file, change) {
+    const next = { ...readDashboardSettings(file), ...change };
+    if (change.key === undefined && "key" in change)
+        delete next.key;
+    writePrivateFile(file, `${JSON.stringify(next, null, 2)}\n`);
+    return next;
+}
+/** Whether an address keeps the dashboard on this machine: 127.x, ::1 or localhost. */
+export function loopbackBind(address) {
+    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address) || address === "::1" || address.toLowerCase() === "localhost";
+}
+/** Why the dashboard can't be shared on the network as set, or undefined when it can. */
+export const NO_KEY_REFUSAL = "Orchid won't share the dashboard on your network without an access key: anyone there could read it. Run `orchid dashboard key` to make one.";
+/** Where a running dashboard should listen, from the setting: on the network only with a key. */
+export function listenAddress(s) {
+    if (!s.network)
+        return { host: "127.0.0.1" };
+    if (!s.key)
+        return { host: "127.0.0.1", refused: NO_KEY_REFUSAL };
+    return { host: NETWORK_BIND };
+}
+/** The names the page answers to besides 127.0.0.1: the set ones, and on the network this machine's own name. */
+export function servedHosts(s, hostname = os.hostname()) {
+    const own = s.network && s.key ? [hostname.toLowerCase(), `${hostname.toLowerCase()}.local`] : [];
+    return [...new Set([...s.hosts, ...own])];
+}
+/**
+ * Who can see the dashboard as set, in one plain sentence, for `orchid doctor`, setup and the
+ * `orchid dashboard` commands.
+ */
+export function whoCanSee(s) {
+    if (!s.on)
+        return "Off: Orchid serves no dashboard (unless `orchid supervise` is started with --dashboard).";
+    const at = `port ${s.port}`;
+    const names = s.hosts.length ? ` It also answers at ${s.hosts.join(", ")} through a proxy, ${s.key ? "after signing in with the access key" : "read-only, to anyone who can reach that name"}.` : "";
+    const { host, refused } = listenAddress(s);
+    if (refused)
+        return `On, ${at}, this computer only: network sharing is on but there is no access key yet.${names}`;
+    if (host !== "127.0.0.1")
+        return `On, ${at}, shared on your network (all of this computer's addresses): any device there can open the sign-in page, and only someone with the access key gets past it.${names}`;
+    return `On, ${at}, this computer only (127.0.0.1).${names}`;
+}
