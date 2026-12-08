@@ -22,7 +22,8 @@ fixed once in shared code (the class table is on the issue).
    bash. So project commands (`orchid run`, health metric commands, release checks) run in
    `posixShell()` (src/shell/posix.ts): /bin/sh, or Git's bash.exe, found where Claude Code
    looks (`CLAUDE_CODE_GIT_BASH_PATH`) or beside git.exe; never a bare `bash`, which on Windows
-   can be WSL's. cmd.exe (what `shell: true` picks) reads quotes and `&&` differently. The
+   can be WSL's. Both are read from Orchid's own environment first, so the command's env (which
+   an agent can set) never picks the bash Orchid runs (#180). cmd.exe (what `shell: true` picks) reads quotes and `&&` differently. The
    `.orchid/bin/orchid` shim is written on Windows too, since that bash runs it by its `#!` line.
 3. **The shell checks read paths as Git Bash writes them.** bash reads an unquoted `\` as an
    escape, so the checks keep doing so; on Windows `/c/Users/x` is `C:\Users\x` (what bash's

@@ -30,7 +30,9 @@ let found: string | undefined;
 
 /**
  * Git for Windows' bash.exe: where Claude Code is told to look (CLAUDE_CODE_GIT_BASH_PATH), else in
- * the Git install whose git.exe is on PATH. Never a bare `bash`: on PATH that can be WSL's
+ * the Git install whose git.exe is on PATH. Both are read from Orchid's own environment first: the
+ * command's env (which an agent can set) never names the bash, and its PATH is looked in only after
+ * Orchid's, so an agent cannot pick the bash Orchid runs while Orchid can find one itself. Never a bare `bash`: on PATH that can be WSL's
  * C:\Windows\System32\bash.exe (another machine), and Windows also looks in the current folder,
  * where anyone could put one. Only the install's own layouts count (<Git>\cmd\git.exe,
  * <Git>\bin\git.exe, <Git>\mingw64\bin\git.exe, bash in <Git>\bin), so a git.exe elsewhere (a
@@ -39,13 +41,12 @@ let found: string | undefined;
  * installed while the daemon runs is used without a restart; one found is kept while it exists.
  */
 function gitBash(env: NodeJS.ProcessEnv): string | undefined {
-  const named = env.CLAUDE_CODE_GIT_BASH_PATH ?? process.env.CLAUDE_CODE_GIT_BASH_PATH;
+  const named = process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (named && path.isAbsolute(named) && existsSync(named)) return named;
   if (found !== undefined && existsSync(found)) return found;
   found = undefined;
-  // The command's own PATH first, then Orchid's: a command run with a small environment still
-  // runs in the same machine's bash.
-  const dirs = [env.PATH ?? env.Path, process.env.PATH ?? process.env.Path]
+  // Orchid's own PATH first, then the command's.
+  const dirs = [process.env.PATH ?? process.env.Path, env.PATH ?? env.Path]
     .flatMap((p) => (p ?? "").split(path.delimiter))
     .filter((d) => d && path.isAbsolute(d));
   for (const dir of dirs) {
