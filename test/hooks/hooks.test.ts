@@ -194,6 +194,26 @@ describe("PreToolUse hook", () => {
     check.close();
   });
 
+  it("#37: a self-declared reviewer on a task not yet past running passes the same gate as an implementer", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["init", "--template", "node"]);
+    const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    const cfg = path.join(repo, "orchid.config.json");
+    writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), enforcement: "block" }));
+    ledger.addTask({ id: "T2", title: "parser", status: "planned" });
+    ledger.addTask({ id: "T3", title: "printer", status: "ready" });
+    ledger.close();
+    const planned = (await orchid(repo, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--task", "T2"])).out;
+    const refused = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { prompt: `[orchid:${planned}] Review T2.` } });
+    expect(decision(refused.out)).toBe("deny");
+    const ready = (await orchid(repo, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--task", "T3"])).out;
+    expect(decision((await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { prompt: `[orchid:${ready}] Review T3.` } })).out)).toBeUndefined();
+    const check = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    expect(check.getTask("T2")!.status).toBe("planned");
+    expect(check.getTask("T3")!.status).toBe("running");
+    check.close();
+  });
+
   it("can be switched off in orchid.config.json", async () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ requireLedgerEntryForAgents: false }));
