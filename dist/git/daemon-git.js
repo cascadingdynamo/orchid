@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 const AREAS = [
@@ -139,7 +139,9 @@ export function carriedSystemSettings(system = ["--system"]) {
     const read = (scope) => {
         try {
             // `git config` reads the file as data: nothing it says runs here.
-            const out = execFileSync("git", ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: tmpdir(), env: systemReadEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+            // Run outside every project (#184): no repository found above it, no git.exe from its folder.
+            const at = outsideProjects(systemReadEnv());
+            const out = execFileSync("git", ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
             return out
                 .split("\0")
                 .filter(Boolean)
