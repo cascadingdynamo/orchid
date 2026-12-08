@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
-import { assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
@@ -651,8 +651,8 @@ function commandProblem(words, at, scope, dynamic) {
     const assigned = assignedVariables(words, dynamic);
     // `declare -x` and its kin export like `export`; `declare +x` un-exports like `export -n`.
     const exports = name === "export" || name === "unset" || (DECLARES.has(name) && args.some((a) => /^[-+][a-zA-Z]*x/.test(a)));
-    const orchidVar = assigned.find((a) => /^ORCHID_/.test(a));
-    if (orchidVar || (exports && (assigned.some(gitVariable) || (name === "export" && args.includes("-n"))))) {
+    const orchidVar = assigned.find((a) => a === ANY_VARIABLE || /^ORCHID_/.test(a));
+    if (orchidVar || (exports && (assigned.some((a) => a === ANY_VARIABLE || gitVariable(a)) || (name === "export" && args.includes("-n"))))) {
         return `\`${name}\` of Orchid's or git's variables changes who Orchid thinks is calling. Leave them as they are.`;
     }
     if (name === "set" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a === "allexport" && /^-[a-zA-Z]*o$/.test(args[i - 1] ?? "")))) {

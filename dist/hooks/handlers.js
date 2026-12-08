@@ -5,7 +5,7 @@ import { idleHolds, idleRefusal } from "../actors/index.js";
 import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
-import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
+import { destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
@@ -499,7 +499,7 @@ export function preToolUse(payload, ctx) {
                 agent: agent?.id ?? role,
                 stream: agent?.stream_id ?? undefined,
                 what: d.what,
-                risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+                risk: destructiveRisk(d.kind),
                 lost: d.lost,
                 recommend: d.ownWork ? ALLOW : DENY,
                 why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",

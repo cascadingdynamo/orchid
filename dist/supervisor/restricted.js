@@ -4,6 +4,7 @@ import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
 import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
@@ -153,7 +154,7 @@ function risk(words, place) {
     if (/^git /.test(text)) {
         const programs = gitRunsPrograms(place);
         if (programs.length)
-            return { what: "runs git in a repository that names programs for git to run", risk: `git here runs ${programs.slice(0, 3).join(", ")}${programs.length > 3 ? ", ..." : ""}, which the agent can write, as you`, recommend: "Deny", why: "The repository's own config or hooks would run a program as you with no sandbox." };
+            return { what: "runs git in a repository that names programs for git to run", risk: `makes git run ${programs.slice(0, 3).join(", ")}${programs.length > 3 ? ", ..." : ""}, which the agent can change, as you and with no sandbox`, recommend: "Deny", why: "The repository's own config or hooks would run a program as you with no sandbox." };
         if (/^git (add|commit|switch|checkout -b|branch [^-]|stash( push)?$|merge|rebase --continue|restore --staged)\b/.test(text))
             return { what: "runs git with an effect beyond reading", risk: "changes the agent's own repository, outside any sandbox", recommend: "Allow", why: "Ordinary git work in the agent's own place, with no hooks or programs configured; destructive git asks separately." };
         return { what: "runs git with an effect beyond reading", risk: "changes the repository, outside any sandbox", recommend: "Deny", why: "Not an everyday git step; check what it changes first." };
@@ -212,8 +213,14 @@ export function restrictedTier(command, scope) {
     let never;
     let asks;
     const setsEnv = lineSetsEnv(command, scope.cwd);
-    walkCommands(command, scope.cwd, (words, at) => {
+    walkCommands(command, scope.cwd, (words, at, _depth, _dynamic, _patterns, sources) => {
         const name = commandName(words[0] ?? "");
+        // A word bash may still rewrite (round 11): the checks below read words as written, so a git
+        // read or a writer's target is judged only when bash leaves every word as it is.
+        const rewritten = words.findIndex((w, k) => k > 0 && mayExpand(sources[k] ?? w));
+        if (WRITERS.has(name) && rewritten > 0 && mayStartWith(sources[rewritten] ?? words[rewritten], "-")) {
+            never ??= `\`${words[rewritten]}\` may become an option once bash expands it, so Orchid cannot tell where ${name} writes. Write ./${words[rewritten]} instead of ${words[rewritten]}`;
+        }
         if (WRITERS.has(name)) {
             const ops = words.slice(1).filter((w) => !w.startsWith("-"));
             const t = words.findIndex((w) => w === "-t" || w.startsWith("--target-directory"));
@@ -229,14 +236,14 @@ export function restrictedTier(command, scope) {
         if (words[0] === "cd")
             return undefined;
         // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
-        if (gitReads(words) && !gitRunsPrograms(scope.place).length)
+        if (rewritten < 0 && gitReads(words) && !gitRunsPrograms(scope.place).length)
             return undefined;
         if (name !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
             return undefined;
         asks ??= risk(words, scope.place);
         return undefined;
     }, () => {
-        asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid cannot tell what it does." };
+        asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid can't tell what it does." };
         return true;
     }, 0, (r, at) => {
         const fd = /^\d+$|^-$/.test(r.target.text) && r.op.includes("&");

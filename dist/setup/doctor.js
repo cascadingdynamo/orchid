@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig } from "../config.js";
@@ -165,6 +165,7 @@ export function machineChecks(o) {
     }
     out.push(...sandboxCheck(o, config));
     out.push(agentPathCheck(o.env, o.home));
+    out.push(agentCdCheck(o.env, o.home));
     out.push(testSlotsCheck(o, config));
     const gh = which(o.shell, "gh", o.env);
     if (!gh)
@@ -187,47 +188,96 @@ export function machineChecks(o) {
     out.push(dashboardCheck(o.env));
     return out;
 }
+/** The largest shell snapshot doctor reads (round 11): a larger one is skipped, as Claude Code's are a few KiB. */
+export const SNAPSHOT_CAP = 4 * 1024 * 1024;
+/**
+ * The newest Claude Code shell snapshot that is a regular file under SNAPSHOT_CAP, and its text
+ * (round 11): an entry that is a folder, a FIFO or too big is passed over for the next newest. The
+ * file is opened without waiting (O_NONBLOCK) and checked on the open descriptor, so a FIFO put in
+ * its place never hangs doctor. Undefined when there is none.
+ */
+function newestSnapshot(env, home) {
+    const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
+    let entries = [];
+    try {
+        for (const f of readdirSync(dir)) {
+            if (!/^snapshot-.*\.sh$/.test(f))
+                continue;
+            try {
+                entries.push({ file: path.join(dir, f), at: statSync(path.join(dir, f)).mtimeMs });
+            }
+            catch {
+                // Gone, or a link to nothing: not a snapshot.
+            }
+        }
+    }
+    catch {
+        entries = [];
+    }
+    entries.sort((a, b) => b.at - a.at);
+    for (const { file } of entries) {
+        let fd;
+        try {
+            fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+            const st = fstatSync(fd);
+            if (!st.isFile() || st.size > SNAPSHOT_CAP)
+                continue;
+            return readFileSync(fd, "utf8");
+        }
+        catch {
+            continue;
+        }
+        finally {
+            if (fd !== undefined)
+                closeSync(fd);
+        }
+    }
+    return undefined;
+}
+/** A shell word's value as bash reads it: `'...'` literal, `"..."` and `$'...'` with their escapes, bare with `\` dropped. */
+function shellValue(raw) {
+    const v = raw.trim();
+    if (v.startsWith("$'") && v.endsWith("'")) {
+        return v.slice(2, -1).replace(/\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|u[0-9A-Fa-f]{1,4}|.)/g, (_m, e) => {
+            if (/^x/.test(e))
+                return String.fromCharCode(parseInt(e.slice(1), 16));
+            if (/^u/.test(e))
+                return String.fromCharCode(parseInt(e.slice(1), 16));
+            if (/^[0-7]/.test(e))
+                return String.fromCharCode(parseInt(e, 8));
+            return { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v" }[e] ?? e;
+        });
+    }
+    if (v.startsWith("'") && v.endsWith("'") && v.length >= 2)
+        return v.slice(1, -1);
+    if (v.startsWith('"') && v.endsWith('"') && v.length >= 2)
+        return v.slice(1, -1).replace(/\\([$`"\\])/g, "$1");
+    return v.replace(/\\(.)/g, "$1");
+}
 /**
  * Relative PATH entries in the shell Claude Code gives agents (#226 round 10). Claude Code runs an
  * agent's commands in a snapshot of the owner's shell (`<config>/shell-snapshots/snapshot-*.sh`),
  * which re-exports the PATH the owner's startup files build, over the PATH Orchid starts the session
  * with. An entry such as `.` or `./node_modules/.bin`, or an empty one, makes a program an agent
  * writes into its folder run in place of the real one: the gzip tar starts for -z, say. Reads the
- * newest snapshot only; ok when there is none yet.
+ * newest snapshot only (newestSnapshot); ok when there is none yet. `export PATH=`, `declare -x
+ * PATH=` and plain `PATH=` are read, with their quoting; `~` and `~/x` are absolute (round 11).
  */
 export function agentPathCheck(env, home = os.homedir()) {
     const name = "Agents' PATH";
-    const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
-    let newest;
-    try {
-        let at = -1;
-        for (const f of readdirSync(dir)) {
-            if (!/^snapshot-.*\.sh$/.test(f))
-                continue;
-            const t = statSync(path.join(dir, f)).mtimeMs;
-            if (t > at)
-                [at, newest] = [t, path.join(dir, f)];
-        }
-    }
-    catch {
-        newest = undefined;
-    }
-    if (!newest)
+    const text = newestSnapshot(env, home);
+    if (text === undefined)
         return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
     let value;
-    try {
-        for (const line of readFileSync(newest, "utf8").split("\n")) {
-            const m = /^export PATH=(.*)$/.exec(line.trim());
-            if (m)
-                value = m[1].replace(/^'(.*)'$|^"(.*)"$/, "$1$2");
-        }
-    }
-    catch {
-        value = undefined;
+    for (const line of text.split("\n")) {
+        const m = /^(?:export\s+|(?:declare|typeset)\s+-[A-Za-z]*\s+)?PATH=(.*)$/.exec(line.trim());
+        if (m)
+            value = shellValue(m[1]);
     }
     if (value === undefined)
         return { name, level: "ok", detail: "the shell snapshot sets no PATH" };
-    const relative = [...new Set(value.split(":").filter((e) => !e.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(e)))];
+    const absolute = (e) => e.startsWith("/") || /^~[^/]*(\/|$)/.test(e) || /^\$\{?HOME\b/.test(e) || /^[A-Za-z]:[\\/]/.test(e) || e.startsWith("\\\\");
+    const relative = [...new Set(value.split(":").filter((e) => !absolute(e)))];
     if (!relative.length)
         return { name, level: "ok", detail: "only absolute folders" };
     const shown = relative.map((e) => (e === "" ? "an empty entry" : e)).join(", ");
@@ -236,6 +286,28 @@ export function agentPathCheck(env, home = os.homedir()) {
         level: "warn",
         detail: `the shell Claude Code gives agents has ${shown} on PATH, from your shell's startup files: a program an agent writes into its folder under a name it runs (gzip, say, which tar runs for -z) would run in place of the real one`,
         fix: "Remove the relative entries from PATH in your shell's startup files (~/.bashrc, ~/.zshrc, ~/.profile), or add them only in interactive shells.",
+    };
+}
+/**
+ * Whether the shell Claude Code gives agents makes `cd`, `pushd` or `popd` a function (round 11):
+ * zoxide (`--cmd cd`) and rvm do. Orchid works out the folder a command runs in from where bash's
+ * own cd goes (src/shell/walk.ts); a function may go anywhere.
+ */
+export function agentCdCheck(env, home = os.homedir()) {
+    const name = "Agents' cd";
+    const text = newestSnapshot(env, home);
+    if (text === undefined)
+        return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
+    // `eval $'cd () ...` (Claude Code's form), `cd () {`, `cd() {` and `function cd {`.
+    const defined = /^\s*(?:eval\s+\$?['"])?\s*(?:function\s+(cd|pushd|popd)\b|(cd|pushd|popd)\s*\(\s*\))/m.exec(text);
+    if (!defined)
+        return { name, level: "ok", detail: "cd is bash's own" };
+    const which = defined[1] ?? defined[2];
+    return {
+        name,
+        level: "warn",
+        detail: `the shell Claude Code gives agents makes ${which} a function, from your shell's startup files (zoxide and rvm do this). Orchid works out which folder a command runs in from where bash's own ${which} goes, so it may judge a path from the wrong folder`,
+        fix: `Leave ${which} as bash's own in your shell's startup files: for zoxide, use \`zoxide init bash\` without \`--cmd cd\` and type z to jump.`,
     };
 }
 /** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */

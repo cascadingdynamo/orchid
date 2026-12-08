@@ -1,16 +1,16 @@
 import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialJudge, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
+import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
-import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP } from "../shell/glob.js";
-import { mayFollowLinks, mayHave, namesFromList, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
+import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith } from "../shell/glob.js";
+import { expandingOption, mayFollowLinks, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
+import { optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
 import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { parseShell } from "../shell/shell.js";
 import { orchidStateDirs } from "../setup/user-paths.js";
@@ -254,7 +254,7 @@ const tarRemote = (could, value) => (could.includes("-f") || could.includes("--f
     ? `the tar archive "${value}" (GNU tar reads an archive named host:file on that host, through rsh: write it as ./${value})`
     : undefined;
 /** rsync copies to or from another host for `host:path`, `host::module` or `rsync://` (a colon before any slash), starting ssh or a socket (round 9). */
-const rsyncRemote = (operand) => /^[^/]*:/.test(operand) ? `the rsync operand "${operand}" (rsync copies to or from another host for host:path, and starts ssh for it: copy between folders here)` : undefined;
+const rsyncRemote = (operand) => /^[^/]*:/.test(operand) ? `the rsync path "${operand}" (rsync copies to or from another host for host:path, and starts ssh for it: copy between folders here)` : undefined;
 /** git reads every file under its work tree with --no-index, --untracked or --no-exclude-standard (any abbreviation git takes). */
 const GIT_WHOLE = { short: "", long: ["--no-index", "--untracked", "--no-exclude-standard"] };
 /**
@@ -309,7 +309,7 @@ const RECURSIVE_OTHERS = {
         namesFrom: tableNames("zip"),
         fix: "add -y on its own, before any -i/-x list and without -k, to store links as links",
     },
-    git: { recurses: gitReadsTree },
+    git: { recurses: (args) => gitReadsTree(args.map(optionText)) },
 };
 /**
  * Whether a command reads every file under the folders it is given (#226): each read-only program
@@ -317,21 +317,22 @@ const RECURSIVE_OTHERS = {
  * a folder is judged as a search root, like the Grep tool's: refused when a protected path lies
  * under it.
  */
-export function recursiveReader(words) {
+export function recursiveReader(words, sources) {
     const name = programName(words[0] ?? "");
-    const args = words.slice(1);
     if (Object.hasOwn(READ_ONLY, name))
-        return recurses(args, READ_ONLY[name].recurses);
-    return Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name].recurses(args) : false;
+        return recurses(words.slice(1), READ_ONLY[name].recurses);
+    return Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name].recurses(optionWords(words, sources)) : false;
 }
-function reachOf(words) {
+/** A command's arguments for the option reader (src/shell/options.ts): each word's text with its glob source, when the walk gave it. */
+const optionWords = (words, sources) => words.slice(1).map((text, k) => (sources?.[k + 1] === undefined ? text : { text, source: sources[k + 1] }));
+function reachOf(words, sources) {
     const name = programName(words[0] ?? "");
-    const args = words.slice(1);
+    const args = optionWords(words, sources);
     const ro = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name] : undefined;
     const other = Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name] : undefined;
-    const recursive = recursiveReader(words);
+    const recursive = recursiveReader(words, sources);
     const whole = recursive || ro?.reads === "contents";
-    const follows = ro?.followsLinks?.(args) ?? other?.followsLinks?.(args) ?? false;
+    const follows = ro?.followsLinks?.(words.slice(1)) ?? other?.followsLinks?.(args) ?? false;
     const namesFrom = other?.namesFrom?.(args);
     const unjudged = other ? unjudgedOption(name, args, other) : undefined;
     const fix = ro?.followsFix ?? (typeof other?.fix === "function" ? other.fix(args) : other?.fix);
@@ -374,6 +375,54 @@ const isDirectory = (p) => {
         return false;
     }
 };
+/**
+ * Recursive readers that read only the operands they are given, never the folder they run in: cp and
+ * rsync without one fail (round 11). Their operands are judged as words, each from every folder.
+ */
+const NEEDS_OPERANDS = new Set(["cp", "rsync"]);
+/**
+ * The index of cp's destination (round 11): the last word, when every reading has no -t and reads
+ * it as the last of two or more operands. cp writes there and follows no link in it, so a refusal for
+ * following links names a source instead. -1 when there is none for sure.
+ */
+function cpDestination(words, sources) {
+    if (programName(words[0] ?? "") !== "cp" || words.length < 3)
+        return -1;
+    const last = words.length - 1;
+    const all = readings("cp", optionWords(words, sources));
+    const sure = all.every((read) => !read.options.some((o) => o.expands || o.could.some((c) => c === "-t" || c === "--target-directory")) && read.operands.length >= 2 && read.operands.at(-1) === words[last]);
+    return sure && !mayExpand(sources[last] ?? "") ? last : -1;
+}
+/**
+ * The first word of a command whose program Orchid reads the options of (an option table, a
+ * read-only program with an option that matters, git) that bash may turn into an option (round 11): `*` or `?x` when a file whose
+ * name starts with `-` is there (`-R`, `--files0-from=x`), `{-h,a}`, `-*`. Up to a literal `--`.
+ * For a program with an option table, by its tables (src/shell/options.ts expandingOption), which
+ * know that `-f*` stays -f.
+ */
+function expandsToOption(words, sources) {
+    const name = programName(words[0] ?? "");
+    if (optionTables(name).length)
+        return expandingOption(name, optionWords(words, sources));
+    if (!optionsMatter(name) && name !== "git")
+        return undefined;
+    for (let k = 1; k < words.length; k++) {
+        const text = words[k];
+        const source = sources[k] ?? globEscape(text);
+        if (text === "--" && !mayExpand(source))
+            return undefined;
+        // An option whose name an expansion may still change (`-*`, `--*`); one whose `=` comes first keeps its name.
+        if (text.startsWith("-") ? mayExpand(source) && !/^--?[^*?[{$`~\u0001]*=/.test(source) : mayStartWith(source, "-"))
+            return text;
+    }
+    return undefined;
+}
+/** The refusal for a word bash may turn into an option (round 11), with the form that cannot be. */
+const dashSentence = (program, word) => `\`${word}\` in a ${program} command may become an option: bash puts the names it matches in its place, and ${program} reads a name that starts with - (a file named -R or -L, say) as an option, which may reach anything, including the owner's credentials. Write ./${word} instead of ${word}.`;
+/** The refusal for a tar, bsdtar or zip word that starts with @, or may once bash expands it (round 11). */
+const atSentence = (program, word, literal, tar) => literal
+    ? `\`${program} ${word}\`: bsdtar${tar} reads a word that starts with @ as an archive wherever it reads names, and an archive may be an mtree spec that lists files to read, so it may reach anything, including the owner's credentials. Orchid refuses any word that starts with @ in a tar command: name the files on the command line.`
+    : `\`${word}\` in a ${program} command may expand to a name that starts with @, which ${program === "zip" ? "zip reads as a file of patterns" : `bsdtar${tar} reads as an archive that may list files to read`}, so it may reach anything, including the owner's credentials. Write ./${word} instead of ${word}.`;
 /**
  * The refusal for a relative word read from a folder Orchid cannot follow (round 10): it names the
  * command, not the word, which may be no path at all (`git status`), and says how to keep the folder known.
@@ -465,15 +514,35 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
     };
     const plain = { program: "", recursive: false, whole: false, follows: false };
     try {
-        walkCommands(command, cwd, (words, at, _depth, _dynamic, _patterns, sources) => {
+        walkCommands(command, cwd, (words, at, _depth, dynamic, _patterns, sources) => {
             current = words.join(" ").slice(0, 80);
-            const reach = reachOf(words);
-            const dirs = workingDirs(words, at.dir);
+            // Each word's glob source for the option reader: a word Orchid made (xargs' input) may be anything.
+            const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? w) ? "*" : (sources[k] ?? globEscape(w))));
+            const reach = reachOf(words, srcs);
+            const dirs = workingDirs(words, at.dir, srcs);
             const skip = patternWords(words);
-            const judgeAll = (source) => {
+            const name = programName(words[0] ?? "");
+            // cp's destination is written, not read: the links in it are not followed (round 11).
+            const dest = cpDestination(words, srcs);
+            const judgeAll = (source, k) => {
                 for (const dir of dirs)
-                    judgeWord(dir, source, reach);
+                    judgeWord(dir, source, k !== undefined && k === dest ? { ...reach, follows: false } : reach);
             };
+            // bsdtar reads an archive as an mtree spec when it is one, whose entries name files to read.
+            const tar = name === "tar" ? " (`tar` may be bsdtar, as on macOS and Windows)" : "";
+            // A word bash may turn into one that starts with @ or - (round 11: `tar -cf o.tar *` with a file
+            // named @spec or -h there), before the words: its paths and folders do not say what it becomes.
+            // A word past the brace cap is refused as one below.
+            const over = words.some((w, k) => k > 0 && braceWords(srcs[k]) === undefined);
+            const option = over ? undefined : expandsToOption(words, srcs);
+            const list = reach.namesFrom;
+            if (over) {
+                // Refused below, with the brace cap's reason.
+            }
+            else if (list?.kind === "at" && !list.literal)
+                found(`${words[0]} ${list.what} (it may expand to a word that starts with @)`, "reach", atSentence(words[0], list.what, false, tar));
+            else if (option !== undefined)
+                found(`${words[0]} ${option} (it may expand to an option)`, "reach", dashSentence(words[0], option));
             let operands = false;
             for (const [k, word] of words.entries()) {
                 if (k === 0 || skip.has(k))
@@ -494,24 +563,26 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                             judgeAll(w.slice(j));
                     continue;
                 }
-                judgeAll(w);
+                judgeAll(w, k);
                 // `name=value` (make, dd if=...): the value too.
                 if (w.includes("=") && !/^[/~{]/.test(w))
                     judgeAll(w.slice(w.indexOf("=") + 1));
                 // zip reads the patterns of an `@file` in a -i/-x list from that file; bsdtar (and `tar`, which
                 // may be bsdtar) reads the archive `@x` names: each is judged as the path after the @.
-                if (/^(zip|tar|bsdtar)$/.test(programName(words[0] ?? "")) && w.length > 1 && w.startsWith("@"))
-                    judgeAll(w.slice(1));
+                // A word bash may expand into one (`*`, `[@]x`, round 11) is refused instead: which path follows the @ is not known.
+                if (/^(zip|tar|bsdtar)$/.test(name) && mayStartWith(w, "@")) {
+                    if (!mayExpand(w))
+                        judgeAll(w.slice(1));
+                    else if (name === "zip")
+                        found(`${words[0]} ${word} (it may expand to a word that starts with @)`, "reach", atSentence(words[0], word, false, ""));
+                }
             }
             // After the words, so a path a list or archive names (`@in/netrclink`) is what a refusal shows.
-            const list = reach.namesFrom;
-            // bsdtar reads an archive as an mtree spec when it is one, whose entries name files to read.
-            const tar = programName(words[0] ?? "") === "tar" ? " (`tar` may be bsdtar, as on macOS and Windows)" : "";
             if (list?.kind === "list") {
                 found(`${words[0]} ${list.what} (it reads the names of the files it reads from a list Orchid cannot see: name the files on the command line)`, "reach", `\`${words[0]} ${list.what}\` reads the names of the files it reads from a list Orchid cannot see, so it may reach anything, including the owner's credentials: name the files on the command line.`);
             }
             else if (list?.kind === "at") {
-                found(`${words[0]} ${list.what} (bsdtar reads it as an archive, which may be an mtree spec naming files to read)`, "reach", `\`${words[0]} ${list.what}\`: bsdtar${tar} reads a word that starts with @ as an archive wherever it reads names, and an archive may be an mtree spec that lists files to read, so it may reach anything, including the owner's credentials. Orchid refuses any word that starts with @ in a tar command: name the files on the command line.`);
+                found(`${words[0]} ${list.what} (bsdtar reads it as an archive, which may be an mtree spec naming files to read)`, "reach", atSentence(words[0], list.what, list.literal === true, tar));
             }
             else if (list) {
                 archive ??= {
@@ -524,7 +595,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                 unjudged ??= { what: reach.unjudged, kind: "option" };
             // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
             // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.
-            if (reach.recursive) {
+            if (reach.recursive && !NEEDS_OPERANDS.has(name)) {
                 for (const dir of dirs) {
                     if (dir === UNKNOWN)
                         found(`${words[0]} (in a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
@@ -732,6 +803,20 @@ export function decidePermission(tool, input, context, config) {
     };
 }
 /**
+ * What the owner is asked about a tar command that reads an archive (round 11): in plain words, with
+ * no tar jargon, since the owner may not know what an mtree spec is. `mode` is the tar option that
+ * reads it (`tar -x`, `bsdtar --list`, ...), so the question says whether it unpacks, lists or adds to one.
+ */
+export const UNSEEN_ASK = (mode) => {
+    const option = mode.split(" ").at(-1) ?? "";
+    const does = /^(-r|-u|--append|--update)$/.test(option) ? "adds files to an archive" : /^(-t|--list)$/.test(option) ? "lists an archive" : "unpacks an archive";
+    return {
+        what: `${does}; on macOS and Windows, tar can treat a crafted archive as a list of files to copy`,
+        risk: "may copy files from anywhere on this computer, such as your SSH keys, into the folder",
+        why: "Orchid can't see what the archive contains. Allow it only if you know where the archive came from.",
+    };
+};
+/**
  * What the shell policy allowed still passes two more checks: credential paths, destructive
  * commands (any mode) and, in restricted mode, the owner's yes for anything past the read-only list.
  */
@@ -768,15 +853,7 @@ function beyondPolicy(command, worker, context, config) {
         ? {
             allow: false,
             reason: readable(archive.sentence),
-            ask: {
-                kind: "unseen",
-                command,
-                what: "tar may read a list of names from the archive",
-                risk: "bsdtar (the tar on macOS and Windows) reads an archive that is an mtree spec as a list of files to read, which may be anywhere",
-                recommend: "Deny",
-                why: "Orchid cannot see what the archive lists. Allow it if you know where the archive came from.",
-                place,
-            },
+            ask: { kind: "unseen", command, ...UNSEEN_ASK(archive.what), recommend: "Deny", place },
         }
         : { allow: false, reason: `Orchid denied this command: ${readable(archive.sentence)}` };
     if (context.root && context.state) {
@@ -795,7 +872,7 @@ function beyondPolicy(command, worker, context, config) {
                     kind: "destructive",
                     command,
                     what: d.what,
-                    risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+                    risk: destructiveRisk(d.kind),
                     lost: d.lost,
                     recommend,
                     why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
@@ -814,7 +891,7 @@ function beyondPolicy(command, worker, context, config) {
             return {
                 allow: false,
                 reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes: it uses ${unjudged}.`,
-                ask: { kind: "restricted", command, what: `uses ${unjudged}`, risk: "an option Orchid has not judged may read files or run commands it does not see", recommend: "Deny", why: "Orchid cannot tell what this option reads or runs.", place },
+                ask: { kind: "restricted", command, what: `uses ${unjudged.replace(/ \(.*$/s, "")}`, risk: "uses an option Orchid has not checked, which may read files or run programs Orchid can't see", recommend: "Deny", why: "Orchid can't tell what this option reads or runs.", place },
             };
         }
         if (t.tier === "ask") {

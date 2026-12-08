@@ -529,6 +529,10 @@ export class Supervisor {
                 // without it; workers are this session's subagents and inherit it. Any other place that starts a
                 // session must remove it as well: test/supervisor/session-env-cdpath.test.ts checks each one.
                 CDPATH: undefined,
+                // POSIXLY_CORRECT makes GNU programs stop reading options at the first operand, so
+                // `grep foo a.md -e ~/.netrc` reads ~/.netrc as a file instead of a pattern (round 11):
+                // the read-only checks read GNU's own order. Removed like CDPATH, and checked by the same test.
+                POSIXLY_CORRECT: undefined,
                 ...this.options.env,
                 ORCHID_ROLE: "orchestrator",
                 ORCHID_SUPERVISED: "1",

@@ -3,7 +3,7 @@ import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { globEscape, globMatches, globUnescape, hasGlob, LIT, unmarked } from "./glob.js";
+import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
@@ -113,7 +113,7 @@ const FOLDER_OPTIONS = {
  * in a bundle that its table does not list, an abbreviation that fits more than one option): then
  * a relative word may be anywhere.
  */
-export function workingDirs(words, dir) {
+export function workingDirs(words, dir, sources) {
     const name = programName(words[0] ?? "");
     const dirs = [dir];
     let cur = dir;
@@ -141,9 +141,13 @@ export function workingDirs(words, dir) {
     if (!folder)
         return dirs;
     // Each way the program may read its options (tar: GNU tar and bsdtar), each from where it runs.
-    for (const read of readings(name, words.slice(1))) {
+    // With each word's glob source, a word bash may turn into an option (`make *`, a file named -C..) is seen as one (round 11).
+    const args = words.slice(1).map((text, k) => (sources?.[k + 1] === undefined ? text : { text, source: sources[k + 1] }));
+    for (const read of readings(name, args)) {
         cur = dir;
         for (const o of read.options) {
+            if (o.expands)
+                dirs.push(UNKNOWN);
             if (!o.could.some((c) => folder.includes(c)))
                 continue;
             if (o.value !== undefined)
@@ -154,66 +158,8 @@ export function workingDirs(words, dir) {
     }
     return [...new Set(dirs)];
 }
-/** The most words one brace expression may expand to before a check refuses it rather than judge each. */
-export const BRACE_CAP = 64;
-/**
- * The first brace expression in `w` that bash expands: [start, end, alternatives]. A sequence
- * (`{1..9}`, `{a..z}`) is the glob `*`, since what it makes never holds a separator; a brace with
- * neither is literal text, as in bash. `${` is a variable, not a brace.
- */
-function firstBrace(w) {
-    for (let i = 0; i < w.length; i++) {
-        // A character marked literal (a quoted `{`, src/shell/glob.ts) is no brace.
-        if (w[i] === LIT) {
-            i++;
-            continue;
-        }
-        if (w[i] !== "{" || (i > 0 && w[i - 1] === "$" && w[i - 2] !== LIT))
-            continue;
-        let depth = 0;
-        const cuts = [];
-        for (let j = i; j < w.length; j++) {
-            const c = w[j];
-            if (c === LIT)
-                j++;
-            else if (c === "{")
-                depth++;
-            else if (c === "}" && --depth === 0) {
-                const body = w.slice(i + 1, j);
-                if (cuts.length) {
-                    const edges = [i, ...cuts, j];
-                    return [i, j, edges.slice(1).map((e, k) => w.slice(edges[k] + 1, e))];
-                }
-                if (/^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(\.\.-?\d+)?$/.test(body))
-                    return [i, j, ["*"]];
-                break;
-            }
-            else if (c === "," && depth === 1)
-                cuts.push(j);
-        }
-    }
-    return undefined;
-}
-/**
- * Bash's brace expansion of a word (#226): `{,~/.ssh/}id_rsa` is `id_rsa` and `~/.ssh/id_rsa`.
- * Undefined past BRACE_CAP words, for the caller to refuse.
- */
-export function braceWords(word, cap = BRACE_CAP) {
-    const out = [];
-    const todo = [word];
-    while (todo.length) {
-        const w = todo.pop();
-        const b = firstBrace(w);
-        if (!b)
-            out.push(w);
-        else
-            for (const alt of b[2])
-                todo.push(w.slice(0, b[0]) + alt + w.slice(b[1] + 1));
-        if (out.length + todo.length > cap)
-            return undefined;
-    }
-    return out;
-}
+// Brace expansion lives with the glob sources it reads (src/shell/glob.ts), so mayStartWith can use it.
+export { BRACE_CAP, braceWords } from "./glob.js";
 /**
  * `~`, `~name`, `$HOME` and `${HOME}` in a glob source (src/shell/glob.ts) expanded, the home folder
  * marked literal; a `~` or `$` marked literal (quoted) is left as it is. A `~name` whose home is
@@ -561,7 +507,27 @@ function moveDir(name, args, at) {
     }
     return false;
 }
+/** Builtins that change what a later command word does (round 11): a trap runs on later commands, an alias or `enable -n cd` changes what `cd` is. */
+const REDEFINES = new Set(["trap", "alias", "enable"]);
+/**
+ * Whether a command defines or redefines what later commands do (round 11): a function definition
+ * (`function f { cd src; }`, `f() ...`), or trap, alias or enable, as the command or after
+ * `command`/`builtin`. After one the place is unknown: a later word may run a cd Orchid does not see.
+ */
+function redefines(cmd) {
+    const words = cmd.words.map((x) => x.text).filter((t, i) => !(i === 0 && KEYWORDS.has(t)));
+    let i = 0;
+    while (words[i] === "command" || words[i] === "builtin")
+        i++;
+    return words[i] === "function" || /\(\)$/.test(words[i] ?? "") || REDEFINES.has(words[i] ?? "");
+}
 function walkCommand(cmd, at, w, depth) {
+    const found = walkCommandIn(cmd, at, w, depth);
+    if (redefines(cmd))
+        at.dir = UNKNOWN;
+    return found;
+}
+function walkCommandIn(cmd, at, w, depth) {
     for (const word of cmd.words) {
         const found = walkSubstitutions(word, at, w, depth);
         if (found)
@@ -605,10 +571,21 @@ function walkCommand(cmd, at, w, depth) {
         if (found)
             return found;
         const name = commandName(words[0].text);
-        // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing.
+        // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing. A first
+        // word bash may still rewrite (`c?` with a file named cd there) may be cd: the place is unknown (round 11).
+        if (builtin && mayExpand(sourceOf(words[0]))) {
+            at.dir = UNKNOWN;
+            break;
+        }
         if (builtin && moveDir(words[0].text, words.slice(1), at))
             break;
         builtin &&= words[0].text === "command" || words[0].text === "builtin";
+        // A wrapper's own options decide which word is the command it runs, and a shell's which is its
+        // script (round 11): a word bash may still rewrite there (`timeout -* git push`, `sh -* x`) leaves
+        // the command unknown, so the text checks below read only words bash leaves as written.
+        if ((name === "env" || name === "xargs" || name === "flock" || name === "watch" || WRAPPERS.has(name) || SHELLS.has(name)) && words.slice(1).some((x) => x.dynamic || mayExpand(sourceOf(x)))) {
+            return w.unsure("unknown");
+        }
         if (name === "env") {
             let i = 1;
             for (; i < words.length; i++) {
@@ -771,6 +748,11 @@ function builtinOptions(args, valued, plus = false) {
 }
 const DECLARES = new Set(["declare", "typeset", "local", "readonly", "export"]);
 /**
+ * In assignedVariables' answer: a word of an assigning builtin that bash may still rewrite (round 11:
+ * `export *` with a file named ORCHID_ROLE=x there) may set any variable.
+ */
+export const ANY_VARIABLE = "*";
+/**
  * The variables a command sets, unsets, exports or un-exports in the shell that runs it, for the
  * guards that care what a later command inherits (#164: `declare PATH=$PWD/bin; git fetch` runs a
  * planted ssh). Reads the builtins bash assigns with (declare, typeset, local, readonly, export,
@@ -781,6 +763,12 @@ const DECLARES = new Set(["declare", "typeset", "local", "readonly", "export"]);
  */
 export function assignedVariables(words, dynamic) {
     const out = [];
+    // A name operand bash may rewrite (`export *` with a file named ORCHID_ROLE=x there, `unset $V`;
+    // its text shows, quoted ones too: over-counting only) may name any variable (round 11).
+    const names = (op) => {
+        const n = nameOperand(op);
+        return n.length || !mayExpand(op) ? n : [ANY_VARIABLE];
+    };
     words.forEach((w, i) => {
         if (dynamic?.[i] !== false)
             out.push(...expansionAssignments(w));
@@ -797,14 +785,14 @@ export function assignedVariables(words, dynamic) {
         for (const op of args.slice(operands)) {
             const set = assignmentWord(op);
             if (!set) {
-                out.push(...nameOperand(op));
+                out.push(...names(op));
                 continue;
             }
             out.push(...set);
             const value = op.slice(op.indexOf("=") + 1);
             // -n makes a name reference: assigning the name later assigns the variable it names.
             if (letters.includes("n"))
-                out.push(...nameOperand(value));
+                out.push(...names(value));
             // -i evaluates the value as arithmetic, which may assign.
             if (letters.includes("i"))
                 out.push(...arithmeticAssignments(value));
@@ -816,23 +804,23 @@ export function assignedVariables(words, dynamic) {
         if (letters.includes("f"))
             return out;
         for (const op of args.slice(operands))
-            out.push(...nameOperand(op));
+            out.push(...names(op));
         return out;
     }
     if (name === "printf") {
         const { values } = builtinOptions(args, "v");
         for (const [, v] of values)
-            out.push(...nameOperand(v));
+            out.push(...names(v));
         return out;
     }
     if (name === "read") {
         const { values, operands } = builtinOptions(args, "adinNptu");
         for (const [letter, v] of values)
             if (letter === "a")
-                out.push(...nameOperand(v));
+                out.push(...names(v));
         const ops = args.slice(operands);
         for (const op of ops)
-            out.push(...nameOperand(op));
+            out.push(...names(op));
         if (!ops.length && !values.some(([l]) => l === "a"))
             out.push("REPLY");
         return out;
@@ -841,7 +829,7 @@ export function assignedVariables(words, dynamic) {
         const { operands } = builtinOptions(args, "dnOsuCc");
         const ops = args.slice(operands);
         for (const op of ops)
-            out.push(...nameOperand(op));
+            out.push(...names(op));
         if (!ops.length)
             out.push("MAPFILE");
         return out;
@@ -858,11 +846,11 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if ((name === "for" || name === "select") && args[0] !== undefined) {
-        out.push(...nameOperand(args[0]));
+        out.push(...names(args[0]));
         return out;
     }
     if (name === "getopts" && args[1] !== undefined)
-        out.push(...nameOperand(args[1]));
+        out.push(...names(args[1]));
     return out;
 }
 /** Words that a shell will run as a script (`sh -c`, `eval`, `watch`): a script with an expansion in it is unknown. */
