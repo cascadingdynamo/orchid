@@ -27,7 +27,9 @@ of these. On Windows, macOS or without /proc, the variables and the lock decide.
 Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
 tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
 its ledger agent id in front of every command a worker runs (the PreToolUse hook does it, and the
-supervisor's permission callback when the hook is not installed). Independence checks (a verifier
+supervisor's permission callback when the hook is not installed). Only an agent whose
+`ORCHID_ROLE` is exactly `orchestrator` is the orchestrator; an agent with no role or any other
+role is a worker, never more. Independence checks (a verifier
 never verified its own work) use that agent, never the folder it runs in alone, and refuse a
 worker the ledger cannot name.
 
@@ -49,7 +51,8 @@ Agents' `orchid` commands do not run in their own shell. The daemon listens on a
 path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
 carries it out as that agent, in its own process, with the ledger and your forge login that the
 agent's sandbox keeps out of its reach. Over the socket a command is always an agent's: its role
-is a worker's or the orchestrator's whatever the call claims, so everything below that only you
+is a worker's or the orchestrator's whatever the call claims (the orchestrator's only when the
+call names it; no role or an unknown one runs as a worker), so everything below that only you
 do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in

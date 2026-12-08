@@ -25,8 +25,10 @@ describe("who is calling", () => {
     expect(actor({}).kind).toBe("owner");
     expect(actor({ ORCHID_ACTOR: "owner (Discord)" })).toMatchObject({ kind: "owner", id: "owner (Discord)" });
     expect(actor({ ORCHID_ROLE: "orchestrator" }).kind).toBe("orchestrator");
-    expect(actor({ ORCHID_SESSION_ID: "s1" }).kind).toBe("orchestrator");
-    expect(actor({ ORCHID_SUPERVISED: "1" }).kind).toBe("orchestrator");
+    // An agent's markers without the orchestrator's role are a worker's, never more (#105).
+    expect(actor({ ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
+    expect(actor({ ORCHID_SUPERVISED: "1" }).kind).toBe("worker");
+    expect(actor({ ORCHID_ROLE: "x", ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
     expect(actor({ ORCHID_ROLE: "worker" }).kind).toBe("worker");
   });
 
