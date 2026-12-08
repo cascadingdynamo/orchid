@@ -96,6 +96,11 @@ Done when: tests show a diff touching a `before-merge` area is held until a pass
 When every roadmap task's issue is closed and nothing is open, Orchid goes idle marked "roadmap done" and tells the owner once. Reproduced bug and security fixes still run; planning, features and upkeep for its own sake stop. A new roadmap task or the owner's resume starts it again.
 Done when: an empty roadmap stops Orchid and tells the owner once, a bug report still becomes a fix, a feature task is refused, and a new roadmap task resumes work.
 
+### Test concurrency that fits the machine (#150)
+
+`orchid doctor` recommends test slots from cores and RAM; the queue admits a job only when its kind's measured peak memory is free, with the configured pool as the ceiling, and says why a job waits.
+Done when: #150's Done when has tests and the issue is closed.
+
 ## E. Trust
 
 ### Per-worker sandboxes and socket identity (#106)
