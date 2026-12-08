@@ -14,6 +14,8 @@ const UNDO = {
     "bug.wontfix": "A bug may have been closed as won't fix; reopen it with `orchid task update <id> --status inbox`.",
     sandbox: "A stream's sandbox may have changed; set it back with `orchid sandbox set`.",
     "skills.toggle": "A skill may have been turned on or off; `orchid skills list` shows them.",
+    pause: "Orchid may have been paused or resumed, stopping or starting agents; `orchid status` shows the state, and `orchid pause` or `orchid resume` sets it.",
+    "usage.free": "Spending freely may have been on, so streams may have opened past pacing; Orchid put the setting back, and `orchid usage` shows the mode now.",
 };
 const OWNED = (row) => row?.answered_by === "owner";
 const sameAnswer = (a, b) => a?.status === b?.status && a?.answer === b?.answer && a?.answered_by === b?.answered_by && a?.answered_at === b?.answered_at;

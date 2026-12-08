@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, loadConfig, type OrchidConfig } from "../config.js";
+import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
+import { modeText } from "../streams/usage-hold.js";
 import type { Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
@@ -127,7 +128,8 @@ function readConfig(root: string | undefined): ConfigRead {
   try {
     return { config: loadConfig(root) };
   } catch (err) {
-    return { check: { name: "Config", level: "fail", blocking: true, detail: (err as Error).message, fix: `Correct ${path.join(root, CONFIG_FILE)} (\`orchid doctor\` again to check).` } };
+    const fix = err instanceof ConfigError ? err.fix : `Correct ${path.join(root, CONFIG_FILE)}`;
+    return { check: { name: "Config", level: "fail", blocking: true, detail: err instanceof ConfigError ? err.detail : (err as Error).message, fix: `${fix.replace(/\.$/, "")} (\`orchid doctor\` again to check).` } };
   }
 }
 
@@ -138,6 +140,18 @@ function apiBudgetCheck(config: OrchidConfig): Check {
   return monthlyUsd > 0
     ? { name: "API budget", level: "ok", detail: `${usd(monthlyUsd)} a month for this project${account}` }
     : { name: "API budget", level: "warn", detail: "API billing is on and no budget is set, so Orchid spends nothing", fix: "Set apiBudget.monthlyUsd in orchid.config.json (US dollars a month), or run orchid setup." };
+}
+
+/**
+ * The usage mode and hard limit (#232), so the owner sees how Orchid paces without reading the
+ * config, and what happens if usage reaches 100%. `orchid setup` shows it with the project checks.
+ */
+export function usagePacingCheck(config: OrchidConfig): Check {
+  return {
+    name: "Usage pacing",
+    level: "ok",
+    detail: `${modeText(config.usage)}. At 100% of a limit, your account's usage limit stops every session, the orchestrator's too, until that limit resets`,
+  };
 }
 
 export function machineChecks(o: DoctorOptions): Check[] {
@@ -230,6 +244,7 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
     return out;
   }
   out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
+  out.push(usagePacingCheck(config));
   const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
   out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
 

@@ -2,7 +2,9 @@ import type { Command } from "commander";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { actor as callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
-import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, ROADMAP_DONE, setPaused, switchKey } from "../actors/index.js";
+import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, ownerSpendFreely, ownerSpendPaced, ROADMAP_DONE, setPaused, spendFreelyText, switchKey } from "../actors/index.js";
+import { usageBudget } from "../streams/usage.js";
+import { modeLine, usageLines } from "../streams/usage-hold.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
 import { loadConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
@@ -93,6 +95,32 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
     }
     if (failed) throw new Error(`${failed} of ${roots.length} project(s) did not ${verb}; see above.`);
   };
+
+  // "Spend freely until the reset" (#232): the same owner action as /orchid usage in Discord.
+  const usage = program.command("usage").description("Usage pacing: how it is set and what holds work back. `orchid usage free-until-reset` turns pacing off until the next weekly reset; `orchid usage paced` turns it back on sooner.");
+  usage
+    .command("status", { isDefault: true })
+    .description("The usage mode, and what holds work back now, if anything.")
+    .action(() => {
+      const p = ctx.open();
+      const config = loadConfig(p.paths.root);
+      const b = usageBudget(p.ledger, config);
+      deps.out([modeLine(b, config.usage), ...usageLines(b, config.usage, config.hookCommand)].join("\n"));
+    });
+  usage
+    .command("free-until-reset")
+    .description("Spend freely until the next weekly reset: pacing is off, only usage.hardLimit stops new streams, and it ends by itself at the reset. Owner only.")
+    .action(() => {
+      const p = ctx.open();
+      deps.out(spendFreelyText(ownerSpendFreely(p.ledger, callerOf(deps.env)), loadConfig(p.paths.root).hookCommand));
+    });
+  usage
+    .command("paced")
+    .description("End spending freely before the reset: pacing applies again as orchid.config.json sets it. Owner only.")
+    .action(() => {
+      const p = ctx.open();
+      deps.out(ownerSpendPaced(p.ledger, callerOf(deps.env)) ? "Paced again: usage pacing applies as orchid.config.json sets it." : "Not spending freely: pacing already applies.");
+    });
 
   program
     .command("actors")

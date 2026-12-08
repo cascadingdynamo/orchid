@@ -130,7 +130,7 @@ describe("B: forged owner writes are detected, put back and reported", () => {
 
   it("puts back owner settings, owner-labelled events and the config's owner keys", () => {
     const repo = tempRepo();
-    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "block" }, maxStreams: 4 }));
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "block" }, stallMinutes: 20 }));
     const l = ledgerOf(repo);
     l.setSetting("purpose", '{"sentence":"A"}');
     const watch = new OwnerWatch(l, repo);
@@ -139,14 +139,14 @@ describe("B: forged owner writes are detected, put back and reported", () => {
       rawWrite(repo, "INSERT INTO kv (key, value) VALUES ('idle', '{}')");
       rawWrite(repo, "UPDATE kv SET value = '{\"sentence\":\"B\"}' WHERE key = 'purpose'");
       rawWrite(repo, "INSERT INTO events (ts, actor, kind, payload) VALUES ('2026-12-05T01:00:00.000Z', 'owner (Discord)', 'owner.action', '{}')");
-      writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "off" }, maxStreams: 6 }));
+      writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ gates: { selfcheck: "off" }, stallMinutes: 30 }));
       const found = watch.check();
       expect(found.map((f) => f.what).sort()).toEqual(['event owner.action by "owner (Discord)"', "orchid.config.json gates", "setting idle", "setting purpose"]);
       expect(l.getSetting("idle")).toBeUndefined();
       expect(l.getSetting("purpose")).toBe('{"sentence":"A"}');
       expect(l.listEvents({ kind: "owner.action" })).toEqual([]);
       // Only the owner's keys go back; the rest of the edit stays.
-      expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8"))).toEqual({ gates: { selfcheck: "block" }, maxStreams: 6 });
+      expect(JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8"))).toEqual({ gates: { selfcheck: "block" }, stallMinutes: 30 });
       expect(watch.check()).toEqual([]);
     } finally {
       watch.stop();

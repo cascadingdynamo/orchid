@@ -127,8 +127,9 @@ Edit, Glob, Grep, NotebookEdit) refuse a drive-relative path too. So a project o
 on a mapped drive the OS reports as one, every edit, write and delete there is refused or asked. A worker also edits only inside
 its own worktree and never under `.orchid/`. In a worktree's orchid.config.json it may change any
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
-the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks and
-release.remote/branch, which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks,
+release.remote/branch, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling and
+apiBudget), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
@@ -324,7 +325,7 @@ Agents run as your Unix user, and a worker may run node, npm and python, which c
 your user can: write the ledger file, or edit the config, past every check above. Orchid cannot
 stop that; it notices. The daemon applies your decisions itself and keeps a note of each one in
 its own memory, with a ledger event (`authority.owner_applied`) naming the Discord interaction.
-Every few seconds it compares your answers, Idle, the purpose, the goals, events labelled as your
+Every few seconds it compares your answers, Idle, the pause, spending freely, the purpose, the goals, events labelled as your
 Discord decisions, and the owner keys of orchid.config.json with what it last saw. A change it did
 not make is put back, logged as `authority.forgery_detected`, reported once in #alerts with what
 changed and when, and Idle goes on so no new work starts. A gate that read a forged answer in the

@@ -55,9 +55,13 @@ export function watching(ledger, on) {
     else
         notes.delete(ledger);
 }
-/** Ledger settings only the owner changes: Idle, the purpose and the release goals. */
+/**
+ * Ledger settings only the owner changes: Idle, the pause, spending freely (#232), the purpose and
+ * the release goals. The daemon's watch puts back any write to them it did not make itself.
+ */
+export const OWNER_SETTINGS = ["idle", "paused", "usage.free", "purpose"];
 export function isOwnerSetting(key) {
-    return key === "idle" || key === "purpose" || key.startsWith("goal:");
+    return OWNER_SETTINGS.includes(key) || key.startsWith("goal:");
 }
 /** The actor label only the daemon writes, for what the owner did in Discord. */
 export const DISCORD_OWNER_LABEL = "owner (Discord)";

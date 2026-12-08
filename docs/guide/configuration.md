@@ -7,7 +7,8 @@
 Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 (`off`, `warn` or `block`; default `warn`), `maxStreams`, `lanes`, `usage` (including the optional
 `usage.maxReadingAgeHours`, after which a saved usage reading stops counting; see
-[old readings](operations.md#readings-that-are-old-or-left-over)),
+[old readings](operations.md#readings-that-are-old-or-left-over); `usage.mode` and
+`usage.hardLimit` are in [Usage pacing](operations.md#usage-pacing)),
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
 `followUpCap`, `spikes` (`budget`: the minutes and tool calls of a cheap spike; see [Spikes](building-well.md#spikes)), `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
