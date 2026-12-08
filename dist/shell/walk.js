@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { globStart } from "../authority/real-path.js";
+import { parseGitArgs } from "../authority/git-args.js";
+import { globMatches, hasGlob } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { parseShell } from "./shell.js";
 /**
@@ -77,6 +79,84 @@ export function expandPath(from, p) {
         return UNKNOWN;
     return placed(from, q);
 }
+/**
+ * Options that move a program to another folder before it reads its other words (#226 round 6):
+ * the short letter (`-C dir`, `-Cdir`) and long names (`--directory=dir`, `--directory dir`, any
+ * prefix of at least `--x`, as GNU getopt and npm's nopt take one). git's own are read by
+ * parseGitArgs: `-C` (each relative to the last), `--work-tree` and `--git-dir`.
+ */
+const FOLDER_OPTIONS = {
+    make: { short: "C", long: ["--directory"] },
+    gmake: { short: "C", long: ["--directory"] },
+    tar: { short: "C", long: ["--directory"] },
+    gtar: { short: "C", long: ["--directory"] },
+    bsdtar: { short: "C", long: ["--cd", "--directory"] },
+    npm: { short: "C", long: ["--prefix"] },
+    pnpm: { short: "C", long: ["--dir"] },
+    yarn: { short: "", long: ["--cwd"] },
+    go: { short: "C", long: [] },
+};
+/**
+ * Every folder a command's relative words may be read from: where it runs, then each folder an
+ * option in FOLDER_OPTIONS (or git's -C, --work-tree, --git-dir) moves it to, each placed from the
+ * one before, as `cd` would (`make -C a -C b` is a/b). A check judges each relative word from each
+ * of them, so the order the program reads its options in does not matter (make reads -C first,
+ * wherever it is). UNKNOWN among them when one cannot be placed (a variable, a glob), or when the
+ * option is bundled where its value cannot be told apart (`tar -xCf d`, `make -kC d`, tar's
+ * `xCf d`): then a relative word may be anywhere.
+ */
+export function workingDirs(words, dir) {
+    const name = path.basename(words[0] ?? "").replace(/\.exe$/i, "").toLowerCase();
+    const dirs = [dir];
+    let cur = dir;
+    const move = (to) => {
+        cur = to === "" ? cur : /[*?[{$`]/.test(to) ? UNKNOWN : expandPath(cur, to);
+        dirs.push(cur);
+    };
+    if (name === "git") {
+        const head = parseGitArgs(words.slice(1));
+        if (head.unknown.length)
+            dirs.push(UNKNOWN);
+        let at = dir;
+        for (const o of head.options) {
+            if (o.name !== "-C" && o.name !== "--work-tree" && o.name !== "--git-dir")
+                continue;
+            const to = o.value ?? "";
+            const p = to === "" ? at : /[*?[{$`]/.test(to) ? UNKNOWN : expandPath(at, to);
+            if (o.name === "-C")
+                at = p;
+            dirs.push(p);
+        }
+        return [...new Set(dirs)];
+    }
+    const spec = Object.hasOwn(FOLDER_OPTIONS, name) ? FOLDER_OPTIONS[name] : undefined;
+    if (!spec)
+        return dirs;
+    const args = words.slice(1);
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "--")
+            break;
+        if (a.startsWith("--")) {
+            const eq = a.indexOf("=");
+            const given = eq < 0 ? a : a.slice(0, eq);
+            if (given.length >= 3 && spec.long.some((l) => l.startsWith(given)))
+                move(eq < 0 ? (args[++i] ?? "") : a.slice(eq + 1));
+            continue;
+        }
+        // tar's old style: options bundled in the first word without a dash, their values after it in order.
+        const oldTar = i === 0 && (name === "tar" || name === "gtar" || name === "bsdtar") && /^[A-Za-z]+$/.test(a);
+        if (!spec.short || !(a.startsWith("-") || oldTar) || !a.includes(spec.short))
+            continue;
+        if (a === `-${spec.short}`)
+            move(args[++i] ?? "");
+        else if (a.startsWith(`-${spec.short}`))
+            move(a.slice(2));
+        else
+            dirs.push(UNKNOWN);
+    }
+    return [...new Set(dirs)];
+}
 /** The most words one brace expression may expand to before a check refuses it rather than judge each. */
 export const BRACE_CAP = 64;
 /**
@@ -132,12 +212,15 @@ export function braceWords(word, cap = BRACE_CAP) {
 }
 /**
  * Every path a word may name, as bash makes them (#226): braces expanded first, then `~` and
- * `~name` in each alternative, each placed from `from` with its glob characters kept, for a check
- * that judges a pattern by its literal part (src/authority/sandbox.ts). An alternative that cannot
- * be placed because `from` is unknown is left out. Undefined when the word cannot be judged at all
- * (too many alternatives, a `~name` whose home is unknown): the caller refuses it.
+ * `~name` in each alternative, each placed from `from`. An alternative with a glob is kept as a
+ * pattern, for a check that judges it by its literal part (src/authority/sandbox.ts), and, when
+ * `glob` (bash expands it: the word's glob is unquoted), with every path it matches on disk
+ * (src/shell/glob.ts, round 6), each a plain path judged where it really leads; `names` is the
+ * Glob tool's reading of `**`. An alternative that cannot be placed because `from` is unknown is
+ * left out. Undefined when the word cannot be judged at all (too many alternatives, a `~name`
+ * whose home is unknown, a glob past its cap or over a folder it cannot read): the caller refuses it.
  */
-export function expandWord(from, word) {
+export function expandWord(from, word, glob = { expand: true }) {
     const alts = braceWords(word);
     if (alts === undefined)
         return undefined;
@@ -147,8 +230,15 @@ export function expandWord(from, word) {
         if (TILDE.test(q))
             return undefined;
         const p = placed(from, q);
-        if (p !== UNKNOWN)
-            out.push(p);
+        if (p === UNKNOWN)
+            continue;
+        out.push(p);
+        if (!glob.expand || !hasGlob(p))
+            continue;
+        const matches = globMatches(p, { names: glob.names });
+        if (matches === undefined)
+            return undefined;
+        out.push(...matches.filter((m) => m !== p));
     }
     return out;
 }
@@ -180,7 +270,7 @@ const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while",
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
-const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces });
+const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern });
 const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack] });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
@@ -211,7 +301,7 @@ function walkList(list, at, w, depth) {
                     return found;
             }
             // `(( ... ))` is arithmetic in this shell: seen as the command `((` with its text.
-            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true]) : undefined;
+            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false]) : undefined;
             if (arith)
                 return arith;
             if (item.kind === "case") {
@@ -348,7 +438,9 @@ function walkCommand(cmd, at, w, depth) {
                 return found;
             break;
         }
-        const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic));
+        const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic), 
+        // A word Orchid made (xargs' input) may be anything: counted as a glob.
+        words.map((x) => x.pattern ?? true));
         if (found)
             return found;
         const name = commandName(words[0].text);
