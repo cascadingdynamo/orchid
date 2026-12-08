@@ -281,4 +281,8 @@ describe("the git argument tokenizer", () => {
     expect(parseGitArgs(["add", "--ref-format", "files", "https://example.com/x.git", "sub"], "submodule").plain).toEqual(["add", "https://example.com/x.git", "sub"]);
     expect(parseGitArgs(["summary", "-n", "3", "HEAD"], "submodule").plain).toEqual(["summary", "HEAD"]);
   });
+
+  it("reads git 2.56's `branch --delete-merged <commit>` with its value (CI's git lists it; older ones do not)", () => {
+    expect(parseGitArgs(["--delete-merged", "main", "x"], "branch").plain).toEqual(["x"]);
+  });
 });
