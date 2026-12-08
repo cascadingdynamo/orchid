@@ -198,3 +198,18 @@ Done when: #242's Done when has tests and the issue is closed.
 
 The owner made this a v1 requirement on 2026-12-08 ("#250, #249 are before v1 musts"), together with bug #250. Implementation still waits for the owner's explicit go-ahead, as #249 says. Adoption reads how the project already works, in order: existing config and documented commands, CI steps (excluding deploy, publish and apply), Make, Just and Task targets and package scripts, then ecosystem conventions as inferred fallbacks. Every command records its source and whether it's confirmed or inferred. Unknown technology still adopts, and queues one orchestrator investigation instead of guessing; the owner is asked only if that investigation is inconclusive. Nothing discovered runs before the owner reviews the draft, and confirmed commands reach plans, gates and release checks.
 Done when: #249's Done when has fixture tests and the issue is closed.
+
+### Ecosystem facts as one data table (#252)
+
+The owner made this a v1 requirement on 2026-12-08 ("both 252 and 251 are valid for v1"), because v1 is a standing release and should be as stable as possible. Six separate hardcoded lists (lockfiles, sandbox registries, release version files, the adopt survey, presets, area extensions) become one data table that all of them read, which fixes the drift between them. No new ecosystems here; those are #254, post-v1. Implementation waits for the owner's explicit go-ahead.
+Done when: #252's Done when has tests and the issue is closed.
+
+### Per-area technologies for mixed repos and monorepos (#251)
+
+The owner made this a v1 requirement on 2026-12-08, with #252. Each project area gets its own technologies, install, network domains and commands, with sources from #249. A change runs the checks of the areas it touches, plus the cross-area and integration checks. Depends on #249 and #252. Implementation waits for the owner's explicit go-ahead.
+Done when: #251's Done when has fixture tests and the issue is closed.
+
+### Bounded initial context for fresh sessions (#247)
+
+The owner made this a v1 requirement on 2026-12-08 ("247 is also a v1 requirement"). Measured: a fresh orchestrator's prompt grows by about 29 tokens for every task ever (5.7k tokens at 50 tasks, 294k at 10,000), because the full task table is injected. The fix is deterministic SQL selection: active tasks, built-but-not-landed work, done dependencies of active tasks and the last 10 finished tasks, capped, plus one history line with counts and retrieval commands, and a new task-list command for the rest. No record is deleted or changed, and duplicate detection extends to finished work. Pairs with bug #248 (quadratic `status` and `stream list`). Implementation waits for the owner's explicit go-ahead.
+Done when: #247's Done when has tests and the issue is closed.
