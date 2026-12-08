@@ -5,6 +5,7 @@ import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
+import { appMenuDirs, orchidPrivateDirs } from "../setup/user-paths.js";
 import { pathKey, tryReal } from "./real-path.js";
 
 /**
@@ -72,7 +73,8 @@ export function agentSandboxConfig(raw: unknown, file: string): AgentSandboxConf
 /**
  * Secrets no agent reads, in the sandbox (denyRead) and in restricted mode (refused before it
  * runs). Claude Code itself reads its own login outside the sandbox, so denying
- * ~/.claude/.credentials.json to commands does not log the session out.
+ * ~/.claude/.credentials.json to commands does not log the session out. Use credentialPaths(), which
+ * adds Orchid's private folder wherever this environment puts it.
  */
 export const CREDENTIAL_PATHS = [
   "~/.ssh",
@@ -108,12 +110,30 @@ export function expandHome(p: string, home = os.homedir()): string {
   return p === "~" ? home : p.startsWith("~/") ? path.join(home, p.slice(2)) : p;
 }
 
-/** Whether `file` is one of the credential paths (or under one), for restricted mode and the Read tool. */
-export function credentialPath(file: string, extra: string[] = [], home = os.homedir(), allowed: string[] = []): string | undefined {
+/**
+ * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
+ * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
+ * the write side uses (src/setup/user-paths.ts).
+ */
+export function credentialPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
+  return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home)])];
+}
+
+/** Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu, where an entry's Exec runs as the owner. */
+export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
+  return appMenuDirs(env, home);
+}
+
+/**
+ * Whether `file` is one of `list` (or under one), judged where it really leads and as written;
+ * undefined when not or when `allowed` covers it. A path that cannot be resolved (a link loop)
+ * counts as a hit unless `unresolved` is "pass" (a caller whose other checks refuse it already).
+ */
+function pathUnder(file: string, list: string[], home: string, allowed: string[], unresolved: "hit" | "pass" = "hit"): string | undefined {
   const raw = expandHome(file, home);
   // Judged where it really leads (links followed, `link/..` as the OS walks it) and as written.
   const real = tryReal(path.isAbsolute(raw) ? raw : process.cwd() + path.sep + raw);
-  if (real === undefined) return file;
+  if (real === undefined) return unresolved === "hit" ? file : undefined;
   // Compared by pathKey (#180): on Windows and macOS `~/.SSH/id_rsa` is ~/.ssh/id_rsa, made yet or not.
   const judge = (at: string) => {
     const abs = pathKey(at);
@@ -123,9 +143,20 @@ export function credentialPath(file: string, extra: string[] = [], home = os.hom
     };
     // Orchid's own install lives under ~/.local/share/orchid (the keeper's copy) and must stay readable.
     if (allowed.some((a) => under(path.resolve(expandHome(a, home))))) return undefined;
-    return [...CREDENTIAL_PATHS, ...extra].find((c) => under(path.resolve(expandHome(c, home))));
+    return list.find((c) => under(path.resolve(expandHome(c, home))));
   };
   return judge(real) ?? judge(path.resolve(raw));
+}
+
+/** Whether `file` is one of the credential paths (or under one), for restricted mode and the Read tool. */
+export function credentialPath(file: string, extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return pathUnder(file, [...credentialPaths(env, home), ...extra], home, allowed);
+}
+
+/** Whether `file` is in a folder no agent writes (writeDeniedPaths), for the Write/Edit tools and Bash. */
+export function writeDeniedPath(file: string, env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string | undefined {
+  // An unresolvable path is refused by the edit and shell checks, with their own reason.
+  return pathUnder(file, writeDeniedPaths(env, home), home, [], "pass");
 }
 
 /** Where a project's stream worktrees go: `<project>-worktrees/` next to it, like `<project>-checks/`. */
@@ -311,7 +342,8 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // The whole main checkout (and its .git, .orchid with the ledger, mirrors and backup.git), and the
   // Claude Code files the orchestrator's session reads from its cwd.
   const place = orchestratorPlace(root);
-  const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f))];
+  const planEnv = input.env ?? process.env;
+  const denyWrite = [root, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
   // Other projects next to this one stay unread; this project, its worktrees and checks do not.
   const parent = path.dirname(root);
   // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
@@ -321,11 +353,11 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const holdsTmp = toTmp === "" || (!toTmp.startsWith("..") && !path.isAbsolute(toTmp));
   const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !holdsTmp ? [parent] : [];
   const linux = (input.platform ?? process.platform) === "linux";
-  const sockets = linux ? socketDenies(input.env ?? process.env).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
+  const sockets = linux ? socketDenies(planEnv).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
   // Claude Code's own folder (transcripts of every session, settings), Orchid's machine state (the
   // job queue, account readings, update requests) and the daemon's mirrors of agents' clones.
   const private_ = [path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
-  const denyRead = [...CREDENTIAL_PATHS.map(expand), ...private_, ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
+  const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...input.config.extraDenyRead.map(expand)];
   // Claude Code sources its shell snapshot from ~/.claude before each command.
   const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots")];
   return {

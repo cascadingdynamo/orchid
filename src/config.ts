@@ -235,8 +235,7 @@ export interface OrchidConfig {
   /** Project skills: at most `cap` of them, and a retire question for one unused for `retireAfterDays`. */
   skills: { cap: number; retireAfterDays: number };
   maintenance: {
-    /** The owner's limit on the upkeep share (stream-hours in maintenance over the window), shown beside it; 0 (default) sets none. Never reorders or blocks (#140). */
-    share: number;
+    /** The window the upkeep share (stream-hours in maintenance streams) is measured over. It has no limit (#103 rule 4). */
     windowDays: number;
     /** Days between health sweeps (`orchid sweep`) the daemon runs. 0 turns it off. */
     sweepDays: number;
@@ -315,7 +314,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   actors: {},
   idle: {},
   comments: { maxRatio: 0.35 },
-  maintenance: { share: 0, windowDays: 7, sweepDays: 7, pollWinners: 2 },
+  maintenance: { windowDays: 7, sweepDays: 7, pollWinners: 2 },
   standards: ["risk-review"],
   contracts: [],
   release: DEFAULT_RELEASE,
@@ -392,8 +391,9 @@ export function loadConfig(root: string): OrchidConfig {
     const v = config.questions[key];
     if (!(typeof v === "number" && v >= 0)) throw new Error(`${CONFIG_FILE}: questions.${key} must be a number of minutes, 0 or more`);
   }
-  config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...((raw as Partial<OrchidConfig>).maintenance ?? {}) };
-  if (!(config.maintenance.share >= 0 && config.maintenance.share < 1)) throw new Error(`${CONFIG_FILE}: maintenance.share must be at least 0 and below 1`);
+  // An old config's maintenance.share (a limit beside the upkeep share, #140) is ignored: the share has no limit (#103 rule 4).
+  const { share: _share, ...maintenance } = ((raw as { maintenance?: Record<string, unknown> }).maintenance ?? {}) as Partial<OrchidConfig["maintenance"]> & { share?: unknown };
+  config.maintenance = { ...DEFAULT_CONFIG.maintenance, ...maintenance };
   for (const key of ["standards", "contracts"] as const) if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   config.updates = { ...DEFAULT_CONFIG.updates, ...((raw as Partial<OrchidConfig>).updates ?? {}) };
   if (!["idle", "idle-force", "next-session"].includes(config.updates.pluginReload)) throw new Error(`${CONFIG_FILE}: updates.pluginReload must be idle, idle-force or next-session`);

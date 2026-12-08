@@ -25,7 +25,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
-- `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the three likeliest failures with their tests, and each changed doc's promises with theirs.
+- `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
 - `orchid task checklist <id>`: What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
@@ -169,6 +169,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.
 - `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
+- `orchid dashboard`: The status page `orchid supervise --dashboard <port>` serves. `--open` opens it in your browser, signed in so its state button works; the one-time link it uses is never printed. Owner only.
 - `orchid supervise`: Run the supervisor and the Discord bot until stopped (Ctrl+C).
 <!-- /orchid:generated -->
 

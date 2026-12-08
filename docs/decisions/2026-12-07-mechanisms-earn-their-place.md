@@ -38,9 +38,35 @@ principle below as a fourth).
    snapshots) that replaces several parsers. A new mechanism names what it replaces or retires,
    if anything.
 
-The rules are instructions, not code: adding a check that enforces "no new checks" would break
-rule 1. Measuring Orchid's own upkeep (rule 4) and retiring mechanisms that never fire (rule 5)
-need ledger counts and come later; see #103.
+4. **The upkeep share is information, not a trigger.** `orchid next` and the weekly report show
+   the share of stream-hours in maintenance as a trend (this window and the three before it),
+   with the maintenance streams behind it. Nothing starts, stops, reorders or blocks because of
+   it, and it has no limit: `maintenance.share` is gone, and an old config that sets it loads
+   with the key ignored.
+5. **Guards are reviewed, not retired by count.** `orchid gates report` says when each gate last
+   caught something (all history) and lists each quiet block-mode gate with what it guards
+   against; the weekly review slot names them. Quiet alone is no reason to remove one. A
+   security or permission guard (owner promotion and approval, one editor per worktree, strict
+   review, the merge checks, file deletion, identity) or a required verification (self-check,
+   close verification, evidence, repro) is never offered for turning off; the only question is
+   whether its threat is gone. Turning any gate off is the owner's call, one at a time.
+6. **No counted targets.** The rework ratio is owner context in `orchid status` once a stream
+   has landed, beside findings after landing and a revert: review fixes don't count, there is no
+   "high" flag, and agents don't see it. File size is a graduated hint (building-well.md), the self-check's failure
+   modes are in proportion, and the third-copy and cross-area warnings say a reason is enough.
+7. **Workers don't edit their own success criteria.** The plan's Done when lines are fixed when
+   the task moves to ready; the self-check maps those as well as the plan's current lines. Only
+   the orchestrator's or owner's re-plan (back to planned, then ready) changes them.
+8. **Check before you build.** A worker runs the project's tests on its worktree before
+   changing anything; a red start is fixed or reported first.
+9. **Prompt lines earn their place too.** Rule 1 covers prompt and brief lines: add one for an
+   observed failure, retire one that no longer changes what agents do. It lives inside rule 1's
+   line rather than as a line of its own.
+
+Rules 1 to 3 and 8 and 9 are instructions, not code: adding a check that enforces "no new checks"
+would break rule 1. Rules 4 to 7 change readouts and one existing gate's input (the self-check);
+none adds a gate. The KNOWN_GATES list became the table of what each gate protects, and the
+rework "high" flag and its event are gone.
 
 ## Amended 2026-12-07: metrics inform, they don't dictate (#140)
 

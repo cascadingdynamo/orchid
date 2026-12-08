@@ -166,27 +166,51 @@ export function applyPoll(ledger: Ledger, config: OrchidConfig): string[] {
   return promoted;
 }
 
-/** The upkeep share: the window's stream-hours spent in maintenance streams, and the owner's limit (0: none). */
+/**
+ * The upkeep share: the window's stream-hours spent in maintenance streams, as a trend over the
+ * earlier windows, with what that upkeep was for. Information only, with no limit (#103 rule 4,
+ * #140): nothing starts, stops, reorders or blocks because of it.
+ */
 export interface UpkeepShare {
   used: number;
-  limit: number;
   hours: number;
+  /** The shares of the `EARLIER` windows before this one, oldest first; null where no stream ran. */
+  earlier: (number | null)[];
+  /** The maintenance streams that ran in this window, by display name. */
+  for: string[];
+  windowDays: number;
 }
 
-/** Fraction of the window's stream-hours spent in maintenance streams, and the owner's limit. Information only: it never reorders or blocks work (#140). */
-export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Date.now()): UpkeepShare {
-  const start = now - config.maintenance.windowDays * DAY;
+const EARLIER = 3;
+
+function shareIn(ledger: Ledger, start: number, end: number): { used: number; hours: number; for: string[] } {
   let total = 0;
   let maint = 0;
+  const names: string[] = [];
   for (const s of ledger.listStreams()) {
     const from = Math.max(Date.parse(s.created_at), start);
-    const to = s.status === "merged" || s.status === "dropped" ? Date.parse(s.updated_at) : now;
+    const to = Math.min(s.status === "merged" || s.status === "dropped" ? Date.parse(s.updated_at) : end, end);
     if (to <= from) continue;
     const h = (to - from) / 3_600_000;
     total += h;
-    if (s.lane === MAINTENANCE_LANE) maint += h;
+    if (s.lane === MAINTENANCE_LANE) {
+      maint += h;
+      names.push(s.display_name || s.id);
+    }
   }
-  return { used: total ? maint / total : 0, limit: config.maintenance.share, hours: total };
+  return { used: total ? maint / total : 0, hours: total, for: names };
+}
+
+/** The upkeep share now and over the earlier windows. Information only: it never reorders or blocks work (#140). */
+export function maintenanceShare(ledger: Ledger, config: OrchidConfig, now = Date.now()): UpkeepShare {
+  const w = config.maintenance.windowDays * DAY;
+  const current = shareIn(ledger, now - w, now);
+  const earlier = Array.from({ length: EARLIER }, (_, i) => {
+    const k = EARLIER - i;
+    const r = shareIn(ledger, now - (k + 1) * w, now - k * w);
+    return r.hours > 0 ? r.used : null;
+  });
+  return { used: current.used, hours: current.hours, earlier, for: current.for, windowDays: config.maintenance.windowDays };
 }
 
 export interface SweepResult {
@@ -202,8 +226,11 @@ export interface SweepResult {
 /** The upkeep share as one line, for `orchid next` and the weekly report. */
 export function formatShare(s: UpkeepShare): string {
   const pct = (n: number) => `${Math.round(n * 100)}%`;
-  const limit = s.limit > 0 ? (s.used > s.limit ? `; over your limit of ${pct(s.limit)}` : `; your limit ${pct(s.limit)}`) : "";
-  return `Upkeep share: ${pct(s.used)} of ${Math.round(s.hours)} stream-hour(s) in maintenance streams${limit}. Information only: it never reorders or blocks work.`;
+  const shown = s.earlier;
+  const trend = shown.some((x) => x !== null) ? ` (earlier ${s.windowDays === 7 ? "weeks" : `${s.windowDays}-day windows`}, oldest first: ${shown.map((x) => (x === null ? "-" : pct(x))).join(", ")})` : "";
+  const names = s.for;
+  const what = names.length ? `, for: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : "";
+  return `Upkeep share: ${pct(s.used)} of ${Math.round(s.hours)} stream-hour(s) in maintenance streams${trend}${what}. Information only: it never reorders or blocks work.`;
 }
 
 /** Whether the weekly sweep is due (maintenance.sweepDays since the last one; 0 turns it off). */

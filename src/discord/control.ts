@@ -1,7 +1,7 @@
 import { modeBadge } from "../authority/sandbox.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
-import { eventGate, gatesReport } from "../ledger/gates-report.js";
+import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
 import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
 import type { HumanTicket } from "../supervisor/supervisor.js";
@@ -35,7 +35,7 @@ import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
-import { actorRuns, enterIdle, idleState, isIdle, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
+import { actorRuns, idleState, isIdle, leaveIdle, ownerIdle, ownerResume, ROADMAP_DONE } from "../actors/index.js";
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
@@ -1809,28 +1809,29 @@ export class ControlBot {
         await sup.pause();
         return reply("Paused. The orchestrator and its workers stopped, running tasks are marked paused, and nothing runs until /orchid resume.");
       case "idle": {
-        const entered = enterIdle(this.ledger, "owner (Discord)");
-        sup?.noticeIdle?.();
+        const entered = ownerIdle(this.ledger, sup, "owner (Discord)");
         // The Idle notice in #alerts is the confirmation; this only acknowledges the command.
         return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
       }
       case "resume":
-        if (leaveIdle(this.ledger, "owner (Discord)")) {
-          sup?.noticeIdle?.();
-          if (!sup || sup.state === "running") return reply("✅ Resumed", { ephemeral: true });
-        }
-        if (!sup) return needSup();
-        {
-          const limited = sup.state === "limited";
-          await sup.resume();
+        switch (await ownerResume(this.ledger, sup, "owner (Discord)")) {
+          case "left-idle":
+            return reply("✅ Resumed", { ephemeral: true });
+          case "no-supervisor":
+            return needSup();
           // The cause still holds: the reason and fix are the answer (#111).
-          if (sup.state === "halted") return reply(sup.haltReason ?? "Still halted; the reason is in #alerts.");
+          case "halted":
+            return reply(sup?.haltReason ?? "Still halted; the reason is in #alerts.");
           // A pause lifted during a usage limit that still holds: back to waiting for the reset (#120).
-          const after: string = sup.state;
           // The alert in #alerts is the confirmation; this only acknowledges the command.
-          if (!limited && after === "limited") return reply("✅ Pause lifted", { ephemeral: true });
-          return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
+          case "pause-lifted":
+            return reply("✅ Pause lifted", { ephemeral: true });
+          case "trying":
+            return reply("Trying now. If the usage limit has not reset, Orchid will pause again and say when.");
+          case "resumed":
+            return reply("Resumed.");
         }
+        break;
       case "clear":
         if (!sup) return needSup();
         sup.requestClear();
@@ -2099,14 +2100,12 @@ export class ControlBot {
     // The review slot: a server event an hour from now, with the week's reports in its description.
     if (!this.client.createScheduledEvent) return;
     const budget = usageBudget(this.ledger, config);
-    const gates = gatesReport(this.ledger, config, days)
-      .filter((g) => g.advice.startsWith("ready for block"))
-      .map((g) => g.gate);
+    const gates = reviewSlotLines(gatesReport(this.ledger, config, days));
     const start = new Date(Math.ceil((now + 3_600_000) / 3_600_000) * 3_600_000);
     const description = [
       bugs,
       `Usage: ${budget.reason || `${budget.cap} of ${config.maxStreams} stream slots`}.`,
-      gates.length ? `Gates ready for block: ${gates.join(", ")} (orchid gates report).` : "",
+      ...gates,
     ]
       .filter(Boolean)
       .join("\n\n")

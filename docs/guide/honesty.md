@@ -1,6 +1,6 @@
 # Built, landed, verified
 
-<!-- orchid:description How far work has got (built, landed, verified), proof-linked claims, the done self-check, issue verification by a fresh agent, the rework ratio and the blind review of landed streams. -->
+<!-- orchid:description How far work has got (built, landed, verified), proof-linked claims, the done self-check, issue verification by a fresh agent, the rework ratio (owner only) and the blind review of landed streams. -->
 
 Orchid's first self-run called work done while it sat on unmerged branches, and closed an issue
 with half of it undone. Everything on this page exists so that no surface says more than the
@@ -65,7 +65,10 @@ Orchid reads agents' files only inside the project and its worktrees). `--templa
 - (or: docs/guide/y.md: no promise changed: <why>)
 ```
 
-An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
+The plan's Done when lines are fixed when the task moves to ready (#103 rule 7): a worker
+attaches proof to each but can't reword, drop or weaken one by editing the plan, since the lines
+fixed at ready still count. A change is a request to the orchestrator, whose re-plan (back to
+planned, then ready) fixes the new lines. An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
 (at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
 promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
 promise docs). `orchid task show` prints the self-check for the reviewer.
@@ -77,12 +80,15 @@ lets the task through. A project can set either gate to `warn` or `off` in `gate
 
 ## Rework ratio
 
-`orchid stream list` and the status page show each stream's rework: how many of its commits fix
-its own earlier commits. A non-merge commit counts when its subject starts with `fixup!`,
-`squash!` or `amend!` or says it fixes or addresses a review, or when it changes lines an earlier
-commit of the same stream added (git blame on its parent, over the lines its diff touches). It
-is measured at each done move and flagged high at 2 or more commits and 30% or more; the first
-high reading is logged as `stream.rework_high`.
+`orchid status` shows each stream's rework, for the owner only, once the stream has landed: how
+many of its commits fix its own earlier commits, next to the outcomes it stands for, findings the
+blind review reproduced after landing and whether the stream was reverted. It is context, never a
+score (#103 rule 6): there is no "high" flag, and agents don't see it (`orchid stream list` and
+their briefs leave it out). A non-merge commit counts when its subject starts with `fixup!`,
+`squash!` or `amend!`, or when it changes lines an earlier commit of the same stream added (git
+blame on its parent, over the lines its diff touches). A commit that says it fixes or addresses
+review comments, feedback or findings never counts. It is measured at each done move and shown
+from the landing on.
 
 ## Issue verification
 
