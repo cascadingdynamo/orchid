@@ -5,7 +5,8 @@ import { EDIT_RESTORED, KEEP_BEFORE_MAX } from "../../src/authority/index.js";
 import { writeNoFollow } from "../../src/authority/after-edit.js";
 import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
-import { MORE_GROUPS, mergeHooks } from "../../src/init.js";
+import { mergeHooks } from "../../src/init.js";
+import { EDIT_MATCHER } from "../../src/hooks/hook-set.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -108,7 +109,7 @@ describe("the check after an edit of a protected file", () => {
 
   it("is installed for the edit tools, with no path rule a link could slip past", () => {
     const merged = mergeHooks({}, "orchid") as { hooks: Record<string, { matcher?: string; hooks: { if?: string }[] }[]> };
-    const edits = merged.hooks.PostToolUse!.find((g) => g.matcher === MORE_GROUPS["post-tool-use"]![0]);
+    const edits = merged.hooks.PostToolUse!.find((g) => g.matcher === EDIT_MATCHER);
     expect(edits?.matcher).toBe("Edit|Write|MultiEdit|NotebookEdit");
     expect(edits?.hooks.map((h) => h.if)).toEqual([undefined]);
     const plugin = JSON.parse(readFileSync(path.join(process.cwd(), "plugin", "hooks", "hooks.json"), "utf8")).hooks.PostToolUse as { matcher: string; hooks: { if?: string }[] }[];

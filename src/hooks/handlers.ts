@@ -1,3 +1,4 @@
+import { HOOK_EVENTS, type HookName } from "./hook-set.js";
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
@@ -75,17 +76,7 @@ export interface HookContext {
   env: NodeJS.ProcessEnv;
 }
 
-export const HOOK_EVENTS = {
-  "session-start": "SessionStart",
-  "session-end": "SessionEnd",
-  "pre-compact": "PreCompact",
-  "post-compact": "PostCompact",
-  "subagent-start": "SubagentStart",
-  "subagent-stop": "SubagentStop",
-  "pre-tool-use": "PreToolUse",
-  "post-tool-use": "PostToolUse",
-} as const;
-export type HookName = keyof typeof HOOK_EVENTS;
+export { HOOK_EVENTS, type HookName };
 
 const OK: HookResult = { exitCode: 0 };
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);

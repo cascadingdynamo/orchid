@@ -6,7 +6,7 @@ import { PR_TEMPLATE } from "./github/roadmap.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "./config.js";
-import { HOOK_EVENTS, type HookName } from "./hooks/handlers.js";
+import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
@@ -60,39 +60,6 @@ export interface InitReport {
 export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
 export const ORCHID_REPO = "cascadingdynamo/orchid";
 
-const MATCHERS: Partial<Record<HookName, string>> = {
-  // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
-  "pre-tool-use": "*",
-  // Read: it is how agents open pictures (look checks save files that agents then Read). The
-  // owner's replies ride on pre-tool-use, which already runs for every tool. The edit tools have
-  // their own group (MORE_GROUPS).
-  "post-tool-use": "Read",
-};
-
-/**
- * Further matcher groups, each starting its hook for every call it matches. post-tool-use for the
- * edit tools: the check after an edit of a protected file (src/authority/after-edit.ts). No `if`
- * rule: a path rule matches the name as written, and a link or another spelling of ROADMAP.md
- * would slip past it.
- */
-export const MORE_GROUPS: Partial<Record<HookName, string[]>> = {
-  "post-tool-use": ["Edit|Write|MultiEdit|NotebookEdit"],
-};
-
-/** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
-// Lower case only: Claude Code matches `if` rules without regard to case, so PNG matches too, and a second rule would start a second hook.
-const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"];
-
-/**
- * Claude Code's `if` rules (permission rule syntax, one rule per handler) that keep a hook's
- * process from starting at all when they do not match: Node would start for every file read
- * otherwise. `//**` anchors at the filesystem root, so worktrees beside the project match too,
- * and Claude Code matches Windows paths in the same POSIX form. Exported for the plugin's copy.
- */
-export const HOOK_CONDITIONS: Partial<Record<HookName, string[]>> = {
-  "post-tool-use": PICTURES.map((e) => `Read(//**/*.${e})`),
-};
-
 interface HookHandler {
   type: string;
   command?: string;
@@ -105,7 +72,7 @@ interface MatcherGroup {
 type HooksConfig = Record<string, MatcherGroup[]>;
 
 function isOrchidHandler(h: HookHandler): boolean {
-  return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);
+  return h.type === "command" && typeof h.command === "string" && new RegExp(` hook (${Object.keys(HOOK_EVENTS).join("|")})\\b`).test(h.command);
 }
 
 /**
@@ -121,14 +88,11 @@ export function mergeHooks(settings: Record<string, unknown>, command: string, a
     if (cleaned.length) hooks[event] = cleaned;
     else delete hooks[event];
   }
-  for (const [name, event] of Object.entries(HOOK_EVENTS) as [HookName, string][]) {
-    if (!add) break;
-    const handler = { type: "command", command: `${command} hook ${name}` };
-    const conditions = HOOK_CONDITIONS[name];
-    const group: MatcherGroup = { hooks: conditions ? conditions.map((c) => ({ ...handler, if: c })) : [handler] };
-    if (MATCHERS[name]) group.matcher = MATCHERS[name];
-    const more = (MORE_GROUPS[name] ?? []).map((matcher) => ({ matcher, hooks: [handler] }));
-    hooks[event] = [...(hooks[event] ?? []), group, ...more];
+  // Every required group (src/hooks/hook-set.ts), the one definition doctor and the plugin read too.
+  for (const g of add ? REQUIRED_HOOKS : []) {
+    const handler = { type: "command", command: `${command} hook ${g.name}` };
+    const group: MatcherGroup = { ...(g.matcher ? { matcher: g.matcher } : {}), hooks: g.conditions ? g.conditions.map((c) => ({ ...handler, if: c })) : [handler] };
+    hooks[g.event] = [...(hooks[g.event] ?? []), group];
   }
   const out: Record<string, unknown> = { ...settings, hooks };
   if (!Object.keys(hooks).length) delete out.hooks;

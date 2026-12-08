@@ -4,6 +4,7 @@ import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
@@ -240,6 +241,19 @@ export function dashboardCheck(env: NodeJS.ProcessEnv): Check {
     : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
 }
 
+/**
+ * Orchid's hooks: the plugin alone (init --hooks plugin), or every required group in the settings
+ * (src/hooks/hook-set.ts). Settings that run some of Orchid's hooks but lack a group fail, naming
+ * it: an install from before that group (the check after an edit, say) runs without it.
+ */
+export function hooksCheck(root: string, pluginOn: boolean): Check {
+  const inSettings = settingsRunOrchid(root);
+  if (!inSettings) return pluginOn ? { name: "Hooks", level: "ok", detail: "Orchid's plugin carries its hooks" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" };
+  const missing = missingHookGroups(root);
+  if (!missing.length) return { name: "Hooks", level: "ok", detail: "every Orchid hook is in .claude/settings" };
+  return { name: "Hooks", level: "fail", detail: `.claude/settings lacks Orchid's ${missing.map((g) => `${groupLabel(g)} hook (${g.purpose})`).join(", ")}`, fix: "orchid init (it rewrites Orchid's hooks and keeps your own)" };
+}
+
 export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
   const out: Check[] = [];
   const root = o.root;
@@ -262,8 +276,7 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
   out.push(ignoresOrchid(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
 
   const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n");
-  const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
-  out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });
+  out.push(hooksCheck(root, settings.includes(`"${ORCHID_PLUGIN}": true`)));
 
   const credit = claudeAttributionProblem(root, config.attribution);
   out.push(

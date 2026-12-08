@@ -32,6 +32,18 @@ purpose. Each review round has found another place where the model and the tool 
    ledger's purpose for the main checkout's ROADMAP.md, since `orchid purpose set` writes the file
    before it is committed). A wholly protected file with no reference is reported only.
 
+4. The check fails closed. The PreToolUse hook refuses an edit of a protected file it cannot keep
+   (over 4 MB, or unreadable), since it could not be put back. The PostToolUse hook compares the
+   kept text's tool_use_id before it takes it, so a check for one call (a concurrent subagent's)
+   never takes away another call's kept text. It puts the file back first and saves the agent's
+   version after, each write opened without following a link (O_NOFOLLOW, and O_EXCL for the saved
+   copy), and an error saving the copy, or anywhere in the check, still blocks with a reason.
+5. The required hook groups are one definition (src/hooks/hook-set.ts): init writes them, the
+   plugin's hook stands down only when the project's settings carry the same event and matcher
+   group for this call, and doctor fails on a group that is missing. Before round 4 a settings file
+   with the older post-tool-use group (Read only) made the plugin's edit group stand down, so the
+   check never ran on existing installs.
+
 A restore was chosen over a hold: the kept text is exactly the file before the offending call, so
 nothing but that call is undone, and the agent's version is kept for the owner.
 
@@ -40,7 +52,15 @@ nothing but that call is undone, and the agent's version is kept for the owner.
 Claude Code's hooks reference (PostToolUse payload has `tool_name`, `tool_input` and
 `tool_use_id`; `decision: "block"` with `reason` is shown to Claude), as of 2026-12-08.
 
-## Limit
+## Limits
 
-It needs Orchid's hooks (project settings or the plugin). A program an agent runs (node, python)
-writes files past every hook; the owner watch and the OS sandbox cover that.
+- It needs Orchid's hooks (project settings or the plugin). A program an agent runs (node, python)
+  writes files past every hook; the owner watch and the OS sandbox cover that.
+- A wholly protected file that is untracked has no commit to go back to, and between the PreToolUse
+  hook keeping its text and the PostToolUse hook reading it another call can change it (two calls
+  on the same file, Pre and Post interleaved): the kept text then belongs to the other call, and the
+  change is reported, not restored. This is a known limit.
+- In a worktree HEAD is the agent's to move: it can commit a changed ROADMAP.md or config and the
+  fallback reference (HEAD) then holds the change. The landing gate (protectedFilesChanged in
+  src/streams/land.ts), which holds a branch that changes a protected file against its base for the
+  owner, is the real control there; this check is a fast first catch.
