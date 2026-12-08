@@ -2,7 +2,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { listArchiveRequests, requestArchive } from "../../src/archive/archive.js";
-import { findReferrers, referrersText } from "../../src/archive/referrers.js";
+import { findReferrers, LIMITS, referrersText } from "../../src/archive/referrers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionProbe, onCleanup, tempRepo } from "../helpers.js";
 
@@ -42,13 +42,14 @@ describe("referrer search before archiving (#98)", () => {
     const repo = referred();
     const found = findReferrers(repo, ["docs/setup.md"]);
     expect(found.total).toBe(found.list.length);
-    expect(found.list.map((r) => `${r.file}${r.line ? `:${r.line}` : ""} ${r.kind}`).sort()).toEqual(
+    expect(found.truncated).toBe(false);
+    expect(found.list.map((r) => `${r.file}${r.line ? `:${r.line}` : ""} ${r.kind}${r.byName ? " (by name)" : ""}`).sort()).toEqual(
       [
         ".env:1 config",
         ".github/workflows/ci.yml:5 config",
         "README.md:3 link",
         "SETUP symlink",
-        "config.toml:1 config",
+        "config.toml:1 config (by name)",
         "package.json:4 config",
         "scripts/print.sh:2 relative path",
         "settings.yaml:1 config",
@@ -62,7 +63,7 @@ describe("referrer search before archiving (#98)", () => {
     const p = project(repo);
     const r = requestArchive(p.ledger, repo, { paths: ["docs/setup.md"], reason: "the setup moved to the wiki", by: "worker" });
     const text = p.ledger.getQuestion(r.question!)!.text;
-    for (const line of ["README.md:3 (link)", "site/index.html:2 (link)", "scripts/print.sh:2 (relative path)", "SETUP (symlink)", "package.json:4 (config)", ".github/workflows/ci.yml:5 (config)", "config.toml:1 (config)", ".env:1 (config)", "settings.yaml:1 (config)"]) {
+    for (const line of ["`README.md`:3 (link)", "`site/index.html`:2 (link)", "`scripts/print.sh`:2 (relative path)", "`SETUP` (symlink)", "`package.json`:4 (config)", "`.github/workflows/ci.yml`:5 (config)", "`config.toml`:1 (config, by file name only)", "`.env`:1 (config)", "`settings.yaml`:1 (config)"]) {
       expect(text).toContain(`- ${line}`);
     }
     expect(text).toMatch(/9 places in the repo point at it and break when it moves:/);
@@ -91,5 +92,50 @@ describe("referrer search before archiving (#98)", () => {
     const text = referrersText(found);
     expect(text.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(10);
     expect(text).toMatch(/and 4 more/);
+  });
+
+  it("never says nothing was found when the search stopped at its file or time limit", () => {
+    const repo = tempRepo();
+    put(repo, "docs/old.md");
+    for (let i = 0; i < 5; i++) put(repo, `notes/n${i}.md`, "nothing here\n");
+    put(repo, "zz/last.md", "[old](../docs/old.md)\n"); // sorted last: past the cap
+    const capped = findReferrers(repo, ["docs/old.md"], { ...LIMITS, files: 2 });
+    expect(capped).toMatchObject({ total: 0, searched: 2, truncated: true });
+    const text = referrersText(capped);
+    expect(text).not.toMatch(/No references found/);
+    expect(text).toMatch(/^Searched the first 2 files only; there may be more references\.$/m);
+    expect(findReferrers(repo, ["docs/old.md"], { ...LIMITS, ms: 0 }).truncated).toBe(true);
+    const full = findReferrers(repo, ["docs/old.md"]);
+    expect(full).toMatchObject({ total: 1, truncated: false });
+    expect(referrersText(full)).not.toMatch(/Searched the first/);
+  });
+
+  it("skips what git ignores, binaries and files over 1 MB, and reads .env files", () => {
+    const repo = tempRepo();
+    put(repo, "docs/old.md");
+    put(repo, ".gitignore", "dist/\n");
+    put(repo, "dist/out.json", '{"doc": "docs/old.md"}\n');
+    writeFileSync(path.join(repo, "image.json"), Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(' "docs/old.md"\n')]));
+    put(repo, "big.json", `{"doc": "docs/old.md", "pad": "${"x".repeat(1_100_000)}"}\n`);
+    put(repo, ".env.local", "DOC=docs/old.md\n");
+    put(repo, "app.env", "DOC=docs/old.md\n");
+    expect(findReferrers(repo, ["docs/old.md"]).list.map((r) => r.file).sort()).toEqual([".env.local", "app.env"]);
+  });
+
+  it("marks config lines that only name a common file name, and links resolve to the right README", () => {
+    const repo = tempRepo();
+    put(repo, "docs/README.md", "# Docs\n");
+    put(repo, "README.md", "See [the docs](docs/README.md) and [this](README.md).\n");
+    put(repo, "package.json", JSON.stringify({ files: ["README.md"] }, null, 2) + "\n");
+    const found = findReferrers(repo, ["docs/README.md"]);
+    expect(found.list.map((r) => `${r.file}:${r.line} ${r.kind}${r.byName ? " by name" : ""}`).sort()).toEqual(["README.md:1 link", "package.json:3 config by name"]);
+    expect(referrersText(found)).toContain("- `package.json`:3 (config, by file name only)");
+  });
+
+  it("puts file names on the card as code, so Markdown in a name stays as written", () => {
+    const repo = tempRepo();
+    put(repo, "docs/old.md");
+    put(repo, "notes/**bold**_x_.md", "[old](../docs/old.md)\n");
+    expect(referrersText(findReferrers(repo, ["docs/old.md"]))).toContain("- `notes/**bold**_x_.md`:1 (link)");
   });
 });
