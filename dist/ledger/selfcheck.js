@@ -132,13 +132,16 @@ const covers = (line, entry) => {
     const b = norm(entry);
     if (!a || !b)
         return false;
+    const words = contentWords(a);
+    const have = contentWords(b);
+    // Negation parity comes first, before any shortcut: "never deletes an unmerged branch" holds
+    // "deletes an unmerged branch" word for word but claims the opposite. This may over-refuse an
+    // entry that negates some other clause; copying the line as written still passes.
+    if (words.some((w) => NEGATION.test(w)) !== have.some((w) => NEGATION.test(w)))
+        return false;
     if (b.includes(a))
         return true;
-    const words = contentWords(a);
     if (words.length <= 2)
-        return false;
-    const have = contentWords(b);
-    if (words.some((w) => NEGATION.test(w)) !== have.some((w) => NEGATION.test(w)))
         return false;
     // Every negation reads as "not", so "doesn't" and "does not" are the same word.
     const token = (w) => (NEGATION.test(w) ? "not" : stem(w));

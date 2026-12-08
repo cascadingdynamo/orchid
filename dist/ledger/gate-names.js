@@ -16,6 +16,7 @@ export const GATE_NAMES = [
     "selfcheck",
     "close_verify",
     "evidence",
+    "evidence_command",
     "repro",
     "docs",
     "doc_read",

@@ -229,11 +229,35 @@ function asker(agentId) {
     return agentId ?? "orchestrator";
 }
 /**
+ * planAsk's input: exactly the questions planAsk reads, so a new question never reads the whole
+ * questions table (#248). The one place that chooses them; a caller passes this, never its own
+ * selection (#317 class 5: a caller restating what a function reads).
+ *
+ * planAsk reads:
+ * - the questions `rawText` names by number ("Question #7: ..."), whatever their status (rule 1
+ *   updates an open one, rule 2 refuses an answered one);
+ * - the open questions (rule 3, the same subject; rule 4, much the same words).
+ *
+ * A planAsk rule that reads any other question (an answered one with the same subject, say) must
+ * widen this function in the same change, with a lookup added to AskSource; otherwise the rule
+ * silently never sees its rows.
+ */
+export function planAskInput(rawText, source) {
+    const open = source.openQuestions();
+    const seen = new Set(open.map((x) => x.id));
+    const named = referencedQuestions(rawText)
+        .filter((id) => !seen.has(id))
+        .map((id) => source.question(id))
+        .filter((x) => !!x);
+    return [...open, ...named];
+}
+/**
  * The rule for one question per decision, applied by the ledger to every new question:
  * 1. Restating an open question by number ("Question #7: ...") updates #7.
  * 2. Restating an answered one is refused: act on the answer instead of asking again.
  * 3. An open question with the same subject is the same decision: it is updated.
  * 4. An open question from the same asker in much the same words is kept, and no new one is made.
+ * The ledger passes `existing` from planAskInput, which picks exactly what these rules read.
  */
 export function planAsk(q, existing, rawText = q.text) {
     // Only the asker's own questions are updated: an agent restating or reusing the subject of one

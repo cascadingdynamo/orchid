@@ -129,7 +129,7 @@ function depsDone(ledger, t) {
     return t.depends_on.every((id) => ledger.getTask(id)?.status === "done");
 }
 function unstreamedReady(ledger) {
-    return ledger.listTasks().filter((t) => !t.stream_id && t.status === "ready" && depsDone(ledger, t));
+    return ledger.tasksWithStatus(["ready"]).filter((t) => !t.stream_id && depsDone(ledger, t));
 }
 const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
 /** The folder a plan's files share, as a name ("src/math/sum.js" gives "math"). */
