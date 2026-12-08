@@ -59,6 +59,21 @@ export function bugFingerprint(text) {
     const fingerprint = createHash("sha256").update([...errors, ...frames].join("\n")).digest("hex").slice(0, 16);
     return { fingerprint, title: headTitle ?? title };
 }
+/**
+ * Fingerprint a report someone chose to file (#39): its error lines when it has any, else
+ * the whole text normalised, titled with its first line. So a bug that is not a crash gets
+ * in, and the same report again is a recurrence. Undefined only when the text is empty.
+ */
+export function reportFingerprint(text) {
+    const fp = bugFingerprint(text);
+    if (fp)
+        return fp;
+    const lines = text.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+    if (!lines.length)
+        return undefined;
+    const fingerprint = createHash("sha256").update(lines.map(normalizeLine).join("\n")).digest("hex").slice(0, 16);
+    return { fingerprint, title: lines[0].slice(0, 140) };
+}
 /** A run is flaky when the same command on the same commit has both passed and failed. */
 export function isFlaky(ledger, run) {
     if (!run.commit_sha)
@@ -99,7 +114,8 @@ function cases(hits) {
 }
 /** Record one failure. Escalates or reopens as the rules say, and logs what it did. */
 export function recordBug(ledger, config, input, now = new Date()) {
-    const fp = bugFingerprint(input.text);
+    // A failed run's log with no error lines says nothing about which bug; a report always does.
+    const fp = input.report ? reportFingerprint(input.text) : bugFingerprint(input.text);
     if (!fp)
         return { action: "ignored" };
     const at = now.toISOString();
