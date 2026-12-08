@@ -33,12 +33,26 @@ export function billingKind(config, login, env) {
         return "subscription";
     if (login === "api")
         return "api";
-    return API_KEY_VARS.some((k) => Object.prototype.hasOwnProperty.call(env, k)) ? "api" : "subscription";
+    return hasApiKeyVar(env) ? "api" : "subscription";
 }
-/** A problem that should stop the supervisor from starting, or undefined if the login is fine. */
-export function authProblem(status, allowApiBilling) {
-    if (!status.loggedIn)
-        return "Claude Code is not logged in. Run `claude` once and log in with your Claude account.";
+/** Is an API key variable in `env`? By presence only: the value is never read. */
+function hasApiKeyVar(env) {
+    return API_KEY_VARS.some((k) => Object.prototype.hasOwnProperty.call(env, k));
+}
+/**
+ * A problem that should stop the supervisor from starting, or undefined if the login is fine.
+ * `status` is read without the API key variables (readAuthStatus), so it shows the subscription
+ * login only. With API billing allowed, sessions keep those variables and the CLI uses the key, so
+ * a key in `env` (presence only) stands in for a missing login (#223).
+ */
+export function authProblem(status, allowApiBilling, env = process.env) {
+    if (!status.loggedIn) {
+        if (allowApiBilling && hasApiKeyVar(env))
+            return undefined;
+        return allowApiBilling
+            ? "Claude Code is not logged in and no API key is set. Run `claude` once and log in with your Claude account, or set ANTHROPIC_API_KEY for API billing."
+            : "Claude Code is not logged in. Run `claude` once and log in with your Claude account.";
+    }
     if (allowApiBilling)
         return undefined;
     if (status.apiProvider && status.apiProvider !== "firstParty") {

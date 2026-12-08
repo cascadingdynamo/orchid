@@ -55,8 +55,15 @@ function writePending(file, entries) {
         return;
     }
     const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-    writeFileSync(tmp, JSON.stringify(entries));
-    renameSync(tmp, file);
+    try {
+        writeFileSync(tmp, JSON.stringify(entries));
+        renameSync(tmp, file);
+    }
+    catch (err) {
+        // The old file stays as it was; leave no half-written copy beside it.
+        rmSync(tmp, { force: true });
+        throw err;
+    }
 }
 /**
  * The pending spend for a month and billing, that the ledger (or, for "account", the account total)
@@ -74,7 +81,9 @@ export function pendingSpent(file, month, billing, missingFrom = "ledger") {
 }
 /**
  * Write entries to the ledger in one transaction (throws if it refuses), then each to the account.
- * Returns what the account did not take, marked as in the ledger, and the account's error.
+ * Returns what the account did not take, marked as in the ledger, and the account's error. API
+ * entries go to the account first: a refusal stops the rest, and subscription spend never counts
+ * toward an API budget, so a refused subscription entry then holds back no API spend.
  */
 function commit(i, entries) {
     const toLedger = entries.filter((e) => !e.inLedger);
@@ -86,34 +95,45 @@ function commit(i, entries) {
             }
         });
     }
+    const ordered = [...entries.filter((e) => e.billing === "api"), ...entries.filter((e) => e.billing !== "api")];
     // The account database is shared and may fail: what it does not take stays pending for it alone.
-    for (let k = 0; k < entries.length; k++) {
-        const e = entries[k];
+    for (let k = 0; k < ordered.length; k++) {
+        const e = ordered[k];
         try {
             i.account?.addSpend(i.root, e.month, e.usd, e.billing);
         }
         catch (err) {
-            return { left: entries.slice(k).map((x) => ({ ...x, inLedger: true })), accountError: err instanceof Error ? err : new Error(String(err)) };
+            return { left: ordered.slice(k).map((x) => ({ ...x, inLedger: true })), accountError: err instanceof Error ? err : new Error(String(err)) };
         }
     }
     return { left: [] };
+}
+/** The result for spend that was folded: the account's error, and whether API spend still waits for the account. */
+function outcome(delta, done) {
+    if (!done.accountError)
+        return { delta };
+    return { delta, accountError: done.accountError, apiHeldForAccount: done.left.some((e) => e.billing === "api") };
 }
 /** Fold pending spend into the ledger and the account. Throws while the ledger still refuses it (the file stays). */
 export function foldPendingSpend(i) {
     const held = readPending(i.pending);
     if (!held.length)
         return { delta: 0 };
-    const { left, accountError } = commit(i, held);
-    writePending(i.pending, left);
-    const delta = held.reduce((s, e) => s + e.usd, 0);
-    return accountError ? { delta, accountError } : { delta };
+    const done = commit(i, held);
+    writePending(i.pending, done.left);
+    return outcome(held.reduce((s, e) => s + e.usd, 0), done);
 }
 /**
  * Record a turn's spend, with any pending spend, and return the turn's. The running total restarts
  * at a new process, a /clear or a crash result with zeroes; a total below the last one is a new
- * count, so all of it is new spend. When the ledger refuses the write, the turn goes to the pending
- * file (if there is one) and the error is thrown: it is counted once the ledger takes writes again,
- * even from another session. Without a pending file, the next total of the same session counts it.
+ * count, so all of it is new spend.
+ *
+ * With a pending file, the turn is written there first (atomically), and only then to the ledger
+ * and the account; the file is rewritten with what they did not take. A kill or a failed write at
+ * any point leaves the turn in the file, so it is counted when the file is next folded: twice at
+ * worst (a ledger or account that took it before the file was rewritten), never lost. Without a
+ * pending file, a turn the ledger refuses is counted by the next total of the same session. The
+ * file has one writer (see pendingSpendFile).
  */
 export function recordSpend(i) {
     const before = i.last.get(i.sessionId) ?? 0;
@@ -124,24 +144,19 @@ export function recordSpend(i) {
         i.last.set(i.sessionId, i.cost);
         return { delta: 0 };
     }
-    let done;
-    try {
-        done = commit(i, [...held, ...turn]);
+    if (i.pending && turn.length) {
+        // On disk before anything counts it. If this write fails, nothing has it: the next total counts it.
+        writePending(i.pending, [...held, ...turn]);
+        // The pending file has it now: the next total counts from this one.
+        i.last.set(i.sessionId, i.cost);
     }
-    catch (err) {
-        if (i.pending && turn.length) {
-            writePending(i.pending, [...held, ...turn]);
-            // The pending file has it now: the next total counts from this one.
-            i.last.set(i.sessionId, i.cost);
-        }
-        throw err;
-    }
-    // Only once the ledger has it: a failed write leaves the turn to be counted later.
+    // Throws while the ledger refuses: the turn waits in the pending file (or, without one, for the next total).
+    const done = commit(i, [...held, ...turn]);
     i.last.set(i.sessionId, i.cost);
-    // What the account did not take waits for it; without a pending file, the account total misses it.
-    if (i.pending && (held.length || done.left.length))
+    // What the account did not take waits for it there; without a pending file, it is not retried.
+    if (i.pending)
         writePending(i.pending, done.left);
-    return done.accountError ? { delta, accountError: done.accountError } : { delta };
+    return outcome(delta, done);
 }
 /** Dollars for a line: cents for spend, whole dollars for a whole budget. */
 export function usd(n, cents = false) {
