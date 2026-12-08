@@ -66,7 +66,7 @@ import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
-import { landStream, protectedHold } from "../streams/land.js";
+import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -1492,7 +1492,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // agent-writable. Otherwise nothing is asked now: the landing check holds it, once (#308).
       const real = head ? await realBase(env.root, env.config, env.pulls) : undefined;
       const baseSha = real && "sha" in real && !haveCommit(env.root, baseNames(env.config), real.sha) ? real.sha : undefined;
-      if (head && !baseSha) deps.err(`PR #${pr.number}: protected files are checked when it merges.`);
+      if (head && !baseSha && seemsToChangeProtected(env.root, env.config, head)) deps.err(`PR #${pr.number}: protected files are checked when it merges.`);
       const guarded = head && baseSha ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head, baseSha }) : {};
       if (guarded.hold) deps.err(`PR #${pr.number}: ${guarded.hold}`);
       deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
