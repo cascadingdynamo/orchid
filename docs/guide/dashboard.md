@@ -17,7 +17,8 @@ The design and its reasons are in
   `allowApiBilling` on. An API login (an API key, or a cloud provider) shows only its budget: an
   amber "API budget not set" badge until a spending budget exists
   ([#142](https://github.com/cascadingdynamo/orchid/issues/142)). A badge turns amber or red when
-  its limit is close or reached; hover it for the details. Gate warning counts, precision,
+  its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
+  every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.
 - **Waiting on you** lists open questions, finished streams waiting to merge, blocked tasks and a
   halted orchestrator, critical ones first. Each row is the question or problem, where it came
