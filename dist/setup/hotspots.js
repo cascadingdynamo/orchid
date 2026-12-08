@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
 import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
+import { sizeTier } from "../maintenance/file-size.js";
 const git = (root, ...args) => {
     try {
         return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
@@ -12,6 +13,12 @@ const git = (root, ...args) => {
     }
 };
 const WINDOW = 6;
+/** Signals that together justify a foundation task; the line counts are the owner's tiers (#139). */
+const sizeAlone = (lines) => lines > 3000;
+const largeHotUntested = (lines, churn, tested) => lines > 800 && churn >= 5 && !tested;
+const copied = (shared) => shared >= 3;
+/** Whether the spot was suggested for its size (split by responsibility) rather than for copies. */
+const forSize = (h) => sizeAlone(h.lines) || largeHotUntested(h.lines, h.churn, h.tested);
 const norm = (l) => l.trim().replace(/\s+/g, " ");
 export function hotspots(root, max = 5) {
     const files = git(root, "ls-files").split("\n").filter((f) => CODE_FILE.test(f));
@@ -48,12 +55,12 @@ export function hotspots(root, max = 5) {
         const n = lines.length;
         const c = churn.get(file) ?? 0;
         const s = shared.get(file) ?? 0;
-        if (n < 400 && s < 3)
-            continue;
         const stem = path.basename(file).replace(/\.[^.]+$/, "").toLowerCase();
         // Imports are the evidence; a test named after the file is the fallback where they can't be read.
         const tested = imported.has(file) || tests.some((t) => path.basename(t).toLowerCase().includes(stem));
-        const why = [n >= 400 ? `${n} lines` : "", s >= 3 ? `${s} runs of lines also found in other files` : "", c >= 5 ? `changed in ${c} recent commits` : "", tested ? "" : "no tests found"].filter(Boolean);
+        if (!sizeAlone(n) && !largeHotUntested(n, c, tested) && !copied(s))
+            continue;
+        const why = [n > 400 ? sizeTier(n) : "", copied(s) ? `${s} runs of lines also found in other files` : "", c >= 5 ? `changed in ${c} recent commits` : "", tested ? "" : "no tests found"].filter(Boolean);
         // Big, often-changed and copied code blocks the most future work; untested code is riskier to change.
         const score = (n / 400) * (1 + c / 10) + s / 3 + (tested ? 0 : 0.5);
         out.push({ file, lines: n, churn: c, shared: s, tested, score, why });
@@ -93,8 +100,9 @@ export function foundationSections(spots) {
         if (!h.tested) {
             out.push(`### Characterization tests: ${h.file}`, "", `Pin what ${h.file} does today, before anyone refactors it: tests that record current outputs for real inputs, wrong ones included. No behaviour changes.`, "", `Done when: \`orchid run test\` passes with tests that cover the main paths through ${h.file}.`, "");
         }
-        const what = h.lines >= 400 ? `Split ${h.file}` : `Extract the shared code in ${h.file}`;
-        out.push(`### Foundation: ${what}`, "", `Why: ${h.why.join(", ")}. ${h.lines >= 400 ? "Split it into modules with one job each, behind one entry file." : "Move the repeated logic into one place and call it from each copy."}${h.tested ? "" : ` Depends on the characterization tests for ${h.file}.`}`, "", `Done when: the tests still pass unchanged, and ${h.lines >= 400 ? `no part of ${h.file} is over 400 lines` : "the copies call the shared code"}.`, "");
+        const size = forSize(h);
+        const what = size ? `Split ${h.file}` : `Extract the shared code in ${h.file}`;
+        out.push(`### Foundation: ${what}`, "", `Why: ${h.why.join(", ")}. ${size ? "Split it along its responsibilities into modules with one job each, behind one entry file, step by step." : "Move the repeated logic into one place and call it from each copy."}${h.tested ? "" : ` Depends on the characterization tests for ${h.file}.`}`, "", `Done when: the tests still pass unchanged, and ${size ? `review judges that each module split from ${h.file} has one clear responsibility behind one entry file` : "the copies call the shared code"}.`, "");
     }
     return out;
 }
