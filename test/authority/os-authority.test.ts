@@ -81,10 +81,16 @@ describe("1: the review's repros", () => {
       // The ledger copy still says agents run here: a shell the OS cannot place only asks in Discord.
       expect(supervision(path.join(repo, ".orchid")).running).toBe(true);
       expect((await orchid(repo, ["task", "promote", "T13"])).out).toMatch(/Confirm in Discord/);
-      // The real CLI, started by the daemon's process with no agent variables: the OS says agent.
+      // The real CLI, started by the daemon's process with no agent variables. On Linux the OS
+      // says agent (process tree, /proc). Elsewhere there is no process check (docs/guide/authority.md),
+      // so the ledger copy decides, as for the in-process call above: it only asks in Discord.
       const child = cli(repo, ["task", "promote", "T13"]);
-      expect(child.status).toBe(1);
-      expect(child.stderr).toMatch(/Only the owner promotes/);
+      if (process.platform === "linux") {
+        expect(child.status).toBe(1);
+        expect(child.stderr).toMatch(/Only the owner promotes/);
+      } else {
+        expect(child.stdout).toMatch(/Confirm in Discord/);
+      }
       expect(r.project.ledger.getTask("T13")!.status).toBe("inbox");
       // Every same-user check got around (the ledger copy deleted too): the action is seen and put back.
       rawWrite(repo, "DELETE FROM kv WHERE key = 'authority.supervisor'");

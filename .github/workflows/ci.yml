@@ -18,15 +18,21 @@ jobs:
     name: ${{ matrix.os }} · Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    # Windows runs on every push so its state stays visible, but does not block yet: Orchid was
-    # never tested there before CI existed. Tracked in the Windows support issue; remove this
-    # line once Windows is green.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # Windows and macOS run on every push so their state stays visible, but do not block yet:
+    # Orchid was never tested there before CI existed. Tracked in #16 (Windows) and #118 (macOS);
+    # both become blocking by the end of phase F.
+    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: ["22", "24", "26"]
+        # macOS runners are slower: the oldest and newest supported Node are enough.
+        include:
+          - os: macos-latest
+            node: "22"
+          - os: macos-latest
+            node: "26"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,12 +74,12 @@ jobs:
     name: README install · ${{ matrix.os }} · Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    # Windows stays non-blocking until phase 12 (Windows support).
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # Windows and macOS stay non-blocking until the end of phase F (#16, #118).
+    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node: ["22", "26"]
     steps:
       - uses: actions/setup-node@v4
