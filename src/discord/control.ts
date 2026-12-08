@@ -279,6 +279,8 @@ export interface ControlBotOptions {
   label?: string;
   /** How often to look for new ledger events. 0 turns polling off (tests call `sync()`). */
   pollMs?: number;
+  /** How long stop() waits for an alert still being sent (default ALERT_STOP_WAIT_MS). */
+  alertStopWaitMs?: number;
   /**
    * Several projects can share one Discord client, each with its own channels.
    * Then only one bot registers the slash commands, and every bot answers only
@@ -355,6 +357,9 @@ const URGENT: ReadonlySet<Channel> = new Set(["inbox", "alerts"]);
  * and the tasks forum, puts questions in #inbox with buttons, runs slash commands,
  * and relays #orchestrator chat to and from the supervisor.
  */
+/** How long stop() waits for an alert still being sent. */
+export const ALERT_STOP_WAIT_MS = 5_000;
+
 export class ControlBot {
   private readonly ids = {} as Record<Channel, string>;
   /** What the last start found, created, recreated and moved. */
@@ -524,7 +529,9 @@ export class ControlBot {
     if (this.timer) clearInterval(this.timer);
     // Let a sync that is under way finish before the daemon closes the ledger (round 3 crash).
     await this.inFlight?.catch(() => {});
-    await Promise.all(this.alertPosts);
+    // Give an alert under way a few seconds to land, never longer: a slow network must not stall
+    // shutdown. A confirmation that comes later is caught, and the halt is sent once more next start.
+    await Promise.race([Promise.all(this.alertPosts), new Promise<void>((r) => setTimeout(r, this.options.alertStopWaitMs ?? ALERT_STOP_WAIT_MS).unref())]);
     await this.traces.flush(true);
     await this.agentImages.flush(true);
     this.scope?.leave();

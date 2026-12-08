@@ -369,6 +369,24 @@ describe("ControlBot", () => {
     project.close();
   });
 
+  it("stops anyway when an alert post never finishes, after a short wait (#127)", async () => {
+    const repo = tempRepo();
+    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
+    const client = new FakeChatClient(CHANNELS, ["tasks"]);
+    const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+    const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, alertStopWaitMs: 50 });
+    await bot.start();
+    client.send = () => new Promise(() => {}); // a send that never returns
+    await supervisor.start();
+    await supervisor.stop();
+    const started = Date.now();
+    await bot.stop();
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(project.ledger.getSetting("halt.alerted")).toBeFalsy(); // not told: it goes again next start
+    project.close();
+  });
+
   it("posts as the stream, keeps one forum thread per stream, and puts handoffs and runs in it", async () => {
     const t = await setup();
     t.ledger.addStream({ id: "parser", display_name: "Parser", owned_paths: ["src/parser/**"] });
