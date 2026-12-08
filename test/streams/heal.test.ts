@@ -3,13 +3,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { JobQueue } from "../../src/jobs/queue.js";
-import { Ledger } from "../../src/ledger/ledger.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
+
 import { failureSignature } from "../../src/streams/heal.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+
+import { git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
   const start = Date.now();
@@ -22,7 +21,7 @@ async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Prom
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
   const out: string[] = [];
   const err: string[] = [];
-  const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+  const jobs = testQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
     env: { PATH: process.env.PATH, ...env },
@@ -39,10 +38,10 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
 
 function supervised() {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const runner = new FakeSessionRunner();
   const clock = { now: Date.now() };
-  const supervisor = new Supervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 5, now: () => clock.now });
+  const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 5, now: () => clock.now });
   const alerts: string[] = [];
   supervisor.on({ alert: (t) => !t.startsWith("Context window:") && alerts.push(t) });
   return { repo, project, runner, supervisor, alerts, clock, ledger: project.ledger };
@@ -106,13 +105,13 @@ describe("hooks for stream agents", () => {
     const hook = (name: string, payload: Record<string, unknown>) => orchid(repo, ["hook", name], {}, { cwd: repo, session_id: "s", agent_id: "sub-1", ...payload });
 
     await hook("pre-tool-use", { tool_name: "Read", tool_input: { file_path: "a" } });
-    const peek = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    const peek = testLedger(path.join(repo, ".orchid", "orchid.db"));
     expect(peek.getSetting(`heartbeat:${id}`)).toMatch(/^\d{4}-/);
     peek.close();
     for (let i = 0; i < 3; i++) await hook("pre-compact", { trigger: "auto" });
     await hook("subagent-stop", { last_assistant_message: "Form validation done; tests for the date field still fail." });
 
-    const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    const l = testLedger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getSetting(`heartbeat:${id}`)).toBeUndefined(); // dropped once the agent finished
     const handoffs = l.listEvents({ kind: "handoff.requested" });
     expect(handoffs).toHaveLength(1); // the third compaction, past the stream allowance of 2
@@ -134,13 +133,13 @@ describe("repeated test failures", () => {
     await orchid(repo, ["task", "add", "T1", "Parser", "--status", "verifying"]);
     const run = () => orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh"]);
     await run();
-    let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    let l = testLedger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("T1")!.status).toBe("running");
     l.close();
     await run();
     const third = await run();
     expect(third.err).toMatch(/T1 failed the same way 3 times in a row\. It is paused and the owner is asked \(question #1\)/);
-    l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    l = testLedger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("T1")!.status).toBe("blocked");
     expect(l.listEvents({ kind: "task.escalated" })[0]!.payload).toMatchObject({ reason: "same failure repeated" });
     l.close();

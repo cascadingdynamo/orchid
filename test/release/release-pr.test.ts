@@ -6,11 +6,10 @@ import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { FakePullRequests } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { completeReleases, pendingReleases } from "../../src/release/through-pr.js";
 import { realShell, type Shell } from "../../src/update/update.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
  * Where main is protected, a release that writes files lands its version commit through a PR
@@ -71,7 +70,7 @@ function world(env: NodeJS.ProcessEnv = {}) {
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
   // A fresh Project each time: the same ledger a restarted daemon would open.
-  const ledger = () => new Project(projectPaths(repo, {}), new FakeSessionProbe()).ledger;
+  const ledger = () => testProject(repo).ledger;
   const complete = (shell: Shell = realShell) => completeReleases({ ledger: ledger(), root: repo, shell, config: loadConfig(repo), pulls, ci, publisher });
   ci.set(git(repo, "rev-parse", "HEAD"), "success");
   return { repo, remote, pulls, ci, publisher, orchid, ledger, complete };

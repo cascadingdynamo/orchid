@@ -4,11 +4,11 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier, NtfyNotifier } from "../../src/discord/notify.js";
 import { splitMessage } from "../../src/discord/chat.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+
+import { tempRepo, testProject } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
@@ -23,7 +23,7 @@ async function waitFor(cond: () => boolean, what = "condition", ms = 3000) {
 
 async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const client = new FakeChatClient(CHANNELS, options.forum === false ? [] : ["tasks"]);
   // Without a forum, the server also lacks Community mode, so Orchid cannot make one.
   if (options.forum === false) client.noCommunity = true;
@@ -33,7 +33,7 @@ async function setup(options: { supervised?: boolean; forum?: boolean } = {}) {
     else s.emit({ type: "text", text: `heard: ${m.split("\n").at(-1)!.slice(0, 40)}` });
   });
   const supervisor = options.supervised
-    ? new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 })
+    ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 })
     : undefined;
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
   await bot.start();
@@ -130,7 +130,7 @@ describe("ControlBot", () => {
 
   it("shows the usage-limit wait in /status and says /resume is only a try", async () => {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const client = new FakeChatClient(CHANNELS, ["tasks"]);
     let resumed = 0;
     const supervisor = {
@@ -304,12 +304,12 @@ describe("ControlBot", () => {
 
   it("posts a halt again after a restart when Discord failed to deliver it, and stores it once delivered (#127)", async () => {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
     const run = async (failSends: boolean) => {
       const client = new FakeChatClient(CHANNELS, ["tasks"]);
       client.failSends = failSends;
-      const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+      const supervisor = testSupervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
       const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
       await bot.start();
       await supervisor.start();
@@ -325,13 +325,13 @@ describe("ControlBot", () => {
 
   it("counts a halt the push fallback delivered as told, so restarts do not push it again (#127)", async () => {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
     const notifier = new MemoryNotifier();
     for (let i = 0; i < 2; i++) {
       const client = new FakeChatClient(CHANNELS, ["tasks"]);
       client.failSends = true;
-      const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+      const supervisor = testSupervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
       const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier, pollMs: 0 });
       await bot.start();
       await supervisor.start();
@@ -343,10 +343,10 @@ describe("ControlBot", () => {
 
   it("waits for an alert post under way before it stops, so the ledger can close safely (#127)", async () => {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
     const client = new FakeChatClient(CHANNELS, ["tasks"]);
-    const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+    const supervisor = testSupervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
     const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0 });
     await bot.start();
     let release!: () => void;
@@ -371,10 +371,10 @@ describe("ControlBot", () => {
 
   it("stops anyway when an alert post never finishes, after a short wait (#127)", async () => {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const config = { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" } };
     const client = new FakeChatClient(CHANNELS, ["tasks"]);
-    const supervisor = new Supervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
+    const supervisor = testSupervisor({ project, config, runner: new FakeSessionRunner(), idleCheckMs: 50, claudeVersion: () => "1.0.0" });
     const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, alertStopWaitMs: 50 });
     await bot.start();
     client.send = () => new Promise(() => {}); // a send that never returns

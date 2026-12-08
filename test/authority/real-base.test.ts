@@ -8,14 +8,14 @@ import { forgeNamingProblem } from "../../src/forge/forge.js";
 import { FakePullRequests, GhPullRequests } from "../../src/forge/pulls.js";
 import type { CiSource } from "../../src/github/ci.js";
 import { loadConfig } from "../../src/config.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
+import { Project } from "../../src/ledger/project.js";
 import { landedProblem, mergeStreamPr, syncBase } from "../../src/streams/merge.js";
 import { ensureOrchestratorPlace } from "../../src/git/admin.js";
 import { configValue, protectedChange, setConfigValue } from "../../src/authority/paths.js";
 import { startDaemon } from "../../src/daemon.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { projectChecks } from "../../src/setup/doctor.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
  * #89, detect and block (owner's decision): main's real head comes from the forge, never from git.
@@ -81,7 +81,7 @@ function world(): World {
     }
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
-  return { repo, remote, pulls, main, stream, project: () => new Project(projectPaths(repo, {}), new FakeSessionProbe()), orchid };
+  return { repo, remote, pulls, main, stream, project: () => testProject(repo), orchid };
 }
 
 const ref = (w: World, r: string) => {

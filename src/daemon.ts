@@ -50,6 +50,7 @@ import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 import { actorRuns, idleAfter, trace, type ActorName, type OwnerYes, type TraceMode } from "./actors/index.js";
 import type { Ledger } from "./ledger/ledger.js";
+import { everyTick, type Tick } from "./db/ticks.js";
 
 export interface ProjectEntry {
   name: string;
@@ -174,7 +175,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? ((t: string) => console.log(t));
   const multi = options.projects.length > 1;
   const running: RunningProject[] = [];
-  const timers: ReturnType<typeof setInterval>[] = [];
+  // Recurring work. Each stops itself once the ledger it touches is closed; stop() clears them all
+  // before any ledger closes (src/db/ticks.ts, #178).
+  const timers: Tick[] = [];
+  let stopping = false;
+  const live = () => !stopping;
+  /** A timer's failure that is not a closed ledger: logged, and the timer keeps running. */
+  const onError = (label: string) => (err: unknown) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
   /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
   const act = (r: RunningProject, name: ActorName, line: string, o?: { yes?: OwnerYes; to?: TraceMode }) => {
     log(`[${r.entry.name}] ${line}`);
@@ -253,9 +260,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       };
       checks.push(check);
       if ((options.watchMs ?? 3000) > 0) {
-        const timer = setInterval(check, options.watchMs ?? 3000);
-        timer.unref?.();
-        timers.push(timer);
+        timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon owner watch") }));
       }
     }
     if (supervisor) {
@@ -308,9 +313,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           busy = false;
         }
       };
-      const timer = setInterval(() => void sync!(), (config.github.syncMinutes ?? 5) * 60_000);
-      timer.unref?.();
-      timers.push(timer);
+      timers.push(everyTick("daemon issue sync", () => sync!(), (config.github.syncMinutes ?? 5) * 60_000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon issue sync") }));
       void sync();
     }
     running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
@@ -371,9 +374,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     writeUpdateState({ ...state, status: "ready", projects: running.map((r) => r.project.paths.root), announced: false }, env);
     options.onRestart();
   };
-  const updateTimer = setInterval(() => void checkUpdate().catch((err) => log(`update check failed: ${(err as Error).message}`)), options.updateCheckMs ?? 30_000);
-  updateTimer.unref?.();
-  timers.push(updateTimer);
+  timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => log(`update check failed: ${(err as Error).message}`)), options.updateCheckMs ?? 30_000, { live, onError: onError("daemon update check") }));
   void checkUpdate();
 
   // The weekly health sweep: notes in a weekly report, and inbox tasks only for bugs that keep coming back.
@@ -497,9 +498,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     idleTrigger();
   };
   every5();
-  const claimTimer = setInterval(every5, 5 * 60_000);
-  claimTimer.unref?.();
-  timers.push(claimTimer);
+  timers.push(everyTick("daemon claims", every5, 5 * 60_000, { live, onError: onError("daemon claims") }));
   // New Orchid releases: a confirm question, never an automatic update.
   const offerUpdates = (now = Date.now()) => {
     const first = running[0];
@@ -654,9 +653,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       landing = false;
     }
   };
-  const landTimer = setInterval(() => void land(), 5 * 60_000);
-  landTimer.unref?.();
-  timers.push(landTimer);
+  timers.push(everyTick("daemon landing", () => land(), 5 * 60_000, { live, onError: onError("daemon landing") }));
 
   // Branch upkeep, once a day where branches.cleanup is on.
   const tidy = async (now = Date.now()) => {
@@ -682,22 +679,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
 
-  const scheduleTimer = setInterval(() => {
+  timers.push(everyTick("daemon schedules", () => {
     schedules();
     approvals();
-  }, 60_000);
-  scheduleTimer.unref?.();
-  timers.push(scheduleTimer);
+  }, 60_000, { live, onError: onError("daemon schedules") }));
 
   if (options.checkUpdates) offerUpdates();
-  const sweepTimer = setInterval(() => {
+  timers.push(everyTick("daemon sweep", () => {
     if (options.checkUpdates) offerUpdates();
     sweep();
-    void tidy();
-    void releases();
-  }, 3_600_000);
-  sweepTimer.unref?.();
-  timers.push(sweepTimer);
+    return [tidy(), releases()];
+  }, 3_600_000, { live, onError: onError("daemon sweep") }));
 
   return {
     projects: running,
@@ -711,7 +703,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     tidyBranches: tidy,
     checkOwners: () => checks.forEach((c) => c()),
     async stop() {
-      for (const t of timers) clearInterval(t);
+      stopping = true;
+      for (const t of timers) t.stop();
       for (const r of running) {
         await r.supervisor?.stop();
         await r.bot?.stop();

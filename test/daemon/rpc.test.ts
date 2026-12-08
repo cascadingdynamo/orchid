@@ -9,11 +9,9 @@ import { startDaemon } from "../../src/daemon.js";
 import { agentCliHandler, agentEnv } from "../../src/daemon/agent-call.js";
 import { agentSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions } from "../../src/daemon/rpc.js";
 import { localExec, withProjectExec, type ProjectExec } from "../../src/jobs/exec.js";
-import { JobQueue } from "../../src/jobs/queue.js";
-import { Ledger } from "../../src/ledger/ledger.js";
 import { measure, DEFAULT_HEALTH } from "../../src/maintenance/health.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
 
 const servers: AgentServer[] = [];
 afterEach(async () => {
@@ -35,7 +33,7 @@ function spyExec(): ProjectExec & { ran: { command: string; cwd: string }[] } {
 
 async function project() {
   const repo = tempRepo();
-  const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+  const jobs = testQueue(path.join(tempDir(), "jobs.db"));
   const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs, jobPollMs: 10 }), { sharedClaims: true });
   servers.push(server);
   const exec = spyExec();
@@ -52,7 +50,7 @@ async function project() {
     });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
-  const ledger = () => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+  const ledger = () => testLedger(path.join(repo, ".orchid", "orchid.db"));
   return { repo, server, agent, exec, ledger, jobs };
 }
 
@@ -383,7 +381,7 @@ describe("a socket's identity (#106)", () => {
 
   it("refuses the orchestrator's commands on an unbound socket, whatever the call claims", async () => {
     const repo = tempRepo();
-    const server = await serveAgents(freshSocket(), agentCliHandler(repo, { jobs: new JobQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
+    const server = await serveAgents(freshSocket(), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }));
     servers.push(server);
     const err: string[] = [];
     const code = await runThroughDaemon(["stream", "merge", "nope"], { cwd: repo, env: { ORCHID_DAEMON_SOCKET: server.path, ORCHID_ROLE: "orchestrator" }, out: () => {}, err: (t) => err.push(t) });

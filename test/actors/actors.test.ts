@@ -3,11 +3,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ACTORS, actorHeld, actorSwitches, enterIdle, idleAfter, idleConfig, idleState, isIdle, leaveIdle, trace } from "../../src/actors/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { TraceBatch } from "../../src/discord/trace-batch.js";
-import { FakeSessionProbe, tempRepo } from "../helpers.js";
+import { tempRepo, testProject } from "../helpers.js";
 
-const ledgerFor = () => new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe()).ledger;
+const ledgerFor = () => testProject(tempRepo()).ledger;
 
 describe("actor registry", () => {
   it("lists every autonomous part once, each with a kind and a trace mode", () => {
@@ -58,12 +57,12 @@ describe("actor registry", () => {
 describe("Idle state", () => {
   it("persists in the ledger, logs who turned it on and off, and does nothing twice", () => {
     const repo = tempRepo();
-    const a = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const a = testProject(repo);
     expect(enterIdle(a.ledger, "owner")).toBe(true);
     expect(enterIdle(a.ledger, "owner")).toBe(false);
     a.close();
     // A restart (a new process) still sees it.
-    const b = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const b = testProject(repo);
     expect(isIdle(b.ledger)).toBe(true);
     expect(idleState(b.ledger)!.by).toBe("owner");
     expect(leaveIdle(b.ledger, "owner (Discord)")).toBe(true);

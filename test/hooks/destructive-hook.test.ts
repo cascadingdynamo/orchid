@@ -4,8 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ALLOW, getUndoPoint, OWNER } from "../../src/authority/index.js";
 import { snapshotKeys } from "../../src/backup/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
-import { addWorktree, bashPath, FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempRepo, testProject } from "../helpers.js";
 
 /** The PreToolUse hook with no supervisor around (a plain Claude Code session): it snapshots and asks itself. */
 async function bash(repo: string, cwd: string, command: string) {
@@ -28,7 +27,7 @@ function setup() {
   writeFileSync(path.join(repo, ".gitignore"), ".orchid/\ndist/\n");
   git(repo, "add", ".gitignore");
   git(repo, "commit", "-qm", "ignore");
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const wt = addWorktree(repo, "hookwt");
   project.ledger.registerAgent({ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt });
   return { repo, wt, ledger: project.ledger };

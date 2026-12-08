@@ -6,10 +6,10 @@ import { archiveOldAttachments, ATTACHMENT_CAP, attachmentKind, viewable } from 
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { OwnerQueue } from "../../src/discord/owner-queue.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+
+import { tempDir, tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -23,7 +23,7 @@ async function waitFor(cond: () => boolean, what = "condition", ms = 3000) {
 }
 
 async function setup() {
-  const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+  const project = testProject(tempRepo());
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
   let release: (() => void) | undefined;
   const held = new Promise<void>((r) => (release = r));
@@ -32,7 +32,7 @@ async function setup() {
     if (holding && m.includes("hold")) await held;
     s.emit({ type: "text", text: "heard" });
   });
-  const supervisor = new Supervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
+  const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 });
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, typingMs: 5 });
   await bot.start();
   await supervisor.start();

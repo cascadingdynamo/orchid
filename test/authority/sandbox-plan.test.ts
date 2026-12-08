@@ -4,11 +4,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
 
@@ -169,7 +168,7 @@ describe("restricted mode tiers", () => {
 describe("per-command approvals", () => {
   const ask = (command: string) => ({ kind: "restricted" as const, command, cwd: "/w", agent: "w1", what: "x", risk: "y", recommend: DENY as typeof DENY, why: "z" });
   it("asks once per invocation, covers one run, and asks again for the next", () => {
-    const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const project = testProject(tempRepo());
     const l = project.ledger;
     const first = requestApproval(l, ask("make deploy"));
     expect(first.status).toBe("pending");
@@ -184,7 +183,7 @@ describe("per-command approvals", () => {
     expect(approvalTag({ command: "make deploy", cwd: "/w", agent: "w1" })).not.toBe(approvalTag({ command: "make deploy", cwd: "/w", agent: "w2" }));
   });
   it("returns a Deny, and an agent's own answer approves nothing", async () => {
-    const project = new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe());
+    const project = testProject(tempRepo());
     const l = project.ledger;
     const q = requestApproval(l, ask("rm -rf build")).question;
     expect(() => l.answerQuestion(q.id, ALLOW, { kind: "agent", id: "w1" } as never)).toThrow(/Only the owner/);

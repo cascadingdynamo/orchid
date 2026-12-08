@@ -2,11 +2,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { Ledger } from "../../src/ledger/ledger.js";
+
 import { loadConfig } from "../../src/config.js";
 import { effectivePriorities, ownsPath, usageBudget } from "../../src/streams/next.js";
 import { MAINTENANCE_LANE } from "../../src/maintenance/sweep.js";
-import { git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testLedger } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
   const out: string[] = [];
@@ -29,7 +29,7 @@ function repoWith(config: Record<string, unknown>) {
   return repo;
 }
 
-const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
+const ledgerOf = (repo: string) => testLedger(path.join(repo, ".orchid", "orchid.db"));
 
 describe("orchid next and the stream cap", () => {
   it("opens streams while slots are free, then continues them, and says why it waits", async () => {

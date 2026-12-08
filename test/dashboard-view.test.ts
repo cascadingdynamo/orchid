@@ -2,13 +2,12 @@ import { describe, expect, it } from "vitest";
 import { enterIdle, setPaused } from "../src/actors/index.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
-import { Project, projectPaths } from "../src/ledger/project.js";
 import type { JobRow } from "../src/jobs/queue.js";
 import { raiseWarning } from "../src/ledger/warnings.js";
-import { FakeSessionProbe, tempRepo } from "./helpers.js";
+import { tempRepo, testProject } from "./helpers.js";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
-const ledgerFor = () => new Project(projectPaths(tempRepo(), {}), new FakeSessionProbe()).ledger;
+const ledgerFor = () => testProject(tempRepo()).ledger;
 const base: HealthInput = { slots: 2, cap: 4, maxStreams: 4, windows: [], softLimit: 0.75, hardLimit: 0.9 };
 const sup = (state = "running", context = 0.1): SupervisorLike => ({ state, status: () => ({ context: { fraction: context }, limit: null }) });
 

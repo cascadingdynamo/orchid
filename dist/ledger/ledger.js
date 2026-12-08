@@ -22,13 +22,24 @@ export class Ledger {
         if (file !== ":memory:")
             mkdirSync(path.dirname(file), { recursive: true });
         this.db = new Database(file, { busyTimeoutMs: 5000 });
-        this.db.pragma("foreign_keys = ON");
-        migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
+        try {
+            this.db.pragma("foreign_keys = ON");
+            migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
+        }
+        catch (err) {
+            // A ledger refused (one from a newer Orchid, say) leaves no open handle behind (#178).
+            this.db.close();
+            throw err;
+        }
         this.now = options.now ?? (() => new Date());
         this.actor = options.actor ?? "cli";
     }
     close() {
         this.db.close();
+    }
+    /** False once closed: recurring work that touches the ledger stops then (src/db/ticks.ts). */
+    get isOpen() {
+        return this.db.open;
     }
     ts() {
         return this.now().toISOString();

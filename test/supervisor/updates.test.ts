@@ -3,13 +3,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { startDaemon } from "../../src/daemon.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSession, FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { sdkOptions } from "../../src/supervisor/sdk.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { readUpdateState, writeUpdateState } from "../../src/update/update.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
   const start = Date.now();
@@ -28,11 +28,11 @@ function plugin(): string {
 
 function setup(config: Partial<OrchidConfig> = {}, extra: Partial<ConstructorParameters<typeof Supervisor>[0]> = {}) {
   const repo = tempRepo();
-  const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+  const project = testProject(repo);
   const runner = new FakeSessionRunner(async (message, session) => {
     if (message.includes("checkpoint now")) project.ledger.addCheckpoint({ note: `Checkpoint from ${session.options.sessionId}` });
   });
-  const supervisor = new Supervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, checkpointTimeoutMs: 500, idleCheckMs: 60_000, ...extra });
+  const supervisor = testSupervisor({ project, config: { ...DEFAULT_CONFIG, ...config }, runner, checkpointTimeoutMs: 500, idleCheckMs: 60_000, ...extra });
   const alerts: string[] = [];
   supervisor.on({ alert: (t) => alerts.push(t) });
   return { repo, project, runner, supervisor, alerts, ledger: project.ledger };

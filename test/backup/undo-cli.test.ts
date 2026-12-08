@@ -5,8 +5,7 @@ import { ALLOW, OWNER, requestApproval, saveUndoPoint } from "../../src/authorit
 import { backupNow } from "../../src/backup/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { parseWhen } from "../../src/cli/undo.js";
-import { Project, projectPaths } from "../../src/ledger/project.js";
-import { addWorktree, FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { addWorktree, git, tempRepo, testProject } from "../helpers.js";
 
 async function orchid(cwd: string, env: NodeJS.ProcessEnv, ...argv: string[]) {
   const out: string[] = [];
@@ -21,7 +20,7 @@ async function orchid(cwd: string, env: NodeJS.ProcessEnv, ...argv: string[]) {
 describe("orchid undo and orchid restore", () => {
   it("git commit --amend: one question naming the snapshot, and the undo point brings the old commit back", async () => {
     const repo = tempRepo();
-    const project = new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    const project = testProject(repo);
     const wt = addWorktree(repo, "amend");
     writeFileSync(path.join(wt, "a.txt"), "one\n");
     git(wt, "add", "a.txt");
@@ -46,7 +45,7 @@ describe("orchid undo and orchid restore", () => {
 
   it("restores a worktree's files as they were at a time", async () => {
     const repo = tempRepo();
-    new Project(projectPaths(repo, {}), new FakeSessionProbe());
+    testProject(repo);
     const wt = addWorktree(repo, "gone");
     writeFileSync(path.join(wt, "notes.md"), "keep me\n");
     backupNow(repo, wt, {});
