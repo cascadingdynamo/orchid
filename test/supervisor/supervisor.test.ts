@@ -463,6 +463,26 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("launch() itself refuses while paused: a clear after a terminal pause the timer has not seen starts no session (#120)", async () => {
+    const t = setup(obedient(() => t.project));
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.ledger.addTask({ id: "T1", title: "Parser", status: "running" });
+    // The terminal's pause, written to the ledger only.
+    setPaused(t.ledger, true);
+    t.supervisor.requestClear();
+    await waitFor(() => t.runner.sessions[0]!.closed, "old session closed");
+    await waitFor(() => t.supervisor.state === "paused", "paused");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.runner.sessions).toHaveLength(1);
+    // What still showed running is held for the resume.
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
+    await t.supervisor.resume();
+    expect(t.runner.sessions).toHaveLength(2);
+    expect(t.runner.current!.options.firstMessage).toContain("come first: T1");
+    await t.supervisor.stop();
+  });
+
   it("a long run clears itself several times with no manual handoff", async () => {
     let t!: ReturnType<typeof setup>;
     let usage = 0.1;
