@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { samePlace } from "../authority/real-path.js";
 import path from "node:path";
 
 /** Every file under `dir`, relative, sorted. */
@@ -27,13 +28,7 @@ export function pluginFingerprint(dir: string): string {
 /** Orchid's plugin as Claude Code installs it: name@marketplace. */
 export const ORCHID_PLUGIN = "orchid@orchid";
 
-function same(a: string, b: string): boolean {
-  try {
-    return realpathSync(a) === realpathSync(b);
-  } catch {
-    return path.resolve(a) === path.resolve(b);
-  }
-}
+const same = samePlace;
 
 /** Whether a project's settings files already run Orchid's `hook <name>` (the older, settings-based install). */
 export function settingsRunHook(root: string, name: string): boolean {

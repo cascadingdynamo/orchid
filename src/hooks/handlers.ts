@@ -112,7 +112,8 @@ function linkedWorktree(cwd: string | undefined, root: string): string | undefin
   if (!cwd) return undefined;
   try {
     const top = execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return top && !isMainPlace(normalizePath(top), root) ? top : undefined;
+    const place = top ? normalizePath(top) : undefined;
+    return place && !isMainPlace(place, root) ? place : undefined;
   } catch {
     return undefined;
   }

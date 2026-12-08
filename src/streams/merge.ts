@@ -2,6 +2,7 @@ import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { samePlace, tryReal } from "../authority/real-path.js";
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import type { OrchidConfig } from "../config.js";
@@ -376,9 +377,9 @@ export function mergeCallerProblem(ledger: Ledger, root: string, env: NodeJS.Pro
   if (env.ORCHID_JOB_HELD === "1") return "a merge is not a job: run it directly, not inside orchid run";
   const session = env.ORCHID_SESSION_ID;
   if (session && ledger.listAgents().some((a) => a.role === "worker" && (a.session_id === session || a.id === session))) return "workers do not merge streams";
-  const top = git(cwd, ["rev-parse", "--show-toplevel"]);
-  const same = (a: string, b: string) => path.resolve(a) === path.resolve(b) || (existsSync(a) && existsSync(b) && realpathSync(a) === realpathSync(b));
-  if (top && !same(top, root) && !isMainPlace(top, root)) return `it runs from ${top}, not the main checkout ${root}`;
+  const raw = git(cwd, ["rev-parse", "--show-toplevel"]);
+  const top = raw ? (tryReal(raw) ?? raw) : raw;
+  if (top && !samePlace(top, root) && !isMainPlace(top, root)) return `it runs from ${top}, not the main checkout ${root}`;
   return undefined;
 }
 
