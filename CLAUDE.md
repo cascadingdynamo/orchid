@@ -43,7 +43,8 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 
 - `src/discord/` chat interface, discord.js adapter, in-memory fake, hello bot (phase 1),
   control bot (phase 5), ntfy push fallback.
-- `src/ledger/` SQLite schema and migrations, ledger operations, reconcile, STATE.md.
+- `src/ledger/` SQLite schema and migrations, ledger operations, reconcile, STATE.md and the
+  bounded task view a fresh session gets (docs/guide/context.md).
 - `src/git/` worktree listing.
 - `src/hooks/` Claude Code hook handlers; `src/init.ts` and `src/templates.ts` for `orchid init`.
 - `src/orchestrator/` the fresh-orchestrator prompt.

@@ -14,11 +14,6 @@ export const STREAM_STATUSES = ["waiting", "open", "review", "merged", "dropped"
 export const QUESTION_STATUSES = ["open", "answered", "cancelled"];
 export const SESSION_END_REASONS = ["clear", "compact", "crash", "stop", "limit"];
 const inList = (values) => values.map((v) => `'${v}'`).join(", ");
-/**
- * Ordered migrations. Each runs once, in a transaction, and bumps
- * PRAGMA user_version to its index + 1. Never edit a released migration;
- * append a new one.
- */
 // The lists migration 1 was released with. Later statuses are checked in code (migration 3).
 const V1 = {
     agentRoles: ["orchestrator", "worker"],
@@ -27,8 +22,10 @@ const V1 = {
     questionStatuses: ["open", "answered", "cancelled"],
     endReasons: ["clear", "compact", "crash", "stop"],
 };
-const MIGRATIONS = [
-    `
+export const MIGRATIONS = [
+    {
+        name: "initial-tables",
+        sql: `
   CREATE TABLE agents (
     id            TEXT PRIMARY KEY,
     role          TEXT NOT NULL CHECK (role IN (${inList(V1.agentRoles)})),
@@ -85,8 +82,11 @@ const MIGRATIONS = [
   CREATE INDEX events_kind ON events (kind, id);
   CREATE INDEX agents_status ON agents (status);
   `,
+    },
     // 2: checkpoints written by `orchid checkpoint`, and small supervisor settings.
-    `
+    {
+        name: "checkpoints-kv",
+        sql: `
   CREATE TABLE checkpoints (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     ts          TEXT NOT NULL,
@@ -105,9 +105,12 @@ const MIGRATIONS = [
   ALTER TABLE sessions ADD COLUMN compactions INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN source TEXT;
   `,
+    },
     // 3: scheduling design. Status checks move from SQL into code (so new statuses need
     // no table rebuild), tasks gain queue fields, and streams and runs are added.
-    `
+    {
+        name: "scheduling",
+        sql: `
   CREATE TABLE agents_new (
     id            TEXT PRIMARY KEY,
     role          TEXT NOT NULL,
@@ -202,8 +205,11 @@ const MIGRATIONS = [
   );
   CREATE INDEX runs_task ON runs (task_id, id);
   `,
+    },
     // 4: bugs by class. One row per failure fingerprint, one hit per time it was seen.
-    `
+    {
+        name: "bugs",
+        sql: `
   CREATE TABLE bugs (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     fingerprint  TEXT NOT NULL UNIQUE,
@@ -233,38 +239,65 @@ const MIGRATIONS = [
   );
   CREATE INDEX bug_hits_bug ON bug_hits (bug_id, id);
   `,
+    },
     // 5: question types. The asker says what kind of answer it needs; Orchid alone picks the
     // Discord control for it (see src/ledger/questions.ts).
-    `
+    {
+        name: "question-kinds",
+        sql: `
   ALTER TABLE questions ADD COLUMN kind TEXT NOT NULL DEFAULT 'confirm';
   ALTER TABLE questions ADD COLUMN default_answer TEXT;
   ALTER TABLE questions ADD COLUMN expires_at TEXT;
   ALTER TABLE questions ADD COLUMN multi INTEGER NOT NULL DEFAULT 0;
   UPDATE questions SET kind = 'choose' WHERE options != '[]';
   `,
+    },
     // 6: one question per decision (subject), owner actions (the command a button runs), what an
     // answer unblocks, for "Waiting on you", and changing an answer: when it was acted on, and the
     // owner's notes (see src/ledger/questions.ts).
-    `
+    {
+        name: "question-subjects",
+        sql: `
   ALTER TABLE questions ADD COLUMN subject TEXT;
   ALTER TABLE questions ADD COLUMN action TEXT;
   ALTER TABLE questions ADD COLUMN unblocks TEXT;
   ALTER TABLE questions ADD COLUMN acted_at TEXT;
   ALTER TABLE questions ADD COLUMN notes TEXT NOT NULL DEFAULT '[]';
   `,
+    },
     // 7: the asker's recommended answer and its reason, and whether the owner's answer took it
     // (null when there was no recommendation), for the agreement rate on the board.
-    `
+    {
+        name: "question-recommendations",
+        sql: `
   ALTER TABLE questions ADD COLUMN recommended TEXT;
   ALTER TABLE questions ADD COLUMN recommend_why TEXT;
   ALTER TABLE questions ADD COLUMN recommend_taken INTEGER;
   `,
+    },
     // 8: who answered (src/authority): only the owner's answer moves a gate. Answers from before
     // this was recorded cannot be told apart from an agent's (orchid question answer had no role
     // check), so they stay NULL and count as nobody's; their gates ask again.
-    `
+    {
+        name: "question-answered-by",
+        sql: `
   ALTER TABLE questions ADD COLUMN answered_by TEXT;
   `,
+    },
+    // Indexes for the bounded context (#247, docs/decisions/2026-12-08-bounded-initial-context.md):
+    // the selection a fresh session gets reads unfinished tasks, the newest finished ones, the tasks
+    // of open streams and the agents in listed worktrees, without scanning all of history. Indexes
+    // only, IF NOT EXISTS: no row changes, and safe to run again.
+    {
+        name: "bounded-context-indexes",
+        sql: `
+  CREATE INDEX IF NOT EXISTS tasks_status ON tasks (status, milestone);
+  CREATE INDEX IF NOT EXISTS tasks_updated ON tasks (updated_at);
+  CREATE INDEX IF NOT EXISTS tasks_stream ON tasks (stream_id);
+  CREATE INDEX IF NOT EXISTS streams_status ON streams (status);
+  CREATE INDEX IF NOT EXISTS agents_worktree ON agents (worktree_path);
+  `,
+    },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 /** The ledger's schema version, without migrating it. */
@@ -285,7 +318,7 @@ export function migrate(db, target = MIGRATIONS.length, backup) {
         backup(current);
     for (let v = current; v < target; v++) {
         db.transaction(() => {
-            db.exec(MIGRATIONS[v]);
+            db.exec(MIGRATIONS[v].sql);
             db.pragma(`user_version = ${v + 1}`);
         })();
     }

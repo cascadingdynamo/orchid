@@ -4,6 +4,7 @@ import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE 
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 
@@ -53,7 +54,7 @@ function gaps(ledger: Ledger, config: OrchidConfig, root: string | undefined): s
   } catch {
     return [];
   }
-  return text.includes(GENERATED_ROADMAP) ? [] : roadmapGaps(text, ledger.listTasks(), config.roadmapTasks);
+  return text.includes(GENERATED_ROADMAP) ? [] : roadmapGaps(text, roadmapRefs(ledger), config.roadmapTasks);
 }
 
 export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orchidDir: string, root: string | undefined, lookup: IssueLookup | undefined, now = new Date()): Promise<RoadmapDoneResult> {
