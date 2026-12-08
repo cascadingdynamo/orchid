@@ -73,8 +73,8 @@ export function agentAreaOf(dir: string): { root: string; area: string } | undef
   return undefined;
 }
 
-/** A place's name: letters, digits, dot, dash and underscore; no slashes, not `.` or `..`. Orchid's own places start with a dot. */
-export const PLACE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/;
+/** A place's name: letters, digits, dot, dash and underscore; no slashes, not `.` or `..`, no leading dash (read as an option). Orchid's own places start with a dot. */
+export const PLACE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
 
 export function areaDir(root: string, area: AgentPlace["area"]): string {
   return path.join(path.dirname(root), `${path.basename(root)}-${area}`);

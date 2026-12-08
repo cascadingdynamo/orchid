@@ -56,6 +56,10 @@ export class Account {
     claims(now = Date.now()) {
         return this.db.prepare("SELECT value FROM claims WHERE updated >= ?").all(now - CLAIM_TTL_MS).map((x) => JSON.parse(x.value));
     }
+    /** Every project that ever reported here, however long ago: the machine's Orchid projects (`orchid pause --all`). */
+    projectRoots() {
+        return this.db.prepare("SELECT root FROM claims ORDER BY root").all().map((r) => r.root);
+    }
     close() {
         this.db.close();
     }

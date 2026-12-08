@@ -49,7 +49,16 @@ folder does not need to be trusted first, and every refusal shows up in #alerts.
 there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`. `/orchid idle` stops development while the orchestrator
-stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). Talk to the orchestrator
+stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
+holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. #alerts gets each
+halt once; a restart with the same reason prints it only in the terminal. `/orchid pause` stops all
+Claude use: as at the usage limit, the orchestrator's session closes with its workers, running
+tasks are marked paused with a checkpoint, and Orchid's own jobs hold ([Paused](actors.md#paused));
+only `/orchid resume` starts it again, with the interrupted tasks first; lifted while a usage limit
+still holds, Orchid goes back to waiting for its reset. The pause is stored and outlasts a restart. `orchid pause` and `orchid resume` in your terminal do the same, and `--all`
+does it for every Orchid project on the machine, so a pause set here can be lifted without
+Discord (while Orchid runs, the terminal's command asks you to confirm it in #inbox, and takes
+effect at once; with `--no-discord`, stop Orchid, run `orchid resume`, and start it again). Talk to the orchestrator
 in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for. It

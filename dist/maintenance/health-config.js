@@ -4,9 +4,10 @@ export const METRICS = ["fileLines", "complexity", "duplication", "coverage", "l
 export const BEHAVIOURAL = new Set(["lintErrors", "typeErrors"]);
 /**
  * Build output, vendored and generated files: never measured, and never the subject or the corpus
- * of the code checks (duplicates, patterns, modularity). Orchid commits its own dist/.
+ * of the code checks (duplicates, patterns, modularity). Orchid commits its own dist/. The folders
+ * count at any depth (a workspace package's dist/), as the reuse catalog's walk already skips them.
  */
-export const GENERATED_OUTPUT = ["dist/**", "build/**", "node_modules/**", "vendor/**", "**/*.min.js", "**/*.d.ts", "**/generated/**"];
+export const GENERATED_OUTPUT = ["**/dist/**", "**/build/**", "**/node_modules/**", "**/vendor/**", "**/*.min.js", "**/*.d.ts", "**/generated/**"];
 export const DEFAULT_HEALTH = {
     baseline: "orchid.health.json",
     blockVanity: false,

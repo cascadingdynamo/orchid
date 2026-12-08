@@ -82,6 +82,11 @@ export class Account {
     return (this.db.prepare("SELECT value FROM claims WHERE updated >= ?").all(now - CLAIM_TTL_MS) as { value: string }[]).map((x) => JSON.parse(x.value) as ProjectClaim);
   }
 
+  /** Every project that ever reported here, however long ago: the machine's Orchid projects (`orchid pause --all`). */
+  projectRoots(): string[] {
+    return (this.db.prepare("SELECT root FROM claims ORDER BY root").all() as { root: string }[]).map((r) => r.root);
+  }
+
   close(): void {
     this.db.close();
   }

@@ -177,6 +177,13 @@ describe("orchid next and the stream cap", () => {
     expect((await orchid(repo, ["task", "add", "T1", "Fix the login form", "--area", "web/login/form.tsx"])).out).toBe("T1 (routed to stream web)");
     const note = await orchid(repo, ["stream", "note", "web", "Forms use the shared validator in web/lib."]);
     expect(readFileSync(note.out, "utf8")).toMatch(/- \d{4}-\d{2}-\d{2}: Forms use the shared validator in web\/lib\.\n$/);
+    // Reviewers read the notes with one command, not by finding the file.
+    const notes = await orchid(repo, ["stream", "notes", "web"]);
+    expect(notes.out).toBe(readFileSync(note.out, "utf8").trimEnd());
+    expect(notes.out).toContain("# Stream web notes");
+    const missing = await orchid(repo, ["stream", "notes", "nope"]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("No stream nope");
   });
 
   it("never routes new work by area into a stream that is done and waiting to merge", async () => {
@@ -203,6 +210,31 @@ describe("stream helpers", () => {
     expect(ownsPath(["src/*.ts"], "src/a.ts")).toBe(true);
     expect(ownsPath(["src/*.ts"], "src/x/a.ts")).toBe(false);
     expect(ownsPath(["web/**"], "webby/a.ts")).toBe(false);
+  });
+
+  it("matches **/ on whole path segments, at any depth", () => {
+    expect(ownsPath(["**/generated/**"], "generated/a.ts")).toBe(true);
+    expect(ownsPath(["**/generated/**"], "src/x/generated/a.ts")).toBe(true);
+    expect(ownsPath(["**/generated/**"], "src/regenerated/a.ts")).toBe(false);
+    expect(ownsPath(["src/**/b.ts"], "src/b.ts")).toBe(true);
+    expect(ownsPath(["src/**/b.ts"], "src/x/y/b.ts")).toBe(true);
+    expect(ownsPath(["src/**/b.ts"], "src/xb.ts")).toBe(false);
+    expect(ownsPath(["**/*.d.ts"], "a.d.ts")).toBe(true);
+  });
+
+  it.each([
+    ["src/**/", "src/a.ts", true],
+    ["src/**/", "src/x/a.ts", true],
+    ["src/**/", "lib/a.ts", false],
+    ["**/", "a.ts", true],
+    ["**/", "x/y/a.ts", true],
+    ["**", "a.ts", true],
+    ["**", "x/y/a.ts", true],
+    ["**/x", "x", true],
+    ["**/x", "a/x", true],
+    ["**/x", "ax", false],
+  ])("a glob ending in **/ still covers what is under it: %s on %s is %s", (glob, file, owned) => {
+    expect(ownsPath([glob], file)).toBe(owned);
   });
 
   it("lifts a dependency to the priority of the tasks waiting on it", () => {

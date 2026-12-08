@@ -28,12 +28,26 @@ export function plainHeading(text: string): string {
   return text.replace(/[`*_]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
+/**
+ * Whether plain text `text` names plain reference `ref`. A number at either end of the
+ * reference is a whole token, so `#9` is not found in `(#94)` and `#1` not in `#10` (#113).
+ */
+export function namesRef(text: string, ref: string): boolean {
+  const digit = /\d/;
+  for (let i = text.indexOf(ref); i >= 0; i = text.indexOf(ref, i + 1)) {
+    const before = digit.test(ref[0]!) && digit.test(text[i - 1] ?? "");
+    const after = digit.test(ref[ref.length - 1]!) && digit.test(text[i + ref.length] ?? "");
+    if (!before && !after) return true;
+  }
+  return false;
+}
+
 /** The text under the roadmap heading that names `ref`, up to the next heading of the same or a higher level. */
 export function roadmapSection(roadmap: string, ref: string): string | undefined {
   const lines = roadmap.split(/\r?\n/);
   const want = plainHeading(ref);
   if (!want) return undefined;
-  const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && plainHeading(l).includes(want));
+  const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && namesRef(plainHeading(l), want));
   if (start < 0) return undefined;
   const level = /^(#+)/.exec(lines[start]!)![1]!.length;
   const body: string[] = [];
@@ -135,7 +149,7 @@ export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "
     .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
     .filter((s) => {
       const h = norm(s.heading);
-      return !refs.some((r) => h.includes(r) || r.includes(h));
+      return !refs.some((r) => namesRef(h, r) || namesRef(r, h));
     })
     .map((s) => s.heading);
 }
@@ -150,7 +164,7 @@ export function roadmapPhase(roadmap: string, ref: string): string | undefined {
     const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);
     if (!h) continue;
     if (h[1]!.length === 2) phase = h[2]!;
-    if (plainHeading(h[2]!).includes(want)) return phase;
+    if (namesRef(plainHeading(h[2]!), want)) return phase;
   }
   return undefined;
 }

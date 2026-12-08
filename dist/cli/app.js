@@ -1,5 +1,5 @@
 import { execGit, spawnGit } from "../git/daemon-git.js";
-import { addStreamWorktree, baseStart, streamPlaceName } from "../git/admin.js";
+import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
 import { streamSandbox } from "../sandbox/sandbox.js";
@@ -159,6 +159,18 @@ function placeTarget(root, cwd, v) {
     return v.includes("/") || v.includes(path.sep) || v === "." || v === ".." ? (path.isAbsolute(v) ? v : cwd + path.sep + v) : path.join(worktreesRoot(root), v);
 }
 const PATH_ARGUMENTS = ["file", "files", "paths"];
+/**
+ * A stream's worktree is never the main checkout, the orchestrator's place, or another live
+ * stream's place, nor inside one (placeTaken); a place Orchid makes is also checked by name
+ * (streamPlaceName). The stream's own place stays its own.
+ */
+function streamPlaceCheck(ledger, root, stream, worktree, make) {
+    const live = ledger.listStreams().filter((s) => s.id !== stream && s.status !== "merged" && s.status !== "dropped");
+    if (make)
+        return streamPlaceName(root, worktree, live);
+    const taken = placeTaken(root, worktree, live);
+    return taken ? { problem: taken } : {};
+}
 export async function runCli(argv, deps) {
     // While a supervisor runs here, a shell without an agent's variables may be an agent that
     // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
@@ -1087,7 +1099,7 @@ export async function runCli(argv, deps) {
     const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
     stream
         .command("open <name>")
-        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.")
+        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place.")
         .option("--lane <lane>", "fix or feature", "feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
@@ -1131,15 +1143,17 @@ export async function runCli(argv, deps) {
         // Orchid makes the stream's place (agents' sandbox cannot): its own clone under
         // <project>-worktrees/ (src/git/admin.ts).
         const worktree = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
-        if (worktree && opts.branch && !existsSync(worktree)) {
+        const make = !!(worktree && opts.branch && !existsSync(worktree));
+        if (worktree) {
             // A place Orchid makes: agents choose only its name, and Orchid computes the path.
-            const at = streamPlaceName(p.paths.root, worktree);
+            const at = streamPlaceCheck(p.ledger, p.paths.root, name, worktree, make);
             if ("problem" in at) {
                 deps.err(`Refused: ${at.problem}.`);
                 taskExit = 1;
                 return;
             }
-            addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+            if (make && at.name)
+                addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
         }
         const created = p.ledger.addStream({
             id: name,
@@ -1194,7 +1208,7 @@ export async function runCli(argv, deps) {
     });
     stream
         .command("update <name>")
-        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.")
+        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.")
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
         .option("--branch <branch>")
@@ -1209,6 +1223,13 @@ export async function runCli(argv, deps) {
             requireOwner(me(), "force");
         if (!p.ledger.getStream(name))
             throw new Error(`No stream with id ${name}`);
+        const worktree = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
+        const at = worktree ? streamPlaceCheck(p.ledger, p.paths.root, name, worktree, false) : undefined;
+        if (at && "problem" in at) {
+            deps.err(`Refused: ${at.problem}.`);
+            taskExit = 1;
+            return;
+        }
         const requirePr = opts.status === "merged" ? prRequired(p.paths.root, loadConfig(p.paths.root)) : undefined;
         if (requirePr?.on) {
             const config = loadConfig(p.paths.root);
@@ -1265,7 +1286,7 @@ export async function runCli(argv, deps) {
             status: opts.status,
             owned_paths: opts.owns,
             branch: opts.branch,
-            worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+            worktree,
         });
         if (opts.status === "merged")
             afterMerged(p.ledger, name, p.paths.root);
@@ -1402,6 +1423,16 @@ export async function runCli(argv, deps) {
         mkdirSync(path.dirname(notes), { recursive: true });
         appendFileSync(notes, `- ${new Date().toISOString().slice(0, 10)}: ${text.replace(/\s+/g, " ").trim()}\n`);
         deps.out(notes);
+    });
+    stream
+        .command("notes <name>")
+        .description("Print the stream's notes.")
+        .action((name) => {
+        const p = open();
+        if (!p.ledger.getStream(name))
+            throw new Error(`No stream ${name}`);
+        const notes = streamNotesPath(p.paths.dir, name);
+        deps.out(existsSync(notes) ? readFileSync(notes, "utf8").trimEnd() : `Stream ${name} has no notes yet; add one with orchid stream note ${name} "..."`);
     });
     stream
         .command("list")
@@ -1940,7 +1971,7 @@ export async function runCli(argv, deps) {
     const bug = program.command("bug").description("Bugs by class: the same failure seen twice is one bug with two hits.");
     bug
         .command("add [text]")
-        .description("Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.")
+        .description("Report a bug: an error, stack trace, failing output or a plain description (from the text, --file, or stdin). Recurrences are counted, not filed again.")
         .option("--file <path>", "read the failure from a file, such as a log")
         .option("--task <id>", "the task it happened in (default: ORCHID_TASK_ID)")
         .option("--stream <id>", "the stream it happened in")
@@ -1949,9 +1980,9 @@ export async function runCli(argv, deps) {
         const config = loadConfig(p.paths.root);
         const body = opts.file ? readFileSync(agentPath(deps.env, open().paths.root, deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
         const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
-        const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream });
+        const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream, report: true });
         if (r.action === "ignored")
-            throw new Error("Nothing in that looks like an error. Paste the error message or stack trace.");
+            throw new Error("Nothing to report: the text is empty. Describe the bug, or paste the error message or stack trace.");
         const b = r.bug;
         const seen = bugHits(p.ledger, b.id).length;
         if (r.action === "new")

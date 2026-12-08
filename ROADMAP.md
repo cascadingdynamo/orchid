@@ -4,6 +4,8 @@ Orchid now develops itself: this file is the orchestrator's work list. Each `##`
 
 **Built so far (PRs #1 to #8, #15).** Discord control, the ledger and CLI, hooks and `orchid init`, the supervisor with clears and checkpoints, scheduling with streams and usage limits, GitHub as the record, live updates with rollback, the plugin and skills, maintenance budgets, doc checks, `orchid setup` and `doctor`, releases, Discord channels by id, one account across projects, `orchid adopt`, and GitLab and Gitea beside GitHub. CI runs on Ubuntu and Windows. Everything is tested offline against fakes.
 
+**After the roadmap** (owner, 2026-12-07; see [the decision](docs/decisions/2026-12-07-after-the-roadmap.md)). Bug and security fixes are always welcome. Reliability and maintainability improvements need evidence. New features are deferred by default. Architectural changes are driven by research or a measured shortcoming. The first project after the roadmap is a small Markdown link checker that Orchid builds by itself, as the real-run evidence for [architectural completeness](docs/decisions/2026-12-07-architectural-completeness.md) ([#133](https://github.com/cascadingdynamo/orchid/issues/133)).
+
 **Later, not scheduled.** These are not tasks: agents don't pick them up, and each becomes one only when the owner schedules it.
 
 - [#107](https://github.com/cascadingdynamo/orchid/issues/107) Measure Orchid as a harness: suggest a small first version after phase D.
@@ -24,8 +26,8 @@ Fix what the reviews of Part 2 found, by class, in shared code. No new features 
 
 ### Main stays on the remote's real main (#89)
 
-Check the result, not the commands: after any orchestrator command in the main checkout, main must still be at or behind the remote's real main, or Orchid restores it from the snapshot taken before the command. The command parser stays only as an early warning.
-Done when: a test that points main's upstream at a stream branch and fast-forwards, with the parser's warning ignored, ends with main restored from the snapshot.
+Detect and block, never restore: the remote's real main comes from the forge, not git config, and everything Orchid builds from main uses it. If local main or origin/main is ahead of it, Orchid reports it and refuses to land, sync, release or start streams; it never resets anything. The command parser stays only as an early warning.
+Done when: each reproduced route ends with Orchid refusing and reporting, main left where the agent put it, and the owner's own commits untouched.
 
 ### A missing or unknown role gets worker rights (#105)
 
@@ -52,6 +54,11 @@ Done when: each issue's case has a test and all three issues are closed.
 A command prints a stream's notes (#38). `orchid adopt` counts a file as tested when a test imports it (#18). Starting a reviewer leaves a `verifying` task alone (#37's leftover). The FETCH_HEAD check strips `user@` from SSH remote URLs (#73's leftover).
 Done when: each issue's Done when has a test and all four issues are closed.
 
+### Bug batch: halts that say why, roadmap references, the snapshot repo (#111, #113, #117)
+
+A halted start prints its reason every time (#111). `#9` no longer matches `#94` (#113). Agents' Write tool can't edit `.orchid/backup.git` (#117).
+Done when: each issue's Done when has a test and all three issues are closed.
+
 ## B. v0.1.0
 
 ### Release v0.1.0 (#27)
@@ -59,12 +66,17 @@ Done when: each issue's Done when has a test and all four issues are closed.
 Once phase A is merged and main is green, cut v0.1.0 through the `release/<tag>` PR. Agents can't release: Orchid asks the owner, and only their approval tags it. It does not wait for a real supervised run.
 Done when: the v0.1.0 tag and GitHub release exist, and `orchid update` on this machine finds and installs it.
 
-## C. Windows
+## C. Windows and macOS
 
 ### Windows tests green (#16)
 
 66 of 109 test files fail on Windows. Fix by class (temp-dir and database lifecycle, the process-spawn layer, POSIX-only shell assumptions), then make the Windows CI jobs blocking.
-Done when: the Windows CI jobs pass and `continue-on-error` is gone from `.github/workflows/ci.yml`.
+Done when: the Windows CI jobs pass. Making them blocking is due by the end of phase F at the latest.
+
+### macOS in CI (#118)
+
+Add macOS to the CI matrix, non-blocking at first, and fix what fails by class.
+Done when: the macOS jobs pass. Making them blocking is due by the end of phase F at the latest.
 
 ## D. Harness discipline
 
@@ -79,6 +91,11 @@ Done when: a self-work share over the limit blocks new self-work tasks, a mechan
 
 Areas marked `"review": "before-merge"` in `docs/doc-map.json` (permissions, migrations, release, supervisor and daemon) need a passing blind review of the PR diff before it merges. The post-merge blind review stays for all.
 Done when: tests show a diff touching a `before-merge` area is held until a passing pre-merge review, an ordinary diff isn't, and both still get the post-merge review.
+
+### Orchid stops by itself when the roadmap is done (#130)
+
+When every roadmap task's issue is closed and nothing is open, Orchid goes idle marked "roadmap done" and tells the owner once. Reproduced bug and security fixes still run; planning, features and upkeep for its own sake stop. A new roadmap task or the owner's resume starts it again.
+Done when: an empty roadmap stops Orchid and tells the owner once, a bug report still becomes a fix, a feature task is refused, and a new roadmap task resumes work.
 
 ## E. Trust
 
@@ -118,3 +135,13 @@ Done when: docs check rejects unknown names and warns on areas with neither list
 
 For each doc-map area, count the reads from the entry file to that area's docs or code by following links, and warn when it takes more than three.
 Done when: a test project with a deep area gets a warning naming the area, its count and the path taken.
+
+### Spikes for lightweight, interactive exploration (#136)
+
+Orchid considers a short spike before specifying or building when it would resolve uncertainty cheaper than rework, and runs cheap ones at its own discretion. Spikes skip production gates, never land, end done with a recorded finding (or dropped when abandoned), and share their artifacts in the spike's Discord thread; no production task follows automatically.
+Done when: #136's Done when has tests and the issue is closed.
+
+### Windows and macOS CI blocking (#16, #118)
+
+The owner's deadline: by the end of this phase, the Windows and macOS jobs pass and are blocking.
+Done when: `continue-on-error` is gone from `.github/workflows/ci.yml` for both, and both are required checks in the main ruleset.

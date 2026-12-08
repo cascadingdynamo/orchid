@@ -6,6 +6,7 @@ import path from "node:path";
 import { gateMode } from "../config.js";
 import { fileAt } from "../maintenance/diff.js";
 import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
+import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
@@ -72,20 +73,12 @@ export function patternFindings(rules, file, lines, used) {
     }
     return out;
 }
-const IMPORT_RE = /(?:^|[\s;])(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|(?:^|[\s;(])import\s*\(\s*['"]([^'"]+)['"]\s*\)|(?:^|[\s;=(])require\s*\(\s*['"]([^'"]+)['"]\s*\)|^\s*import\s+['"]([^'"]+)['"]/;
-/** Where an import points: a path from the root for a relative import, else the package name. */
-export function importTarget(file, spec) {
-    if (!spec.startsWith("."))
-        return spec;
-    return path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
-}
 const matchesTarget = (globs, target) => globs.some((g) => (/[/*]/.test(g) ? ownsPath([g], target) || ownsPath([g], `${target}.ts`) || ownsPath([g], `${target}/index.ts`) : target === g || target.startsWith(`${g}/`)));
 export function boundaryFindings(rules, streams, file, lines, used) {
     const out = [];
     const own = streams.find((s) => s.owned.length && ownsPath(s.owned, file));
     for (const l of lines) {
-        const m = IMPORT_RE.exec(l.text);
-        const spec = m?.[1] ?? m?.[2] ?? m?.[3] ?? m?.[4];
+        const spec = importSpecifier(l.text);
         if (!spec)
             continue;
         const target = importTarget(file, spec);

@@ -184,6 +184,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
   makeProcessGitSafe();
   const checks: (() => void)[] = [];
+  /** Resume advice for halts, on the surface the owner uses. */
+  const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
     const config = loadConfig(project.paths.root);
@@ -200,7 +202,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const supervisor =
       entry.supervise === false
         ? undefined
-        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined });
+        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: agents ? { [SOCKET_VAR]: agents.path } : undefined, terminal: !options.chat });
     let bot: ControlBot | undefined;
     if (options.chat) {
       // The bot finds its channels by saved id, and creates or recreates what is missing, with
@@ -216,7 +218,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         shared: multi ? { registerCommands: i === 0 } : undefined,
         category: entry.category,
         peers: multi ? () => running.flatMap((r) => (r.bot ? [r.bot] : [])) : undefined,
-        runOwnerCommand: (argv) => runAsOwner(project.paths.root, argv),
+        // A confirmed `orchid pause|resume` changed the stored pause: the supervisor follows now (#120).
+        runOwnerCommand: async (argv) => {
+          const result = await runAsOwner(project.paths.root, argv);
+          await supervisor?.noticePause();
+          return result;
+        },
         projects: discordProjects,
       });
       await bot.start();
@@ -290,7 +297,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       void sync();
     }
     running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
-    log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
+    // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
+    if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+    else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+    else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
   }
 
   // Live updates: announce what the last update did, and restart for a requested one at a task boundary.

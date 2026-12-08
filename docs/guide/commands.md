@@ -56,13 +56,14 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
-- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.
+- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place.
 - `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
-- `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.
+- `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.
 - `orchid stream pr <name>`: Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.
 - `orchid stream merge <name>`: Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.
 - `orchid stream revert <name>`: Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
+- `orchid stream notes <name>`: Print the stream's notes.
 - `orchid stream list`
 - `orchid stream not-now <name>`: Owner only: the stream can wait. Its open tasks go back to the inbox under Next release, the stream stops, and its branch is kept and archived as refs/archive/<branch>.
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
@@ -89,7 +90,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid reuse`: Search before create.
 - `orchid reuse justify <file>`: Before a new file in a protected folder: name what you checked and why none of it fits.
 - `orchid bug`: Bugs by class: the same failure seen twice is one bug with two hits.
-- `orchid bug add [text]`: Report an error, stack trace or failing output (from the text, --file, or stdin). Recurrences are counted, not filed again.
+- `orchid bug add [text]`: Report a bug: an error, stack trace, failing output or a plain description (from the text, --file, or stdin). Recurrences are counted, not filed again.
 - `orchid bug list`
 - `orchid bug show <id>`
 - `orchid bug lesson <id> <text>`: Record what to remember from a fix. It goes into the owning stream's notes, which every new agent there reads.
@@ -162,6 +163,8 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid decisions apply`: Carry out approved merges now (the daemon does this every minute).
 - `orchid decisions backfill`: Give decisions written before topics existed a first topic and status (from the title). Review the topics after.
 - `orchid idle [state]`: Idle: the orchestrator keeps chatting with its context, and no new development starts. `orchid idle` turns it on, `orchid idle off` turns it off, `orchid idle status` shows it.
+- `orchid pause`: Stop all Claude use, as /orchid pause does: the orchestrator and its workers stop, running tasks are marked paused, and Orchid's own jobs hold until `orchid resume`. Owner only.
+- `orchid resume`: Lift a pause, as /orchid resume does: the orchestrator starts again, interrupted tasks first. Owner only.
 - `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.

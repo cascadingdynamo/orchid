@@ -73,6 +73,8 @@ export interface SupervisorControl {
   requestClear(): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
+  /** Why it is halted and how to fix it, while it is. */
+  readonly haltReason?: string;
   /** Idle was turned on or off: tell the orchestrator now instead of at the next tick. */
   noticeIdle?(): void;
 }
@@ -314,7 +316,7 @@ export const COMMANDS: SlashCommand[] = [
     options: [{ name: "project", description: "Only this project (with several projects)", type: "string" }],
   },
   { name: "agents", description: "List active agents" },
-  { name: "pause", description: "Pause the orchestrator" },
+  { name: "pause", description: "Stop all Claude use until you resume" },
   { name: "resume", description: "Resume the orchestrator, and development if Orchid is idle" },
   { name: "idle", description: "Stop development; the orchestrator stays on to chat" },
   { name: "clear", description: "Checkpoint and clear the orchestrator at the next turn boundary" },
@@ -485,7 +487,7 @@ export class ControlBot {
     this.client.onCommand((c) => asOwner(c.userId, c.interactionId ?? `command:${c.name}`, "command", () => this.routeCommand(c)));
 
     this.options.supervisor?.on({
-      alert: (t) => void this.post("alerts", t),
+      alert: (t, o) => void (o?.told ? undefined : this.post("alerts", t)),
       cleared: (c) =>
         void this.post(
           "alerts",
@@ -1782,7 +1784,7 @@ export class ControlBot {
       case "pause":
         if (!sup) return needSup();
         await sup.pause();
-        return reply("Paused. The orchestrator stops after its current step. /orchid resume to continue.");
+        return reply("Paused. The orchestrator and its workers stopped, running tasks are marked paused, and nothing runs until /orchid resume.");
       case "idle": {
         const entered = enterIdle(this.ledger, "owner (Discord)");
         sup?.noticeIdle?.();
@@ -1798,6 +1800,12 @@ export class ControlBot {
         {
           const limited = sup.state === "limited";
           await sup.resume();
+          // The cause still holds: the reason and fix are the answer (#111).
+          if (sup.state === "halted") return reply(sup.haltReason ?? "Still halted; the reason is in #alerts.");
+          // A pause lifted during a usage limit that still holds: back to waiting for the reset (#120).
+          const after: string = sup.state;
+          // The alert in #alerts is the confirmation; this only acknowledges the command.
+          if (!limited && after === "limited") return reply("✅ Pause lifted", { ephemeral: true });
           return reply(limited ? "Trying now. If the usage limit has not reset, Orchid will pause again and say when." : "Resumed.");
         }
       case "clear":

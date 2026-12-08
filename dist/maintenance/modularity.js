@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { branchChanges, CODE_FILE, commentText, TEST_FILE } from "./diff.js";
+import { importSpecifiers, resolveImport } from "./imports.js";
 import { GENERATED_OUTPUT } from "./health-config.js";
 const generated = (file) => ownsPath([...GENERATED_OUTPUT], file);
 const normal = (l) => l.trim().replace(/\s+/g, " ");
@@ -75,31 +76,22 @@ export function duplicates(cwd, changes, size) {
     }
     return out;
 }
-const IMPORT = /(?:^|\s)(?:import\s[^'"]*from\s*|import\s*|require\(\s*|export\s[^'"]*from\s*)['"](\.{1,2}\/[^'"]+)['"]/;
 const ENTRY = /(^|\/)(index|mod|__init__|main|public|api)\.[a-z]+$/;
 /** The area's public entry files, if it has any. */
 function entries(cwd, area) {
     return trackedCode(cwd).filter((f) => ownsPath(area.code, f) && ENTRY.test(f));
 }
-function resolveImport(cwd, from, spec) {
-    const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec));
-    const stem = base.replace(/\.(js|mjs|cjs)$/, "");
-    for (const cand of [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.js`, `${stem}.jsx`, `${stem}/index.ts`, `${stem}/index.js`]) {
-        if (existsSync(path.join(cwd, cand)) && statSync(path.join(cwd, cand)).isFile())
-            return cand;
-    }
-    return undefined;
-}
+const isFile = (cwd) => (f) => existsSync(path.join(cwd, f)) && statSync(path.join(cwd, f)).isFile();
 export function crossAreaImports(cwd, changes, areas) {
     const out = [];
     const entryCache = new Map();
     for (const c of changes) {
         const mine = areas.find((a) => ownsPath(a.code, c.file));
         for (const l of c.lines) {
-            const m = IMPORT.exec(c.text[l - 1] ?? "");
-            if (!m)
+            const spec = importSpecifiers(c.text[l - 1] ?? "").find((x) => x.startsWith("."));
+            if (!spec)
                 continue;
-            const target = resolveImport(cwd, c.file, m[1]);
+            const target = resolveImport(c.file, spec, isFile(cwd), [".ts", ".tsx", ".js", ".jsx"], [".ts", ".js"]);
             if (!target)
                 continue;
             const theirs = areas.find((a) => ownsPath(a.code, target));

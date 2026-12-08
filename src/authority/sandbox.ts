@@ -207,6 +207,12 @@ export function sandboxSupport(platform: NodeJS.Platform = process.platform, has
   return { supported: false, missing: [], reason: `Claude Code has no sandbox on ${platform}` };
 }
 
+/** The two ways forward on native Windows (#111): WSL2 with the sandbox, or restricted mode. */
+const WINDOWS_FIX = [
+  "Either run Orchid under WSL2, where the sandbox works: `wsl -l -v` must show VERSION 2; keep the project on WSL's own disk (not under /mnt/<drive>, e.g. /mnt/c or /mnt/d) and install Claude Code inside WSL.",
+  'Or set "agentSandbox": { "required": false } in orchid.config.json to run agents unsandboxed in restricted mode, where every command past reading asks you first.',
+];
+
 /** The install commands doctor and the alert give for missing Linux programs. */
 export function installHelp(support: SandboxSupport): string[] {
   if (!support.missing.length) return [];
@@ -284,7 +290,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
         env,
         mkdirs: [],
         reason: `${support.reason}, and agentSandbox.required is on, so Orchid starts no agents.`,
-        fix: fix.length ? fix : ["Run Orchid under WSL2 (Windows) or Linux, or set agentSandbox.required to false in orchid.config.json to run agents unsandboxed in restricted mode."],
+        fix: fix.length ? fix : (input.platform ?? process.platform) === "win32" ? WINDOWS_FIX : ["Run Orchid under WSL2 (Windows) or Linux, or set agentSandbox.required to false in orchid.config.json to run agents unsandboxed in restricted mode."],
       };
     }
     return { mode: "restricted", env, mkdirs: [cache], reason: `${support.reason}; agentSandbox.required is off, so agents run unsandboxed in restricted mode.`, fix };
