@@ -1,4 +1,5 @@
 import { execRunner, firstLine } from "./cli.js";
+import { OPEN_THREADS } from "./pulls.js";
 /**
  * GitLab through `glab api` (REST v4). Issue numbers are a project's iids, milestone numbers
  * are GitLab's milestone ids, and merge requests stand in for pull requests. Sub-issues become
@@ -225,7 +226,7 @@ export class GlabPullRequests {
         if (!who.length && mr.detailed_merge_status === "requested_changes")
             who.push("a reviewer");
         if (mr.blocking_discussions_resolved === false)
-            who.push("open review threads");
+            who.push(OPEN_THREADS);
         return who;
     }
     comments(number, limit) {
