@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { agentReach, projectWritable } from "../authority/sandbox.js";
+import { prepareSecretsFile } from "../setup/env.js";
 import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
@@ -12,9 +14,20 @@ import { orchidRoot } from "../update/update.js";
  * what it sets up before a session starts, and what it does around each tool call.
  */
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+/**
+ * The sandbox plan for the project, made the one way every session and command gets it: the
+ * secrets file is made first when it is not there (prepareSecretsFile, #303 review B3), so the
+ * sandbox hides a real file rather than a stand-in it may delete while sandboxes still run.
+ * Nothing else in src/ asks for a plan: a guard in test/setup/secrets-file-ready.test.ts.
+ */
+export function planSandbox(root, config, support, env = process.env) {
+    const extraWrite = config.agentSandbox.extraWrite ?? [];
+    prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
+    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+}
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root, config, support, ledger, env = process.env) {
-    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+    const plan = planSandbox(root, config, support, env);
     if (plan.mode !== "sandboxed")
         return plan;
     for (const d of plan.mkdirs)
@@ -24,7 +37,7 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
     const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
     ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-    return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+    return planSandbox(root, config, support, env);
 }
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */

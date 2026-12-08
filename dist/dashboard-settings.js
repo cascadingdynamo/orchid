@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
 /**
  * The dashboard setting (docs/guide/dashboard.md#the-dashboard-setting): whether `orchid
  * supervise` serves the dashboard, on which port, whether other devices on your network may open
@@ -18,15 +17,29 @@ export const NETWORK_BIND = "0.0.0.0";
 export function dashboardSettingsFile(env = process.env, dir = orchidUserDir(env)) {
     return path.join(dir, "dashboard.json");
 }
-/** The setting, or the defaults (off) when the file is missing or unreadable. */
-export function readDashboardSettings(file) {
+export function loadDashboardSettings(file) {
+    const read = readPrivateFile(file);
+    if (read.state === "none")
+        return { state: "missing" };
+    if (read.state === "bad")
+        return { state: "unreadable", reason: read.reason };
     let raw;
     try {
-        raw = JSON.parse(readFileSync(file, "utf8"));
+        raw = JSON.parse(read.text);
     }
     catch {
-        return { ...DEFAULT_SETTINGS };
+        return { state: "unreadable", reason: `${file} is not a setting Orchid wrote` };
     }
+    if (!raw || typeof raw !== "object")
+        return { state: "unreadable", reason: `${file} is not a setting Orchid wrote` };
+    return { state: "ok", settings: settingsFrom(raw) };
+}
+/** The setting, or the defaults (off) when the file is missing or unreadable. */
+export function readDashboardSettings(file) {
+    const read = loadDashboardSettings(file);
+    return read.state === "ok" ? read.settings : { ...DEFAULT_SETTINGS };
+}
+function settingsFrom(raw) {
     const key = raw.key && typeof raw.key.salt === "string" && typeof raw.key.hash === "string" ? { salt: raw.key.salt, hash: raw.key.hash, made: String(raw.key.made ?? "") } : undefined;
     return {
         on: raw.on === true,

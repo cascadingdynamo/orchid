@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { listenAddress, readDashboardSettings, servedHosts } from "./dashboard-settings.js";
+import { DEFAULT_SETTINGS, listenAddress, loadDashboardSettings, servedHosts } from "./dashboard-settings.js";
 /** The plan the setting asks for, or undefined when it is off; `refused` says why it stays on this machine. */
 export function hostPlan(s) {
     if (!s.on)
@@ -34,7 +34,14 @@ export function followDashboardSetting(o) {
         if (!force && stamp === seen)
             return;
         seen = stamp;
-        const plan = hostPlan(readDashboardSettings(o.settingsFile));
+        const read = loadDashboardSettings(o.settingsFile);
+        if (read.state === "unreadable") {
+            // A file that is there but does not parse (most often a read while it is being rewritten in
+            // place) never turns the page off: the plan stays, and the next look reads it again.
+            seen = "";
+            return;
+        }
+        const plan = hostPlan(read.state === "ok" ? read.settings : { ...DEFAULT_SETTINGS });
         const want = JSON.stringify(plan ?? null);
         if (want === applied)
             return;

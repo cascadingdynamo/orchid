@@ -174,7 +174,13 @@ export function machineChecks(o) {
         out.push(status.code === 0 ? { name: "GitHub CLI", level: "ok", detail: "logged in" } : { name: "GitHub CLI", level: "warn", detail: "not logged in; only needed for the GitHub sync", fix: "gh auth login" });
     }
     const file = orchidEnvFile(o.env);
-    const saved = readEnvFile(file);
+    let saved = {};
+    try {
+        saved = readEnvFile(file);
+    }
+    catch (err) {
+        out.push({ name: "Secrets file", level: "fail", detail: err.message });
+    }
     const has = (k) => Boolean(o.env[k] || saved[k]);
     const discord = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID"];
     const missing = discord.filter((k) => !has(k));
