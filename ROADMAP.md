@@ -203,3 +203,8 @@ Done when: #252's Done when has tests and the issue is closed.
 
 The owner made this a v1 requirement on 2026-12-08, with #252. Each project area gets its own technologies, install, network domains and commands, with sources from #249. A change runs the checks of the areas it touches, plus the cross-area and integration checks. Depends on #249 and #252. Implementation waits for the owner's explicit go-ahead.
 Done when: #251's Done when has fixture tests and the issue is closed.
+
+### Bounded initial context for fresh sessions (#247)
+
+The owner made this a v1 requirement on 2026-12-08 ("247 is also a v1 requirement"). Measured: a fresh orchestrator's prompt grows by about 29 tokens for every task ever (5.7k tokens at 50 tasks, 294k at 10,000), because the full task table is injected. The fix is deterministic SQL selection: active tasks, built-but-not-landed work, done dependencies of active tasks and the last 10 finished tasks, capped, plus one history line with counts and retrieval commands, and a new `orchid task list`. No record is deleted or changed, and duplicate detection extends to finished work. Pairs with bug #248 (quadratic `status` and `stream list`). Implementation waits for the owner's explicit go-ahead.
+Done when: #247's Done when has tests and the issue is closed.
