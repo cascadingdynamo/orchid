@@ -39,9 +39,21 @@ export function isOrchid(word: string): boolean {
  * is one the agent may have written, so it is asked about like any project code.
  */
 export function isOwnOrchid(word: string, dir: string, env: Record<string, string | undefined> = {}, entries: () => string[] = ownEntries): boolean {
+  // The bare name trusts the PATH Orchid gave the session (sessionPath): Orchid's own, with its
+  // relative and empty entries (`.`, `bin`, `::`, where the shell looks in the agent's folder) dropped.
   if (!/[\\/]|^[A-Za-z]:/.test(word)) return commandName(word) === "orchid" && env.PATH === undefined && env.Path === undefined;
   const at = tryReal(path.isAbsolute(word) ? word : dir + path.sep + word);
   return at !== undefined && entries().includes(at);
+}
+
+/**
+ * The PATH an agent's session gets (#183): Orchid's shim folder, if any, then Orchid's own PATH
+ * without its relative and empty entries. An owner's PATH can hold `.` or an empty entry (a
+ * Windows PATH often ends in `;`), which the shell reads as the current folder: there the agent
+ * could plant an `orchid` that isOwnOrchid lets through by its bare name.
+ */
+export function sessionPath(binDir?: string, raw: string = process.env.PATH ?? process.env.Path ?? ""): string {
+  return [...(binDir ? [binDir] : []), ...raw.split(path.delimiter).filter((d) => d !== "" && path.isAbsolute(d))].join(path.delimiter);
 }
 
 /**

@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, shellAuthorityProblem, type WorkState } from "../../src/authority/index.js";
 import { deletedByCommand } from "../../src/archive/archive.js";
-import { commandName, isOrchid, isOwnOrchid } from "../../src/shell/command-name.js";
+import { commandName, isOrchid, isOwnOrchid, sessionPath } from "../../src/shell/command-name.js";
 import { real } from "../../src/authority/real-path.js";
 import { landsOnBase, runsStreamMerge } from "../../src/streams/landing.js";
 import { addWorktree, bashPath, tempRepo } from "../helpers.js";
@@ -39,6 +39,13 @@ describe("commandName: one spelling for a program, on every OS", () => {
     expect(isOwnOrchid("/opt/orchid/dist/cli/main.js", "/p", {}, entries)).toBe(true);
     expect(isOwnOrchid("../opt/orchid/dist/cli/main.js", "/p", {}, entries)).toBe(true);
     for (const w of ["./evil/orchid", "evil/orchid", "/p/evil/orchid", "/x/.orchid/bin/orchid", "node_modules/.bin/orchid", "dist/cli/main.js", "sub/orchid.exe"]) expect(isOwnOrchid(w, "/p", {}, entries), w).toBe(false);
+  });
+  it("gives the session Orchid's PATH without relative or empty entries, which the bare name trusts (#183)", () => {
+    const d = path.delimiter;
+    const abs = (p: string) => path.resolve(p);
+    expect(sessionPath(undefined, [".", abs("/usr/bin"), "", "bin", abs("/bin"), ""].join(d))).toBe([abs("/usr/bin"), abs("/bin")].join(d));
+    expect(sessionPath(abs("/p/.orchid/bin"), `${abs("/usr/bin")}${d}`)).toBe([abs("/p/.orchid/bin"), abs("/usr/bin")].join(d));
+    expect(sessionPath(undefined, "")).toBe("");
   });
   it("knows Orchid by any of its entry points", () => {
     for (const w of ["orchid", "orchid.cmd", "orchid.exe", "ORCHID.CMD", "/x/.orchid/bin/orchid", "C:\\x\\orchid.cmd", "dist/cli/main.js", "src/cli/main.ts", "cli.js"]) expect(isOrchid(w), w).toBe(true);

@@ -4,6 +4,7 @@ import { sandboxPlan } from "../authority/sandbox.js";
 import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { withoutSafeGitEnv } from "../git/safe.js";
+import { sessionPath } from "../shell/command-name.js";
 import { learnRatio } from "../streams/ratio.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { randomUUID } from "node:crypto";
@@ -486,7 +487,8 @@ export class Supervisor {
         // The plugin copy this session loads; hooks from any other copy stand down.
         ...(pluginDir ? { ORCHID_PLUGIN_DIR: pluginDir } : {}),
         // A bare `orchid` works in the session even when it is not installed on PATH.
-        PATH: binDir ? `${binDir}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
+        // Orchid's PATH without relative or empty entries, so a bare `orchid` is never one in the agent's folder.
+        PATH: sessionPath(binDir),
         // Run on the Claude Code subscription login, not API billing (see auth.ts).
         ...(config.allowApiBilling ? {} : Object.fromEntries(API_KEY_VARS.map((k) => [k, undefined]))),
         // Orchid's own secrets (the bot token, the push URL) never reach an agent.
