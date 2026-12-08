@@ -13,8 +13,8 @@ import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
-import { dedicatedFolder, envDir, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord } from "./user-paths.js";
-import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderIsOrchids } from "./user-paths.js";
+import { agentReach, agentWriteAreas, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 /** Where to get git, by platform. */
@@ -187,7 +187,8 @@ export function machineChecks(o) {
     const folder = userDirCheck(o.env, o.platform, o.home);
     if (folder)
         out.push(folder);
-    const secrets = envFileCheck(o.env, o.home, o.root ? [o.root] : []);
+    const home = o.home ?? os.homedir();
+    const secrets = envFileCheck(o.env, home, o.root ? agentPlaces(o.root, config, home) : undefined);
     if (secrets)
         out.push(secrets);
     out.push(dashboardCheck(o.env, o.home));
@@ -229,22 +230,39 @@ export function userDirCheck(env, platform = process.platform, home = os.homedir
         fix: "Set XDG_CONFIG_HOME the same way in your shell and for the service (or in neither), then restart Orchid.",
     };
 }
+/** The project's AgentPlaces, as its sandbox plan works them out (src/authority/sandbox.ts). */
+export function agentPlaces(root, config, home = os.homedir(), tmp = os.tmpdir()) {
+    const extraWrite = config?.agentSandbox?.extraWrite ?? [];
+    return { reach: agentReach(root, projectWritable(root, extraWrite, home, tmp)), writeAreas: agentWriteAreas(root, extraWrite, home, tmp) };
+}
 /**
- * A warning when ORCHID_ENV_FILE is in a folder it shares (#303): your home, /etc, a folder of
- * projects. Agents are kept from the file and its temp copy there, but not the folder, and Orchid
- * leaves the folder open as it is.
+ * A warning about where ORCHID_ENV_FILE puts the secrets file (#303). Inside a place agents write
+ * (the worktrees or checks area, the temp folder, an extraWrite entry): an agent can rename a
+ * folder above it, and on Linux that carries the file out from under the sandbox's mask. Else in a
+ * folder it shares (your home, a populated ~/.config, /etc, a folder of projects), by the one rule
+ * the deny side and the writer use (secretsFolderIsOrchids): agents are kept from the file, not
+ * the folder, and Orchid leaves the folder open as it is. `places` are the project's (agentPlaces).
  */
-export function envFileCheck(env, home = os.homedir(), places = []) {
+export function envFileCheck(env, home = os.homedir(), places = { reach: [], writeAreas: [os.tmpdir()] }) {
     if (!envDir(env.ORCHID_ENV_FILE))
         return undefined;
-    const file = orchidEnvFile(env);
-    if (dedicatedFolder(path.dirname(file), home, places))
+    const file = orchidEnvFile(env, process.platform, home);
+    const area = places.writeAreas.find((a) => holds(a, file));
+    if (area) {
+        return {
+            name: "Secrets file",
+            level: "warn",
+            detail: `${file} is inside ${area}, where agents write: an agent can rename a folder above it and read it from the new path`,
+            fix: "Put ORCHID_ENV_FILE outside the project's worktrees and checks, the temp folder and agentSandbox.extraWrite, in a folder of its own.",
+        };
+    }
+    if (secretsFolderIsOrchids(file, env, home, places.reach))
         return undefined;
     return {
         name: "Secrets file",
         level: "warn",
         detail: `${file} shares its folder with other files; agents are kept from the file, not from the folder`,
-        fix: "Put ORCHID_ENV_FILE in a folder of its own: Orchid writes a temp copy beside it while saving.",
+        fix: "Put ORCHID_ENV_FILE in a folder of its own.",
     };
 }
 /** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. Read from the running Orchid's folder (#188). */

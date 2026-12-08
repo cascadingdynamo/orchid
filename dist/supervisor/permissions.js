@@ -1,5 +1,5 @@
 import { tryReal } from "../authority/real-path.js";
-import { expandHome } from "../authority/sandbox.js";
+import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
@@ -248,8 +248,10 @@ const WRITE_DENIED_REASON = (p, hit, env) => orchidStateDirs(env).includes(hit)
         : `Orchid denied this: ${p} is among Orchid's private files (${hit}), which only Orchid writes.`;
 /** The folders an agent's work must keep reaching, so a secrets file beside them is denied by name, not its whole folder (#303). */
 function reachable(context, config) {
-    const extraWrite = (config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p));
-    return [context.root, context.worktree, context.cwd, ...extraWrite].filter((p) => !!p);
+    const extraWrite = config.agentSandbox?.extraWrite ?? [];
+    // The places the sandbox plan keeps reachable (agentReach), plus this agent's own.
+    const project = context.root ? agentReach(context.root, projectWritable(context.root, extraWrite)) : extraWrite.map((p) => expandHome(p));
+    return [...project, context.worktree, context.cwd].filter((p) => !!p);
 }
 const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
 export function decidePermission(tool, input, context, config) {

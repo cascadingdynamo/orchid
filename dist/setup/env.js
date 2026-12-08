@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
-import path from "node:path";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
-import { windowsProgram } from "../shell/system-program.js";
 import { osProcessProbe } from "../jobs/process-probe.js";
-import { dedicatedFolder, orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, sharedTempFile } from "./user-paths.js";
+import { orchidEnvFile, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids } from "./user-paths.js";
+import { makePrivateFolder, writePrivateFile } from "./private-file.js";
+/** The one writer of Orchid's private files: src/setup/private-file.ts. */
+export { makePrivateFolder, writePrivateFile } from "./private-file.js";
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
  * or %APPDATA%\orchid on Windows), mode 0600. `orchid setup` writes it; `orchid supervise`,
@@ -71,27 +70,6 @@ export function parseEnv(text) {
 export function readEnvFile(file) {
     return existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
 }
-/**
- * Whether the secrets file's folder is Orchid's to make 0700: one of Orchid's own folders, or a
- * folder of the file's own (dedicatedFolder) that holds nothing else yet. A folder it shares with
- * other things (ORCHID_ENV_FILE=~/orchid.env, or /etc/orchid.env) is left as it is (#303).
- */
-export function envFolderIsOrchids(file, env = process.env, home = os.homedir()) {
-    const dir = path.dirname(path.resolve(file));
-    if (orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir))
-        return true;
-    if (!dedicatedFolder(dir, home))
-        return false;
-    let names;
-    try {
-        names = readdirSync(dir);
-    }
-    catch {
-        return true; // Not there yet: Orchid makes it, private.
-    }
-    const own = new Set([path.basename(file), path.basename(sharedTempFile(file))]);
-    return names.every((n) => own.has(n) || (n.startsWith(`.${path.basename(file)}.`) && n.endsWith(".tmp")));
-}
 /** Merge values into the file (empty values remove a key), readable only by you. */
 export function writeEnvFile(file, values, env = process.env) {
     const merged = { ...readEnvFile(file), ...values };
@@ -102,121 +80,8 @@ export function writeEnvFile(file, values, env = process.env) {
             .map(([k, v]) => `${k}=${v}`),
         "",
     ].join("\n");
-    writePrivateFile(file, body, { folder: envFolderIsOrchids(file, env) ? "private" : "as-is" });
-}
-function runFile(cmd, args) {
-    try {
-        const stdout = execFileSync(cmd, args, { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-        return { status: 0, stdout, stderr: "" };
-    }
-    catch (e) {
-        const err = e;
-        return { status: err.status ?? null, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? err.message ?? "") };
-    }
-}
-/**
- * Who you are to Windows' ACLs: your SID from `whoami /user`. Never %USERNAME%: a bare name without
- * its domain can name another account, so without the SID the write fails (#188).
- */
-function windowsUser(o) {
-    const r = (o.run ?? runFile)(windowsProgram("System32\\whoami.exe", "win32"), ["/user", "/fo", "csv", "/nh"]);
-    const sid = r.status === 0 ? /S-1-[0-9-]+/.exec(r.stdout)?.[0] : undefined;
-    if (sid)
-        return `*${sid}`;
-    throw new Error(`Orchid could not tell who you are to make a file private (whoami /user: ${(r.stderr || r.stdout).trim() || `exit ${r.status}`}).`);
-}
-/**
- * Windows: make a file, or a folder and what it will hold, readable only by you. icacls grants you
- * alone full control first, then removes the inherited entries: done the other way, a failed grant
- * would leave a folder no one can open (#188). It stops other accounts, not programs running as
- * you, agents included (docs/guide/authority.md#on-native-windows).
- */
-function restrictToYou(target, folder, user, o) {
-    for (const args of [["/grant:r", `${user}:${folder ? "(OI)(CI)F" : "F"}`], ["/inheritance:r"]]) {
-        const r = (o.run ?? runFile)(windowsProgram("System32\\icacls.exe", "win32"), [target, ...args]);
-        if (r.status !== 0)
-            throw new Error(`icacls could not make ${target} private to you (exit ${r.status}): ${(r.stderr || r.stdout).trim()}`);
-    }
-}
-/** The folder must be a real folder, not a link to somewhere else. */
-function checkRealFolder(dir) {
-    const st = lstatSync(dir);
-    if (st.isSymbolicLink())
-        throw new Error(`${dir} is a symlink; Orchid writes private files only into a real folder. Replace it with a folder.`);
-    if (!st.isDirectory())
-        throw new Error(`${dir} is not a folder.`);
-}
-/** The folder must be a real folder of yours, not a link to somewhere else; on Linux and macOS it is made 0700. */
-function checkPrivateFolder(dir, platform) {
-    checkRealFolder(dir);
-    if (platform === "win32")
-        return;
-    if (process.getuid && lstatSync(dir).uid !== process.getuid())
-        throw new Error(`${dir} belongs to another user; Orchid writes private files only into a folder of yours.`);
-    chmodSync(dir, 0o700);
-}
-/**
- * Make `dir` (and the folders above it it needs) a real folder of yours that only you open: 0700 on
- * Linux and macOS, even a folder that was there; on Windows the folders this makes are restricted
- * to you, and removed again on any failure so the next call restricts them afresh (#188).
- */
-export function makePrivateFolder(dir, platform = process.platform, o = {}, user = platform === "win32" ? windowsUser(o) : "") {
-    // The first folder made, when this made any: everything under it is this call's.
-    const made = mkdirSync(dir, { recursive: true, mode: 0o700 });
-    try {
-        checkPrivateFolder(dir, platform);
-        if (made !== undefined && platform === "win32")
-            restrictToYou(dir, true, user, o);
-    }
-    catch (e) {
-        if (made !== undefined)
-            rmSync(made, { recursive: true, force: true });
-        throw e;
-    }
-}
-/**
- * Write a file only you can read, replaced whole: made empty under a random name opened
- * exclusively (so a link planted beside it is never followed), made private, only then written,
- * and renamed over the file (a link at the file itself is replaced, not written through). The
- * folder must be a real folder of yours. On Linux and macOS the file is 0600 and the folder 0700,
- * even a folder that was there. On Windows icacls restricts the file, and the folders this makes,
- * to you before anything is written; a failure there is an error, never ignored, and the folders
- * this made are removed again, so the next write makes and restricts them afresh (#188). The
- * secrets file and the dashboard's one-time link (src/dashboard-link.ts) are written this way.
- */
-export function writePrivateFile(file, body, o = {}) {
-    const platform = o.platform ?? process.platform;
-    const dir = path.dirname(file);
-    const user = platform === "win32" ? windowsUser(o) : "";
-    if (o.folder === "as-is")
-        checkRealFolder(dir);
-    else
-        makePrivateFolder(dir, platform, o, user);
-    // In a folder Orchid does not own, the temp copy has the one name the deny side lists
-    // (sharedTempFile); a copy a crashed write left there is removed first (a link itself, never
-    // what it leads to), and the exclusive open still refuses anything put there since.
-    const shared = o.folder === "as-is";
-    const tmp = shared ? sharedTempFile(file) : path.join(dir, `.${path.basename(file)}.${randomBytes(12).toString("hex")}.tmp`);
-    if (shared)
-        rmSync(tmp, { force: true });
-    const fd = openSync(tmp, "wx", 0o600);
-    try {
-        try {
-            if (platform === "win32")
-                restrictToYou(tmp, false, user, o);
-            else
-                fchmodSync(fd, 0o600);
-            writeSync(fd, body);
-        }
-        finally {
-            closeSync(fd);
-        }
-        renameSync(tmp, file);
-    }
-    catch (e) {
-        rmSync(tmp, { force: true });
-        throw e;
-    }
+    // The same rule the deny side and the doctor use: only a folder that holds nothing but Orchid's files is made 0700.
+    writePrivateFile(file, body, { folder: secretsFolderIsOrchids(file, env) ? "private" : "as-is" });
 }
 /** The environment with Orchid's file filling what is unset. The process environment wins. */
 export function withOrchidEnv(env) {

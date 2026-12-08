@@ -91,8 +91,8 @@ export function expandHome(p, home = os.homedir()) {
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
  * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
  * the write side uses (src/setup/user-paths.ts), and the secrets file where ORCHID_ENV_FILE puts it
- * elsewhere (it holds the GitHub token, #80), with its folder when that is the file's own and else
- * its temp copy (envFileDenies, #303; `places` are the folders that must stay reachable: the
+ * elsewhere (it holds the GitHub token, #80), with its folder when that is the file's own,
+ * else the file alone (envFileDenies, #303; `places` are the folders that must stay reachable: the
  * project, its worktrees, what agents may write). Also Orchid's machine state wherever it may
  * be, and the account database (spend and usage of every project) and job queue with their SQLite
  * side files where ORCHID_ACCOUNT_DB and ORCHID_JOBS_DB put them elsewhere (#221): resolved by the
@@ -157,6 +157,30 @@ export function writeDeniedPath(file, env = process.env, home = os.homedir(), pl
 export { worktreesRoot };
 export function checksRoot(root) {
     return path.join(path.dirname(root), `${path.basename(root)}-checks`);
+}
+/**
+ * What agents of one project may write, without a session's narrowing: every place in the
+ * project's two areas, their package caches, the temp folder and the owner's extraWrite. The
+ * doctor and the tool checks use it; a session's sandbox writes only its own place and cache.
+ */
+export function projectWritable(root, extraWrite, home = os.homedir(), tmp = os.tmpdir()) {
+    return [...placesIn(root, "worktrees"), ...placesIn(root, "checks"), agentCacheDir(root), tmp, ...extraWrite.map((p) => expandHome(p, home))];
+}
+/**
+ * What must stay reachable to a project's agents, so a secrets file beside it is denied by name,
+ * never its whole folder (#303): the project, its worktrees and checks areas, and `writable` (what
+ * agents write). The sandbox plan, the tool checks and the doctor all pass this to the deny side.
+ */
+export function agentReach(root, writable) {
+    return [root, worktreesRoot(root), checksRoot(root), ...writable];
+}
+/**
+ * The areas agents can write in, wholes: the worktrees and checks areas (every place is in one),
+ * the temp folder and the owner's extraWrite. A secrets file inside one is open to a rename of a
+ * folder above it, which on Linux carries the file out from under a mask by name (#303 review).
+ */
+export function agentWriteAreas(root, extraWrite, home = os.homedir(), tmp = os.tmpdir()) {
+    return [worktreesRoot(root), checksRoot(root), tmp, ...extraWrite.map((p) => expandHome(p, home))];
 }
 /** Agents' own package caches, so a poisoned cache never reaches the owner's own npm or tools. */
 export function agentCacheDir(root) {
@@ -297,7 +321,7 @@ export function sandboxPlan(input) {
     const place = orchestratorPlace(root);
     const planEnv = input.env ?? process.env;
     // What must stay reachable, so a secrets file beside it is denied by name, not its folder (#303).
-    const reach = [root, wt, checksRoot(root), ...allowWrite];
+    const reach = agentReach(root, allowWrite);
     const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home, reach)];
     // Other projects next to this one stay unread; this project, its worktrees and checks do not.
     const parent = path.dirname(root);
