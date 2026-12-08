@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { roadmapLeaves } from "../ledger/plans.js";
 import { listGoals, type Who } from "./goals.js";
 import { findPurpose, getPurpose, PURPOSE_END, setPurpose, withMarkedSection } from "./purpose.js";
+import { readText, rewriteText } from "../text/lines.js";
 
 /**
  * The owner's intent (#97): a project's first plan starts from what the owner wants, not from what
@@ -51,7 +52,7 @@ export function foundInRepo(root: string, input: { roadmap?: string; description
   for (const file of [input.roadmap ?? "ROADMAP.md", "TODO.md"]) {
     const full = path.join(root, file);
     if (!existsSync(full)) continue;
-    const leaves = roadmapLeaves(readFileSync(full, "utf8")).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
+    const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
     for (const s of leaves) headings.push({ file, heading: s.heading.trim() });
   }
   return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings };
@@ -171,8 +172,7 @@ export function applyIntent(ledger: Ledger, roadmapFile: string, by: string, now
     const who: Who = { owner: true, actor: by };
     if (kind === "purpose") setPurpose(ledger, roadmapFile, text, undefined, who);
     if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-      const before = existsSync(roadmapFile) ? readFileSync(roadmapFile, "utf8") : "# Roadmap\n";
-      writeFileSync(roadmapFile, withOutOfScope(before, text));
+      rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
     }
     const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
     ledger.setSetting(KEY(kind), JSON.stringify(answer));

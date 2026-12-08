@@ -15,6 +15,7 @@ import { foundationSections, hotspots, type Hotspot } from "./hotspots.js";
 import { setupFromLockfile } from "./lockfile.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * `orchid adopt`: Orchid on a project that already exists, without the hand-written conversion
@@ -94,7 +95,7 @@ export { parseRemote };
 
 export function surveyProject(root: string, extra: { milestones?: Milestone[]; issues?: Issue[] } = {}): ProjectSurvey {
   const readme = ["README.md", "README", "readme.md"].map((f) => path.join(root, f)).find(existsSync);
-  const text = readme ? readFileSync(readme, "utf8") : "";
+  const text = readme ? readText(readme) : "";
   const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
   const description = text
     .split(/\n\s*\n/)
@@ -147,7 +148,7 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
   } else if (["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"].some((f) => existsSync(path.join(root, f))) || existsSync(path.join(root, "tests"))) {
     testCommand = "pytest";
     const toml = path.join(root, "pyproject.toml");
-    if (existsSync(toml)) fileVersion = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(toml, "utf8"))?.[1];
+    if (existsSync(toml)) fileVersion = /^version\s*=\s*"([^"]+)"/m.exec(readText(toml))?.[1];
   } else if (existsSync(path.join(root, "Cargo.toml"))) testCommand = "cargo test";
   else if (existsSync(path.join(root, "go.mod"))) testCommand = "go test ./...";
 
@@ -155,7 +156,7 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
     ...subdirs(path.join(root, ".github")).includes("workflows") ? readdirSync(path.join(root, ".github", "workflows")).map((f) => `.github/workflows/${f}`) : [],
     ...[".gitlab-ci.yml", ".woodpecker.yml", "Jenkinsfile", ".circleci/config.yml"].filter((f) => existsSync(path.join(root, f))),
   ];
-  const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split("\n").filter(Boolean);
+  const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(LINE_BREAK).filter(Boolean);
   const remoteUrl = git(root, "remote", "get-url", "origin");
   const issues = extra.issues ?? [];
   return {

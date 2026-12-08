@@ -32,6 +32,7 @@ import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
@@ -150,7 +151,7 @@ export function sessionStart(payload: HookPayload, ctx: HookContext): HookResult
 /** Text of the last assistant message in a Claude Code JSONL transcript, if readable. */
 export function lastAssistantText(transcriptPath: string | undefined, maxChars = 2000): string | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
-  const lines = readFileSync(transcriptPath, "utf8").trimEnd().split("\n");
+  const lines = readText(transcriptPath).trimEnd().split(LINE_BREAK);
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
       const entry = JSON.parse(lines[i]!);
@@ -357,6 +358,7 @@ function commentWarnings(payload: HookPayload, ctx: HookContext, file: string, t
         : [{ text: String(input.new_string ?? ""), old: String(input.old_string ?? "") }];
   let current = "";
   try {
+    // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
     current = readFileSync(path.resolve(root, file), "utf8");
   } catch {
     current = "";
@@ -365,9 +367,9 @@ function commentWarnings(payload: HookPayload, ctx: HookContext, file: string, t
   const shown: string[] = [];
   for (const e of edits) {
     // Only lines the edit adds: a comment already there is the stale-comment check's business.
-    const before = new Set((e.old ?? "").split("\n").map((l) => l.trim()));
+    const before = new Set((e.old ?? "").split(LINE_BREAK).map((l) => l.trim()));
     const at = e.old ? current.indexOf(e.old) : -1;
-    const first = at >= 0 ? current.slice(0, at).split("\n").length : 1;
+    const first = at >= 0 ? current.slice(0, at).split(LINE_BREAK).length : 1;
     for (const f of commentsInText(rel, e.text, first)) {
       if (before.has(f.spot)) continue;
       const w = raiseWarning(ctx.project.ledger, { rule: "comments", task: agent?.task_id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }, { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand });

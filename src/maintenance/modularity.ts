@@ -1,12 +1,13 @@
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DocArea } from "../docs/docs.js";
 import { ownsPath } from "../streams/next.js";
 import { branchChanges, CODE_FILE, commentText, TEST_FILE, type FileChange } from "./diff.js";
 import { importSpecifiers, resolveImport } from "./imports.js";
 import { GENERATED_OUTPUT } from "./health-config.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 const generated = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
 
@@ -44,7 +45,7 @@ function meaningful(text: string[], file: string): { line: number; text: string 
 function trackedCode(cwd: string): string[] {
   try {
     return execGit(["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-      .split("\n")
+      .split(LINE_BREAK)
       .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
       .slice(0, 5000);
   } catch {
@@ -62,7 +63,7 @@ export function duplicates(cwd: string, changes: FileChange[], size: number): Mo
   for (const file of trackedCode(cwd)) {
     const full = path.join(cwd, file);
     if (!existsSync(full) || statSync(full).size > 400_000) continue;
-    const m = meaningful(readFileSync(full, "utf8").split("\n"), file);
+    const m = meaningful(readText(full).split(LINE_BREAK), file);
     for (let i = 0; i + size <= m.length; i++) {
       const key = m.slice(i, i + size).map((x) => x.text).join("\n");
       const list = index.get(key) ?? [];

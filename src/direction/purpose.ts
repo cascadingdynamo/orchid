@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";
 import type { Who } from "./goals.js";
+import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 
 /**
  * The project's purpose: the long-term goal release goals serve (owner, 2026-12-05: a long-term
@@ -63,7 +64,7 @@ export function withMarkedSection(roadmap: string, start: string, end: string, s
   if (at >= 0 && stop > at) return roadmap.slice(0, at) + section + roadmap.slice(stop + end.length);
   const anchor = after ? roadmap.indexOf(after) : -1;
   if (anchor >= 0) return `${roadmap.slice(0, anchor + after!.length)}\n\n${section}${roadmap.slice(anchor + after!.length)}`;
-  const lines = roadmap.split("\n");
+  const lines = roadmap.split(LINE_BREAK);
   const title = lines.findIndex((l) => /^#\s/.test(l));
   // A generated roadmap's first line is its marker comment; the title follows it.
   if (title >= 0 && title < 3) return [...lines.slice(0, title + 1), "", section, ...lines.slice(title + 1)].join("\n");
@@ -72,9 +73,7 @@ export function withMarkedSection(roadmap: string, start: string, end: string, s
 
 /** Write the purpose into the roadmap file, making the file if there is none yet. */
 export function writePurpose(roadmapFile: string, p: Purpose): void {
-  const before = existsSync(roadmapFile) ? readFileSync(roadmapFile, "utf8") : "# Roadmap\n";
-  const after = withPurposeSection(before, p);
-  if (after !== before) writeFileSync(roadmapFile, after);
+  rewriteText(roadmapFile, (before) => withPurposeSection(before, p), { missing: "# Roadmap\n" });
 }
 
 export type PurposeOutcome = { set: true; purpose: Purpose; message: string } | { set: false; question: number; message: string };
@@ -118,7 +117,7 @@ const firstSentence = (text: string) => {
 export function statedPurpose(text: string): string | undefined {
   const line = /^\s*(?:[-*]\s*)?(?:\*\*|__)?purpose(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.+)$/im.exec(text);
   if (line && line[1]!.trim()) return firstSentence(line[1]!.replace(/^\*\*|\*\*$/g, ""));
-  const lines = text.split("\n");
+  const lines = text.split(LINE_BREAK);
   const h = lines.findIndex((l) => /^#{1,6}\s+(?:the\s+|our\s+)?purpose\b/i.test(l));
   if (h < 0) return undefined;
   const body: string[] = [];
@@ -154,7 +153,7 @@ export function findPurpose(root: string): { sentence: string; file: string } | 
   for (const file of files) {
     const full = path.join(root, file);
     if (!existsSync(full)) continue;
-    const sentence = statedPurpose(readFileSync(full, "utf8"));
+    const sentence = statedPurpose(readText(full));
     if (sentence) return { sentence, file };
   }
   return undefined;

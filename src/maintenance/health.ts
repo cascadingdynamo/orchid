@@ -8,6 +8,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
@@ -110,7 +111,7 @@ function listFiles(ctx: MeasureContext): string[] {
     return [];
   }
   const include = new RegExp(ctx.config.include);
-  return out.split("\n").filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
+  return out.split(LINE_BREAK).filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
 }
 
 const defaultRun = (command: string, cwd: string): string => {
@@ -124,7 +125,7 @@ const defaultRun = (command: string, cwd: string): string => {
 /** file:line references in tool output, attributed to areas; lines with none count for "*". */
 function countByArea(output: string, match: RegExp, ctx: MeasureContext): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const line of output.split("\n")) {
+  for (const line of output.split(LINE_BREAK)) {
     if (!match.test(line)) continue;
     const ref = /([\w@./-]+\.\w+)[:(]\d+/.exec(line)?.[1];
     const area = ref ? areaOf(path.relative(ctx.cwd, path.resolve(ctx.cwd, ref)).split(path.sep).join("/"), ctx.areas) : "*";
@@ -137,8 +138,8 @@ function countByArea(output: string, match: RegExp, ctx: MeasureContext): Map<st
 function duplication(files: string[], ctx: MeasureContext, min: number): Map<string, number> {
   const seen = new Map<string, { area: string; file: string; line: number }[]>();
   for (const f of files) {
-    const lines = readFileSync(path.join(ctx.cwd, f), "utf8")
-      .split("\n")
+    const lines = readText(path.join(ctx.cwd, f))
+      .split(LINE_BREAK)
       .map((l) => l.trim())
       .filter((l) => l.length > 2 && !/^[{}()[\];,]*$/.test(l) && !/^(import|export \{|\/\/|\*|#)/.test(l));
     for (let i = 0; i + min <= lines.length; i++) {
@@ -178,7 +179,7 @@ export function measure(ctx: MeasureContext, options: { duplicateMinLines?: numb
   const out: Measurement[] = [];
   const areas = new Set(files.map((f) => areaOf(f, ctx.areas)));
   if (cfg.fileLines.on) {
-    for (const f of files) out.push({ metric: "fileLines", scope: f, value: readFileSync(path.join(ctx.cwd, f), "utf8").split("\n").length });
+    for (const f of files) out.push({ metric: "fileLines", scope: f, value: readText(path.join(ctx.cwd, f)).split(LINE_BREAK).length });
   }
   if (cfg.complexity.on && cfg.complexity.command) {
     const re = new RegExp(cfg.complexity.pattern ?? DEFAULT_HEALTH.metrics.complexity.pattern!, "g");

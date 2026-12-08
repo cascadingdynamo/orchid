@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Orchid runs on your Claude Code login (your Pro or Max subscription), never on
@@ -143,7 +144,7 @@ export function followLogin(initial: LoginKind | undefined, read: () => Promise<
 export function findClaude(): string | undefined {
   try {
     const cmd = process.platform === "win32" ? "where" : "which";
-    return execFileSync(cmd, ["claude"], { encoding: "utf8" }).split(/\r?\n/)[0]?.trim() || undefined;
+    return execFileSync(cmd, ["claude"], { encoding: "utf8" }).split(LINE_BREAK)[0]?.trim() || undefined;
   } catch {
     return undefined;
   }

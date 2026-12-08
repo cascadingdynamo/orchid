@@ -7,6 +7,7 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { Catalog, CatalogEntry } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 export { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity-config.js";
 
@@ -175,7 +176,7 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
   const base = mergeBase(cwd);
   const out: IdentityFindings = { newFiles: [], newTokens: [], ui: false };
   if (!base) return out;
-  const status = (git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`) ?? "").split("\n").filter(Boolean);
+  const status = (git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`) ?? "").split(LINE_BREAK).filter(Boolean);
   const changed = status.map((l) => {
     const [s, f] = l.split("\t");
     return { status: s!, file: f! };
@@ -190,7 +191,7 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
     if (c.status === "M" && TOKEN_FILE.test(c.file)) {
       const before = git(cwd, "show", `${base}:${c.file}`) ?? "";
       const had = new Set([...before.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]!));
-      const added = (git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file) ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+      const added = (git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file) ?? "").split(LINE_BREAK).filter((l) => l.startsWith("+") && !l.startsWith("+++"));
       for (const l of added) {
         for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
           const key = `${c.file}#${m[1]}`;

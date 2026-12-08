@@ -12,6 +12,7 @@ import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution, type AttributionConfig } from "./attribution/attribution.js";
+import { LINE_BREAK, readText, rewriteText } from "./text/lines.js";
 
 export interface InitOptions {
   root: string;
@@ -190,9 +191,9 @@ export function initProject(options: InitOptions): InitReport {
 
   // .gitignore: the ledger is local state, never committed.
   const gitignore = path.join(root, ".gitignore");
-  const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
-  if (!existing.split("\n").some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
-    writeFileSync(gitignore, existing + (existing && !existing.endsWith("\n") ? "\n" : "") + ".orchid/\n");
+  const existing = existsSync(gitignore) ? readText(gitignore) : "";
+  if (!existing.split(LINE_BREAK).some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
+    rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
     (existing ? report.updated : report.created).push(".gitignore");
   } else {
     report.unchanged.push(".gitignore");

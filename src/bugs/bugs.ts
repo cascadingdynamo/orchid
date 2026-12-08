@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -75,7 +76,7 @@ export function normalizeLine(line: string): string {
  * frames of the first stack trace, normalised. Undefined when nothing looks like an error.
  */
 export function bugFingerprint(text: string): { fingerprint: string; title: string } | undefined {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(LINE_BREAK);
   const errors: string[] = [];
   const frames: string[] = [];
   let title: string | undefined;
@@ -109,7 +110,7 @@ export function bugFingerprint(text: string): { fingerprint: string; title: stri
  * the text is empty.
  */
 export function reportFingerprint(text: string): { fingerprint: string; title: string } | undefined {
-  const lines = text.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+  const lines = text.split(LINE_BREAK).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
   if (!lines.length) return undefined;
   if (lines.some((l) => /^at\s/.test(l) || ERROR_HEAD.test(l))) {
     const fp = bugFingerprint(text);
@@ -191,7 +192,7 @@ export function recordBug(ledger: Ledger, config: OrchidConfig, input: RecordInp
   const stream = input.stream_id ?? task?.stream_id ?? null;
   return ledger.transaction(() => {
     let bug = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint) as Bug | undefined;
-    const sample = input.text.split(/\r?\n/).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
+    const sample = input.text.split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
     let fresh = false;
     if (!bug) {
       const id = ledger.db
@@ -273,7 +274,7 @@ export function changedSinceBase(cwd: string, base = "main"): string[] | undefin
   if (!mergeBase) return undefined;
   try {
     const out = git("diff", "--name-only", mergeBase, "HEAD");
-    return out ? out.split("\n") : [];
+    return out ? out.split(LINE_BREAK) : [];
   } catch {
     return undefined;
   }

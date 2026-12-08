@@ -3,6 +3,7 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import { servesOf } from "../direction/record.js";
 import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 export { issueChecklist, taskChecklist } from "./checklist.js";
 
@@ -180,7 +181,7 @@ export function parseVerification(text: string): { proof: string; points: { text
   let section = "";
   let proof = "";
   const points: { text: string; ok: boolean; evidence: string }[] = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(LINE_BREAK)) {
     const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
     if (h) {
       section = h[1]!.toLowerCase();

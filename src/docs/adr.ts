@@ -1,4 +1,3 @@
-import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ADR_LABEL } from "../github/roadmap.js";
 import type { IssueSource } from "../github/issues.js";
@@ -6,6 +5,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { activeDecisions, readDecisions, setFields } from "./decisions.js";
 import type { DocsConfig } from "./docs.js";
 import { decisionTopic } from "./lean.js";
+import { readText, rewriteText } from "../text/lines.js";
 
 /**
  * One decision record per decision. An orchestrator that cannot edit an issue files a new ADR for
@@ -91,10 +91,9 @@ export function findDecisionFile(root: string, docs: DocsConfig, ref: string): {
 /** Append a dated amendment under the file's Amendments section, creating it at the end. */
 export function amendDecisionFile(root: string, file: string, text: string, date: string): void {
   const full = path.join(root, file);
-  const body = readFileSync(full, "utf8");
   const line = `- ${date}: ${text.replace(/\s+/g, " ").trim()}\n`;
   // Amendments stay the file's last section, so appending keeps them together.
-  appendFileSync(full, /^## Amendments$/m.test(body) ? line : `${body.endsWith("\n") ? "" : "\n"}\n## Amendments\n\n${line}`);
+  rewriteText(full, (body) => body + (/^## Amendments$/m.test(body) ? line : `${body.endsWith("\n") ? "" : "\n"}\n## Amendments\n\n${line}`));
 }
 
 /** Mark superseded decision files, pointing at the one that replaces them. */

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Ledger } from "./ledger.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * The warn-mode standard, for every gate (Marc, 2026-12-05: warn mode is there to make an agent
@@ -141,7 +142,7 @@ export function warningLine(ledger: Ledger): string | undefined {
 export function acknowledge(ledger: Ledger, id: string, reason: string, by: string): StoredWarning {
   const w = getWarning(ledger, id);
   if (!w) throw new Error(`No warning ${id}. \`orchid warn list\` shows them.`);
-  const line = reason.trim().split("\n")[0]!;
+  const line = reason.trim().split(LINE_BREAK)[0]!;
   if (line.length < 8) throw new Error("Give a real reason, in one line: why is going ahead right here?");
   const done: StoredWarning = { ...w, reason: line, by, reasonAt: new Date().toISOString() };
   ledger.setSetting(KEY(id), JSON.stringify(done));

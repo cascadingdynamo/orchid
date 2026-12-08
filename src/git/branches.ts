@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import type { PullRequests } from "../forge/pulls.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { GitWorktreeSource, gitState, placeKey } from "./worktrees.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Branch upkeep (owner, 2026-12-04: merged branches piled up). A branch whose work is on the
@@ -199,7 +200,7 @@ export function tidyBranches(p: BranchPlace, o: TidyOptions): TidyReport {
   if (!base) return { done: [], left: [`Nothing tidied: ${p.base} could not be read.`], removed: [] };
   const list = (prefix: string) =>
     git(p.root, ["for-each-ref", "--format=%(refname)", prefix])
-      .out.split("\n")
+      .out.split(LINE_BREAK)
       .filter(Boolean)
       .map((r) => r.slice(prefix.length))
       .filter((n) => n && n !== "HEAD");

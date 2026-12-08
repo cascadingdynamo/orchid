@@ -1,8 +1,9 @@
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { mergeBase } from "../docs/docs.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /** What a branch changed since it left main: per file, the new-file line numbers it added or changed. */
 export interface FileChange {
@@ -27,7 +28,7 @@ const git = (cwd: string, ...args: string[]) => {
 
 /** A file's lines at a commit, or undefined when it did not exist there. */
 export function fileAt(cwd: string, rev: string, file: string): string[] | undefined {
-  return git(cwd, "show", `${rev}:${file}`)?.split("\n");
+  return git(cwd, "show", `${rev}:${file}`)?.split(LINE_BREAK);
 }
 
 /** Code files the branch added or modified (tests included), with their changed lines. */
@@ -35,7 +36,7 @@ export function branchChanges(cwd: string, base?: string): FileChange[] | undefi
   const b = mergeBase(cwd, base);
   if (!b) return undefined;
   const status = new Map<string, string>();
-  for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split("\n")) {
+  for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split(LINE_BREAK)) {
     const [s, f] = line.split("\t");
     if (s && f && CODE_FILE.test(f)) status.set(f, s);
   }
@@ -49,7 +50,7 @@ export function branchChanges(cwd: string, base?: string): FileChange[] | undefi
       for (let i = 0; i < count; i++) lines.add(start + i);
     }
     const before = s === "M" ? fileAt(cwd, b, file) : undefined;
-    out.push({ file, added: s === "A", lines, text: readFileSync(path.join(cwd, file), "utf8").split("\n"), before });
+    out.push({ file, added: s === "A", lines, text: readText(path.join(cwd, file)).split(LINE_BREAK), before });
   }
   return out;
 }

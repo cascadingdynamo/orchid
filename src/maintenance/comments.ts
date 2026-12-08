@@ -1,4 +1,5 @@
 import { branchChanges, commentText, TEST_FILE, type FileChange } from "./diff.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Comment hygiene (Marc, 2026-12-05). Agents read stale comments and add their own, and each
@@ -55,7 +56,7 @@ export function commentProblem(text: string): Omit<CommentFinding, "file" | "lin
 /** Comment problems in text about to be written (an Edit's new_string, a Write's content). */
 export function commentsInText(file: string, text: string, firstLine = 1): CommentFinding[] {
   const out: CommentFinding[] = [];
-  text.split("\n").forEach((line, i) => {
+  text.split(LINE_BREAK).forEach((line, i) => {
     const c = commentText(line, file);
     const p = c !== undefined ? commentProblem(c) : undefined;
     if (p) out.push({ ...p, file, line: firstLine + i, spot: line.trim() });

@@ -12,6 +12,7 @@ import { areaOf, measure, projectAreas } from "./health.js";
 import { docAreas, staleDocs } from "../docs/docs.js";
 import { healthConfig } from "./health-config.js";
 import { sizeTier } from "./file-size.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * The weekly health sweep (design doc, "Maintenance"): the largest files, hotspots where churn
@@ -63,7 +64,7 @@ export function sweepCandidates(ledger: Ledger, config: OrchidConfig, root: stri
   // Hotspots: changed often in the last 90 days, and large.
   const since = new Date(now - 90 * DAY).toISOString().slice(0, 10);
   const churn = new Map<string, number>();
-  for (const f of git(root, "log", `--since=${since}`, "--name-only", "--pretty=format:").split("\n")) if (f && lines.has(f)) churn.set(f, (churn.get(f) ?? 0) + 1);
+  for (const f of git(root, "log", `--since=${since}`, "--name-only", "--pretty=format:").split(LINE_BREAK)) if (f && lines.has(f)) churn.set(f, (churn.get(f) ?? 0) + 1);
   const hot = [...churn].filter(([f, c]) => c >= 5 && (lines.get(f) ?? 0) >= budget / 2).sort((a, b) => b[1] * (lines.get(b[0]) ?? 0) - a[1] * (lines.get(a[0]) ?? 0)).slice(0, 3);
   for (const [file, c] of hot) {
     out.push({ key: `hotspot:${file}`, title: `Simplify ${file}, a hotspot`, why: `changed ${c} times in 90 days and ${lines.get(file)} lines long`, cost: "a task", benefit: "fewer bugs where work keeps landing", area: areaOf(file, areas) });

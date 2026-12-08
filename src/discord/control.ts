@@ -45,6 +45,7 @@ import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
 import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes, type SeenImage } from "../ledger/agent-images.js";
 import { everyTick, type Tick } from "../db/ticks.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
@@ -1638,7 +1639,7 @@ export class ControlBot {
     } finally {
       this.runningActions.delete(q.id);
     }
-    const first = result.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
+    const first = result.output.trim().split(LINE_BREAK).filter(Boolean).at(-1)?.slice(0, 300) ?? "";
     this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
     if (result.code === 0) {
       this.ledger.setSetting(`qran:${q.id}`, new Date().toISOString());
@@ -2259,7 +2260,7 @@ export class ControlBot {
     const questions = this.ledger.listQuestions("open");
     lines.push(questions.length ? `Open questions: ${questions.map((q) => this.links.message(`#${q.id}`, this.ids.inbox, q.discord_message_id)).join(", ")}.` : "No open questions.");
     const cp = this.ledger.latestCheckpoint();
-    if (cp) lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split("\n")[0]!.slice(0, 200)}`);
+    if (cp) lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split(LINE_BREAK)[0]!.slice(0, 200)}`);
     return lines.join("\n");
   }
 

@@ -3,6 +3,7 @@ import { agentPlaceOf, execGit } from "./daemon-git.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 export interface Worktree {
   path: string;
@@ -47,7 +48,7 @@ export function parseWorktreePorcelain(output: string): Worktree[] {
   const blocks = output.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
   blocks.forEach((block, index) => {
     const wt: Worktree = { path: "", bare: false, detached: false, main: index === 0, prunable: false };
-    for (const line of block.split("\n")) {
+    for (const line of block.split(LINE_BREAK)) {
       const space = line.indexOf(" ");
       const key = space === -1 ? line : line.slice(0, space);
       const value = space === -1 ? "" : line.slice(space + 1);

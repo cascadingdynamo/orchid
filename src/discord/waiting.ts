@@ -3,6 +3,7 @@ import { actionLabel } from "../ledger/owner-actions.js";
 import { questionTaskId } from "../ledger/questions.js";
 import { awaitingMerge } from "../streams/next.js";
 import type { Links } from "./links.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * "Waiting on you": one pinned message in #inbox, edited in place, listing only what blocks on
@@ -43,7 +44,7 @@ function verb(q: Question): string {
 }
 
 function short(text: string, n = 90): string {
-  const line = text.split("\n")[0]!.trim();
+  const line = text.split(LINE_BREAK)[0]!.trim();
   return line.length > n ? `${line.slice(0, n - 1)}…` : line;
 }
 

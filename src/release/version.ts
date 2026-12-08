@@ -1,3 +1,4 @@
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Version numbers computed from Conventional Commits, never typed by hand (a large project's decision
  * 0002, made configurable per project). A scheme is a template of tokens:
@@ -44,7 +45,7 @@ const HEADER = /^([a-z]+)(?:\(([^)]+)\))?(!)?: (.+)$/;
 
 /** A Conventional Commit, or undefined for merges and messages that are not one. */
 export function parseCommit(sha: string, message: string): ParsedCommit | undefined {
-  const lines = message.replace(/\r/g, "").split("\n");
+  const lines = message.replace(/\r/g, "").split(LINE_BREAK);
   const subject = lines.find((l) => l.trim())?.trim() ?? "";
   if (/^Merge /.test(subject)) return undefined;
   const m = HEADER.exec(subject);
