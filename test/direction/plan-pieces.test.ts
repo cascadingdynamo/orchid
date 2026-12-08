@@ -8,6 +8,8 @@ import { applyPieces, askPieces, getPiece, goalPieceId, listPieces, PIECE_BATCH,
 import { servesOf } from "../../src/direction/record.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { writeFileSync } from "node:fs";
+import { git } from "../helpers.js";
 import { tempDir, tempRepo, testLedger, testProject } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -178,5 +180,35 @@ describe("the plan, piece by piece (#97)", () => {
     } finally {
       await daemon.stop();
     }
+  });
+
+  it("with no release goal, the orchestrator drafts pieces from the owner's answers, never roadmap tasks", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n## Parser\n\nParse.\n\n## Export\n\nExport.\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "roadmap");
+    expect((await orchid(repo, ["adopt"])).code).toBe(0);
+    let prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toContain("## The first plan");
+    expect(prompt).toMatch(/Wait for the owner's answers \(questions #1, #2, #3\) before drafting/);
+    expect(prompt).not.toContain("## Roadmap sections without a task");
+    expect(prompt).not.toContain("First read the roadmap and add every section");
+    const next = await orchid(repo, ["next"], AGENT);
+    expect(next.out).toMatch(/^No release goals yet\. These sections of .*ROADMAP\.md are input to the first plan, not tasks:\n- Parser\n- Export\nPropose what fits/);
+
+    expect((await orchid(repo, ["question", "answer", "2", "A parser first"])).code).toBe(0);
+    expect((await orchid(repo, ["plan", "apply"])).out).toBe("Applied your answer about the next release (#2).");
+    prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).toContain("- The owner's answer about the next release: A parser first.");
+    expect(prompt).toContain('Draft the plan as pieces from these answers: each release goal first, with\n`orchid plan propose-goal "<name>"');
+    expect(prompt).toContain("Never act on an answer to a piece question yourself, and never add the plan with task add.");
+
+    // Once the owner accepted a goal and no piece is open, the section goes and roadmap gaps are listed as before.
+    await orchid(repo, ["plan", "propose-goal", "Parser"], AGENT);
+    expect((await orchid(repo, ["question", "answer", "4", "Accept"])).code).toBe(0);
+    await orchid(repo, ["plan", "apply"]);
+    prompt = (await orchid(repo, ["prompt"])).out;
+    expect(prompt).not.toContain("## The first plan");
+    expect(prompt).toContain("## Roadmap sections without a task");
   });
 });
