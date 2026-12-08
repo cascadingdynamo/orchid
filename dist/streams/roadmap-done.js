@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 /** The roadmap's set of tasks when Orchid entered; after the owner resumes, the same set does not re-enter. */
 const FIRED_KEY = "idle.roadmapDone.fired";
@@ -24,7 +25,7 @@ function gaps(ledger, config, root) {
     catch {
         return [];
     }
-    return text.includes(GENERATED_ROADMAP) ? [] : roadmapGaps(text, ledger.listTasks(), config.roadmapTasks);
+    return text.includes(GENERATED_ROADMAP) ? [] : roadmapGaps(text, roadmapRefs(ledger), config.roadmapTasks);
 }
 export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, now = new Date()) {
     const idle = idleState(ledger);

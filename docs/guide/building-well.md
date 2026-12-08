@@ -142,6 +142,8 @@ or a move tried again), its warnings whose finding is gone are resolved and drop
 gate's warning keeps one id across commits (commit hashes are left out of its spot). The done
 move, the board, the status page and STATE.md show one line of counts per gate ("Warnings: 3
 open (modularity 2, comments 1)"); `orchid warn list --task <id> --open` lists them in full.
+The line counts only the open warnings of unfinished tasks, in one query, so it takes no longer
+however many finished tasks and their warnings the ledger holds.
 
 ## Modularity checks
 
