@@ -283,11 +283,6 @@ export function branchFiles(cwd: string, base = "main"): { files?: string[]; pro
   }
 }
 
-/** Files changed on the task's branch since it left the main line, or undefined when not known. */
-export function changedSinceBase(cwd: string, base = "main"): string[] | undefined {
-  return branchFiles(cwd, base).files;
-}
-
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
 export function regressionTestCheck(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string): string | undefined {
   const bug = bugForTask(ledger, task.id);
