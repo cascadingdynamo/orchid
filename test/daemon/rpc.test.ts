@@ -407,4 +407,9 @@ describe("a socket's identity (#106)", () => {
     expect(statSync(t.server.path).mode & 0o777).toBe(0o600);
     await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock"), async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
   });
+
+  it.skipIf(process.platform === "win32")("says a worker's socket is still held by its previous start, not by another daemon", async () => {
+    const t = await recording({ bound: A });
+    await expect(serveAgents(t.server.path, async () => 0, { bound: A })).rejects.toThrow(`A previous start of this worker still holds its socket at ${t.server.path}; start it again once that start has ended.`);
+  });
 });

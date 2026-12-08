@@ -95,7 +95,7 @@ describe("copying the owner's local Claude Code files into a place (#265)", () =
     const t = layout();
     const claude = path.join(t.place, ".claude");
     symlinkSync(t.outside, claude);
-    expect(() => copyOwnerSessionFiles(t.root, t.place)).toThrow(`Orchid could not copy the owner's local Claude Code files into ${t.place}: ${claude} is a link; remove the link at ${claude}.`);
+    expect(() => copyOwnerSessionFiles(t.root, t.place)).toThrow(`Orchid could not copy the owner's local Claude Code files into ${t.place}: ${claude} is a link; remove it.`);
   });
 
   it("says why it adds no git exclude lines where .git is a file pointing elsewhere", () => {

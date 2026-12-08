@@ -205,6 +205,28 @@ describe("the worker pool (#106)", () => {
     expect(t.ledger.listEvents({ kind: "worker.started" })[0]!.payload).toMatchObject({ agent: "wa", sandbox: "restricted" });
   });
 
+  it("logs every refusal as worker.refused with its reason: a missing sandbox, a bad id, a busy place", async () => {
+    const t = setup();
+    t.runner.support = { supported: false, missing: ["bwrap"], reason: "no sandbox here" };
+    await expect(t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/^Not starting wa: /);
+    t.runner.support = { supported: true, missing: [] };
+    t.ledger.db.prepare("INSERT INTO agents (id, role, worktree_path, status, started_at, updated_at, kind) VALUES (?, 'worker', ?, 'queued', 'x', 'x', 'implementer')").run("../x", t.place("c"));
+    await expect(t.pool.start({ agent: "../x", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/is not a name/);
+    t.runner.script = () => new Promise(() => {});
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    t.ledger.registerAgent({ id: "wr", role: "worker", kind: "reviewer", worktree_path: t.a.worktree_path!, status: "queued" });
+    await expect(t.pool.start({ agent: "wr", type: "orchid:reviewer", prompt: "x" })).rejects.toThrow(/wa is running/);
+    const refused = t.ledger.listEvents({ kind: "worker.refused" }).map((e) => e.payload as { agent: string; reason: string; place?: string });
+    expect(refused).toHaveLength(3);
+    expect(refused).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ agent: "wa", place: t.a.worktree_path, reason: expect.stringMatching(/^Not starting wa: /) }),
+        expect.objectContaining({ agent: "../x", reason: expect.stringContaining("is not a name") }),
+        expect.objectContaining({ agent: "wr", place: t.a.worktree_path, reason: expect.stringContaining("wa is running") }),
+      ]),
+    );
+  });
+
   it("keeps a turned-off skill off in a worker's place: the owner's local settings are copied in, and git ignores them (#265)", async () => {
     const t = setup();
     t.runner.script = () => new Promise(() => {});
@@ -275,6 +297,90 @@ describe("the worker pool (#106)", () => {
     const info = await second;
     expect(t.ledger.getAgent("wa")!.session_id).toBe(info.session);
     expect(t.runner.sessions.map((s) => s.options.firstMessage)).toEqual(["y"]);
+  });
+
+  it("puts the row back as the stop happens, and a restart serves its socket only once the stopped start has let go of it", async () => {
+    const t = setup();
+    const { pool, gates, closed } = gatedPool(t);
+    const first = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    await pool.stop("wa");
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "queued", session_id: null });
+    const second = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "y" });
+    expect(t.ledger.getAgent("wa")!.status).toBe("running");
+    // The first start still waits for its socket: the restart does not serve the same path meanwhile.
+    expect(gates).toHaveLength(1);
+    gates[0]!();
+    await expect(first).rejects.toThrow("Orchid stopped while wa was starting.");
+    expect(closed).toHaveLength(1);
+    expect(gates).toHaveLength(2);
+    gates[1]!();
+    const info = await second;
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: info.session });
+    expect(t.runner.sessions.map((s) => s.options.firstMessage)).toEqual(["y"]);
+  });
+
+  it("leaves the row as it was before both starts when a restart after a stop fails too", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    const gates: (() => void)[] = [];
+    let n = 0;
+    const pool = new WorkerPool({
+      project: t.project,
+      config: DEFAULT_CONFIG,
+      runner: t.runner,
+      pluginDir: () => PLUGIN,
+      serve: async (socket, bound) => {
+        const i = n++;
+        await new Promise<void>((r) => gates.push(r));
+        if (i === 1) throw new Error("the socket folder is full");
+        return serveAgents(socket, async () => 0, { bound });
+      },
+      permissions: () => async () => ({ allow: true }),
+    });
+    onCleanup(() => pool.stopAll().then(() => undefined));
+    const first = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    await pool.stop("wa");
+    const second = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "y" });
+    gates[0]!();
+    await expect(first).rejects.toThrow("Orchid stopped while wa was starting.");
+    gates[1]!();
+    await expect(second).rejects.toThrow("the socket folder is full");
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "queued", session_id: null });
+    expect(pool.list()).toEqual([]);
+    expect(t.runner.sessions).toHaveLength(0);
+  });
+
+  it("lets a blind reviewer stopped mid-start start again at once, with the new start's session bound", async () => {
+    const t = setup();
+    const { pool, gates } = gatedPool(t);
+    t.ledger.registerAgent({ id: "wr", role: "worker", kind: "reviewer", worktree_path: t.place("r"), status: "queued" });
+    bindReviewer(t.ledger, "wr", "s1");
+    const first = pool.start({ agent: "wr", type: "orchid:blind-reviewer", prompt: "one" });
+    await pool.stop("wr");
+    const second = pool.start({ agent: "wr", type: "orchid:blind-reviewer", prompt: "two" });
+    gates[0]!();
+    await expect(first).rejects.toThrow("Orchid stopped while wr was starting.");
+    gates[1]!();
+    const info = await second;
+    expect(t.ledger.getAgent("wr")).toMatchObject({ status: "running", session_id: info.session });
+    expect(claimReviewerSession(t.ledger, "wr", "other")).toBe(false);
+    expect(t.runner.sessions.map((s) => s.options.firstMessage)).toEqual(["two"]);
+  });
+
+  it("restarts a worker stopped mid-start on its real socket without tripping over the first start's socket", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    const first = t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+    await t.pool.stop("wa");
+    const second = t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "y" });
+    await expect(first).rejects.toThrow("Orchid stopped while wa was starting.");
+    const info = await second;
+    expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: info.session });
+    expect(t.runner.sessions.map((s) => s.options.firstMessage)).toEqual(["y"]);
+    // The socket is the second start's, and it answers: the first start's close left it alone.
+    const code = await callDaemon(info.socket!, { argv: ["status"], cwd: t.repo, identity: { role: "orchestrator" } }, { out: () => {}, err: () => {}, stdin: async () => "" });
+    expect(code).toBe(0);
+    expect(t.seen.at(-1)).toMatchObject({ role: "worker", agent: "wa", session: info.session });
   });
 
   it("frees a blind reviewer's session claim when its start fails, so it can start again", async () => {

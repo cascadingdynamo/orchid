@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { localExec, type ProjectExec } from "../jobs/exec.js";
@@ -314,8 +314,12 @@ export async function serveAgents(socketPath: string, handler: AgentHandler, opt
     mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
     chmodSync(path.dirname(socketPath), 0o700);
     if (existsSync(socketPath)) {
-      if (await answers(socketPath)) throw new Error(`Another Orchid daemon already listens at ${socketPath}.`);
-      unlinkSync(socketPath);
+      if (await answers(socketPath)) {
+        // A bound socket is one worker's: what holds it is that worker's previous start, still closing.
+        throw new Error(options.bound !== undefined ? `A previous start of this worker still holds its socket at ${socketPath}; start it again once that start has ended.` : `Another Orchid daemon already listens at ${socketPath}.`);
+      }
+      // Gone already when something else removed the stale file meanwhile.
+      rmSync(socketPath, { force: true });
     }
   }
   const server = net.createServer((socket) => serveConnection(socket, handler, o));
@@ -333,13 +337,9 @@ export async function serveAgents(socketPath: string, handler: AgentHandler, opt
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
-        if (unix) {
-          try {
-            unlinkSync(socketPath);
-          } catch {
-            // Already gone.
-          }
-        }
+        // libuv removes a listening socket's file as it closes, whoever's file it is by then: one
+        // worker's starts therefore take turns on its path (WorkerPool waits for a stopped start).
+        if (unix) rmSync(socketPath, { force: true });
       }),
   };
 }
