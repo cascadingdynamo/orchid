@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { OWNER } from "../../src/authority/index.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -8,7 +9,8 @@ import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pul
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
-import { landReady, protectedHold } from "../../src/streams/land.js";
+import { landReady, protectedFilesChanged, protectedHold } from "../../src/streams/land.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
@@ -606,6 +608,46 @@ describe("protected files on a branch", () => {
     expect(held.hold).toBe(`Orchid can't tell whether it changes protected files, because git could not list the files ${w.head().slice(0, 7)} changes since ${base.slice(0, 7)}, so it waits.`);
     expect(held.question).toBeUndefined();
     expect(env.ledger.listQuestions("open")).toEqual([]);
+  });
+
+  it("waits, with no digest, when git can't show a protected file's change, so one yes never covers another change (#308)", () => {
+    const repo = tempRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    const empty = createHash("sha256").update("").digest("hex").slice(0, 16);
+    const digests: string[] = [];
+    for (const body of ['{"permissions":{"allow":["Bash(ls)"]}}', '{"permissions":{"allow":["Bash(*)"]}}']) {
+      git(repo, "checkout", "-q", "-B", "b", base);
+      mkdirSync(path.join(repo, ".claude"), { recursive: true });
+      writeFileSync(path.join(repo, ".claude", "settings.json"), body);
+      git(repo, "add", "-f", ".claude/settings.json");
+      git(repo, "commit", "-q", "-m", "chore: settings");
+      const head = git(repo, "rev-parse", "HEAD");
+      const read = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(read.problem).toBeUndefined();
+      expect(read.files.map((f) => f.path)).toEqual([".claude/settings.json"]);
+      expect(read.digest).not.toBe(empty);
+      digests.push(read.digest);
+      // The blob is gone (or too big to read): the change can't be shown, so there is nothing to digest.
+      dropObject(repo, `${head}:.claude/settings.json`);
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "", problem: `git could not show what ${head.slice(0, 7)} changes in .claude/settings.json` });
+    }
+    expect(digests[0]).not.toBe(digests[1]);
+  });
+
+  it("waits when git can't read a partly protected file, rather than reading it as empty (#308)", () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "docs: roadmap");
+    const base = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", "-b", "b");
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n\n## Phase 1\n");
+    git(repo, "commit", "-q", "-am", "docs: phase 1");
+    const head = git(repo, "rev-parse", "HEAD");
+    expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    dropObject(repo, `${base}:ROADMAP.md`);
+    dropObject(repo, `${head}:ROADMAP.md`);
+    expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).problem).toBe(`git could not show what ${head.slice(0, 7)} changes in ROADMAP.md`);
   });
 
   it("reads the base from the forge: moving the local base refs onto the branch doesn't hide its protected files", async () => {

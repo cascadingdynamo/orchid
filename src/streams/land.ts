@@ -89,15 +89,32 @@ export function protectedFilesChanged(root: string, config: OrchidConfig, headSh
   const problem = unknownChanges(config, headSha, changed);
   if (problem) return { files: [], stat: "", digest: "", problem };
   const { from, names } = changed;
-  const files = names.flatMap((p) => {
-    const why = protectedChange(p, gitOut(root, ["show", `${from}:${p}`]), gitOut(root, ["show", `${headSha}:${p}`]));
-    return why ? [{ path: p, why }] : [];
-  });
-  if (!files.length || !from) return { files: [], stat: "", digest: "" };
+  if (!from) return { files: [], stat: "", digest: "" };
+  // A change git can't show is never read as empty: that would digest nothing, and one yes would
+  // then cover a different later change (#308). Missing blobs and files over maxBuffer land here.
+  const cantShow = (paths: string[]) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}` });
+  const files: { path: string; why: string }[] = [];
+  for (const p of names) {
+    const before = fileAt(root, from, p);
+    const after = fileAt(root, headSha, p);
+    if (before === null || after === null) return cantShow([p]);
+    const why = protectedChange(p, before, after);
+    if (why) files.push({ path: p, why });
+  }
+  if (!files.length) return { files: [], stat: "", digest: "" };
   const paths = files.map((f) => f.path);
-  const diff = gitOut(root, ["diff", "--no-renames", from, headSha, "--", ...paths]) ?? "";
-  const stat = (gitOut(root, ["diff", "--stat", "--no-renames", from, headSha, "--", ...paths]) ?? "").trim();
-  return { files, stat, digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+  const diff = gitOut(root, ["diff", "--no-renames", from, headSha, "--", ...paths]);
+  const stat = gitOut(root, ["diff", "--stat", "--no-renames", from, headSha, "--", ...paths]);
+  if (diff === undefined || stat === undefined) return cantShow(paths);
+  return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+}
+
+/** A file's text at `rev`: undefined only when git confirms `rev` has no such file, null when git can't read it. */
+function fileAt(root: string, rev: string, file: string): string | undefined | null {
+  const listed = gitOut(root, ["ls-tree", "--name-only", `${rev}^{commit}`, "--", file]);
+  if (listed === undefined) return null;
+  if (!listed.trim()) return undefined;
+  return gitOut(root, ["cat-file", "blob", `${rev}:${file}`]) ?? null;
 }
 
 const protectedKey = (stream: string) => `land.protected:${stream}`;
