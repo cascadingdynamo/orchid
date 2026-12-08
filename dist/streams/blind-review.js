@@ -139,11 +139,21 @@ export function pendingBlindReviews(ledger) {
     const post = streams.map((s) => blindReview(ledger, s.id)).filter((r) => r?.status === "pending");
     return [...pre, ...post];
 }
+/** The files the diff under review changes: from where the stream began to its pinned head (or its branch). */
+export function reviewedFiles(ledger, stream, root) {
+    const r = activeReview(ledger, stream);
+    const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
+    if (!r?.start || !to)
+        return [];
+    const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
+    return out.status === 0 ? (out.stdout ?? "").split("\n").filter(Boolean) : [];
+}
 /**
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.
- * Plans, stream notes, handoffs and agent summaries are left out on purpose.
+ * Plans, stream notes, handoffs and agent summaries are left out on purpose. `around`: what the
+ * diff's areas reach and don't, from the project's doc map (src/docs/hits.ts, #100).
  */
-export function blindBrief(ledger, stream, cmd = "orchid", dir) {
+export function blindBrief(ledger, stream, cmd = "orchid", dir, around = []) {
     const r = activeReview(ledger, stream);
     const s = ledger.getStream(stream);
     if (!s)
@@ -166,6 +176,7 @@ export function blindBrief(ledger, stream, cmd = "orchid", dir) {
             : `- Orchid makes your worktree, detached at the ${pre ? "PR's head" : "landed commit"}, when you are registered: \`${cmd} agent register --role worker --kind reviewer --review ${stream}\`. Install and run there, and nowhere else.`,
         ...(pre ? ["- It changes a critical area, so its PR merges only after you pass it. Your findings go back to the stream as fixes, and its new head gets a fresh review."] : []),
         "",
+        ...around,
         "## Your job",
         "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
         "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it. Run these from your worktree: Orchid takes them as yours only there.",
