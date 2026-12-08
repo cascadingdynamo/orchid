@@ -1,3 +1,5 @@
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 /**
  * Estimated API spend (#142). Claude Code reports each process's running total (the SDK's
  * total_cost_usd, an estimate, not the invoice); Orchid adds the change at every turn end to the
@@ -13,31 +15,116 @@ export function nextMonthStart(now) {
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
 }
 /**
- * Record a turn's spend and return it. The running total restarts at a new process, a /clear or
- * a crash result with zeroes; a total below the last one is a new count, so all of it is new spend.
+ * Where spend the ledger refused waits, beside the ledger (#142). It is a plain file so it does not
+ * depend on the database that failed; it is folded into the ledger once the ledger takes writes.
+ */
+export function pendingSpendFile(dir) {
+    return path.join(dir, "spend-pending.json");
+}
+/** The pending entries; none when there is no file. Throws when the file cannot be read or parsed. */
+function readPending(file) {
+    if (!file)
+        return [];
+    let text;
+    try {
+        text = readFileSync(file, "utf8");
+    }
+    catch (err) {
+        if (err.code === "ENOENT")
+            return [];
+        throw err;
+    }
+    const entries = JSON.parse(text);
+    const ok = (e) => {
+        const p = e;
+        return typeof p === "object" && p !== null && typeof p.sessionId === "string" && typeof p.month === "string" && (p.billing === "api" || p.billing === "subscription") && Number.isFinite(p.usd) && p.usd >= 0;
+    };
+    if (!Array.isArray(entries) || !entries.every(ok))
+        throw new Error(`${file} is not a list of pending spend`);
+    return entries;
+}
+/** Replace the pending entries, atomically (written beside it, then renamed over it); none removes the file. */
+function writePending(file, entries) {
+    if (!entries.length) {
+        rmSync(file, { force: true });
+        return;
+    }
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(entries));
+    renameSync(tmp, file);
+}
+/** The pending spend for a month and billing; NaN when the file cannot be read (so a budget check fails closed). */
+export function pendingSpent(file, month, billing) {
+    try {
+        return readPending(file)
+            .filter((e) => e.month === month && e.billing === billing)
+            .reduce((s, e) => s + e.usd, 0);
+    }
+    catch {
+        return Number.NaN;
+    }
+}
+/** Write entries to the ledger in one transaction, then to the account; the account's failure is returned, not thrown. */
+function commit(i, entries) {
+    i.ledger.transaction(() => {
+        for (const e of entries) {
+            i.ledger.setSessionCost(e.sessionId, (i.ledger.getSession(e.sessionId)?.cost_usd ?? 0) + e.usd);
+            i.ledger.addSpent(e.month, e.billing, e.usd);
+        }
+    });
+    // The account database is shared and may fail; the project's own record and budget check go on without it.
+    try {
+        for (const e of entries)
+            i.account?.addSpend(i.root, e.month, e.usd, e.billing);
+    }
+    catch (err) {
+        return err instanceof Error ? err : new Error(String(err));
+    }
+    return undefined;
+}
+/** Fold pending spend into the ledger. Throws while the ledger still refuses it (the file stays). */
+export function foldPendingSpend(i) {
+    const held = readPending(i.pending);
+    if (!held.length)
+        return { delta: 0 };
+    const accountError = commit(i, held);
+    writePending(i.pending, []);
+    const delta = held.reduce((s, e) => s + e.usd, 0);
+    return accountError ? { delta, accountError } : { delta };
+}
+/**
+ * Record a turn's spend, with any pending spend, and return the turn's. The running total restarts
+ * at a new process, a /clear or a crash result with zeroes; a total below the last one is a new
+ * count, so all of it is new spend. When the ledger refuses the write, the turn goes to the pending
+ * file (if there is one) and the error is thrown: it is counted once the ledger takes writes again,
+ * even from another session. Without a pending file, the next total of the same session counts it.
  */
 export function recordSpend(i) {
     const before = i.last.get(i.sessionId) ?? 0;
     const delta = Math.max(0, i.cost >= before ? i.cost - before : i.cost);
-    if (delta <= 0) {
+    const held = readPending(i.pending);
+    const turn = delta > 0 ? [{ sessionId: i.sessionId, month: monthOf(i.now), billing: i.billing, usd: delta }] : [];
+    if (!held.length && !turn.length) {
         i.last.set(i.sessionId, i.cost);
         return { delta: 0 };
     }
-    const month = monthOf(i.now);
-    i.ledger.transaction(() => {
-        i.ledger.setSessionCost(i.sessionId, (i.ledger.getSession(i.sessionId)?.cost_usd ?? 0) + delta);
-        i.ledger.addSpent(month, i.billing, delta);
-    });
-    // Only once the ledger has it: a failed write leaves the turn to be counted with the next total.
-    i.last.set(i.sessionId, i.cost);
-    // The account database is shared and may fail; the project's own record and budget check go on without it.
+    let accountError;
     try {
-        i.account?.addSpend(i.root, month, delta, i.billing);
+        accountError = commit(i, [...held, ...turn]);
     }
     catch (err) {
-        return { delta, accountError: err instanceof Error ? err : new Error(String(err)) };
+        if (i.pending && turn.length) {
+            writePending(i.pending, [...held, ...turn]);
+            // The pending file has it now: the next total counts from this one.
+            i.last.set(i.sessionId, i.cost);
+        }
+        throw err;
     }
-    return { delta };
+    // Only once the ledger has it: a failed write leaves the turn to be counted later.
+    i.last.set(i.sessionId, i.cost);
+    if (held.length)
+        writePending(i.pending, []);
+    return accountError ? { delta, accountError } : { delta };
 }
 /** Dollars for a line: cents for spend, whole dollars for a whole budget. */
 export function usd(n, cents = false) {
