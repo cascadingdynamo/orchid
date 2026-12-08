@@ -167,6 +167,14 @@ a tracked file (read by the shared shell reader, so quoting, `cd` and `sh -c` co
 project sets it otherwise). Untracked scratch files are not affected. To restore a file, move
 it back.
 
+Before asking, Orchid searches the repo for what points at the paths, since it breaks when they
+move: Markdown and HTML links, `./` and `../` paths resolved from the file that holds them,
+symlinks, and config files (JSON, YAML, TOML, `.env`, `package.json` scripts, CI workflows) that
+name the path or its file name. The approval card lists each one (file, line and kind), up to
+ten and then a count of the rest, or says no references were found in the repo. It skips `.git`,
+`node_modules`, `.orchid` and the archive folder. Cron jobs, systemd units and other repos are
+out of its sight, and the card says so.
+
 A move whose target differs only in letter case from a name already in the archive folder (on
 disk or tracked by git) is refused, naming both: on macOS and Windows `Old.md` and `old.md` are
 the same file, so one would overwrite the other. An approved request that hits this is marked
