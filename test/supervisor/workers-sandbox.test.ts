@@ -84,7 +84,7 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       runner,
       pluginDir: () => path.resolve("plugin"),
       serve: (socket, bound) => serveAgents(socket, async () => 0, { bound }),
-      permissions: () => async () => ({ allow: true }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     });
     const place = (n: string) => {
       const d = path.join(worktreesRoot(repo), n);

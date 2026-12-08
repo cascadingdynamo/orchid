@@ -2,7 +2,6 @@ import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
 import { credentialPaths, hiddenRead, sandboxPlan } from "../authority/sandbox.js";
-import { baseOf as baseOfCfg, remoteOf as remoteOfCfg } from "../streams/landed.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { learnRatio } from "../streams/ratio.js";
 import { randomUUID } from "node:crypto";
@@ -20,7 +19,7 @@ import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import type { LoginKind } from "./auth.js";
-import { sessionEnv } from "./session-env.js";
+import { sessionStartOptions, type SessionHooks } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
@@ -33,7 +32,7 @@ import { existsSync } from "node:fs";
 import { actorRuns, idleHolds, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { approve, backupTick, before, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
+import { approve, backupTick, before, prepareSandbox, sandboxInput, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 
@@ -42,6 +41,15 @@ export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "h
 
 /** Who a session is, for its permissions: the orchestrator, or a worker in a session of its own (#106). */
 export type SessionIdentity = { role: "orchestrator" } | WorkerIdentity;
+
+/**
+ * Which agent a session's call is: a worker's own session is always that worker; in the
+ * orchestrator's, a subagent by the SDK's agentId, else the orchestrator. Skills, refusals and hidden
+ * reads are all keyed on it, so a skill one call starts is the skill the next call runs under.
+ */
+export function agentOf(identity: SessionIdentity, ctx: { agentId?: string }): string {
+  return identity.role === "worker" ? identity.agent : (ctx.agentId ?? identity.role);
+}
 
 export interface SupervisorListener {
   /** The orchestrator said something. Every step's text: for logs, not for Discord. */
@@ -337,7 +345,7 @@ export class Supervisor {
       this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
       this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
     }
-    const next = sandboxPlan({ root, config: this.options.config.agentSandbox, base: baseOfCfg(this.options.config), remote: remoteOfCfg(this.options.config), support: { supported: true, missing: [] }, orchidRoot: orchidRoot(), env: this.ownEnv(), plugins: readLoaded(this.ledger)?.plugins.map((p) => p.path) });
+    const next = sandboxPlan(sandboxInput(root, this.options.config, { supported: true, missing: [] }, this.ledger, this.ownEnv()));
     if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
     this.sandboxPlan = next;
     try {
@@ -375,7 +383,7 @@ export class Supervisor {
       env,
       ownEnv: this.ownEnv(),
       serve: options.serveWorker,
-      permissions: (identity) => this.sessionPermissions(identity),
+      hooks: (identity, plan) => this.sessionHooks(identity, () => plan),
       turnEnded: (session, event) => this.workerTurnEnded(session, event),
       rateLimit: (limit) => {
         this.noteUsage(limit);
@@ -678,37 +686,27 @@ export class Supervisor {
 
     const id = randomUUID();
     const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions" });
-    const session = runner.start({
-      // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
-      // session's (always writable) cwd (src/git/admin.ts).
-      cwd: this.orchestratorCwd(),
-      sessionId: id,
-      systemPromptAppend: prompt,
-      firstMessage:
-        firstMessage ??
-        (source === "startup"
-          ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
-          : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
-      sandbox: plan.settings,
-      env: sessionEnv({
+    const session = runner.start(
+      sessionStartOptions({
         config,
-        root: project.paths.root,
-        orchidDir: project.paths.dir,
-        planEnv: plan.env,
-        extra: this.options.env,
-        identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR] },
+        // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
+        // session's (always writable) cwd (src/git/admin.ts).
+        cwd: this.orchestratorCwd(),
+        sessionId: id,
+        systemPromptAppend: prompt,
+        firstMessage:
+          firstMessage ??
+          (source === "startup"
+            ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
+            : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
+        plan,
+        env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR] } },
         pluginDir,
+        claudeExecutable: this.options.claudeExecutable,
+        // The orchestrator's plan is refreshed before its commands (refreshSandbox): judged against the current one.
+        hooks: this.sessionHooks({ role: "orchestrator" }, () => this.sandboxPlan),
       }),
-      claudeExecutable: this.options.claudeExecutable,
-      permissionMode: config.permissionMode,
-      model: config.model,
-      allowedTools: config.allowedTools,
-      plugins: pluginDir ? [pluginDir] : undefined,
-      settingSources: ["user", "project", "local"],
-      canUseTool: this.sessionPermissions({ role: "orchestrator" }),
-      onSkill: (name, ctx) => this.skillStarted(ctx.agentId ?? "orchestrator", name),
-      afterBash: (command, output, ctx) => this.sandboxHid(command, output, ctx),
-    });
+    );
     this.session = session;
     this.sessionId = id;
     // Skills belong to the session that started them.
@@ -730,16 +728,29 @@ export class Supervisor {
   }
 
   /**
+   * How a session is answered and watched, the orchestrator's and each worker's alike (#317): its
+   * permission requests, the skills it starts and its Bash output, all keyed on the same agent
+   * (agentOf) and judged against that session's own sandbox plan.
+   */
+  private sessionHooks(identity: SessionIdentity, plan: () => SandboxPlan | undefined): SessionHooks {
+    return {
+      canUseTool: this.sessionPermissions(identity, plan),
+      onSkill: (name, ctx) => this.skillStarted(agentOf(identity, ctx), name),
+      afterBash: (command, output, ctx) => this.sandboxHid(plan(), command, output, { agent: agentOf(identity, ctx), failed: ctx.failed }),
+    };
+  }
+
+  /**
    * How a session's permission requests are answered (its `canUseTool`): idle, skills, the policy
    * (decidePermission), the snapshot before a write and the owner's approval. `identity` is the
    * session's own: the orchestrator, or a worker in a session of its own (#106). The orchestrator's
    * subagents (Explore, Plan, or a worker without a supervisor) are told apart by the SDK's agentId.
    */
-  private sessionPermissions(identity: SessionIdentity): NonNullable<StartOptions["canUseTool"]> {
+  private sessionPermissions(identity: SessionIdentity, plan: () => SandboxPlan | undefined): NonNullable<StartOptions["canUseTool"]> {
     const { project, config } = this.options;
     const worker = identity.role === "worker" ? identity : undefined;
     return async (tool, input, ctx) => {
-      const who = worker?.agent ?? ctx.agentId ?? identity.role;
+      const who = agentOf(identity, ctx);
       if (tool === "Agent" || tool === "Task") {
         // Orchid's workers run in sessions of their own, each with its own sandbox and socket (#106).
         // A subagent of the orchestrator's (ctx.agentId) is judged by decidePermission, which refuses it.
@@ -769,7 +780,7 @@ export class Supervisor {
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
       const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
       // The policy tells a worker by its agentId: a worker session's is its own session.
-      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: this.sandboxPlan?.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
+      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
@@ -815,12 +826,12 @@ export class Supervisor {
    * per credential folder, keyed in the ledger so a restart does not post it again; an unconfirmed one
    * leaves the key alone, and anything else needs no one (#285).
    */
-  private sandboxHid(command: string, output: string, ctx: { agentId?: string; failed: boolean }): string | undefined {
-    const fs = this.sandboxPlan?.mode === "sandboxed" ? this.sandboxPlan.settings?.filesystem : undefined;
+  private sandboxHid(plan: SandboxPlan | undefined, command: string, output: string, ctx: { agent: string; failed: boolean }): string | undefined {
+    const fs = plan?.mode === "sandboxed" ? plan.settings?.filesystem : undefined;
     const hit = fs ? hiddenRead(command, output, fs) : undefined;
     if (!hit) return undefined;
     const confirmed = hit.named && hit.inError && ctx.failed;
-    this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: ctx.agentId ?? "orchestrator", access: hit.access, confirmed }, "supervisor");
+    this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: ctx.agent, access: hit.access, confirmed }, "supervisor");
     const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
     const credential = credentialPaths(this.ownEnv()).find((c) => under(hit.path, c));
     if (credential) {
