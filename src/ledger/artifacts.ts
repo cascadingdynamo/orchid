@@ -1,10 +1,12 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { crc32, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
+import { crc32, gzipSync } from "node:zlib";
 import { credentialPath } from "./agent-images.js";
 import { readInsideOnce } from "./images.js";
 import type { Ledger } from "./ledger.js";
-import { embeddedStreams, inflateWhole, type Span } from "./embedded.js";
+import { embeddedStreams, type Span } from "./embedded.js";
+import { SCAN_LIMITS, ScanBudget, type ScanLimits } from "./scan-budget.js";
+import { scanArtifact, type ScanOptions } from "./artifact-scan.js";
 
 /**
  * Spike artifacts (#136): `orchid share` posts a file a spike made (an HTML prototype, a zip, a
@@ -28,8 +30,6 @@ import { embeddedStreams, inflateWhole, type Span } from "./embedded.js";
 export const ARTIFACT_POSTED = "artifact.posted";
 /** Read and checked whole up to this size; a bigger file stays on this machine, posted by path and size. */
 export const ARTIFACT_READ_MAX = 100 * 1024 * 1024;
-/** What one artifact may unpack to in all while it is checked, against zip bombs. */
-const UNPACK_MAX = 200 * 1024 * 1024;
 
 export interface ArtifactFile {
   /** The copy under `.orchid/artifacts`, or the original when it is kept here only. */
@@ -292,37 +292,6 @@ interface Entry {
   data: Buffer;
 }
 
-/** What one artifact may unpack to in all, counted on the bytes actually inflated, against zip bombs. */
-class Unpacked {
-  left: number;
-  constructor(
-    readonly label: string,
-    readonly limit: number,
-  ) {
-    this.left = limit;
-  }
-  private over(): Error {
-    return new Error(`${this.label} unpacks to more than ${+(this.limit / 1048576).toFixed(3)} MB, which Orchid will not check.`);
-  }
-  /** Inflate with the room left as the hard limit; the declared sizes in headers are not trusted. */
-  inflate(fn: (b: Buffer, o: { maxOutputLength: number }) => Buffer, raw: Buffer): Buffer {
-    if (this.left <= 0) throw this.over();
-    let out: Buffer;
-    try {
-      out = fn(raw, { maxOutputLength: this.left });
-    } catch (err) {
-      if (err instanceof RangeError || /maxOutputLength|larger than/i.test((err as Error).message)) throw this.over();
-      throw new Error(`${this.label} could not be unpacked to check it: ${(err as Error).message}`);
-    }
-    return this.take(out);
-  }
-  take(data: Buffer): Buffer {
-    this.left -= data.length;
-    if (this.left < 0) throw this.over();
-    return data;
-  }
-}
-
 const unreadableZip = (label: string) => new Error(`${label} looks like a zip but Orchid can't read it, so it isn't shared.`);
 const zip64 = (label: string) => new Error(`${label} is a zip64 archive, which Orchid cannot check. Zip it without zip64.`);
 const LOCAL_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -331,11 +300,11 @@ const LOCAL_SIG = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
  * The files in a zip, unpacked, by every end record in it; throws when there is none, too many, or
  * one that cannot be read and checked.
  */
-function zipEntries(zip: Buffer, label: string, room: Unpacked, layers: Layer[], spans: Span[]): Entry[] {
+function zipEntries(zip: Buffer, label: string, budget: ScanBudget, layers: Layer[], spans: Span[]): Entry[] {
   // Stray end records (in an entry's data, say) are skipped: an extractor that picks one finds no files.
   const ends = zipStructureEnds(zip);
   if (ends.length === 0 || ends.length > ZIP_ENDS_MAX) throw unreadableZip(label);
-  return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, room, layers, spans));
+  return ends.flatMap((eocd) => zipEntriesAt(zip, eocd, label, budget, layers, spans));
 }
 
 /**
@@ -384,7 +353,7 @@ interface Listed {
  * must match once unpacked. Anything else throws.
  */
 /** `spans` gets the byte range of each entry's data in the zip. */
-function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, layers: Layer[], spans: Span[]): Entry[] {
+function zipEntriesAt(zip: Buffer, eocd: number, label: string, budget: ScanBudget, layers: Layer[], spans: Span[]): Entry[] {
   const bad = () => unreadableZip(label);
   if (eocd >= 20 && zip.readUInt32LE(eocd - 20) === 0x07064b50) throw zip64(label);
   const disk = zip.readUInt16LE(eocd + 4);
@@ -457,16 +426,12 @@ function zipEntriesAt(zip: Buffer, eocd: number, label: string, room: Unpacked, 
     if (e.flags & 1) throw new Error(`${label} has an encrypted file (${e.name}), which Orchid cannot check.`);
     const raw = zip.subarray(e.start, e.start + e.packed);
     let data: Buffer;
-    if (e.method === 0) data = room.take(Buffer.from(raw));
+    if (e.method === 0) data = budget.copy(raw);
     else if (e.method === 8) {
       // The deflate stream must use up exactly its packed bytes: nothing may hide after its end.
-      let used = -1;
-      data = room.inflate((b, o) => {
-        const r = inflateRawSync(b, { ...o, info: true }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
-        used = r.engine.bytesWritten;
-        return r.buffer;
-      }, raw);
-      if (used !== raw.length) throw bad();
+      const unpacked = budget.inflateRawExact(raw);
+      if (!unpacked) throw bad();
+      data = unpacked;
     } else throw new Error(`${label} stores ${e.name} in a way Orchid cannot read (method ${e.method}). Use ordinary zip compression.`);
     if (data.length !== e.size || crc32(data) !== e.crc) throw bad();
     for (const name of names) out.push({ name, data });
@@ -512,7 +477,7 @@ function paxRecords(data: Buffer, unreadable: () => Error): Map<string, string> 
  * data, or a pax size that differs from the header's (tar would read the archive differently) is
  * refused.
  */
-function tarEntries(tar: Buffer, label: string, layers: Layer[], spans: Span[] = []): Entry[] {
+function tarEntries(tar: Buffer, label: string, budget: ScanBudget, layers: Layer[], spans: Span[] = []): Entry[] {
   const unreadable = () => new Error(`${label} is not a tar Orchid can read.`);
   const out: Entry[] = [];
   // What the pax and GNU long-name headers say about the next entry.
@@ -520,6 +485,7 @@ function tarEntries(tar: Buffer, label: string, layers: Layer[], spans: Span[] =
   let paxSize: number | undefined;
   for (let at = 0; at + 512 <= tar.length; ) {
     const head = tar.subarray(at, at + 512);
+    budget.work(512);
     // End-of-archive blocks; tar -i reads on past them, so headers after them are read too.
     if (head.every((b) => b === 0)) {
       at += 512;
@@ -530,6 +496,7 @@ function tarEntries(tar: Buffer, label: string, layers: Layer[], spans: Span[] =
     const field = (from: number, len: number) => head.subarray(from, from + len).toString("latin1").replace(/\0.*$/s, "");
     // The text fields on their own lines (name, link target, owner, group, prefix): in the raw
     // header the type flag sits right before the link target, so a secret there has no word start.
+    budget.alloc(512);
     layers.push(Buffer.from([field(0, 100), field(157, 100), field(265, 32), field(297, 32), field(345, 155)].join("\n"), "latin1"));
     const utf8 = (f: string) => Buffer.from(f, "latin1").toString("utf8");
     // The prefix field exists only under POSIX magic; under GNU magic (`ustar  \0`) those bytes are times.
@@ -588,30 +555,30 @@ function tarEntries(tar: Buffer, label: string, layers: Layer[], spans: Span[] =
  * nothing outside the listed files (a stub, trailing bytes, header fields, comments, padding,
  * entries after a tar's end blocks) leaves unchecked.
  */
-function contents(name: string, data: Buffer, label: string, room: Unpacked, layers: Layer[], depth = 0): Entry[] {
+function contents(name: string, data: Buffer, label: string, budget: ScanBudget, layers: Layer[], depth = 0): Entry[] {
   const kind = sniff(name, data);
   if (kind === "opaque") throw new Error(`${label}: Orchid cannot look inside ${path.basename(name)} to check it. Share a zip instead.`);
   // A plain file's compressed text (a PDF's Flate streams, a PNG's zTXt) is scanned as the file (#229).
-  if (kind === "file") return [{ name, data }, ...embedded(name, data, label, room, layers, depth)];
+  if (kind === "file") return [{ name, data }, ...embedded(name, data, label, budget, layers, depth)];
   if (depth > 0) throw new Error(`${label} holds another archive (${name}), which Orchid does not unpack to check. Put its files in the zip directly.`);
   layers.push(data);
-  const inside = (e: Entry) => contents(e.name, e.data, label, room, layers, depth + 1);
+  const inside = (e: Entry) => contents(e.name, e.data, label, budget, layers, depth + 1);
   // An archive's own bytes are read as a picture or PDF too: a PNG or PDF with a zip after it (a
   // polyglot) opens as either, and a stored PDF's streams are in the zip's bytes as they are. Each
   // file the archive holds is a document of its own there, by the range the archive gives it.
   if (kind === "zip" || kind === "tar") {
     const spans: Span[] = [];
-    const files = kind === "zip" ? zipEntries(data, label, room, layers, spans) : tarEntries(data, label, layers, spans);
-    const outer = embedded(name, data, label, room, layers, depth, spans);
+    const files = kind === "zip" ? zipEntries(data, label, budget, layers, spans) : tarEntries(data, label, budget, layers, spans);
+    const outer = embedded(name, data, label, budget, layers, depth, spans);
     // The files inside first, so a secret found in one is named by its file.
     return [...files.flatMap(inside), ...outer];
   }
-  const outer = embedded(name, data, label, room, layers, depth);
-  const inner = room.inflate(gunzipSync, data);
+  const outer = embedded(name, data, label, budget, layers, depth);
+  const inner = budget.gunzip(data);
   layers.push(inner);
   const unzipped = name.replace(/\.svgz$/i, ".svg").replace(/\.tgz$/i, ".tar").replace(/\.gz$/i, "");
   // A gzip holds one file; a tar inside it is read as part of the same archive.
-  return [...(sniff(unzipped, inner) === "tar" ? tarEntries(inner, label, layers).flatMap(inside) : inside({ name: unzipped, data: inner })), ...outer];
+  return [...(sniff(unzipped, inner) === "tar" ? tarEntries(inner, label, budget, layers).flatMap(inside) : inside({ name: unzipped, data: inner })), ...outer];
 }
 
 /** PDF attachments inside one another past this are refused (each is smaller, but the work is bounded). */
@@ -621,11 +588,11 @@ const MAX_ATTACHMENT_DEPTH = 8;
  * What a file holds in compressed streams and encoded strings (src/ledger/embedded.ts), scanned as
  * the file; a PDF's attachment is checked as a file of its own, one level down.
  */
-function embedded(name: string, data: Buffer, label: string, room: Unpacked, layers: Layer[], depth: number, spans: Span[] = []): Entry[] {
-  return embeddedStreams(data, label, (raw) => room.inflate(inflateWhole, raw), spans).flatMap((e) => {
+function embedded(name: string, data: Buffer, label: string, budget: ScanBudget, layers: Layer[], depth: number, spans: Span[] = []): Entry[] {
+  return embeddedStreams(data, label, budget, spans).flatMap((e) => {
     if (!e.attachment) return [{ name, data: e.data }];
     if (depth >= MAX_ATTACHMENT_DEPTH) throw new Error(`${label} has PDF attachments nested too deep for Orchid to check.`);
-    return contents(`${name} (attachment)`, e.data, label, room, layers, depth + 1);
+    return contents(`${name} (attachment)`, e.data, label, budget, layers, depth + 1);
   });
 }
 
@@ -634,15 +601,20 @@ function embedded(name: string, data: Buffer, label: string, room: Unpacked, lay
  * content of the file, of every file inside a zip, gzip or tar, and the raw bytes of the archive
  * and of an unpacked gzip stream as a whole.
  */
-export function artifactProblem(name: string, bytes: Buffer, unpackLimit = UNPACK_MAX): string | undefined {
+export function artifactProblem(name: string, bytes: Buffer, limits: number | Partial<ScanLimits> = {}): string | undefined {
   const label = path.basename(name);
-  const layers: Layer[] = [];
-  let entries: Entry[];
+  // Everything in the try, reading the results too: an error anywhere (a string too long to make,
+  // say) refuses the file, never escapes the check.
   try {
-    entries = contents(name, bytes, label, new Unpacked(label, unpackLimit), layers);
+    return problemIn(name, bytes, label, new ScanBudget(label, { ...SCAN_LIMITS, ...(typeof limits === "number" ? { bytes: limits } : limits) }));
   } catch (err) {
     return (err as Error).message;
   }
+}
+
+function problemIn(name: string, bytes: Buffer, label: string, budget: ScanBudget): string | undefined {
+  const layers: Layer[] = [];
+  const entries = contents(name, bytes, label, budget, layers);
   for (const e of entries) {
     const where = e.name === name ? label : `${e.name} in ${label}`;
     // The name itself is not repeated: it is what holds the secret.
@@ -694,14 +666,14 @@ export class TooBigToCheck extends Error {
 }
 
 /**
- * Read `file` once inside `roots` and check it may be shared. Returns its real path and bytes;
- * throws the refusal, or TooBigToCheck for a file over ARTIFACT_READ_MAX.
+ * Read `file` once inside `roots` and check it may be shared, the check in a worker (artifact-scan.ts).
+ * Returns its real path and bytes; throws the refusal, or TooBigToCheck for a file over ARTIFACT_READ_MAX.
  */
-export function readArtifact(file: string, roots: string[], rel: (real: string) => string): { real: string; bytes: Buffer } {
+export async function readArtifact(file: string, roots: string[], rel: (real: string) => string, scan: ScanOptions = {}): Promise<{ real: string; bytes: Buffer }> {
   const r = readInsideOnce(file, roots, ARTIFACT_READ_MAX, (n) => new TooBigToCheck(file, n), "Save the file inside the worktree you are working in.");
   const relative = rel(r.real);
   if (secretFile(relative)) throw new Error(`${relative} looks like it holds secrets (its name or folder), so it is not shared.`);
-  const problem = artifactProblem(path.basename(r.real), r.bytes);
+  const problem = await scanArtifact(path.basename(r.real), r.bytes, scan);
   if (problem) throw new Error(problem);
   return r;
 }
@@ -740,12 +712,12 @@ export interface ShareInput {
  * bot. `roots` are the places a shared file may come from; `rel` names a path for people and for
  * the credential check. A file too big to check is not copied: it is posted by path and size.
  */
-export function shareArtifact(ledger: Ledger, orchidDir: string, roots: string[], rel: (real: string) => string, input: ShareInput, actor?: string): ArtifactPost {
+export async function shareArtifact(ledger: Ledger, orchidDir: string, roots: string[], rel: (real: string) => string, input: ShareInput, actor?: string): Promise<ArtifactPost> {
   const note = input.note.replace(/\s+/g, " ").trim();
   if (!note) throw new Error("--note is needed: what to look at or try, and any limits, in a sentence or two.");
   let post: Omit<ArtifactPost, "preview" | "revision">;
   try {
-    const { real, bytes } = readArtifact(input.file, roots, rel);
+    const { real, bytes } = await readArtifact(input.file, roots, rel);
     post = { ...keep(ledger, orchidDir, real, bytes), note: note.slice(0, 800), stream: input.stream, task: input.task, agent: input.agent ?? null, kept: false };
   } catch (err) {
     if (!(err instanceof TooBigToCheck)) throw err;
@@ -760,7 +732,7 @@ export function shareArtifact(ledger: Ledger, orchidDir: string, roots: string[]
   }
   let preview: ArtifactFile | null = null;
   if (input.preview) {
-    const p = readArtifact(input.preview, roots, rel);
+    const p = await readArtifact(input.preview, roots, rel);
     const kept = keep(ledger, orchidDir, p.real, p.bytes);
     preview = { file: kept.file, name: kept.name, bytes: kept.bytes };
   }

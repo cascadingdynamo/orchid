@@ -139,21 +139,21 @@ describe("HTML prototypes", () => {
 });
 
 describe("reading a file to share", () => {
-  it("reads it once inside the roots, and refuses a link out of them and a credential path", () => {
+  it("reads it once inside the roots, and refuses a link out of them and a credential path", async () => {
     const root = tempDir();
     const outside = tempDir();
     writeFileSync(path.join(outside, "report.md"), "# Findings\n");
     mkdirSync(path.join(root, "out"), { recursive: true });
     writeFileSync(path.join(root, "out", "report.md"), "# Findings\n");
     const rel = (real: string) => path.relative(root, real).split(path.sep).join("/");
-    expect(readArtifact(path.join(root, "out", "report.md"), [root], rel).bytes.toString()).toBe("# Findings\n");
+    expect((await readArtifact(path.join(root, "out", "report.md"), [root], rel)).bytes.toString()).toBe("# Findings\n");
     symlinkSync(path.join(outside, "report.md"), path.join(root, "out", "linked.md"));
-    expect(() => readArtifact(path.join(root, "out", "linked.md"), [root], rel)).toThrow(/outside the project/);
+    await expect(readArtifact(path.join(root, "out", "linked.md"), [root], rel)).rejects.toThrow(/outside the project/);
     mkdirSync(path.join(root, "secrets"));
     writeFileSync(path.join(root, "secrets", "notes.txt"), "nothing real");
-    expect(() => readArtifact(path.join(root, "secrets", "notes.txt"), [root], rel)).toThrow(/looks like it holds secrets/);
+    await expect(readArtifact(path.join(root, "secrets", "notes.txt"), [root], rel)).rejects.toThrow(/looks like it holds secrets/);
     writeFileSync(path.join(root, ".env"), "FAKE=1");
-    expect(() => readArtifact(path.join(root, ".env"), [root], rel)).toThrow(/looks like it holds secrets/);
+    await expect(readArtifact(path.join(root, ".env"), [root], rel)).rejects.toThrow(/looks like it holds secrets/);
   });
 });
 

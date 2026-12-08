@@ -61,7 +61,11 @@ thrown away.
   reaches other hosts (best effort, not a sandbox). The check fails closed: a PDF that defines an
   object twice, or hides one inside picture data or another stream, is refused. A file is read as a
   PDF once it has an object header (`1 0 obj`); notes, code and logs that only name `stream`,
-  `endstream` or `%PDF-` are shared. Not detected: secrets
+  `endstream` or `%PDF-` are shared. The check has a budget: what a file unpacks and decodes to
+  (200 MB) and the work of walking it (a picture of about 30 million pixels is the most), with
+  sizes taken from the data rather than the headers; over it, the file is refused. It runs in a
+  worker with its own memory and time limits (60 s), and a check that runs out of either refuses
+  the file. Not detected: secrets
   written in UTF-16 or base64, text a PDF draws as glyph IDs (subset or CID fonts, where the
   letters come from the font's own tables), and a zip with more than 64 KB of bytes after its
   end record (#297). A zip made by streaming (`zip out.zip -`) is refused as zip64. Over Discord's upload
