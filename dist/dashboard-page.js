@@ -63,7 +63,7 @@ const STATE_TEXT = {
     paused: { text: "Paused", label: "Paused: resume" },
 };
 const DISABLED_TITLE = {
-    "needs-link": "Open the dashboard link printed in your terminal to change this",
+    "needs-link": "Open the dashboard from Orchid dashboard in your app menu to change this",
     "read-only": "Open the page at 127.0.0.1 on this machine to change this",
 };
 /** The state button. Read-only it still shows the state, disabled. */
@@ -108,7 +108,7 @@ export function renderPage(view, opts) {
 <script>${PAGE_SCRIPT}</script></body></html>`;
 }
 /** The line a read-only page opened on this machine shows: how to get the button working. */
-const READ_ONLY_HINT = "Read-only: to use the state button, open the dashboard link printed in the terminal where <code>orchid supervise</code> runs, or run <code>orchid dashboard --link</code> for a new one.";
+const READ_ONLY_HINT = "Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.";
 const CSS = `:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--mut:#6b5f7a;--surf:#f5eafc;--line:#e2d6f2;--acc:#8060b7;--accInk:#fff;--ok:#1f7a4d;--okbg:#e3f4ea;--crit:#a3122a;--critbg:#fde4e7;--warn:#8a5a00;--warnbg:#fbefd5;--track:#e2d6f2;--okL:#1f9d5c;--idleL:#d99a0b;--focus:#8060b7}
 @media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--mut:#C0B5D0;--surf:#35294a;--line:#46365f;--acc:#a78bd4;--accInk:#1d1629;--ok:#8fe0b4;--okbg:#1f3a2d;--crit:#ffb3be;--critbg:#4a1621;--warn:#f3cf7a;--warnbg:#43341a;--track:#4b3b66;--okL:#4fd18b;--idleL:#f3c04a;--focus:#a78bd4}}
 *{box-sizing:border-box;min-width:0}html{scrollbar-gutter:stable;background:var(--bg)}
@@ -161,10 +161,10 @@ dialog::backdrop{background:rgb(0 0 0 / .15)}dialog p{margin:0 0 12px;font-size:
 .btn{height:32px;min-width:64px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:550 13px system-ui,sans-serif;cursor:pointer}
 .btn:hover{background:var(--surf)}.btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .btn.stop{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 45%,var(--line))}
-.note{position:absolute;right:0;top:38px;margin:0;height:32px;display:flex;align-items:center;white-space:nowrap;padding:0 10px;border-radius:8px;background:var(--warnbg);color:var(--warn);font-size:13px;box-shadow:0 8px 28px rgb(0 0 0 / .18);z-index:3}.note[hidden]{display:none}
+.note{position:absolute;right:0;top:38px;margin:0;height:32px;display:flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100vw - 32px);box-sizing:border-box;padding:0 10px;border-radius:8px;background:var(--warnbg);color:var(--warn);font-size:13px;box-shadow:0 8px 28px rgb(0 0 0 / .18);z-index:3}.note[hidden]{display:none}
 .ro code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .gone{background:var(--surf);border-radius:12px;padding:14px;margin-top:16px}
-@media (max-width:700px){.d{padding:14px}.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}
+@media (max-width:700px){.d{padding:14px}.note{white-space:normal;width:max-content;height:auto;min-height:32px;padding:6px 10px;line-height:1.35}.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}
 .it{grid-template-columns:22px minmax(0,1fr)}.t b{white-space:normal}.act{grid-column:2;justify-content:flex-start;max-width:100%}.tasks{grid-template-columns:minmax(0,1fr);padding-left:28px}}
 @media (prefers-reduced-motion:reduce){.chev{transition:none}}`;
 // The page's script: plain browser JavaScript, no template placeholders inside.
@@ -194,7 +194,7 @@ async function act(project,action,btn){
   note(project,'');
   try{
     const res=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({project,action})});
-    if(!res.ok){note(project,'That did not go through. Reload the page.');return}
+    if(!res.ok){let why='';if(res.status===403){try{why=(await res.text()).trim()}catch(e){}}note(project,why&&why.length<=120&&!why.includes('<')?why:'That did not go through. Reload the page.');return}
     if(action==='stop'){stopped=true;clearTimeout(timer);document.querySelector('main').innerHTML='<p class="gone">Orchid stopped: agents stopped and their work is saved. Start it again with <code>orchid supervise</code>.</p>';document.title='orchid (stopped)';return}
     apply(await res.json());
   }catch(e){note(project,'That did not go through. Reload the page.')}finally{if(btn)btn.removeAttribute('aria-busy')}

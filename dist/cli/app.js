@@ -2216,24 +2216,48 @@ export async function runCli(argv, deps) {
     });
     program
         .command("dashboard")
-        .description("The status page `orchid supervise --dashboard <port>` serves. `--link` prints a new one-time link, in the terminal where orchid supervise runs, that lets this machine's browser use its state button. Owner only.")
-        .option("--link", "print a new one-time link")
+        .description("The status page `orchid supervise --dashboard <port>` serves. `--open` opens it in your browser, signed in so its state button works; the one-time link it uses is never printed. Owner only.")
+        .option("--open", "open the dashboard in your browser, signed in (asks the running dashboard for a new one-time link if needed)")
+        .option("--link", "write a new one-time link to the dashboard's link file (~/.config/orchid/dashboard-link)")
+        .option("--install-launcher", "add Orchid dashboard to your app menu (Linux)")
         .action(async (opts) => {
+        if (opts.installLauncher) {
+            if (isAgentEnv(deps.env))
+                throw new Error("`orchid dashboard --install-launcher` is for the owner's own terminal; agents cannot run it.");
+            if (process.platform !== "linux")
+                throw new Error("The app-menu entry is made on Linux only so far; run `orchid dashboard --open` instead.");
+            const { installLauncher, orchidCommand } = await import("../dashboard-link.js");
+            const { orchidRoot } = await import("../update/update.js");
+            const root = deps.orchidRoot ?? orchidRoot();
+            deps.out(`Added Orchid dashboard to your app menu (${installLauncher({ command: orchidCommand(root), orchidRoot: root, env: deps.env, home: deps.env.HOME })}).`);
+            return;
+        }
+        if (opts.open) {
+            // The owner's own terminal or app menu only: an agent never gets the link, nor asks for one.
+            if (isAgentEnv(deps.env))
+                throw new Error("Only the owner opens the dashboard signed in; agents cannot run `orchid dashboard --open`.");
+            const { dashboardLinkFile, openDashboard, openInBrowser } = await import("../dashboard-link.js");
+            const opened = await openDashboard({ file: dashboardLinkFile(deps.env), openUrl: deps.openUrl ?? openInBrowser, waitMs: deps.dashboardWaitMs });
+            if (!opened)
+                throw new Error("No dashboard answered. Start Orchid with `orchid supervise --dashboard 7420`, then open it again.");
+            deps.out("Opening the dashboard in your browser.");
+            return;
+        }
         if (!opts.link)
-            throw new Error("Use `orchid dashboard --link` for a new one-time link to the dashboard.");
+            throw new Error("Use `orchid dashboard --open` to open the dashboard in your browser, signed in.");
         requireOwner(me(), "dashboard.link");
         const { printDashboardLink } = await import("../dashboard.js");
         // Only the daemon's own process runs the dashboard: there the owner's Discord Run lands.
         if (!printDashboardLink())
-            throw new Error("No dashboard runs in this Orchid. Start one with `orchid supervise --dashboard 7420`; it prints the link.");
-        deps.out("A new one-time dashboard link is printed in the terminal where orchid supervise runs.");
+            throw new Error("No dashboard runs in this Orchid. Start one with `orchid supervise --dashboard 7420`.");
+        deps.out("A new one-time dashboard link is ready: run `orchid dashboard --open`, or use Orchid dashboard in your app menu.");
     });
     program
         .command("supervise")
         .description("Run the supervisor and the Discord bot until stopped (Ctrl+C).")
         .option("--projects <file>", "JSON list of projects to run together (default: this repository)")
         .option("--no-discord", "run without Discord (alerts go to the terminal)")
-        .option("--dashboard <port>", "serve the status page on 127.0.0.1:<port> (its state button can idle or stop Orchid; open the one-time link it prints to use it)", parseIntStrict)
+        .option("--dashboard <port>", "serve the status page on 127.0.0.1:<port> (its state button can idle or stop Orchid; open it with `orchid dashboard --open` to use it)", parseIntStrict)
         .option("--dashboard-host <names>", "other names the status page may be read by, comma-separated, such as your Tailscale name (read-only there)")
         .option("--watch-only", "mirror the ledger to Discord without running an orchestrator")
         .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
@@ -2290,7 +2314,7 @@ export async function runCli(argv, deps) {
         const ntfy = withOrchidEnv(deps.env).NTFY_URL;
         const notifier = ntfy ? new NtfyNotifier(ntfy) : undefined;
         const { SdkSessionRunner } = await import("../supervisor/sdk.js");
-        const { authProblem, findClaude, loginKind, readAuthStatus } = await import("../supervisor/auth.js");
+        const { authProblem, findClaude, followLogin, loginKind, readAuthStatus, readAuthStatusAsync } = await import("../supervisor/auth.js");
         let login;
         // Make sure the orchestrator will run on the Claude subscription login.
         const claude = findClaude();
@@ -2324,15 +2348,19 @@ export async function runCli(argv, deps) {
         let stop;
         if (opts.dashboard) {
             const { startDashboard } = await import("../dashboard.js");
+            const { dashboardLinkFile } = await import("../dashboard-link.js");
             deps.out(`Dashboard on http://127.0.0.1:${opts.dashboard}`);
-            // It prints its one-time link here, in the owner's terminal, as it starts.
+            // Its one-time link goes to a file only the owner can read, never here: this output may
+            // land in the journal of a service, which agents can read. It says here when the link is ready.
             server = await startDashboard(daemon.projects, opts.dashboard, "127.0.0.1", new JobQueue(defaultJobsDbPath(deps.env)), {
                 onStop: () => {
                     deps.out("Stop asked from the dashboard.");
                     stop?.();
                 },
                 log: deps.out,
-                login,
+                linkFile: dashboardLinkFile(deps.env),
+                // The badges follow a login change: re-read every few minutes, in the background.
+                login: claude ? followLogin(login, async () => loginKind(await readAuthStatusAsync(claude))) : login,
                 allowHosts: opts.dashboardHost?.split(",").map((h) => h.trim()).filter(Boolean),
             });
         }

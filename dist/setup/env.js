@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 /**
@@ -39,7 +39,6 @@ export function readEnvFile(file) {
 /** Merge values into the file (empty values remove a key), readable only by you. */
 export function writeEnvFile(file, values) {
     const merged = { ...readEnvFile(file), ...values };
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const body = [
         "# Orchid's secrets. Written by `orchid setup`; never commit or paste this file.",
         ...Object.entries(merged)
@@ -47,13 +46,25 @@ export function writeEnvFile(file, values) {
             .map(([k, v]) => `${k}=${v}`),
         "",
     ].join("\n");
-    writeFileSync(file, body, { mode: 0o600 });
+    writePrivateFile(file, body);
+}
+/**
+ * Write a file only you can read: the file 0600, its folder 0700 when this makes it, replaced whole. On Windows the
+ * modes do little and the folder's ACL (under %APPDATA%, private to you) applies. The secrets file
+ * and the dashboard's one-time link (src/dashboard-link.ts) are written this way.
+ */
+export function writePrivateFile(file, body) {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // A new file each time (written beside it, then renamed), so it is never readable by others, even for a moment.
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, body, { mode: 0o600 });
     try {
-        chmodSync(file, 0o600);
+        chmodSync(tmp, 0o600);
     }
     catch {
         // Windows: the folder's ACL applies.
     }
+    renameSync(tmp, file);
 }
 /** The environment with Orchid's file filling what is unset. The process environment wins. */
 export function withOrchidEnv(env) {
