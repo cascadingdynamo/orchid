@@ -11,6 +11,12 @@ export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
  * sections, staleness, orphans and code touched without its docs are advice (#140).
  */
 export const blockingDocFindings = (found) => found.filter((f) => !f.advice);
+/**
+ * Working notes (`docs.notes`: plans and stream notes under .orchid/) describe history and propose
+ * commands that don't exist yet, and are untracked agent state CI and a fresh clone lack. What is
+ * found there informs and never fails (#154).
+ */
+export const notesAsAdvice = (config, found) => found.map((f) => (!f.advice && ownsPath(config.notes, f.file) ? { ...f, advice: true } : f));
 export const formatDocFinding = (f) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
 export const IGNORE_LINE = "<!-- docs-check: ignore-next-line -->";
 /** Before a fenced example of another project's setup: skip the whole block. */
@@ -300,7 +306,7 @@ export function checkReferences(root, config, ctx = {}) {
             }
         }
     }
-    return out;
+    return notesAsAdvice(config, out);
 }
 const looksLikeArgument = (w) => /^(a|an|the|to|for|with|and|or|on|in|is|it|then|run|again|first|once|its|their|that|this|now|when|after|before)$/.test(w);
 /** How far a doc grew on this branch, and whether that is worth a word. */
@@ -435,7 +441,7 @@ export function markVerified(root, doc, today = new Date().toISOString().slice(0
 /** Every docs check that needs no generators: touched (against a base), stale, references, size. */
 export function checkDocs(root, config, ctx = {}) {
     const areas = docAreas(root, config);
-    return [
+    return notesAsAdvice(config, [
         ...touchedWithoutDocs(root, areas, ctx.base),
         ...staleDocs(root, areas, config).map(({ check, file, message, advice }) => ({ check, file, message, advice })),
         ...checkReferences(root, config, ctx),
@@ -443,5 +449,5 @@ export function checkDocs(root, config, ctx = {}) {
         ...checkOrphans(root, config, areas),
         ...checkSizes(root, config, ctx.base),
         ...checkStructure(root, config),
-    ];
+    ]);
 }
