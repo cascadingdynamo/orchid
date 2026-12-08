@@ -3,7 +3,7 @@ import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { moveToArchive, requestArchive } from "../archive/archive.js";
+import { moveToArchive, requestArchive, saveRequest } from "../archive/archive.js";
 import { readSkill } from "./skills.js";
 /**
  * Skill management (Marc, 2026-12-05: skills, without "skill creep"). Self-written skills are
@@ -21,6 +21,8 @@ export const SKILL_PREFIX = "orchid-";
 export const DRAFTS = ".orchid/skills/drafts";
 const useKey = (name) => `skill.uses:${name}`;
 const activeKey = (agent) => `skill.active:${agent}`;
+/** The name the Skill tool calls a skill by: plugin skills are `<plugin>:<skill>`. */
+export const usageName = (s) => (s.plugin ? `${s.plugin.split("@")[0]}:${s.name}` : s.name);
 export function skillUse(ledger, name) {
     return JSON.parse(ledger.getSetting(useKey(name)) ?? '{"count":0}');
 }
@@ -41,9 +43,9 @@ export function recordSkillWrite(ledger, agent, file) {
 /** Note first sight of every listed skill (the start of its "unused" clock). */
 export function markSeen(ledger, skills, now = new Date()) {
     for (const s of skills) {
-        const u = skillUse(ledger, s.name);
+        const u = skillUse(ledger, usageName(s));
         if (!u.seen)
-            ledger.setSetting(useKey(s.name), JSON.stringify({ ...u, seen: now.toISOString() }));
+            ledger.setSetting(useKey(usageName(s)), JSON.stringify({ ...u, seen: now.toISOString() }));
     }
 }
 const proposalKey = (name) => `skill.proposal:${name}`;
@@ -235,8 +237,7 @@ function askPluginOff(ledger, input, plugin, detail) {
     const id = `p${Date.now().toString(36)}`;
     const q = ledger.askQuestion({ agent_id: `archive:${id}`, kind: "confirm", text: `Retire ${input.name}? Reason: ${input.reason}\n${detail}`, recommend: "approve", why: "Turning the plugin off is undone by turning it on again." });
     const r = { id, paths: [], reason: input.reason, by: input.by, kind: `skill:${input.name}`, after: { skill: input.name, disablePlugin: plugin }, question: q.id, status: "asked" };
-    ledger.setSetting(`archive.req:${id}`, JSON.stringify(r));
-    ledger.setSetting("archive.index", JSON.stringify([...JSON.parse(ledger.getSetting("archive.index") ?? "[]"), id]));
+    saveRequest(ledger, r);
     return r;
 }
 function readJson(file) {
@@ -306,7 +307,7 @@ export function suggestRetirements(ledger, root, report, days, now = new Date())
     });
     const candidates = [
         ...projectSkills(report).map((s) => ({ name: s.name, skills: [s.name] })),
-        ...report.plugins.filter((p) => p.enabled && !p.required && !p.id.startsWith("orchid@")).map((p) => ({ name: p.id, skills: report.skills.filter((s) => s.plugin === p.id).map((s) => s.name) })),
+        ...report.plugins.filter((p) => p.enabled && !p.required && !p.id.startsWith("orchid@")).map((p) => ({ name: p.id, skills: report.skills.filter((s) => s.plugin === p.id).map(usageName) })),
     ];
     for (const c of candidates) {
         if (!c.skills.length || !quiet(c.skills) || ledger.getSetting(`skill.retire.asked:${c.name}`))
@@ -326,7 +327,7 @@ export function suggestRetirements(ledger, root, report, days, now = new Date())
 export function usageLines(ledger, report, now = new Date()) {
     const retired = new Set(retiredSkills(ledger));
     return report.skills.map((s) => {
-        const u = skillUse(ledger, s.name);
+        const u = skillUse(ledger, usageName(s));
         const ago = u.last ? `${Math.floor((now.getTime() - Date.parse(u.last)) / 86_400_000)}d ago` : "never";
         return `${s.name} (${s.source}${s.plugin ? ` · ${s.plugin}` : ""}): used ${u.count}x, last ${ago}${retired.has(s.name) ? " · retired" : ""}`;
     });
