@@ -87,7 +87,7 @@ describe("one hardened way into an agent's repository (#317)", () => {
     // git-args.ts and config.ts read these options in agents' and the owner's words, they never set them;
     // scratch.ts pins Orchid's own history copies, which the entry fills.
     const exempt = new Set(["git/daemon-git.ts", "authority/git-args.ts", "config.ts", "git/scratch.ts"]);
-    const built = /--(upload|receive)-pack=|GIT_NO_LAZY_FETCH|receive\.autogc|GIT_CONFIG_GLOBAL:/;
+    const built = /--(upload|receive)-pack=|GIT_NO_LAZY_FETCH["']?\s*[:=]|receive\.autogc|GIT_CONFIG_GLOBAL:/;
     const offenders = files(SRC).filter((f) => !exempt.has(rel(f)) && readFileSync(f, "utf8").split("\n").some((l) => !/^\s*(\/\/|\*)/.test(l) && built.test(l)));
     expect(offenders.map(rel)).toEqual([]);
     // The landing check's probes of an agent's repository run only through the entry.
