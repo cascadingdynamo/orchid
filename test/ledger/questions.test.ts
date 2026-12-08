@@ -83,11 +83,18 @@ describe("dedup against answered decisions (#285 F2)", () => {
   const ask = (t: ReturnType<typeof setup>, text: string, more: Record<string, unknown> = {}) =>
     t.ledger.askQuestion({ text, subject: "api-shape", options: ["REST", "RPC"], recommend: "REST", why: "Test reason.", ...more });
 
-  it("refuses a reworded repeat of an answered question with the same subject, quoting the answer", () => {
+  it("refuses a near-identical repeat of an answered question with the same subject, quoting the answer and asking for a check first", () => {
     const t = setup();
     ask(t, "Should the API use REST or RPC for the task list?");
     t.ledger.answerQuestion(1, "REST", OWNER);
-    expect(() => ask(t, "For the task list, should the API use REST or RPC?")).toThrow(/#1 already settled this \(api-shape\): "REST"\. Act on that answer and cite it/);
+    let message = "";
+    try {
+      ask(t, "For the task list, should the API use REST or RPC?");
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/#1 already settled this \(api-shape\): "REST"\./);
+    expect(message).toMatch(/If your question differs in scope \(an amount, file, commit, command or target\), ask again starting with `Changed since #1:`\. If it is the same question, act on #1's answer\./);
     expect(t.ledger.listQuestions()).toHaveLength(1);
     // The refused repeat is recorded, for the owner-load measure (F7).
     expect(t.ledger.listEvents({ kind: "question.repeat_refused" })[0]!.payload).toMatchObject({ id: 1, subject: "api-shape" });
@@ -107,6 +114,41 @@ describe("dedup against answered decisions (#285 F2)", () => {
     expect(ask(t, "The task list now streams live updates to the dashboard; does that change REST versus RPC?").id).toBe(2);
     t.ledger.answerQuestion(2, "REST", OWNER);
     expect(ask(t, "Should the API use REST or RPC for the task list?", { options: ["REST", "RPC", "GraphQL"] }).id).toBe(3);
+  });
+
+  it("an answer never covers a different amount, dependency, file or commit (#295 review)", () => {
+    const t = setup();
+    const spend = (text: string) => t.ledger.askQuestion({ text, subject: "api-spend", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const a = spend("Approve spending $20 on Anthropic API credits for the benchmark run?");
+    t.ledger.answerQuestion(a.id, "Approved", OWNER);
+    const b = spend("Approve spending $200 on Anthropic API credits for the benchmark run?");
+    expect(b.status).toBe("open");
+    t.ledger.answerQuestion(b.id, "Rejected", OWNER);
+    const dep = (text: string) => t.ledger.askQuestion({ text, subject: "deps:web", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const d = dep("Add the runtime dependency lodash to the web package for the date picker?");
+    t.ledger.answerQuestion(d.id, "Approved", OWNER);
+    expect(dep("Add the runtime dependency zod to the web package for the date picker?").status).toBe("open");
+    const file = (text: string) => t.ledger.askQuestion({ text, subject: "protected", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const f = file("Allow editing `src/config.ts` to add the new flag?");
+    t.ledger.answerQuestion(f.id, "Approved", OWNER);
+    expect(file("Allow editing `src/daemon.ts` to add the new flag?").status).toBe("open");
+    const sha = (text: string) => t.ledger.askQuestion({ text, subject: "land-head", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const h = sha("Land web at a1b2c3d with the failing lint warning?");
+    t.ledger.answerQuestion(h.id, "Approved", OWNER);
+    expect(sha("Land web at 9f8e7d6 with the failing lint warning?").status).toBe("open");
+    // The identical question (case and punctuation aside) is still refused, with the earlier answer.
+    t.ledger.answerQuestion(t.ledger.listQuestions().at(-1)!.id, "Approved", OWNER);
+    expect(() => sha("land web at 9f8e7d6 with the failing lint warning")).toThrow(/#\d+ already settled this \(land-head\): "Approved"/);
+    expect(() => spend("Approve spending $20 on Anthropic API credits for the benchmark run?")).toThrow(/already settled this \(api-spend\): "Approved"/);
+    expect(() => spend("Approve spending $200 on Anthropic API credits for the benchmark run?")).toThrow(/already settled this \(api-spend\): "Rejected"/);
+  });
+
+  it("an open question is not taken for another that differs in an amount", () => {
+    const t = setup();
+    const a = t.ledger.ask({ text: "Approve spending $20 on API credits for the benchmark run?", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const b = t.ledger.ask({ text: "Approve spending $200 on API credits for the benchmark run?", kind: "confirm", recommend: "approve", why: "Test reason." });
+    expect(b.outcome).toBe("new");
+    expect(b.question.id).not.toBe(a.question.id);
   });
 
   it("a question that says what changed since the answer is asked again", () => {
@@ -160,9 +202,10 @@ describe("reminders weigh the work a question holds (#285 F5)", () => {
     for (const agent_id of ["land:web", "approval:7", "terminal:confirm", "intent:purpose", "piece:goal/m3", "release:M2"]) expect(reminderPings(q({ agent_id }), undefined), agent_id).toBe(true);
   });
 
-  it("an agent's question pings when it says what it unblocks, and stays quiet when it holds nothing", () => {
+  it("an agent's question with no task pings: a boundary question holds the work even without --unblocks", () => {
     expect(reminderPings(q({ agent_id: "orchestrator", unblocks: "the web stream" }), undefined)).toBe(true);
-    expect(reminderPings(q({ agent_id: "orchestrator" }), undefined)).toBe(false);
+    expect(reminderPings(q({ agent_id: "orchestrator" }), undefined)).toBe(true);
+    expect(reminderPings(q({ agent_id: null }), undefined)).toBe(true);
   });
 
   it("non-urgent matters stay in Waiting on you without a ping: polls, update offers, skill proposals and retirements, decision merges", () => {

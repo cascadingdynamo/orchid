@@ -374,6 +374,19 @@ describe("an answered ratchet escalation covers the exception it named (#285 F3)
     t.p.close();
   });
 
+  it("records the question behind the exception, and withdraws it when the owner changes the Grant answer in the change window", () => {
+    const t = worse();
+    const q = escalateRatchet(t.ledger, t.task, 2, "T1 makes code health worse.");
+    t.ledger.answerQuestion(q.id, "Grant an exception", OWNER);
+    expect(allow(t)).toMatchObject({ granted: true });
+    expect(t.ledger.listEvents({ kind: "ratchet.exception" }).at(-1)!.payload).toMatchObject({ scope: "src/old.ts", grant: q.id, granted: true });
+    t.ledger.changeAnswer(q.id, "Re-plan the task", 60 * 60_000, OWNER);
+    const after = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task: t.task, all: true, write: true });
+    expect(after.open).toHaveLength(1);
+    expect(readBaseline(after.baselineFile)!.notes).toEqual([]);
+    t.p.close();
+  });
+
   it("asks as today for anything the question did not name: another answer, another scope, or a worse value", () => {
     const t = worse();
     const q = escalateRatchet(t.ledger, t.task, 2, "T1 makes code health worse.");

@@ -4,6 +4,19 @@ import path from "node:path";
 import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { Ledger } from "../ledger/ledger.js";
 import { questionTaskId } from "../ledger/questions.js";
+/**
+ * What one measured run's ledger says (#107): the owner's interventions, regressions, the blind
+ * reviews, resets and time spent waiting for a usage limit. Counts only: no question text, answer,
+ * finding title or note is copied out.
+ *
+ * The run's ledger file is never opened. It is copied (with its write-ahead log) to a temporary
+ * folder and read there, because opening a ledger runs its migrations.
+ */
+/**
+ * One event per message Orchid sends the owner: a Discord post and a push (#285 F7). They are
+ * many, so readers of the whole log that do not count them (the work summary, recall) skip them.
+ */
+export const SENT_EVENTS = ["discord.posted", "push.sent"];
 const INTERVENTIONS = ["question.answered", "owner.action", "gate.forced", "orchid.paused", "orchid.resumed"];
 /** An inbox card's buttons, recorded as the owner's own events (src/discord/control.ts). */
 const INBOX_CLICKS = ["task.promoted", "task.dropped", "task.merged"];
@@ -94,8 +107,8 @@ function ownerLoad(ledger, events, answered) {
         refusedRepeats: count("question.repeat_refused"),
         inboxClicks: events.filter(isInboxClick).length,
         reminders: count("question.reminded"),
-        posts: count("discord.posted"),
-        pushes: count("push.sent"),
+        posts: count(SENT_EVENTS[0]),
+        pushes: count(SENT_EVENTS[1]),
         medianAnswerMinutes: minutes.length ? median(minutes) : null,
         tasksHeld: held.size,
     };

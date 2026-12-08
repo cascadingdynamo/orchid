@@ -525,7 +525,7 @@ export class Ledger {
     let refused: RepeatRefused | undefined;
     const planned = (): AskPlan | undefined => {
       try {
-        return planAsk(q, this.listQuestions(), input.text);
+        return planAsk(q, this.listQuestions(), input.text, (a) => this.getAgent(a)?.task_id);
       } catch (err) {
         if (!(err instanceof RepeatRefused)) throw err;
         refused = err;
@@ -539,13 +539,15 @@ export class Ledger {
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
         const before = this.getQuestion(plan.id)!;
+        // A finding on Orchid's shared card keeps Orchid's lead line and says whose it is (#285 F3).
+        const text = plan.finding ? `${before.text.split("\n\nFinding from ")[0]}\n\nFinding from ${plan.finding}: ${q.text}` : q.text;
         this.db
           .prepare(
             "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?",
           )
-          .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
+          .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
         const question = this.getQuestion(plan.id)!;
-        this.event("question.updated", { id: plan.id, from: before.text, why: plan.why });
+        this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
         return { question, outcome: "updated" as const, why: plan.why };
       }
       const info = this.db
@@ -954,12 +956,14 @@ export class Ledger {
     this.event(kind, payload, actor);
   }
 
-  listEvents(options: { kind?: string; limit?: number } = {}): LedgerEvent[] {
+  listEvents(options: { kind?: string; limit?: number; exclude?: readonly string[] } = {}): LedgerEvent[] {
     const limit = options.limit ?? 100;
+    const exclude = options.exclude ?? [];
+    const not = exclude.length ? ` WHERE kind NOT IN (${exclude.map(() => "?").join(", ")})` : "";
     const rows = (
       options.kind
         ? this.db.prepare("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?").all(options.kind, limit)
-        : this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit)
+        : this.db.prepare(`SELECT * FROM events${not} ORDER BY id DESC LIMIT ?`).all(...exclude, limit)
     ) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
     return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
   }

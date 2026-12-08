@@ -1494,10 +1494,11 @@ export class Supervisor {
         for (const q of this.ledger.listQuestions("open")) {
             if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff)
                 continue;
-            this.reminded.add(q.id);
+            // Weighed on every look, not once: a question whose work becomes urgent later still pings.
             const taskId = questionTaskId(q, (a) => this.ledger.getAgent(a)?.task_id);
             if (!reminderPings(q, taskId ? this.ledger.getTask(taskId) : undefined))
                 continue;
+            this.reminded.add(q.id);
             // Once per question across restarts. Discord turns it into an edit of "Waiting on you" and one ping, not an alert.
             if (this.ledger.listEvents({ kind: "question.reminded", limit: 10_000 }).some((e) => e.payload.id === q.id))
                 continue;

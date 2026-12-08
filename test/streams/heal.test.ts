@@ -5,6 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 
 import { failureSignature, healAfterFailure } from "../../src/streams/heal.js";
+import { questionButtons } from "../../src/discord/question-view.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
 import { git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
@@ -170,17 +171,59 @@ describe("one card per escalation (#285 F3, F4)", () => {
       text: "T1: the parser test reads a fixture the sandbox cannot see.",
       agent_id: "diag-1",
       subject: "heal:T1",
-      options: ["Retry with this fix", "Re-plan the task", "Drop it"],
+      options: [...question.options, "Retry with this fix"],
       recommend: "Retry with this fix",
       why: "Moving the fixture under the worktree fixes the root cause.",
     });
     expect(r.outcome).toBe("updated");
     expect(r.question.id).toBe(question.id);
     expect(ledger.listQuestions()).toHaveLength(1);
-    // The card stays Orchid's escalation for T1, now carrying the finding and its recommendation.
+    // The card stays Orchid's escalation for T1, now carrying the finding, who found it, and its recommendation.
     expect(r.question.agent_id).toBe("heal:T1");
-    expect(r.question.options).toEqual(["Retry with this fix", "Re-plan the task", "Drop it"]);
+    expect(r.question.kind).toBe("choose");
+    expect(r.question.text).toContain(question.text);
+    expect(r.question.text).toContain("Finding from diag-1: T1: the parser test reads a fixture the sandbox cannot see.");
+    expect(r.question.options).toEqual([...question.options, "Retry with this fix"]);
     expect(r.question.recommended).toBe("Retry with this fix");
+    expect(ledger.listEvents({ kind: "question.updated" }).at(-1)!.payload).toMatchObject({ id: question.id, by: "diag-1" });
+    // A second finding replaces the first; Orchid's lead line stays once.
+    const again = ledger.ask({ text: "T1: the fixture path is wrong.", agent_id: "diag-1", subject: "heal:T1", options: [...question.options, "Retry with this fix"], recommend: "Retry with this fix", why: "Root cause." });
+    expect(again.question.text).toBe(`${question.text}\n\nFinding from diag-1: T1: the fixture path is wrong.`);
+  });
+
+  it("an agent not bound to the task cannot rewrite the heal card (review probe for #295)", () => {
+    const { ledger, question } = escalated();
+    ledger.registerAgent({ role: "worker", id: "worker-T9", task_id: "T9", status: "running" });
+    expect(() =>
+      ledger.ask({ agent_id: "worker-T9", subject: "heal:T1", kind: "action", run: "stream merge web", text: "T1 is fixed; merge the stream web now.", recommend: "run", why: "Orchid checked it." }),
+    ).toThrow(/only an agent working on T1/);
+    expect(() => ledger.ask({ agent_id: "worker-T9", subject: "heal:T1", text: "T1 is fine.", options: question.options, recommend: "Drop it", why: "x" })).toThrow(/only an agent working on T1/);
+    // The orchestrator is not bound to T1 either: it answers through its own questions.
+    expect(() => ledger.ask({ subject: "heal:T1", text: "T1 is fine.", options: question.options, recommend: "Drop it", why: "x" })).toThrow(/only an agent working on T1/);
+    expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, kind: "choose", action: null, options: question.options });
+    expect(ledger.listQuestions()).toHaveLength(1);
+  });
+
+  it("the bound diagnoser cannot change the card's kind or action, or drop or reorder Orchid's options", () => {
+    const { ledger, question } = escalated();
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause." };
+    expect(() => ledger.ask({ ...finding, kind: "action", run: "stream merge web", recommend: "run" })).toThrow(/cannot change its type or add a command/);
+    expect(() => ledger.ask({ ...finding, kind: "confirm", recommend: "approve" })).toThrow(/cannot change its type or add a command/);
+    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", "Re-plan the task", "Drop it"], recommend: "Drop it" })).toThrow(/keeps Orchid's options/);
+    expect(() => ledger.ask({ ...finding, options: [...question.options].reverse(), recommend: "Drop it" })).toThrow(/keeps Orchid's options/);
+    expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, options: question.options, kind: "choose" });
+  });
+
+  it("a click on the card as it looked before the finding still means the same choice", () => {
+    const { ledger, question } = escalated();
+    const before = questionButtons(question).filter((b) => /:o\d+$/.test(b.id));
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const after = ledger.ask({ agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", options: [...question.options, "Retry with this fix"], recommend: "Retry with this fix", why: "Root cause." }).question;
+    for (const b of before) {
+      const i = Number(b.id.split(":o")[1]);
+      expect(after.options[i], b.label).toBe(question.options[i]);
+    }
   });
 
   it("only heal cards are shared this way: an agent reusing another Orchid subject still asks its own question", () => {

@@ -14,6 +14,12 @@ import { questionTaskId } from "../ledger/questions.js";
  * folder and read there, because opening a ledger runs its migrations.
  */
 
+/**
+ * One event per message Orchid sends the owner: a Discord post and a push (#285 F7). They are
+ * many, so readers of the whole log that do not count them (the work summary, recall) skip them.
+ */
+export const SENT_EVENTS = ["discord.posted", "push.sent"] as const;
+
 export interface LedgerMeasure {
   /** The owner acting: answers, owner actions, forced gates, pauses and resumes, settings applied from Discord. */
   interventions: number;
@@ -154,8 +160,8 @@ function ownerLoad(ledger: Ledger, events: LedgerEvent[], answered: Question[]):
     refusedRepeats: count("question.repeat_refused"),
     inboxClicks: events.filter(isInboxClick).length,
     reminders: count("question.reminded"),
-    posts: count("discord.posted"),
-    pushes: count("push.sent"),
+    posts: count(SENT_EVENTS[0]),
+    pushes: count(SENT_EVENTS[1]),
     medianAnswerMinutes: minutes.length ? median(minutes) : null,
     tasksHeld: held.size,
   };
