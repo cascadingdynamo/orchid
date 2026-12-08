@@ -51,15 +51,30 @@ export function planApproval(ledger, taskId) {
     return q && isYes(q) && /^approved?$/i.test(q.answer ?? "") ? q : undefined;
 }
 /**
- * What the owner approves in a high-risk plan, as a digest: every section but ## Files and
- * ## Test plan, whitespace aside. A different set of touched files, or more tests, is not a
- * departure from the plan on its own (#286 D3); a changed scope, risk or spec is.
+ * A line under ## Files that only names a path: `- src/a.ts`, `` `lib/b.js` ``, `* c.md`. It must
+ * look like one (a folder, an extension or a glob), so a lone word such as "Everything" counts.
+ */
+const isBarePath = (line) => /^[\w./@*{}[\]+~-]+$/.test(line) && /\/|\.\w+$|\*/.test(line);
+/**
+ * What the owner approves in a high-risk plan, as a digest of every line in order, whitespace
+ * aside, headings included (#286 D3). One thing is left out: a line under ## Files that only names
+ * a path, so touching a different set of files is not a departure on its own. Anything else in
+ * Files, all of Test plan, and any added heading count, since prose there can widen the scope.
  */
 export function planFingerprint(text) {
-    const kept = [...planSections(text)]
-        .filter(([name]) => name !== "files" && name !== "test plan" && !name.startsWith("#"))
-        .map(([name, body]) => `${name}\n${body.replace(/\s+/g, " ").trim()}`)
-        .sort();
+    const kept = [];
+    let section;
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.replace(/\s+/g, " ").trim();
+        if (!line)
+            continue;
+        const h = /^#{1,6} (.+)$/.exec(line);
+        if (h)
+            section = h[1].toLowerCase();
+        else if (section === "files" && isBarePath(line.replace(/^[-*+] /, "").replace(/`/g, "")))
+            continue;
+        kept.push(line);
+    }
     return createHash("sha256").update(kept.join("\n")).digest("hex").slice(0, 16);
 }
 const askedKey = (taskId) => `plan.asked:${taskId}`;
