@@ -102,7 +102,7 @@ they end with a compare link. Closed issues come from issue numbers named in the
 
 Commit titles are permanent, so a title that names something you would rather not publish, such
 as another project of yours, would otherwise reach every changelog and release. List those names
-in `release.json` in Orchid's user folder: `~/.config/orchid/release.json` (`$XDG_CONFIG_HOME/orchid`,
+in the release file of Orchid's user folder, `~/.config/orchid/release.json` (`$XDG_CONFIG_HOME/orchid`,
 or `%APPDATA%\orchid` on Windows), next to the `.env` secrets file.
 
 ```json
