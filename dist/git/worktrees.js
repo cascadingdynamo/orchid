@@ -114,10 +114,14 @@ export function mainRepoRoot(cwd) {
         commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
     }
     catch (err) {
-        // git ran and refused (it is not a repository); any other failure keeps its own message.
-        if (typeof err.status !== "number")
-            throw err;
-        throw new Error(`Not in a git repository: ${cwd}. Run \`orchid setup\` here; it offers to make one.`);
+        const stderr = String(err.stderr ?? "").trim();
+        // Outside a repository: say so plainly. Anything else (dubious ownership, a broken repository,
+        // a refusal before git ran) keeps git's own words.
+        if (/not a git repository/i.test(stderr))
+            throw new Error(`Not in a git repository: ${cwd}. Run \`orchid setup\` here; it offers to make one.`);
+        if (stderr)
+            throw new Error(`git could not find the repository at ${cwd}: ${stderr}`);
+        throw err;
     }
     return normalizePath(path.dirname(commonDir));
 }
