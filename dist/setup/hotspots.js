@@ -6,7 +6,7 @@ import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintena
 import { sizeTier } from "../maintenance/file-size.js";
 const git = (root, ...args) => {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
     }
     catch {
         return "";

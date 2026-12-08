@@ -1,5 +1,6 @@
 import { apiLine } from "../streams/spend.js";
 import { modeBadge } from "../authority/sandbox.js";
+import { BACKUP_FAILED } from "../backup/index.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
@@ -886,6 +887,10 @@ export class ControlBot {
                     break;
                 for (const m of (p.messages ?? []))
                     await this.acks.settle({ channelId: m.channelId, id: m.messageId }, DONE);
+                break;
+            case BACKUP_FAILED:
+                // A hook's snapshot failed: told once per place and cause (src/supervisor/sandboxing.ts snapshotFailed).
+                await this.post("alerts", String(p.text ?? ""));
                 break;
             case "worktree.orphan":
                 await this.post("alerts", `Orphan worktree: ${p.path}${p.branch ? ` (${p.branch})` : ""}. No agent owns it. Orchid will not delete it; decide what to do.`);

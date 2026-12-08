@@ -110,7 +110,7 @@ export function moveToArchive(root, paths, note, now = new Date()) {
         mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
         if (tracked(index, rel)) {
             try {
-                execGit(["-C", root, "mv", "-k", rel, target], { stdio: "ignore" });
+                execGit(["-C", root, "mv", "-k", rel, target], { cwd: root, stdio: "ignore" });
             }
             catch {
                 // git refused (a partly tracked folder, say): move it on disk instead.

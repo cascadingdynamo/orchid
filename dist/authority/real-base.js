@@ -6,7 +6,7 @@ const VERIFIED = "base.verified";
 const PROBLEM = "base.problem";
 function git(root, args, timeout) {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
     }
     catch {
         return undefined;

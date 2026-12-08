@@ -12,7 +12,7 @@ import { ownsPath } from "../streams/next.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
 /** Added lines per file between the merge base and the working tree. */
 export function addedLines(cwd, base) {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+    const git = (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
     let mergeBase;
     for (const b of baseRefs(base)) {
         try {

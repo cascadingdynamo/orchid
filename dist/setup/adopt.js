@@ -17,7 +17,7 @@ const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid",
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
 function git(root, ...args) {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return undefined;

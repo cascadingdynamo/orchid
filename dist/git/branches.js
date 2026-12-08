@@ -2,7 +2,7 @@ import { spawnGit } from "./daemon-git.js";
 import { GitWorktreeSource, gitState, placeKey } from "./worktrees.js";
 const short = (tip) => tip.slice(0, 7);
 function git(root, args) {
-    const r = spawnGit(["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
+    const r = spawnGit(["-C", root, ...args], { cwd: root, encoding: "utf8", timeout: 120_000 });
     return { ok: r.status === 0, out: (r.stdout ?? "").trim(), status: r.status };
 }
 const sha = (root, ref) => {

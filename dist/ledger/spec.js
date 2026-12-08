@@ -112,7 +112,7 @@ export function specGate(ledger, config, task, planFile, planText, risk) {
 }
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd, base) {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+    const git = (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
     let mergeBase;
     for (const b of baseRefs(base)) {
         try {

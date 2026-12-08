@@ -15,7 +15,7 @@ export function getUndoPoint(ledger, id) {
 /** In backup.git, which holds every saved tip (the clones' commits are not in the main repository). */
 function isAncestor(root, a, b) {
     try {
-        execGit(["--git-dir", backupDir(root), "merge-base", "--is-ancestor", a, b], { stdio: "ignore" });
+        execGit(["--git-dir", backupDir(root), "merge-base", "--is-ancestor", a, b], { cwd: root, stdio: "ignore" });
         return true;
     }
     catch {

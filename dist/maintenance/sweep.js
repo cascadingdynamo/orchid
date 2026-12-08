@@ -21,7 +21,7 @@ export const MAINTENANCE_LANE = "maintenance";
 const DAY = 86_400_000;
 function git(cwd, ...args) {
     try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
         return "";

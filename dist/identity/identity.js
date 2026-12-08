@@ -141,7 +141,7 @@ export function writePreview(orchidDir, root, catalog, query) {
 // The done gate
 function git(cwd, ...args) {
     try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
         return undefined;

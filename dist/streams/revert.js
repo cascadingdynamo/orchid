@@ -11,7 +11,7 @@ import { revertKey } from "./landed.js";
  * stream: a PR, required checks, then the merge. Nothing is pushed to the base directly.
  */
 function git(cwd, args) {
-    const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", timeout: 120_000 });
+    const r = spawnGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", timeout: 120_000 });
     return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 }
 /** The stream's last merge through Orchid: its PR, the commit merged, and where the base was before. */

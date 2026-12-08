@@ -18,7 +18,7 @@ import { verifiedBase } from "../authority/real-base.js";
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
     try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+        return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     }
     catch {
         return undefined;
@@ -155,7 +155,7 @@ export async function openStreamPr(env, stream) {
         throw new Error(`Stream ${stream} is on ${base} itself; a PR needs a branch of its own.`);
     const remote = remoteOf(config);
     try {
-        execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     }
     catch (err) {
         const text = String(err.stderr || err.message);

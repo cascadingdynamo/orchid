@@ -298,7 +298,7 @@ export function destructiveCommand(command, scope) {
 export function gitWorkState(root, input) {
     const git = (args) => {
         try {
-            return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+            return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         }
         catch {
             return "";

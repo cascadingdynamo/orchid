@@ -14,7 +14,7 @@ import { commandPaths, configKeys, generators } from "./docs.js";
 import { userOmitList } from "../release/omit.js";
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return cwd;

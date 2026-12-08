@@ -195,7 +195,7 @@ function rootCauseTask(ledger, bug, seenIn, why) {
 }
 /** Files changed on the task's branch since it left the main line. */
 export function changedSinceBase(cwd, base = "main") {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const git = (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     let mergeBase;
     for (const b of baseRefs(base === "main" ? undefined : base)) {
         try {

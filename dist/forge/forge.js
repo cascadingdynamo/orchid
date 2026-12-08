@@ -85,7 +85,7 @@ export function makeForge(kind, repo, host = DEFAULT_HOST[kind], setting = {}, r
 }
 function originUrl(root) {
     try {
-        return execGit(["-C", root, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+        return execGit(["-C", root, "remote", "get-url", "origin"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
     }
     catch {
         return undefined;

@@ -379,7 +379,7 @@ export async function runCli(argv, deps) {
             const cfg = loadConfig(p.paths.root);
             const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
             if (!opts.review)
-                spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
+                spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { cwd: p.paths.root, stdio: "ignore" });
             const rev = opts.review ? (activeReview(p.ledger, opts.review)?.head ?? landed) : landed;
             const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
             opts.worktree = checkWorktree(p.paths.root, name, rev);

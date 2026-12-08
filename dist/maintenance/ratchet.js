@@ -26,7 +26,7 @@ export function healthRecord(ledger, taskId) {
 export function healthOn(config) {
     return METRICS.some((m) => config.health.metrics[m].on);
 }
-const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd, base) {
     const git = gitIn(cwd);
@@ -209,7 +209,7 @@ export function runHealthCheck(input) {
     if (input.task) {
         let commit = null;
         try {
-            commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+            commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { cwd: input.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         }
         catch {
             commit = null;

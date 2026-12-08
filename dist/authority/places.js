@@ -15,7 +15,7 @@ export function projectPlaces(root) {
         return hit.places;
     const places = [root];
     try {
-        const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
         for (const line of out.split("\n"))
             if (line.startsWith("worktree "))
                 places.push(line.slice("worktree ".length));
