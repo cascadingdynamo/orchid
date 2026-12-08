@@ -82,7 +82,7 @@ describe("the done gate and the evidence command (#250)", () => {
   }
 
   it("does not count the test command followed by shell operators, since the shell's exit is the last command's", async () => {
-    for (const command of ["npm test || true", "npm test && true", "npm test; true", "npm test | cat", "npm test & wait", "npm test &", "npm test\ntrue", "npm test $(true)", "npm test `true`", "npm test \"$(true)\"", "(npm test)", "node -e 0 || true"]) {
+    for (const command of ["npm test || true", "npm test && true", "npm test; true", "npm test | cat", "npm test & wait", "npm test &", "npm test\ntrue", "npm test $(true)", "npm test `true`", "npm test \"$(true)\"", "(npm test)", "node -e 0 || true", "npm test $'\\'' || true #'", "npm test #'\ntrue #'"]) {
       expect(judged(command), command).toBe(false);
     }
     // And end to end, through orchid run and task done.
@@ -93,7 +93,7 @@ describe("the done gate and the evidence command (#250)", () => {
   });
 
   it("counts operators inside quoted arguments, and redirections, as arguments", async () => {
-    for (const command of ["npm test -- 'a|b'", 'npm test -- "x && y; z"', "npm test -- 'a (b)'", "npm test 2>&1", "npm run test -- --grep 'a|b'"]) {
+    for (const command of ["npm test -- 'a|b'", 'npm test -- "x && y; z"', "npm test -- 'a (b)'", "npm test 2>&1", "npm run test -- --grep 'a|b'", "npm test # comment"]) {
       expect(judged(command), command).toBe(true);
     }
     const repo = project({ release: { enabled: false, checks: ["npm test"] } });

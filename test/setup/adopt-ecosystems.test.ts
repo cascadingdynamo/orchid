@@ -31,7 +31,9 @@ const quietShell: Shell = {
     return { code: 0, stdout: "", stderr: "" };
   },
 };
-const doctor = (repo: string) => runDoctor({ root: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: quietShell, home: tempDir() });
+// A fixed platform with an OS sandbox: native Windows has none, so its doctor has no Network line.
+const doctor = (repo: string, platform: NodeJS.Platform = "linux") =>
+  runDoctor({ root: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: quietShell, home: tempDir(), platform });
 
 describe("adopt drafts only what the project's evidence supports (#250)", () => {
   it("a tests/ folder alone is no Python evidence: dotnet, php and cmake draft no pytest", () => {
@@ -86,15 +88,15 @@ describe("adopt drafts only what the project's evidence supports (#250)", () => 
     const set = fixture({ "main.tf": "", "orchid.config.json": JSON.stringify({ agentSandbox: { allowedDomains: ["registry.terraform.io"] } }) });
     expect(doctor(set).find((c) => c.name === "Network")).toBeUndefined();
     const npm = fixture({ "package.json": "{}\n", "orchid.config.json": "{}\n" });
-    expect(doctor(npm).find((c) => c.name === "Network")).toBeUndefined();    // An empty list is the owner's choice of no network: no line either.
+    expect(doctor(npm).find((c) => c.name === "Network")).toBeUndefined();
+    // An empty list is the owner's choice of no network: no line either.
     const none = fixture({ "main.tf": "", "orchid.config.json": JSON.stringify({ agentSandbox: { allowedDomains: [] } }) });
     expect(doctor(none).find((c) => c.name === "Network")).toBeUndefined();
   });
 
   it("doctor has no Network line where no OS sandbox limits the network", () => {
     const tf = fixture({ "main.tf": "", "orchid.config.json": JSON.stringify({ agentSandbox: { required: false } }) });
-    const onWindows = runDoctor({ root: tf, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: quietShell, home: tempDir(), platform: "win32" });
-    expect(onWindows.find((c) => c.name === "Network")).toBeUndefined();
+    expect(doctor(tf, "win32").find((c) => c.name === "Network")).toBeUndefined();
     expect(doctor(tf).find((c) => c.name === "Network")).toBeDefined();
   });
 

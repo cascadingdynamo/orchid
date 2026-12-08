@@ -165,6 +165,16 @@ describe("unwrapped test commands", () => {
     for (const t of [" || true", " && true", "; true", " | cat", " &", "\ntrue", " (x)", " `x`", ' "$(x)"', " &> out.log", " |& cat"]) expect(hasShellControl(t), t).toBe(true);
     for (const t of [" -- --grep 'a|b'", ' -- "x && y"', " -- 'a (b)'", " -- a\\;b", " 2>&1", " >&2", " >| out.log"]) expect(hasShellControl(t), t).toBe(false);
   });
+
+  it("an ANSI-C quote or a quote inside a comment hides no operator (#250)", () => {
+    // bash reads `$'\''` as one quoted quote, so `|| true` is unquoted; any `$'` counts as control.
+    for (const t of [" $'\\'' || true #'", " $'a'", " #'\ntrue #'", " # a\ntrue"]) expect(hasShellControl(t), t).toBe(true);
+    // A comment runs to the end of its line and is not part of the command.
+    for (const t of [" # comment", " # a && b", " -- 'a #b' # c | d"]) expect(hasShellControl(t), t).toBe(false);
+    expect(shellParts("npm test # a; b")).toEqual(["npm test"]);
+    expect(shellParts("npm test -- $'a;b' && make")).toEqual(["npm test -- $'a b'", "make"]);
+    expect(shellParts("echo a#b; c")).toEqual(["echo a#b", "c"]);
+  });
 });
 
 describe("orchid run and memory (#150)", () => {
