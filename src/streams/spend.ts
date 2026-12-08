@@ -195,8 +195,21 @@ export function recordSpend(i: SpendInput): SpendResult {
     return { delta: 0 };
   }
   if (i.pending && turn.length) {
-    // On disk before anything counts it. If this write fails, nothing has it: the next total counts it.
-    writePending(i.pending, [...held, ...turn]);
+    try {
+      // On disk before anything counts it.
+      writePending(i.pending, [...held, ...turn]);
+    } catch (err) {
+      // The file cannot hold it: still hand it to the ledger and the account, so it is not held only
+      // in memory, then throw. If the ledger refuses too, the next total of this session counts it.
+      const done = commit(i, [...held, ...turn]);
+      i.last.set(i.sessionId, i.cost);
+      try {
+        writePending(i.pending, done.left);
+      } catch {
+        // The file stays as it was: what it held is counted again at the next fold (over, never under).
+      }
+      throw err;
+    }
     // The pending file has it now: the next total counts from this one.
     i.last.set(i.sessionId, i.cost);
   }
