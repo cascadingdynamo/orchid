@@ -156,4 +156,21 @@ describe("orchid CLI", () => {
     expect(orch.code).toBe(1);
     expect(orch.err).toMatch(/orchestrator's/);
   });
+  it("stream update --worktree refuses another stream's place or the orchestrator's, and keeps its own", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "feat1", "--worktree", "s1")).code).toBe(0);
+    expect((await orchid(repo, "stream", "open", "s2")).code).toBe(0);
+    const taken = await orchid(repo, "stream", "update", "s2", "--worktree", path.join(places, "s1"));
+    expect(taken.code).toBe(1);
+    expect(taken.err).toMatch(/stream s1's/);
+    mkdirSync(path.join(places, ".orchestrator"), { recursive: true });
+    const orch = await orchid(repo, "stream", "update", "s2", "--worktree", path.join(places, ".orchestrator"));
+    expect(orch.code).toBe(1);
+    expect(orch.err).toMatch(/orchestrator's/);
+    const streams = JSON.parse((await orchid(repo, "stream", "list", "--json")).out) as { id: string; worktree: string | null }[];
+    expect(streams.find((s) => s.id === "s2")?.worktree ?? null).toBeNull();
+    // A stream's own place is not someone else's.
+    expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
+  });
 });

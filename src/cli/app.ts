@@ -215,6 +215,16 @@ function placeTarget(root: string, cwd: string, v: string): string {
 }
 const PATH_ARGUMENTS = ["file", "files", "paths"];
 
+/**
+ * A stream's place in <project>-worktrees/ (made now, or there already) is one live stream's at a
+ * time, never the orchestrator's: checked by streamPlaceName. Undefined for a worktree elsewhere.
+ */
+function streamPlaceCheck(ledger: Ledger, root: string, stream: string, worktree: string, make: boolean): ReturnType<typeof streamPlaceName> | undefined {
+  if (!make && path.resolve(path.dirname(worktree)) !== path.resolve(normalizePath(worktreesRoot(root)))) return undefined;
+  const live = ledger.listStreams().filter((s) => s.id !== stream && s.status !== "merged" && s.status !== "dropped");
+  return streamPlaceName(root, worktree, live);
+}
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // While a supervisor runs here, a shell without an agent's variables may be an agent that
   // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
@@ -1106,7 +1116,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("open <name>")
-    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode.")
+    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or on a place that is another live stream's or the orchestrator's.")
     .option("--lane <lane>", "fix or feature", "feature")
     .option("--display <name>", "name shown in Discord and the board")
     .option("--branch <branch>")
@@ -1148,17 +1158,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // <project>-worktrees/ (src/git/admin.ts).
       const worktree: string | undefined = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
       const make = !!(worktree && opts.branch && !existsSync(worktree));
-      // A place in <project>-worktrees/, made now or there already, is one stream's at a time.
-      if (worktree && (make || path.resolve(path.dirname(worktree)) === path.resolve(normalizePath(worktreesRoot(p.paths.root))))) {
+      if (worktree) {
         // A place Orchid makes: agents choose only its name, and Orchid computes the path.
-        const live = p.ledger.listStreams().filter((s) => s.id !== name && s.status !== "merged" && s.status !== "dropped");
-        const at = streamPlaceName(p.paths.root, worktree, live);
-        if ("problem" in at) {
+        const at = streamPlaceCheck(p.ledger, p.paths.root, name, worktree, make);
+        if (at && "problem" in at) {
           deps.err(`Refused: ${at.problem}.`);
           taskExit = 1;
           return;
         }
-        if (make) addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
+        if (make && at) addStreamWorktree(p.paths.root, at.name, opts.branch, baseStart(p.paths.root, baseOf(config), remoteOf(config)));
       }
       const created = p.ledger.addStream({
         id: name,
@@ -1207,7 +1215,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("update <name>")
-    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream.")
+    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is another live stream's or the orchestrator's place is refused.")
     .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
     .option("--owns <paths>", "comma-separated path globs", list)
     .option("--branch <branch>")
@@ -1219,6 +1227,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (opts.status === "merged") requireOwner(me(), "stream.merged");
       if (opts.force) requireOwner(me(), "force");
       if (!p.ledger.getStream(name)) throw new Error(`No stream with id ${name}`);
+      const worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
+      const at = worktree ? streamPlaceCheck(p.ledger, p.paths.root, name, worktree, false) : undefined;
+      if (at && "problem" in at) {
+        deps.err(`Refused: ${at.problem}.`);
+        taskExit = 1;
+        return;
+      }
       const requirePr = opts.status === "merged" ? prRequired(p.paths.root, loadConfig(p.paths.root)) : undefined;
       if (requirePr?.on) {
         const config = loadConfig(p.paths.root);
@@ -1272,7 +1287,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         status: opts.status as StreamStatus | undefined,
         owned_paths: opts.owns,
         branch: opts.branch,
-        worktree: opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined,
+        worktree,
       });
       if (opts.status === "merged") afterMerged(p.ledger, name, p.paths.root);
       refresh();
