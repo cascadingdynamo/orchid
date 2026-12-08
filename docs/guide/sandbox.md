@@ -65,9 +65,13 @@ The settings are built in `src/authority/sandbox.ts`:
   - your `agentSandbox.extraDenyRead` paths.
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder. A command that fails with "No such file" on
-  a path in a hidden folder gets a note that the sandbox hid it, and the owner's log records it
-  (`sandbox.hidden_read`, with one alert per folder).
+  write there seems to work but never reaches the real folder. When a command fails with "No such
+  file" on a hidden path, the ledger records it (`sandbox.hidden_read`). The path is taken from the
+  error line itself when it names one, so a failure elsewhere is not blamed on a hidden path the
+  command only wrote to. A path in `~/.claude` also gets the agent a note that the file may exist,
+  so a skill's hidden script does not read as "not installed". A path in a credential folder is
+  posted to #alerts once per folder, remembered in the ledger across restarts. Other hidden paths
+  are only recorded.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json.

@@ -241,21 +241,22 @@ export function formatResidue(r: Residue): string {
 /**
  * Ask to retire a skill: a project skill's folder and its residue move to the archive, a plugin is
  * turned off in the project's settings (its files are not the project's). Nothing happens until the
- * owner approves.
+ * owner approves. `skillOnly` (Orchid's own retire check) looks for no plugin, so a plugin that shares
+ * the skill's name is never turned off.
  */
 export function requestRetire(
   ledger: Ledger,
   root: string,
   report: SkillsReport,
-  input: { name: string; reason: string; by: string; context?: string; recommend?: ArchiveRecommendation },
+  input: { name: string; reason: string; by: string; context?: string; recommend?: ArchiveRecommendation; skillOnly?: boolean },
 ): { request: ArchiveRequest; residue: Residue } {
   const skill = report.skills.find((s) => s.name === input.name);
-  const plugin = report.plugins.find((p) => p.id === input.name || p.id.split("@")[0] === input.name);
+  const plugin = input.skillOnly ? undefined : report.plugins.find((p) => p.id === input.name || p.id.split("@")[0] === input.name);
   if (!skill && !plugin) throw new Error(`No skill or plugin named ${input.name} (orchid skills lists them).`);
   if (skill?.source === "orchid") throw new Error("Orchid's own skills are part of Orchid; they are not retired per project.");
   if (skill && skill.source === "user") throw new Error(`${input.name} is your personal skill (~/.claude/skills), not the project's. Turn it off here with orchid skills disable ${input.name}.`);
   const dir = skill?.source === "project" ? path.relative(root, path.dirname(skill.path)).split(path.sep).join("/") : undefined;
-  const pluginId = plugin?.id ?? skill?.plugin;
+  const pluginId = plugin?.id ?? (input.skillOnly ? undefined : skill?.plugin);
   const res = residue(ledger, root, { name: input.name, plugin: pluginId, dir });
   const paths = [...(dir ? [dir] : []), ...res.files];
   const detail = [input.context ?? "", pluginId ? `The plugin ${pluginId} is turned off for this project (its files are not touched).` : "", formatResidue(res)].filter(Boolean).join("\n");
@@ -390,7 +391,7 @@ export function suggestRetirements(ledger: Ledger, root: string, report: SkillsR
       "Say no to keep it; Orchid will not ask about it again.",
     ].join("\n");
     try {
-      requestRetire(ledger, root, report, { name: s.name, reason: `no sign of use by agents in ${days} days`, by: "orchid", context, recommend: KEEP });
+      requestRetire(ledger, root, report, { name: s.name, reason: `no sign of use by agents in ${days} days`, by: "orchid", context, recommend: KEEP, skillOnly: true });
       asked.push(s.name);
     } catch {
       // Nothing to archive in the project: skip it.

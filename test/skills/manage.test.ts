@@ -156,6 +156,23 @@ describe("the daily retire check (#269)", () => {
     p.close();
   });
 
+  it("never offers to turn off a plugin that shares a managed skill's name", () => {
+    const { repo, p, full } = managedWorld();
+    const clash = () => {
+      const r = full();
+      return { ...r, plugins: [...r.plugins, { id: "orchid-add-job@market", installed: true, enabled: true, required: false, enabledIn: ["user"] }] };
+    };
+    suggestRetirements(p.ledger, repo, clash(), 30, start);
+    expect(suggestRetirements(p.ledger, repo, clash(), 30, later)).toEqual(["orchid-add-job"]);
+    const q = retireQuestions(p)[0]!;
+    expect(q.text).not.toContain("orchid-add-job@market");
+    p.ledger.answerQuestion(q.id, "yes", OWNER);
+    applyApproved(p.ledger, repo, { after: (r) => afterRetire(p.ledger, repo, r) }, later);
+    const settings = path.join(repo, ".claude/settings.json");
+    expect(existsSync(settings) ? JSON.stringify(JSON.parse(readFileSync(settings, "utf8")).enabledPlugins ?? {}) : "{}").not.toContain("orchid-add-job@market");
+    p.close();
+  });
+
   it("never asks again once the owner keeps the skill, and the approval flow is unchanged", () => {
     const { repo, p, full } = managedWorld();
     suggestRetirements(p.ledger, repo, full(), 30, start);

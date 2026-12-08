@@ -30,7 +30,12 @@ The `canUseTool` path stays as a fallback.
 
 The skill's reach is narrower too. The orchestrator's skill ends with its turn. A worker's skill
 keeps the 10-minute window, because a worker can outlive the turn that started it. A refusal while
-a skill runs names the skill and `skillBash`, both to the agent and in #alerts.
+a skill runs names the skill, both to the agent and in #alerts, and names `skillBash` only when the
+skill gets it. Review of #296 narrowed it once more: `skillBash` applies only while a skill that
+bundles code runs (a `scripts/` or `bin/` folder, or a script or executable file beside SKILL.md).
+A skill of instructions alone keeps the role's list. A skill whose folder Orchid cannot find, such
+as Claude Code's own, keeps `skillBash` as before, because refusing it would break a skill Orchid
+cannot see. Active skills are forgotten when a new session starts.
 
 ## Skill and plugin folders are readable in the sandbox (#264)
 
@@ -48,8 +53,13 @@ Nothing new is writable.
 
 When a sandboxed command fails with "No such file" on a path that a denied folder covers and no
 allowed read does, an in-process PostToolUse/PostToolUseFailure hook adds a note to the agent's
-context. It says the file may exist and the sandbox hid it. The ledger gets `sandbox.hidden_read`,
-and #alerts gets one alert per hidden folder per run. scripts/skills-real-run.ts checks this for
+context. It says the file may exist and the sandbox hid it. The ledger gets `sandbox.hidden_read`.
+Review of #296 (owner rule #285: no avoidable alerts) narrowed this. The note goes only to hits in
+`~/.claude`, where skills' scripts live. #alerts hears only of a hit in `credentialPaths()`, once
+per credential folder, keyed in the ledger (`sandbox.hidden_read.alerted:<folder>`) so a restart
+does not post it again. Other hidden paths are only recorded. The path is taken from the failing
+error line when it names one, and only otherwise from the command, with redirect targets left
+out, so an unrelated failure is not blamed on a hidden path the command wrote to. scripts/skills-real-run.ts checks this for
 real (Claude Code 2.1.336): a project, a user and a plugin skill each run their python3 script under
 the sandbox through `skillBash`, while `~/.claude/projects` and the plugin list stay hidden.
 
@@ -68,8 +78,11 @@ server's config. Claude Code sends init at each turn, so the save happens only o
 Skills Orchid finds no file for, such as Claude Code's own, go under "Other". With no session yet,
 the disk read is marked as a guess and leaves out skills that `skillOverrides` turns off.
 
-MCP servers with status `failed` and plugin errors get one #alerts line when the set changes
-(`session.loaded.told`), not one per session. `orchid doctor` gives each its own line. `needs-auth`
+MCP servers with status `failed` and plugin errors are a lasting condition, so they post nothing
+to #alerts (#285, review of #296). `orchid doctor` gives each its own line, and the ledger records
+a `session.load_problems` event when the set changes (`session.loaded.told`). The set is keyed on
+sorted `name:status` and `plugin:type` only, never on message text, so a reworded error is not a
+change. The dashboard has no warnings place for them, so none was added. `needs-auth`
 is left out: claude.ai connectors sit in that state routinely. The plugin paths also feed the
 sandbox's readable plugin folders (#264). The orchestrator prompt no longer sends agents to
 `orchid skills`: their Skill tool already lists exactly what loaded.
@@ -94,6 +107,8 @@ treat frequency as usefulness, and put the owner's plugins up for retirement.
   `/name`, #11). It never calls the skill unused. It recommends keeping it, because inactivity alone
   is no case for archiving. A confirm question needs a recommendation, and approve would claim
   that case.
+- **Never a plugin.** Orchid's check asks `requestRetire` for the skill only, so a plugin that
+  shares a managed skill's name is never turned off.
 - **Never repeated.** Asked once per skill, whatever the answer. A "no" is the recorded decision,
   and time passing is not new evidence. Approval and archiving are unchanged: `requestArchive`
   only gained an optional recommendation.

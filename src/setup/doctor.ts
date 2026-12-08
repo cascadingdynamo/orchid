@@ -15,6 +15,7 @@ import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee 
 import { lockfileIn } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
 import { installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 
@@ -298,7 +299,7 @@ export function loadedChecks(loaded: SessionLoaded | undefined): Check[] {
   return [
     ...loaded.mcpServers
       .filter((m) => m.status === "failed")
-      .map((m): Check => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: "Check the server with `claude mcp get " + m.name + "`, or `/mcp` in a claude session." })),
+      .map((m): Check => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with \`claude mcp get ${quote(m.name)}\`, or \`/mcp\` in a claude session.` })),
     ...loaded.pluginErrors.map((e): Check => ({ name: `Plugin ${e.plugin}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${e.message || e.type}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
   ];
 }

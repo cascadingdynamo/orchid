@@ -183,7 +183,8 @@ describe("skills in supervised sessions", () => {
 
   it("a supervised worker can use a project skill, and a refusal inside it names the skill", async () => {
     const t = setup({ skillBash: ["python3"] }, { pluginDir: false });
-    mkdirSync(path.join(t.repo, ".claude", "skills", "release-notes"), { recursive: true });
+    mkdirSync(path.join(t.repo, ".claude", "skills", "release-notes", "scripts"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "release-notes", "scripts", "notes.py"), "print(1)\n");
     writeFileSync(path.join(t.repo, ".claude", "skills", "release-notes", "SKILL.md"), "---\nname: release-notes\ndescription: Write release notes\n---\nRun python3 scripts/notes.py\n");
     await t.supervisor.start();
     const s = t.runner.current!;
@@ -216,6 +217,40 @@ describe("skills in supervised sessions", () => {
     expect(!refused.allow && refused.message).toMatch(/release-notes skill/);
     expect(!refused.allow && refused.message).toContain("skillBash");
     expect(t.alerts.some((a) => a.includes("While running the release-notes skill") && a.includes("skillBash"))).toBe(true);
+    await t.supervisor.stop();
+  });
+
+  it("gives skillBash only to a skill that bundles code; one with only instructions keeps the role's list", async () => {
+    const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
+    mkdirSync(path.join(t.repo, ".claude", "skills", "style"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "style", "SKILL.md"), "---\nname: style\ndescription: Write in the house style\n---\nUse short sentences.\n");
+    mkdirSync(path.join(t.repo, ".claude", "skills", "notes"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nRun python3 make.py\n");
+    writeFileSync(path.join(t.repo, ".claude", "skills", "notes", "make.py"), "print(1)\n");
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const can = s.options.canUseTool!;
+    s.useSkill("style", "w1");
+    const refused = await can("Bash", { command: "python3 x.py" }, { agentId: "w1" });
+    expect(refused.allow).toBe(false);
+    // The refusal names the skill, but does not suggest skillBash for a skill that runs no code.
+    expect(!refused.allow && refused.message).toMatch(/style skill/);
+    expect(!refused.allow && refused.message).not.toContain("skillBash");
+    s.useSkill("notes", "w2");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(true);
+    await t.supervisor.stop();
+  });
+
+  it("forgets every active skill when a new session starts", async () => {
+    const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.runner.current!.useSkill("release-notes", "w1");
+    expect((await t.runner.current!.options.canUseTool!("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(true);
+    await t.supervisor.clear("manual");
+    await waitFor(() => t.runner.sessions.length === 2 && !t.supervisor.status().turnActive, "second session");
+    expect((await t.runner.current!.options.canUseTool!("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(false);
     await t.supervisor.stop();
   });
 
@@ -270,27 +305,31 @@ describe("what a session loads (#266)", () => {
     pluginErrors: error ? [{ plugin: "broken@o", type: "path-not-found", message: error }] : [],
   });
 
-  it("saves each session's list in the ledger, and alerts failed MCP servers and plugin errors once per change", async () => {
+  it("saves each session's list in the ledger, and records failed MCP servers and plugin errors once per change, with no alert", async () => {
     FakeSession.loaded = loaded("tracker", "folder missing");
     const t = setup({}, { pluginDir: false });
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "first turn");
     const first = t.runner.current!.options.sessionId;
     expect(readLoaded(t.ledger)).toMatchObject({ session: first, skills: ["release-notes", "pdf:pdf"], mcpServers: [{ name: "tracker", status: "failed" }, { name: "docs", status: "connected" }] });
-    const told = () => t.alerts.filter((a) => a.includes("tracker") || a.includes("broken@o"));
-    expect(told()).toHaveLength(1);
-    expect(told()[0]).toContain("tracker");
-    expect(told()[0]).toContain("broken@o");
-    // A new session with the same problems says nothing new.
+    const recorded = () => t.ledger.eventsSince(0, "session.load_problems");
+    expect(recorded()).toHaveLength(1);
+    expect(recorded()[0]!.payload).toMatchObject({ mcp: ["tracker:failed"], plugins: ["broken@o:path-not-found"] });
+    // Doctor lists them; #alerts says nothing.
+    expect(t.alerts.filter((a) => a.includes("tracker") || a.includes("broken@o"))).toHaveLength(0);
+    // A new session with the same problems, in another order or with other message text, records nothing new.
+    FakeSession.loaded = { ...loaded("tracker", "folder missing at /tmp/other"), mcpServers: [{ name: "docs", status: "connected" }, { name: "tracker", status: "failed" }] };
     await t.supervisor.clear("manual");
     await waitFor(() => t.runner.sessions.length === 2 && !t.supervisor.status().turnActive, "second session");
     expect(readLoaded(t.ledger)!.session).not.toBe(first);
-    expect(told()).toHaveLength(1);
-    // A changed problem is told once.
+    expect(recorded()).toHaveLength(1);
+    // A changed problem is recorded once.
     FakeSession.loaded = loaded("billing");
     await t.supervisor.clear("manual");
     await waitFor(() => t.runner.sessions.length === 3 && !t.supervisor.status().turnActive, "third session");
-    expect(t.alerts.filter((a) => a.includes("billing"))).toHaveLength(1);
+    expect(recorded()).toHaveLength(2);
+    expect(recorded()[1]!.payload).toMatchObject({ mcp: ["billing:failed"], plugins: [] });
+    expect(t.alerts.filter((a) => a.includes("billing"))).toHaveLength(0);
     await t.supervisor.stop();
   });
 

@@ -2,7 +2,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { formatChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
+import { formatChecks, loadedChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -265,5 +265,11 @@ describe("orchid doctor and what the last session loaded (#266)", () => {
     expect(checks.filter((c) => c.name.startsWith("MCP server"))).toEqual([expect.objectContaining({ name: "MCP server tracker", level: "warn", detail: expect.stringContaining("failed") })]);
     expect(checks.filter((c) => c.name.startsWith("Plugin "))).toEqual([expect.objectContaining({ name: "Plugin broken@official", level: "warn", detail: expect.stringContaining("folder missing") })]);
     expect(runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() }).some((c) => c.name.startsWith("MCP server"))).toBe(false);
+  });
+
+  it("quotes the MCP server's name in the claude mcp get hint", () => {
+    const at = "2026-12-08T10:00:00.000Z";
+    const [check] = loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name: "my server; rm -rf ~", status: "failed" }], pluginErrors: [] });
+    expect(check!.fix).toContain("`claude mcp get 'my server; rm -rf ~'`");
   });
 });

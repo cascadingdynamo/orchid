@@ -440,4 +440,14 @@ describe("a read the sandbox hid (#264)", () => {
     expect(hiddenRead("cat /home/u/.claude/skills/a/x", "cat: /home/u/.claude/skills/a/x: No such file or directory", fs, "/home/u")).toBeUndefined();
     expect(hiddenRead("ls /home/u/.claude", "settings.json", fs, "/home/u")).toBeUndefined();
   });
+
+  it("goes by the path the error line names, not a hidden path elsewhere in the command", () => {
+    // The failure is /tmp/missing; the hidden path was only written to.
+    expect(hiddenRead("cat ~/.claude/x > /tmp/out; cat /tmp/missing", "cat: /tmp/missing: No such file or directory", fs, "/home/u")).toBeUndefined();
+    expect(hiddenRead("echo hi > /home/u/.ssh/x && foo", "bash: foo: command not found", fs, "/home/u")).toBeUndefined();
+    // An error line that names no path falls back to the paths the command reads.
+    expect(hiddenRead("python3 /home/u/.claude/plugins/cache/x.py", "python3: can't open file: [Errno 2] No such file or directory", fs, "/home/u")).toMatchObject({ folder: "/home/u/.claude" });
+    // node's missing module counts as a failed read too.
+    expect(hiddenRead("node /home/u/.claude/plugins/cache/m/s.js", "Error: Cannot find module '/home/u/.claude/plugins/cache/m/s.js'", fs, "/home/u")).toMatchObject({ path: "/home/u/.claude/plugins/cache/m/s.js" });
+  });
 });

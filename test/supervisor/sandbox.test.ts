@@ -36,7 +36,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("tells the agent and the owner when the sandbox, not a missing file, made a command fail (#264)", async () => {
+  it("tells the agent when the sandbox hid a path in ~/.claude, and records it without an alert (#264)", async () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;
@@ -44,12 +44,48 @@ describe("the agent sandbox in the supervisor", () => {
     const said = s.bashResult(`python3 ${hidden}`, `python3: can't open file '${hidden}': [Errno 2] No such file or directory`, "sub-1");
     expect(said).toContain(`${hidden} may exist`);
     expect(said).toContain(path.join(homedir(), ".claude"));
+    expect(said).not.toMatch(/owner/);
     expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: hidden, agent: "sub-1" });
-    // Once per hidden folder in #alerts; every time to the agent that hit it.
+    // Every time to the agent that hit it; never to #alerts.
     expect(s.bashResult(`cat ${hidden}`, `cat: ${hidden}: No such file or directory`)).toContain("may exist");
-    expect(t.alerts.filter((a) => a.includes("hides"))).toHaveLength(1);
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read")).toHaveLength(2);
+    expect(t.alerts.filter((a) => a.includes("hid"))).toHaveLength(0);
     // A file that is really missing says nothing.
     expect(s.bashResult("cat /nonexistent/x", "cat: /nonexistent/x: No such file or directory")).toBeUndefined();
+    await t.supervisor.stop();
+  });
+
+  it("alerts a read of a credential path once per folder, kept in the ledger across restarts, and does not tell the agent it may exist", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    const key = path.join(homedir(), ".ssh", "id_probe");
+    expect(s.bashResult(`cat ${key}`, `cat: ${key}: No such file or directory`, "sub-1")).toBeUndefined();
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: key, folder: path.join(homedir(), ".ssh") });
+    s.bashResult(`cat ${key}`, `cat: ${key}: No such file or directory`, "sub-1");
+    const told = () => t.alerts.filter((a) => a.includes(path.join(homedir(), ".ssh")));
+    expect(told()).toHaveLength(1);
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read")).toHaveLength(2);
+    await t.supervisor.stop();
+    // A restart does not alert the same folder again.
+    const again = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50 });
+    const alerts: string[] = [];
+    again.on({ alert: (a) => alerts.push(a) });
+    await again.start();
+    t.runner.current!.bashResult(`cat ${key}`, `cat: ${key}: No such file or directory`);
+    expect(alerts.filter((a) => a.includes(".ssh"))).toHaveLength(0);
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read")).toHaveLength(3);
+    await again.stop();
+  });
+
+  it("records a hidden read outside ~/.claude and the credential paths, with no note and no alert", async () => {
+    const t = setup();
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    const mirror = path.join(t.repo, ".orchid", "mirrors", "x", "file");
+    expect(s.bashResult(`cat ${mirror}`, `cat: ${mirror}: No such file or directory`)).toBeUndefined();
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: mirror });
+    expect(t.alerts.filter((a) => a.includes("mirrors"))).toHaveLength(0);
     await t.supervisor.stop();
   });
 
