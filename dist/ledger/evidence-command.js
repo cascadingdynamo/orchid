@@ -13,8 +13,18 @@ export function configuredTestCommands(config) {
     return config.release.checks.filter((c) => unwrappedKind(c, config) === "test");
 }
 const squash = (s) => s.trim().replace(/\s+/g, " ");
-/** `npm test` and the like run package.json's test script: running the script itself is the same test. */
-const SCRIPT_RUNNERS = new Set(LOCKFILES.flatMap((l) => (l.testScript ? [l.testScript, l.testScript.replace(/ test$/, " run test")] : [])));
+/**
+ * `npm test` and the like run package.json's test script, as do `npm run test` and the script
+ * itself: each spelling of a runner maps to all of its spellings.
+ */
+const SCRIPT_RUNNERS = new Map(LOCKFILES.flatMap((l) => {
+    if (!l.testScript)
+        return [];
+    const pm = l.testScript.split(" ")[0];
+    // bun's script runner is only `bun run test`; `bun test` is its own test runner.
+    const forms = pm === "bun" ? [l.testScript] : [`${pm} test`, `${pm} run test`];
+    return forms.map((f) => [f, forms]);
+}));
 function testScript(cwd) {
     const pkg = path.join(cwd, "package.json");
     if (!existsSync(pkg))
@@ -29,7 +39,7 @@ function testScript(cwd) {
 }
 /** The commands that count as the configured test: each as written, plus the script a package runner runs. */
 function accepted(configured, cwd) {
-    const out = configured.map(squash);
+    const out = configured.flatMap((c) => SCRIPT_RUNNERS.get(squash(c)) ?? [squash(c)]);
     const script = configured.some((c) => SCRIPT_RUNNERS.has(squash(c))) ? testScript(cwd) : undefined;
     if (script)
         out.push(script, `npx ${script}`);
