@@ -66,11 +66,22 @@ const TITLES: [string, "fix" | "feature"][] = [
   ["Fix the bug report form layout", "feature"],
   ["Add a 'fix crash' button", "feature"],
   ["Crash dashboard: show crash counts per version", "feature"],
+  // Round 2: the bug word only counts when it heads the fixed phrase, not when it modifies a noun.
+  ["Fix the bug bounty page", "feature"],
+  ["Fixing crash logs UI", "feature"],
+  ["Fix regression testing CI job", "feature"],
+  ["Fix crash dumps upload", "feature"],
+  ["Fix bugs page styling", "feature"],
+  ["Fix crash course docs link", "feature"],
+  ["Fix the bug triage dashboard", "feature"],
+  ["Fix bug labels in the sync", "feature"],
+  ["Hotfix deployment docs", "feature"],
+  ["Hotfix process doc", "feature"],
 ];
 
 describe("the lane's wording test reads bug reports narrowly (#241)", () => {
-  it("classifies the reviewer's 58 titles", () => {
-    expect(TITLES).toHaveLength(58);
+  it("classifies the reviewer's 68 titles", () => {
+    expect(TITLES).toHaveLength(68);
     const got = TITLES.map(([t]) => [t, laneFor({ wording: [t] })]);
     expect(got).toEqual(TITLES);
   });
@@ -80,8 +91,13 @@ describe("the lane's wording test reads bug reports narrowly (#241)", () => {
     for (const t of ["Add a bug report template", "Bug report button", "List fixed bugs", "Crash reporter", "Debug view", "Open the bug tracker"]) expect(isBugReport(t), t).toBe(false);
   });
 
+  it("counts the bug word only as the head of the fixed phrase", () => {
+    for (const t of ["fix crash", "Fix crashes.", "Fix the bug, then ship", "Fix the crash (seen on Windows)", "Fix the bug\nand more", "Fix the crash reporter crash", "Fix the crash caused by long names", "Fix the regression introduced in v0.3", "Fix the bug they reported", "Fix the bug this causes", "Bugfix for the seek", "Hotfix: installer path"]) expect(isBugReport(t), t).toBe(true);
+    for (const t of ["Fix the crash-report uploader", "Fix crash reports page", "Hotfixes page in docs", "Bugfixes changelog page", "Bugfix release notes"]) expect(isBugReport(t), t).toBe(false);
+  });
+
   it("reads bug labels, including kind:bug, bugfix, defect and crash", () => {
-    for (const l of ["bug", "Bug", "type: bug", "type:bug", "kind/bug", "kind:bug", "bugfix", "defect", "crash", "regression", "security"]) expect(hasBugLabel([l]), l).toBe(true);
+    for (const l of ["bug", "Bug", "type: bug", "type:bug", "type/bug", "type::bug", "kind::bug", "kind/bug", "kind:bug", "bugfix", "hotfix", "defect", "crash", "regression", "security"]) expect(hasBugLabel([l]), l).toBe(true);
     for (const l of ["enhancement", "debug", "bug-tracker", "crash-reporter"]) expect(hasBugLabel([l]), l).toBe(false);
     expect(laneFor({ lane: "feature", labels: ["bug"] })).toBe("feature");
   });

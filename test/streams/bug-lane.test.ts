@@ -75,7 +75,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     ]);
   });
 
-  it("plan pieces: a task is a fix by its own wording, its goal or the drafter's --lane fix, never by the owner's answer alone", () => {
+  it("plan pieces: a task is a fix by its own wording or the drafter's --lane fix, never by its goal or the owner's answer alone", () => {
     const repo = tempRepo();
     const p = testProject(repo);
     const ledger = p.ledger;
@@ -99,7 +99,8 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     expect(listPieces(ledger).filter((x) => x.status !== "accepted")).toEqual([]);
     p.close();
 
-    // With no bug intent, a feature stays a feature, and a goal that is a bug fix makes its tasks fixes.
+    // With no bug intent, a feature stays a feature, and a goal that reads as a bug fix decides nothing
+    // for its tasks: a goal can hold a fix and features at once.
     const other = testProject(tempRepo());
     const otherPaths = { orchidDir: other.paths.dir, root: other.paths.root, roadmap: "ROADMAP.md" };
     proposeGoal(other.ledger, { name: "Plugins" }, "orchestrator");
@@ -114,7 +115,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     answerPiece(other.ledger, taskPieceId("P1"), "Accept");
     answerPiece(other.ledger, taskPieceId("S1"), "Accept");
     applyPieces(other.ledger, otherPaths, "approvals");
-    expect([other.ledger.getTask("P1")!.lane, other.ledger.getTask("S1")!.lane]).toEqual(["feature", "fix"]);
+    expect([other.ledger.getTask("P1")!.lane, other.ledger.getTask("S1")!.lane]).toEqual(["feature", "feature"]);
     other.close();
   });
 
@@ -146,6 +147,25 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     applyPieces(q.ledger, paths, "approvals");
     expect(["X1", "D1", "P1"].map((id) => q.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
     q.close();
+  });
+
+  it("a goal whose text holds a fix and features puts only the task drafted with --lane fix in the fix lane", () => {
+    const MIXED = "Fix the crash on export and add dark mode and a plugin store";
+    const repo = tempRepo();
+    const p = testProject(repo);
+    const paths = { orchidDir: p.paths.dir, root: repo, roadmap: "ROADMAP.md" };
+    proposeGoal(p.ledger, { name: "v0.2", text: MIXED }, "orchestrator");
+    proposeTask(p.ledger, { task: "X1", title: "Export no longer crashes on long clips", goal: "v0.2", lane: "fix" }, "orchestrator");
+    proposeTask(p.ledger, { task: "D1", title: "Dark mode", goal: "v0.2" }, "orchestrator");
+    proposeTask(p.ledger, { task: "P1", title: "Plugin browser panel", goal: "v0.2" }, "orchestrator");
+    askPieces(p.ledger);
+    answerPiece(p.ledger, goalPieceId("v0.2"), "Accept");
+    applyPieces(p.ledger, paths, "approvals");
+    askPieces(p.ledger);
+    for (const id of ["X1", "D1", "P1"]) answerPiece(p.ledger, taskPieceId(id), "Accept");
+    applyPieces(p.ledger, paths, "approvals");
+    expect(["X1", "D1", "P1"].map((id) => p.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
+    p.close();
   });
 
   it("the #107 pilot: adopt, a bug-report intent at 88% under default pacing, starts a fix stream with nothing in front of it", async () => {

@@ -1,5 +1,5 @@
 ---
-description: A task whose source is a bug report (its own wording, a bug label, a reproduced bug, or the drafter's --lane fix under a bug-fix answer) goes to the fix lane wherever it is made, unless a lane was chosen; the wording test is narrow; Orchid's own adopt checks are never a task in front of the owner's first request (#241).
+description: A task whose source is a bug report (its own wording, a bug label, a reproduced bug, or the drafter's --lane fix; never its goal) goes to the fix lane wherever it is made, unless a lane was chosen; the wording test is narrow; Orchid's own adopt checks are never a task in front of the owner's first request (#241).
 topic: lane fix feature bug report classification adopt pacing first request
 status: active
 areas: all
@@ -17,22 +17,27 @@ neither could start, and after 40 minutes no worker had run. Plain Claude Code f
 
 - **One rule for the lane** (`laneFor` in src/streams/lane.ts). A lane someone chose (`--lane`, a
   `lane:<x>` label) stands. Otherwise a task is fix work when it serves a reproduced bug
-  (`--serves bug:<proof>`), carries a bug label (`bug`, `type: bug`, `kind/bug`, `kind:bug`,
-  `bugfix`, `defect`, `crash`, `regression`, `security`), or its wording reads as a bug report: a
-  heading or prefix ("Bug report:", "Bug:", "Bugfix:", "Hotfix", "Regression:", "Fix:",
-  "fix(scope):", "Fixes #N", "Crash on/when ..." at the start), "is a bug report", or fixing a
-  bug, crash, regression or defect. The wording test is narrow on purpose, because a wrong fix
-  jumps usage pacing while a missed one only waits in the feature lane until a label or
-  `--lane fix` puts it right. A noun phrase that only names a bug stays a feature: "Add bug report
-  template", "Show fixed bugs in the release notes", "Add a 'fix crash' button", "Debug view",
-  "bug tracker". A table test pins 58 titles.
+  (`--serves bug:<proof>`), carries a bug label (`bug`, `type: bug`, `type/bug`, `type::bug`,
+  `kind/bug`, `kind:bug`, `kind::bug`, `bugfix`, `hotfix`, `defect`, `crash`, `regression`,
+  `security`), or its wording reads as a bug report: a heading or prefix ("Bug report:", "Bug:",
+  "Bugfix:", "Hotfix:", "Hotfix for ...", "Regression:", "Fix:", "fix(scope):", "Fixes #N",
+  "Crash on/when ..." at the start), "is a bug report", or fixing a bug, crash, regression or
+  defect. The wording test is narrow on purpose, because a wrong fix jumps usage pacing while a
+  missed one only waits in the feature lane until a label or `--lane fix` puts it right. The bug
+  word counts only as the head of what is fixed: the end of the line, punctuation, or a
+  preposition or clause word follows it ("Fix the crash when ...", "Fix the bug it describes").
+  A head-word rule, not a list of nouns that may follow: round 2 of the review found eight false
+  fixes a noun list missed ("Fix the bug bounty page", "Fixing crash logs UI", "Fix regression
+  testing CI job"). A noun phrase that only names a bug stays a feature: "Add bug report
+  template", "Show fixed bugs in the release notes", "Add a 'fix crash' button", "Hotfix process
+  doc", "Debug view". A table test pins 68 titles.
 - **Every place that makes a task uses it**: `orchid task add` (no longer defaulting to feature),
   an accepted plan piece, an issue the sync takes in, and work Orchid files itself
   (`addFoundTask`).
-- **Plan pieces: fix is opt-in.** An accepted task piece is fix work when its own wording or its
-  goal reads as a bug report, or the drafter passed `orchid plan propose-task --lane fix`. The
-  owner's answer about the next release does not decide it, since one answer can ask for a fix
-  and features at once. When that answer is a bug report, the orchestrator's prompt says so, says
+- **Plan pieces: fix is opt-in.** An accepted task piece is fix work when its own wording reads as
+  a bug report, or the drafter passed `orchid plan propose-task --lane fix`. Neither its goal nor
+  the owner's answer about the next release decides it, since either can ask for a fix and
+  features at once. When that answer is a bug report, the orchestrator's prompt says so, says
   to pass `--lane fix` on the fix task only, and to put nothing before the fix.
 - **Adopt's checks are not a gate.** Since [Plan from the owner's intent](2026-12-08-plan-from-the-owners-intent.md)
   adopt drafts no "Adopt Orchid" phase, so nothing turns its checks (doctor, tests, docs check,
