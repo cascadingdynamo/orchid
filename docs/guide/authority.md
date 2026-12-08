@@ -107,7 +107,9 @@ files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
 
-These are refused before they run, for the orchestrator and workers alike:
+These are refused before they run, for the orchestrator and workers alike.
+
+### Owner actions, the dashboard and secrets
 
 - Answering, forcing, promoting and every other owner-only action, from any agent.
 - A Bash command or WebFetch that names a loopback address and the dashboard's port (the default
@@ -127,6 +129,22 @@ These are refused before they run, for the orchestrator and workers alike:
 - Registering a blind reviewer (`orchid agent register --review`), from a worker: only you or the
   orchestrator do, and only for a fresh agent ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). Recording that review
   counts only from the reviewer's own worktree under its own session.
+- Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
+  `declare +x`, `VAR=value`.
+
+### A line that runs git
+
+A command line that runs git anywhere may use only plain commands beside it: `cd`, `pwd`, `echo`,
+`printf`, `test`/`[`/`[[`, `true`, `false`, `read`, `let`, `for`, `export`, `unset`, `local`,
+`declare`, `readonly`, `set -e`/`-u`/`-x`/`-o pipefail`, `command -v`, `env`, `timeout`, `xargs`,
+`find` (without `-exec`), the text tools (`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sed`, `awk`,
+`sort`, `uniq`, `cut`, `tr`, `diff`), `date`, `sleep`, `mkdir`, `cp`, `mv`, `rm`, `touch`, `tee`,
+`npm`, `node`, `npx`, `tsc`, `gh` and `orchid`. Anything else there (`hash`, `alias`, `shopt`,
+`source`, `eval`, `exec`, `enable`, `builtin`, `trap`, a shell, a function definition,
+`export -f`, a command named by a variable) is refused, to run as a separate command: each can
+change which git runs. So can shell Orchid cannot read (`git() { ... }`), which is refused when git
+is in it. This is a first layer that closes the easy paths; the OS sandbox is the boundary.
+
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
   `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program`,
@@ -138,17 +156,19 @@ These are refused before they run, for the orchestrator and workers alike:
   exports every variable set after it. `git credential-store --file` is judged as a file git writes.
 - Pointing git at config or programs through the environment: `HOME`, `XDG_CONFIG_HOME`, `PATH`,
   `EDITOR`, `VISUAL`, `PAGER` and `SSH_ASKPASS` (with git's own `GIT_PAGER`, `GIT_ASKPASS`,
-  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` ...). `HOME=$PWD/h git status`
-  reads a planted `h/.gitconfig` that runs a program; `PATH=$PWD/bin:$PATH git fetch` runs a planted
-  `ssh`. They are refused for git when set before it (also through `env`), and refused anywhere
-  in a command that runs git when it changes them some other way: set alone (`PATH=...; git ...`,
+  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` ...), and the ones that change
+  how the shell runs it: `BASH_ENV`, `ENV`, `LD_*`, `DYLD_*`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `IFS`
+  and `GLOBIGNORE`. `HOME=$PWD/h git status` reads a planted `h/.gitconfig` that runs a program;
+  `PATH=$PWD/bin:$PATH git fetch` runs a planted `ssh`. They are refused anywhere in a command that
+  runs git: set before any command on it (also through `env`), or changed some other way: set alone (`PATH=...; git ...`,
   `PATH+=...`, `PATH[0]=...`), through `declare`, `typeset`, `local`, `readonly` or `export` (any
   flags, a `declare -n` reference included), `printf -v`, `read`, `mapfile`/`readarray`, `let`,
   `(( ))`, `$(( ))`, `${VAR:=...}`, `for`/`select`, `getopts` or `unset`. Commands without git
   keep them (`PATH=$PATH:./node_modules/.bin npm test`). On Windows the names are matched in any
   case (`git_dir`, `Path`), as Windows reads them.
-- Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
-  `declare +x`, `VAR=value`.
+
+### Protected files
+
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree. `git checkout-index --all` and `--stdin` count as `.`.
@@ -167,6 +187,9 @@ These are refused before they run, for the orchestrator and workers alike:
 - A hard link (`ln` without `-s`, `cp -l` or `cp --link`) of a protected file, anything under
   `.orchid/`, or a folder holding them (`cp -al .`, `cp -rl .claude`): it would be the same file
   under a name no path check knows.
+
+### Where git works and writes
+
 - A worker leaving its worktree with cd, pushd, `git -C`, `--git-dir`, `--work-tree` or `env -C`.
 - Git pointed into a protected place through its working directory (`git -C .orchid/backup.git ...`
   or `cd .orchid/backup.git && git ...`), `--git-dir` or `--work-tree`, which is a write there (the
@@ -187,6 +210,9 @@ These are refused before they run, for the orchestrator and workers alike:
 - Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
   with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
   repository (#164).
+
+### Git's programs and arguments
+
 - Git options and subcommands that run a program: any option whose name has exec, pager, cmd,
   command, program, tool, editor, filter, template, upload-pack or receive-pack in it
   (`--open-files-in-pager`, `rebase --exec`, `--upload-pack`, `difftool --extcmd` ...), `rebase -x`,
@@ -213,6 +239,9 @@ These are refused before they run, for the orchestrator and workers alike:
   could no longer tell where the subcommand starts. Git applies every `-C` first and reads a
   relative `--git-dir` or `--work-tree` from the last one, and `--bare` makes the directory of that
   moment the repository; the check resolves them the same way.
+
+### The main checkout and landing
+
 - The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
   reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
   update-index, checkout-index and `lfs pull|fetch|checkout|track|untrack` (their read-only forms, like `stash list` and `apply --check`,
