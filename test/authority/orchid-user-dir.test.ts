@@ -12,7 +12,7 @@ import { defaultAccountDbPath } from "../../src/streams/account.js";
 import { defaultJobsDbPath, osProcessProbe } from "../../src/jobs/queue.js";
 import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
 import { clearRunningUserDir, orchidEnvFile, recordRunningUserDir } from "../../src/setup/env.js";
-import { tempDir } from "../helpers.js";
+import { stubHome, tempDir } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
 const realPlatform = process.platform;
@@ -298,7 +298,7 @@ describe("trusting the running Orchid's record (#303)", () => {
     }
     // The Write tool and the shell's name check refuse it too.
     const context = { root, cwd: root, env: { HOME: home } };
-    vi.stubEnv("HOME", home);
+    stubHome(home);
     const edit = decidePermission("Write", { file_path: path.join(cfg, "running-dir"), content: "{}" }, context, DEFAULT_CONFIG);
     expect(edit).toMatchObject({ allow: false, reason: expect.stringContaining("Orchid's private files") });
     const bash = decidePermission("Bash", { command: `echo x > ${path.join(cfg, "running-dir")}` }, context, DEFAULT_CONFIG);
@@ -339,7 +339,10 @@ describe("a secrets file at a custom path (#80)", () => {
     const root = path.join(home, "Projects", "p");
     mkdirSync(root, { recursive: true });
     writeFileSync(path.join(root, "src.ts"), "x\n");
-    for (const file of [path.join(home, "orchid.env"), "/etc/orchid.env"]) {
+    const populated = tempDir();
+    writeFileSync(path.join(populated, "notes.txt"), "mine\n");
+    // /etc is a Unix folder: on Windows it names a folder on the current drive that is not there.
+    for (const file of [path.join(home, "orchid.env"), path.join(populated, "orchid.env"), ...(posix ? ["/etc/orchid.env"] : [])]) {
       const env = { ORCHID_ENV_FILE: file };
       const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env });
       const { denyRead, denyWrite } = plan.settings!.filesystem;
@@ -351,7 +354,7 @@ describe("a secrets file at a custom path (#80)", () => {
       expect(credentialPath(path.join(root, "src.ts"), [], home, [], env, [root]), file).toBeUndefined();
       expect(credentialPath(file, [], home, [], env, [root])).toBe(file);
       // The project's files stay readable through Orchid's own checks.
-      vi.stubEnv("HOME", home);
+      stubHome(home);
       expect(decidePermission("Read", { file_path: path.join(root, "src.ts") }, { root, cwd: root, env }, DEFAULT_CONFIG), file).toMatchObject({ allow: true });
       expect(decidePermission("Read", { file_path: file }, { root, cwd: root, env }, DEFAULT_CONFIG), file).toMatchObject({ allow: false });
     }
