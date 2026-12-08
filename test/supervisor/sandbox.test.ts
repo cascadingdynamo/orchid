@@ -47,6 +47,22 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("tells a refused sandbox once per run, and again on a fresh start (#111)", async () => {
+    const t = setup({}, false);
+    await t.supervisor.start();
+    await t.supervisor.resume();
+    expect(t.alerts.filter((a) => a.startsWith("Not starting agents"))).toHaveLength(1);
+    expect(t.alerts[0]).toContain("Then send /orchid resume.");
+    await t.supervisor.stop();
+    const again = new Supervisor({ project: t.project, config: DEFAULT_CONFIG, runner: t.runner, idleCheckMs: 50, resumeHow: "restart orchid supervise" });
+    const alerts: string[] = [];
+    again.on({ alert: (a) => alerts.push(a) });
+    await again.start();
+    expect(alerts.join("\n")).toContain("Not starting agents: the sandbox needs bwrap");
+    expect(alerts.join("\n")).toContain("Then restart orchid supervise.");
+    await again.stop();
+  });
+
   it("runs unsandboxed in restricted mode only when the owner turned the requirement off", async () => {
     const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: ["npm test"] } } }, false);
     await t.supervisor.start();

@@ -119,6 +119,27 @@ describe("daemon", () => {
       await daemon.stop();
     }
   });
+
+  it("prints a halt's reason and fix on every fresh start without Discord, and never says supervising (#111)", async () => {
+    const a = tempRepo();
+    const runner = new FakeSessionRunner();
+    runner.support = { supported: false, missing: [], reason: "Claude Code has no sandbox on native Windows (it needs WSL2)" };
+    for (const start of [1, 2]) {
+      const lines: string[] = [];
+      const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
+      try {
+        const out = lines.join("\n");
+        expect(out, `start ${start}`).toContain("Not starting agents: Claude Code has no sandbox on native Windows");
+        expect(out, `start ${start}`).toContain("restart orchid supervise");
+        expect(out, `start ${start}`).not.toContain("/orchid resume");
+        expect(out, `start ${start}`).not.toContain("supervising");
+        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted: nothing runs until you fix the above and restart orchid supervise/);
+      } finally {
+        await daemon.stop();
+      }
+    }
+    expect(runner.sessions).toHaveLength(0);
+  });
 });
 
 describe("loadProjects", () => {
