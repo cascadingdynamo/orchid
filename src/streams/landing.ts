@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
 import { expandPath, LIMIT, ORCHID, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
-import { globalTakesNext, parseGitArgs } from "../authority/git-args.js";
+import { parseGitArgs } from "../authority/git-args.js";
 
 /**
  * Reads a shell command for git calls that would land work on main without a PR: merging,
@@ -164,39 +164,37 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
   // Git's own options, read as git reads them (git-args.ts): one that takes a value takes the next
   // word (`--attr-source HEAD`), and git applies every -C before it reads a relative --git-dir or
   // --work-tree, from the last directory (#164 review).
-  const end = parseGitArgs(words).end;
+  const head = parseGitArgs(words);
+  const end = head.end;
+  // A value only known when it runs (`-c "$kv"`) could name anything.
+  if (dynamic.slice(0, end).some(Boolean)) g.unknown = true;
   const places: [string, string][] = [];
-  let i = 0;
-  for (; i < end; i++) {
-    const a = words[i]!;
-    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
-    const [flag, inline] = eq > 0 ? [a.slice(0, eq), a.slice(eq + 1)] : [a, undefined];
-    const value = inline ?? (globalTakesNext(flag) ? words[++i] : undefined);
-    if (flag === "-C") g.dir = expandPath(g.dir, value ?? "");
-    else if (flag === "-c") {
-      if (dynamic[i]) g.unknown = true;
-      const kv = value ?? "";
-      const m = /^alias\.([^=]+)=(.*)$/s.exec(kv);
+  for (const o of head.options) {
+    const value = o.value ?? "";
+    if (o.name === "-C") g.dir = expandPath(g.dir, value);
+    else if (o.name === "-c") {
+      const m = /^alias\.([^=]+)=(.*)$/s.exec(value);
       if (m) aliases.set(m[1]!, m[2]!);
-      g.options.push("-c", kv);
-    } else if (flag === "--git-dir" || flag === "--work-tree") places.push([flag, value ?? ""]);
-    else if (flag === "--namespace") continue;
-    else g.options.push(...(inline !== undefined || value === undefined ? [a] : [a, value]));
+      g.options.push("-c", value);
+    } else if (o.name === "--git-dir" || o.name === "--work-tree") places.push([o.name, value]);
+    else if (o.name !== "--namespace") g.options.push(o.value === undefined ? o.name : `${o.name}=${o.value}`);
   }
+  // Git refuses an option it does not know; passed on, git refuses it here too.
+  g.options.push(...head.unknown);
   for (const [flag, value] of places) {
     const p = expandPath(g.dir, value);
     if (p === UNKNOWN) g.unknown = true;
     else g.options.push(`${flag}=${p}`);
   }
-  const sub = words[i];
+  const sub = words[end];
   if (!sub) return false;
   const resolved = g.dir !== UNKNOWN && !g.unknown;
   // Only the project's own repository and its worktrees are checked; a scratch repo is not.
   if (walk.repo && resolved && commonDir(g) !== walk.repo) return false;
-  const args = words.slice(i + 1);
-  const argsDynamic = dynamic.slice(i + 1);
+  const args = words.slice(end + 1);
+  const argsDynamic = dynamic.slice(end + 1);
   const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;
-  if (dynamic[i]) return unknownValue;
+  if (dynamic[end]) return unknownValue;
   const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : gitOut(g, ["config", "--get", `alias.${sub}`]));
   if (alias !== undefined) {
     // Re-read as shell, an argument that held an expansion still does (its text keeps the $ or the braces).

@@ -63,8 +63,6 @@ const GLOBAL: Record<string, "next" | "attached" | "none"> = {
 /** Git's own options that are the subcommand they name. */
 const AS_SUBCOMMAND: Record<string, string> = { "-h": "help", "--help": "help", "-v": "version", "--version": "version" };
 
-/** Whether git takes `word`, one of its own options, with the next word as its value. */
-export const globalTakesNext = (word: string) => Object.hasOwn(GLOBAL, word) && GLOBAL[word] === "next";
 
 /**
  * The commands git runs as `git <name>` (`git --list-cmds=main,deprecated`, git 2.55): built-ins and
@@ -90,7 +88,8 @@ export const GIT_COMMANDS: ReadonlySet<string> = new Set(
 );
 
 /** Watched in every subcommand: programs git runs and paths it writes, whatever the subcommand. */
-const COMMON = "!--output= !--output-directory= !--export-marks= !--config-file= !--separate-git-dir= !--object-dir= !--upload-pack= !--receive-pack= !--exec= !--template= !--extcmd= !--tool= !--open-files-in-pager !--command=";
+// --ext-diff and --textconv run the programs the repository's config names (restricted mode's reads).
+const COMMON = "!--ext-diff !--textconv !--output= !--output-directory= !--export-marks= !--config-file= !--separate-git-dir= !--object-dir= !--upload-pack= !--receive-pack= !--exec= !--template= !--extcmd= !--tool= !--open-files-in-pager !--command=";
 const SUBCOMMANDS: Record<string, string> = {
   clone: "-j,--jobs= --reference= --reference-if-able= -o,--origin= -b,--branch= --revision= !-u,--upload-pack= --depth= --shallow-since= --shallow-exclude= --ref-format= !-c,--config= --server-option= --filter= --bundle-uri= !--template= !--separate-git-dir=",
   init: "!--template= !--separate-git-dir= -b,--initial-branch= --object-format= --ref-format=",
@@ -107,9 +106,9 @@ const SUBCOMMANDS: Record<string, string> = {
   restore: "-s,--source= --conflict= -U,--unified= --inter-hunk-context= !--pathspec-from-file=",
   rm: "!--pathspec-from-file=",
   "checkout-index": "!--prefix= --temp -a,--all -f,--force --stdin --stage=",
-  // A patch names the paths apply and am write; --directory puts them under another folder.
-  apply: "--exclude= --include= -p= -C= --whitespace= !--directory= !--build-fake-ancestor= -R,--reverse --check --stat --numstat --summary --apply --index --cached",
-  am: "--quoted-cr= --whitespace= !--directory= --exclude= --include= -C= -p= --patch-format= --resolvemsg= --empty= --continue -r,--resolved --skip --abort --quit --retry --show-current-patch",
+  // A patch names the paths apply and am write: agents only report on one (bash.ts).
+  apply: "--exclude= --include= -p= -C= --whitespace= --directory= !--build-fake-ancestor= -R,--reverse --check --stat --numstat --summary --apply --index --cached -3,--3way --reject -N,--intent-to-add",
+  am: "--quoted-cr= --whitespace= --directory= --exclude= --include= -C= -p= --patch-format= --resolvemsg= --empty= --continue -r,--resolved --skip --abort --quit --retry --show-current-patch",
   archive: "--format= --prefix= --add-file= --add-virtual-file= !-o,--output= --mtime= --remote= !--exec=",
   "format-patch": "--commit-list-format= --suffix= --start-number= -v,--reroll-count= --filename-max-length= --cover-from-description= --description-file= --subject-prefix= !-o,--output-directory= --add-header= --to= --cc= --in-reply-to= --signature= --base= --signature-file= --interdiff= --range-diff= --creation-factor=",
   bugreport: "!-o,--output-directory= -s,--suffix=",
@@ -122,8 +121,32 @@ const SUBCOMMANDS: Record<string, string> = {
   config: "!-f,--file= !--blob= -t,--type= --default= --comment= --value= --fixed-value -e,--edit -l,--list",
   branch: "!-u,--set-upstream-to= --unset-upstream --contains= --no-contains= --merged= --no-merged= --sort= --points-at= --format=",
   rebase: "!-x,--exec= --trailer= -s,--strategy= -X,--strategy-option= --onto= -C= --whitespace= --empty=",
+  // git-lfs's subcommands that write (git lfs <name> -h), read as `lfs <name>`: checkout --to writes a file.
+  "lfs checkout": "!--to= --ours --theirs --base",
+  "lfs fetch": "-I,--include= -X,--exclude= -a,--all -p,--prune -r,--recent --refetch",
+  "lfs pull": "-I,--include= -X,--exclude=",
+  "lfs track": "--filename -l,--lockable --not-lockable --dry-run -v,--verbose --no-modify-attrs --no-excluded",
   grep: "-e= -f= -A,--after-context= -B,--before-context= -C,--context= -m,--max-count= --max-depth= --threads= !-O,--open-files-in-pager",
 };
+
+/**
+ * git-lfs's subcommands (git-lfs 3, `git lfs help`), which git runs as the git-lfs program (#164):
+ * `read` reports, or takes a lock on the server; `tree` writes the working tree, or .gitattributes
+ * (track, untrack), and is judged like checkout. Any other (install, uninstall, update, migrate, ext,
+ * the hooks and filters git-lfs installs, one it adds later) Orchid refuses: they rewrite hooks,
+ * config or history, or run as git's filter.
+ */
+const LFS: Record<string, "read" | "tree"> = {
+  env: "read", "ls-files": "read", status: "read", logs: "read", version: "read", pointer: "read", lock: "read", locks: "read", unlock: "read",
+  pull: "tree", fetch: "tree", checkout: "tree", track: "tree", untrack: "tree",
+};
+
+/** What `git lfs <words>` does; undefined when Orchid refuses it. `track` with no arguments only lists the patterns. */
+export function lfsKind(words: readonly string[]): "read" | "tree" | undefined {
+  const sub = words[0];
+  if (sub === undefined || !Object.hasOwn(LFS, sub)) return undefined;
+  return sub === "track" && words.length === 1 ? "read" : LFS[sub];
+}
 
 interface Table {
   long: Map<string, Spec>;

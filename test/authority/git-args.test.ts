@@ -114,6 +114,8 @@ const SENSITIVE = /exec|pager|cmd|program|upload|receive|output|template|dir|fil
 const NOT_WRITTEN: Record<string, string> = {
   // Keyed `<subcommand> <option>`; `*` is any subcommand.
   "* --pathspec-file-nul": "a flag: how --pathspec-from-file (watched) is split",
+  "apply --directory": "a folder inside the patch's paths: agents only report on a patch (bash.ts)",
+  "am --directory": "a folder inside the patch's paths: agents only step an am session git holds (bash.ts)",
   "archive --add-file": "archive reads it into the archive",
   "archive --add-virtual-file": "archive puts its text into the archive",
   "format-patch --numbered-files": "a flag: format-patch names its files by number",

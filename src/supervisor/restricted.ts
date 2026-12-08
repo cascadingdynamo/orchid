@@ -5,7 +5,7 @@ import { normalizeCommand } from "../authority/approval.js";
 import { ORCHID, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
-import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
+import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
 
 /**
  * Restricted mode: agents run without the OS sandbox (native Windows, or the owner set
@@ -139,7 +139,8 @@ function gitReads(words: string[]): boolean {
   const read = gitReadingSub(words);
   if (read?.sub === undefined) return false;
   const { sub, args } = read;
-  if (args.some((a) => /^--(output|ext-diff|textconv|open-files-in-pager)|^-O/.test(a))) return false;
+  // Read as git reads them (git-args.ts): `grep -iOsh` bundles -O, `--open=sh` abbreviates --open-files-in-pager.
+  if (parseGitArgs(args, sub).options.some((o) => execOption(o.name) || isWatched(sub, o.name))) return false;
   return GIT_READS.has(sub) || (GIT_LISTS[sub]?.(args) ?? false);
 }
 

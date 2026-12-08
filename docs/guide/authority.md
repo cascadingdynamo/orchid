@@ -116,17 +116,30 @@ These are refused before they run, for the orchestrator and workers alike:
 - Commands that make git run a program: `git -c` or `git config` with `alias.*`, `core.pager`,
   `core.sshCommand`, `core.hooksPath`, `core.fsmonitor`, `core.editor`, `diff.external`,
   `*.textconv`, `filter.*`, `credential.helper`, `sequence.editor`, `gpg.program`,
-  `init.templateDir` and similar keys (also through `clone -c`), and `GIT_*` variables, whether
-  set before a command or exported (`export`, `declare -x`, `typeset -x`, `local -x`). `set -a`
-  is refused: it exports every variable set after it.
+  `init.templateDir`, `submodule.<name>.update` (a `!command` value), `lfs.customtransfer.*`,
+  `lfs.extension.*`, `help.browser`, `http.cookieFile` (a file git writes) and similar keys (also
+  through `clone -c`), and `GIT_*` variables, whether set before a command or exported (`export`,
+  `declare -x`, `typeset -x`, `local -x`). `set -a` is refused: it exports every variable set after
+  it.
+- Pointing git at config or programs through the environment: `HOME`, `XDG_CONFIG_HOME`, `PATH`,
+  `EDITOR`, `VISUAL`, `PAGER` and `SSH_ASKPASS` (with git's own `GIT_PAGER`, `GIT_ASKPASS`,
+  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` ...). `HOME=$PWD/h git status`
+  reads a planted `h/.gitconfig` that runs a program; `PATH=$PWD/bin:$PATH git fetch` runs a planted
+  `ssh`. They are refused for git when set before it (also through `env`), set alone earlier in the
+  same command (`PATH=...; git ...`), or exported in a command that runs git. Other programs keep
+  them. On Windows the names are matched in any case (`git_dir`, `Path`), as Windows reads them.
 - Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
   `declare +x`, `VAR=value`.
 - Writing a protected file through `>`, `>>`, tee, cp, mv, ln, install, rsync, dd, truncate,
   rm, `sed -i`, `perl -i`, or `git checkout|restore <rev> -- <file>` (or `.`), in the main
   checkout or a worktree. `git checkout-index --all` and `--stdin` count as `.`.
-- `git apply` and `git am` of a patch that names a protected file (#164). Orchid reads the patch
-  file first and judges every path in it, with any `-p<n>` and `--directory`; a patch from standard
-  input, which it cannot read first, is refused (save it to a file). Merge, reset, stash pop,
+- `git apply` and `git am` that would apply a patch (#164): a patch can name any file, in spellings
+  Orchid cannot read the way git does (quoted names, encoded mail, a file swapped after a check).
+  Agents apply a change with the edit tools instead. They may report on a patch (`git apply` with
+  `--check`, `--stat`, `--numstat` or `--summary`, and without `--apply`, `--index`, `--cached`,
+  `--3way` or `--reject`), and step an am session git already holds (`git am --continue`,
+  `--skip`, `--abort`, `--quit`, `--show-current-patch`): the session lives under `.git`, which no
+  agent writes, so it applies only what git put there. Merge, reset, stash pop,
   cherry-pick, rebase and pull write what commits hold, so they are not judged here: a protected
   change on a branch waits for you before it lands, the main checkout's protected files are watched
   (below), and the OS sandbox keeps an agent's writes in its worktree. Native Windows has no
@@ -163,6 +176,13 @@ These are refused before they run, for the orchestrator and workers alike:
   `--diff-filter` are fine.
 - A word after `git` that is not a git command (`git co ...`): an alias or a `git-<name>` program
   on PATH runs what Orchid cannot see. Run the git command it stands for.
+- `git lfs`, except a narrow set. Its reads run (`env`, `ls-files`, `status`, `logs`, `version`,
+  `pointer`, `track` with no pattern, `lock`, `locks`, `unlock`). `pull`, `fetch`, `checkout`,
+  `track <pattern>` and `untrack` write the working tree or `.gitattributes`, so they are judged like
+  `git checkout`: the paths `checkout` names, a local repository `pull` or `fetch` names, and
+  `checkout --to <file>`; the orchestrator runs none of them in the main checkout. The rest
+  (`install`, `uninstall`, `update`, `migrate`, `ext`, the hooks and filters git-lfs installs, and
+  any subcommand Orchid does not know) is refused: they rewrite hooks, config or history.
 - Git's arguments are read the way git reads them (one reader, src/authority/git-args.ts): a long
   option's unique prefix (`init --sepa=<dir>`, `clone --upload-p=...`), bundled short flags
   (`format-patch -qo <dir>`), attached values (`clone -ccore.fsmonitor=...`), `--x=v` and `--x v`,
@@ -176,7 +196,7 @@ These are refused before they run, for the orchestrator and workers alike:
   moment the repository; the check resolves them the same way.
 - The orchestrator's git writing the main checkout's files at all: checkout, switch, restore,
   reset, merge, rebase, cherry-pick, revert, read-tree, stash, am, apply, pull, clean, rm, mv,
-  update-index and checkout-index (their read-only forms, like `stash list` and `apply --check`,
+  update-index, checkout-index and `lfs pull|fetch|checkout|track|untrack` (their read-only forms, like `stash list` and `apply --check`,
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
   `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
