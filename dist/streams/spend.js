@@ -21,14 +21,20 @@ export function recordSpend(i) {
     const delta = Math.max(0, i.cost >= before ? i.cost - before : i.cost);
     i.last.set(i.sessionId, i.cost);
     if (delta <= 0)
-        return 0;
+        return { delta: 0 };
     const month = monthOf(i.now);
     i.ledger.transaction(() => {
         i.ledger.setSessionCost(i.sessionId, (i.ledger.getSession(i.sessionId)?.cost_usd ?? 0) + delta);
-        i.ledger.addApiSpent(month, delta);
+        i.ledger.addSpent(month, i.billing, delta);
     });
-    i.account?.addSpend(i.root, month, delta);
-    return delta;
+    // The account database is shared and may fail; the project's own record and budget check go on without it.
+    try {
+        i.account?.addSpend(i.root, month, delta, i.billing);
+    }
+    catch (err) {
+        return { delta, accountError: err instanceof Error ? err : new Error(String(err)) };
+    }
+    return { delta };
 }
 /** Dollars for a line: cents for spend, whole dollars for a whole budget. */
 export function usd(n, cents = false) {
@@ -36,7 +42,7 @@ export function usd(n, cents = false) {
 }
 /** The one way spend against a budget is said: "API $12.40 of $50 this month". */
 export function apiLine(spent, budget) {
-    return `API ${usd(spent, true)} of ${usd(budget)} this month`;
+    return Number.isFinite(spent) ? `API ${usd(spent, true)} of ${usd(budget)} this month` : `API spend this month unreadable (budget ${usd(budget)})`;
 }
 /** How the supervisor's sessions bill, as it last started, for readers apart from it (`orchid status`). */
 export const BILLING_KEY = "billing.kind";

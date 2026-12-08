@@ -30,7 +30,9 @@ export function healthBadges(h) {
     }
     if (h.api) {
         const { budget, spent = 0 } = h.api;
-        if (!budget)
+        if (!Number.isFinite(spent))
+            out.push({ text: "API spend unreadable", tone: "crit", title: "This month's API spend in the ledger is not a number; Orchid stopped until it is fixed" });
+        else if (!budget)
             out.push({ text: "API budget not set", tone: "warn", title: "API use has no spending limit: nothing pauses Orchid before a large bill" });
         else
             out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
