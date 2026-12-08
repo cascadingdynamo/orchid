@@ -10,7 +10,7 @@ import { gitState } from "../git/worktrees.js";
 import { taskWorktree } from "../ledger/gates.js";
 import type { Project } from "../ledger/project.js";
 import { isPromiseDoc, parseSelfCheck, recordSelfCheck, selfCheckProblems, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
-import { blindBrief, finishBlindReview, pendingBlindReviews, recordFinding } from "../streams/blind-review.js";
+import { blindBrief, finishBlindReview, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
 import { baseHead, baseOf } from "../streams/landed.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
@@ -165,7 +165,8 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
     .requiredOption("--evidence <text>", "the command that shows it, and its output")
     .action((stream: string, opts: { title: string; scenario: string; evidence: string }) => {
       const p = ctx.open();
-      const t = recordFinding(p.ledger, stream, opts, actorOf(deps));
+      const by = reviewCaller(p.ledger, stream, callerHere(deps, p));
+      const t = recordFinding(p.ledger, stream, opts, actorOf(deps, p), by);
       ctx.refresh();
       deps.out(t.stream_id ? `${t.id}: ${t.title} (a fix for stream ${t.stream_id}, with its evidence).` : `${t.id}: ${t.title} (in the inbox, with its evidence).`);
     });
@@ -175,7 +176,8 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
     .option("--flagged <note>", "something you noticed but did not report as a finding (repeatable); recorded to measure reviews", (v: string, all: string[] = []) => [...all, v])
     .action((stream: string, opts: { flagged?: string[] }) => {
       const p = ctx.open();
-      const r = finishBlindReview(p.ledger, stream, actorOf(deps), opts.flagged);
+      const by = reviewCaller(p.ledger, stream, callerHere(deps, p));
+      const r = finishBlindReview(p.ledger, stream, actorOf(deps, p), opts.flagged, by);
       ctx.refresh();
       const what = r.when === "before-merge" ? `Blind review of ${stream} before merge` : `Blind review of ${stream}`;
       deps.out(r.findings.length ? `${what}: ${r.findings.length} finding(s), ${r.findings.join(", ")}.` : `${what}: nothing it could break${r.when === "before-merge" ? "; its PR may merge" : ""}.`);

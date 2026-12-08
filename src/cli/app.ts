@@ -17,7 +17,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writ
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { checkWorktree } from "../git/check-worktree.js";
-import { activeReview, evidenceLines } from "../streams/blind-review.js";
+import { activeReview, bindReviewer, evidenceLines } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { gitState, normalizePath, type WorktreeSource } from "../git/worktrees.js";
@@ -398,6 +398,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
       if (opts.review || opts.verify || opts.reproduce) {
+        // A stream's own worker never registers the reviewer that would pass its work.
+        if (opts.review && me().kind === "worker") throw new Error("Workers do not register reviewers: the orchestrator or the owner does.");
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
         if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
@@ -427,6 +429,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         status: opts.status as AgentStatus,
         last_summary: opts.summary,
       });
+      if (opts.review) bindReviewer(p.ledger, created.id, opts.review);
       refresh();
       if (opts.json) json(created);
       else deps.out(created.id);

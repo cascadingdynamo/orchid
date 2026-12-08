@@ -135,8 +135,11 @@ noticed can be measured (#107).
 
 Some areas are too costly to get wrong after the fact: permissions and authority
 (`src/authority`, `src/hooks`, `src/supervisor/permissions.ts`), ledger migrations
-(`src/ledger/schema.ts`), release machinery (`src/release`, `.github/workflows`), and the
-supervisor and daemon (`src/supervisor`, `src/daemon.ts`, `src/daemon`). Their areas in
+(`src/ledger/schema.ts`, and `src/ledger/ledger.ts`, which runs them and backs the ledger up
+first), release machinery (`src/release`, `.github/workflows`), the supervisor and daemon
+(`src/supervisor`, `src/daemon.ts`, `src/daemon`), and the merging code that enforces this
+review (`src/streams/pre-merge.ts`, `land.ts`, `merge.ts`, `blind-review.ts`, `src/forge`; this
+last one goes beyond the issue's list, so the gate can't be weakened without a review). Their areas in
 `docs/doc-map.json` carry `"review": "before-merge"` (#110). When a stream's PR changes a file
 in one of them, the landing check ([Landing streams on main](merging.md#the-flow)) holds it,
 after every other check passes, until a fresh `orchid:blind-reviewer` passes the PR's diff at its
@@ -149,6 +152,16 @@ head. The hold applies to `orchid stream merge` run by you too.
   evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
   head goes up with `orchid stream pr`, and that head gets a fresh review.
 - A review with no findings passes the PR; the rest of the landing check goes on as before.
+- Only the reviewer registered for that stream records the review (`review finding` and
+  `review done`), and only for the head it was registered for: a push while the review is
+  pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The owner
+  may record it themselves; it is kept as theirs (`by_owner` on the event).
+- A branch that changes a `review` field of `docs/doc-map.json` (or a before-merge area's code
+  globs) touches a critical area itself.
+- It fails closed: when Orchid can't find the base branch, where the branch left it, or can't
+  parse the base's doc map, the PR waits and the reason is said once.
+- After three review rounds on one stream, the owner is told once in the stream's landing line;
+  the reviews go on.
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.
 
