@@ -1630,7 +1630,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
               [
                 `No release goals yet${next.waiting ? ` (meanwhile ${next.waiting})` : ""}. These sections of ${next.roadmap} are input to the first plan, not tasks:`,
                 ...next.sections.map((h) => `- ${h}`),
-                `Propose what fits the owner's answers as pieces: ${cmd} plan propose-goal "<name>" ..., then ${cmd} plan propose-task <id> "<title>" --goal "<name>". The owner accepts each one on its own.`,
+                `Propose what fits the owner's answers as pieces: ${cmd} plan propose-goal "<name>" ..., then ${cmd} plan propose-task <id> "<title>" --goal "<name>". The owner accepts each goal with the tasks its question lists; draft a goal's tasks right after it.`,
               ].join("\n"),
             );
             break;

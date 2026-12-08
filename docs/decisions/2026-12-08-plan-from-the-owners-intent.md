@@ -1,5 +1,5 @@
 ---
-description: A project's first plan starts from the owner's answers (purpose, next release, out of scope); the orchestrator drafts goals and tasks as pieces, and the owner accepts, changes or drops each one on its own; no phase becomes a milestone, epic or task before that (#97).
+description: A project's first plan starts from the owner's answers (purpose, next release, out of scope); the orchestrator drafts goals and tasks as pieces, and the owner accepts, changes or drops each one, a goal together with the tasks its question lists (#286); no phase becomes a milestone, epic or task before that (#97).
 topic: first plan owner intent pieces adopt setup accept change drop
 status: active
 areas: all
@@ -52,3 +52,15 @@ Should tasks an agent adds later with `--ref` under an accepted goal also become
 owner accepts one by one? That would reverse [Roadmap tasks an agent adds start
 planned](2026-12-04-roadmap-tasks-an-agent-adds-start-planned.md), so it is not changed here:
 such tasks still start planned. It waits for the owner's call.
+
+## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
+
+The owner reversed "there is no accept-all" for one case. A goal's question lists the task drafts
+under it (up to ten), and Accept on the goal accepts exactly those listed tasks: each becomes
+planned work serving the goal, as if accepted on its own. The list is kept on the goal's piece; a
+task drafted while the question is open updates the question in place, and a task reworded after
+the owner answered, or drafted later, is not taken from the card but asked on its own. After
+Change, the goal is accepted in the owner's words and its tasks are asked one by one. Each task
+can still be changed or dropped on its own afterwards. A first plan of three goals and fifteen
+tasks then needs three goal answers instead of eighteen piece answers.
+
