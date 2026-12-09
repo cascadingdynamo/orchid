@@ -19,7 +19,7 @@ export function spawnProblem(ctx, agentId, actor, tool = "agent start") {
     const { ledger } = ctx.project;
     const config = ctx.config;
     const agent = ledger.getAgent(agentId);
-    const idle = workerStartRefusal(ledger, agent?.task_id, config);
+    const idle = workerStartRefusal(ledger, agent?.task_id, config, agent?.kind);
     if (idle) {
         ledger.logEvent("idle.refused", { tool, agent: agentId, via: actor }, actor);
         return idle;

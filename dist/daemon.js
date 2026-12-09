@@ -46,6 +46,7 @@ import { recall } from "./recall/recall.js";
 import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
+import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
@@ -495,7 +496,11 @@ export async function startDaemon(options) {
                 if (hoursFailed.has(r.entry.name))
                     continue;
                 hoursFailed.add(r.entry.name);
-                const text = `Working hours didn't change Idle: ${err.message}. Orchid tries again every minute without another alert. To work now, send /orchid resume (or run \`orchid idle off\`).`;
+                // Said by direction, so the owner knows which way it stuck and what to send.
+                const inside = !cfg.idle.hours || hoursAt(cfg.idle.hours, now.getTime(), cfg.timeZone).inside;
+                const text = inside
+                    ? `Orchid stayed idle when working hours started: ${err.message}. It tries again every minute without another alert. To work now, send /orchid resume.`
+                    : `Orchid did not go idle when working hours ended: ${err.message}. It tries again every minute without another alert. To stop new work now, send /orchid idle.`;
                 log(`[${r.entry.name}] ${text}`);
                 void r.bot?.alert(text);
             }

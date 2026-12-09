@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { enterIdle, fixesAllowed, HOURS, idleState, isFixWork, leaveIdleOf, ROADMAP_DONE } from "../actors/index.js";
+import { enterIdle, fixesAllowed, HOURS, idleState, leaveIdleOf, maintenanceKeeps, ROADMAP_DONE } from "../actors/index.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
@@ -10,11 +10,11 @@ const FIRED_KEY = "idle.roadmapDone.fired";
 /** Set once the owner was told the forge could not confirm, so it is said once. */
 const UNCONFIRMED_KEY = "idle.roadmapDone.unconfirmed";
 /**
- * ROADMAP tasks: tasks of a roadmap phase or section, the set the roadmap view renders, less fix
- * work (a fix filed under a milestone is not new roadmap work, and must not end the roadmap-done Idle).
+ * ROADMAP tasks: tasks of a roadmap phase or section, the set the roadmap view renders, less the
+ * work Maintenance keeps (maintenanceKeeps, the rule its gates start by: a fix filed under a milestone is not new roadmap work, and must not end the roadmap-done Idle).
  */
 export function roadmapTasks(ledger) {
-    return ledger.listTasks().filter((t) => t.status !== "dropped" && t.status !== "inbox" && (t.milestone || t.roadmap_ref) && !isFixWork(t));
+    return ledger.listTasks().filter((t) => t.status !== "dropped" && t.status !== "inbox" && (t.milestone || t.roadmap_ref) && !maintenanceKeeps(t));
 }
 function gaps(ledger, config, root) {
     if (!root)
@@ -37,7 +37,7 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
     const tasks = roadmapTasks(ledger);
     if (fixesAllowed(ledger)) {
         // Queued work that is not a fix: a new ROADMAP task, or a task the owner added or promoted.
-        const fresh = ledger.listTasks().find((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox" && !isFixWork(t));
+        const fresh = ledger.listTasks().find((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox" && !maintenanceKeeps(t));
         const section = fresh ? undefined : gaps(ledger, config, root)[0];
         if (!fresh && !section)
             return {};
@@ -47,7 +47,8 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
     // No roadmap, or nothing on it: nothing was planned, which is not the same as done.
     if (!root || !existsSync(path.resolve(root, config.roadmap)) || !tasks.length)
         return {};
-    const next = nextWork(ledger, config, orchidDir, root);
+    // Through a working-hours Idle: its "wait" says nothing about whether the roadmap is done (#415).
+    const next = nextWork(ledger, config, orchidDir, root, { throughHours: true });
     if (next.action !== "wait" || next.reason !== ROADMAP_MAY_BE_DONE)
         return {};
     if (ledger.listStreams().some((s) => s.status === "open" || s.status === "review"))

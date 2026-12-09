@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import { agentPath, callerOf } from "../authority/index.js";
+import { maintenanceKeeps } from "../actors/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
 import { gitState } from "../git/git-state.js";
@@ -68,7 +69,7 @@ export function registerHonestyCommands(program, task, ctx) {
     });
     task
         .command("repro <id>")
-        .description("The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.")
+        .description("The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it. A bug or security fix with no issue takes a proof too: in Maintenance its fix starts only once reproduced.")
         .option("--command <command>", "the command or test that shows the problem")
         .option("--output <text>", "what it printed that is wrong")
         .option("--test <name>", "the reproducing test (file or name); it stays in the suite, and CI on main failing in it reopens the issue")
@@ -76,10 +77,13 @@ export function registerHonestyCommands(program, task, ctx) {
         .action((id, opts) => {
         const p = ctx.open();
         const t = taskOf(p, id);
-        if (!t.issue)
-            throw new Error(`${id} did not come from an issue; there is nothing to reproduce.`);
+        // A bug or security fix with no issue still needs its proof in Maintenance (#415), so it can record one.
+        if (!t.issue && !maintenanceKeeps(t))
+            throw new Error(`${id} did not come from an issue and is not a bug or security fix; there is nothing to reproduce.`);
         const actor = actorOf(deps, p);
         if (opts.cant) {
+            if (!t.issue)
+                throw new Error(`${id} did not come from an issue, so there is nobody to tell. Leave it unreproduced: in Maintenance its fix does not start.`);
             const r = recordCantReproduce(p.ledger, t, opts.cant, actor, ownerFiled(p.ledger, t.issue));
             ctx.refresh();
             return deps.out(r.dropped ? `${id}: not reproduced, so not worked. Issue #${t.issue} gets the ${CANT_REPRODUCE_LABEL} label on the next sync.` : `${id}: not reproduced. The owner filed issue #${t.issue}, so it is blocked and they are asked (question #${r.question}).`);
@@ -88,7 +92,7 @@ export function registerHonestyCommands(program, task, ctx) {
             throw new Error("Give --command and --output (what is wrong), or --cant <why>.");
         recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor }, callerHere(deps, p));
         ctx.refresh();
-        deps.out(`${id}: issue #${t.issue} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
+        deps.out(`${id}: ${t.issue ? `issue #${t.issue}` : "the problem"} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
     });
     task
         .command("checklist <id>")

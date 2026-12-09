@@ -31,7 +31,7 @@ import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRE
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
-import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
+import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnAgent, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { hookAgent, hookCaller } from "./hook-agent.js";
@@ -697,7 +697,7 @@ export function preToolUse(payload, ctx) {
     }
     // Idle: no new workers, even with no ledger entry required (spawnProblem holds a tagged one too).
     // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
-    const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config) : undefined;
+    const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config, spawnAgent(ctx.project.ledger, input)?.kind) : undefined;
     if (idle) {
         ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
         return deny(idle);

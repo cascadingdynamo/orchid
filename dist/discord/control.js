@@ -2320,7 +2320,7 @@ export class ControlBot {
         if (st.state === "maintenance")
             lines.push(`**Maintenance** since ${since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. /orchid resume starts development again.`);
         else if (st.idle?.by === HOURS)
-            lines.push(`**Idle** outside working hours${st.untilText ? `; work starts again ${st.untilText}` : ""}. /orchid resume starts work now${st.untilText ? `, and the working hours apply again from ${st.untilText}` : ""}.`);
+            lines.push(`**Idle** outside working hours${st.untilText ? `; work starts again ${st.untilText}` : ""}. /orchid resume starts work now.`);
         else if (st.idle)
             lines.push(`**Idle** since ${since}: no new development. /orchid resume continues it.`);
         else if (st.line)

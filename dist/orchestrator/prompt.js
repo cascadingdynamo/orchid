@@ -17,8 +17,12 @@ import { LINE_BREAK, readText } from "../text/lines.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
 export function spawnTaskId(ledger, input) {
+    return spawnAgent(ledger, input)?.task_id || undefined;
+}
+/** The registered agent a spawn's `[orchid:<id>]` tag names, if any. */
+export function spawnAgent(ledger, input) {
     const id = AGENT_TAG_PATTERN.exec(`${String(input.description ?? "")}\n${String(input.prompt ?? "")}`)?.[1];
-    return (id && ledger.getAgent(id)?.task_id) || undefined;
+    return id ? ledger.getAgent(id) : undefined;
 }
 /**
  * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
