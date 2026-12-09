@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { JobQueue } from "../src/jobs/queue.js";
 import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
+import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
@@ -28,6 +29,17 @@ export async function runCleanups(list: (() => void | Promise<void>)[]): Promise
     }
   }
   if (errors.length) throw errors[0];
+}
+
+/**
+ * Point os.homedir() at `home` for the rest of the test, on every OS: it reads HOME on Linux and
+ * macOS and USERPROFILE on Windows, so stubbing HOME alone changes nothing there (#317, tests that
+ * depend on the host). The caller undoes it with vi.unstubAllEnvs(). A guard in
+ * test/env/isolation.test.ts keeps tests from stubbing HOME alone.
+ */
+export function stubHome(home: string): void {
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
 }
 
 /**
@@ -114,6 +126,12 @@ export function tempRepo(): string {
   return repo;
 }
 
+/** Remove one object from the repo's store, so a git command that needs it fails (#293). */
+export function dropObject(repo: string, rev: string): void {
+  const sha = git(repo, "rev-parse", rev);
+  rmSync(path.join(repo, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
+}
+
 /** Add a linked worktree on a new branch next to the repo. Returns its path. */
 export function addWorktree(repo: string, name: string): string {
   const wt = path.join(path.dirname(repo), name);
@@ -161,3 +179,61 @@ export function bashPath(p: string): string {
 export function orchidSourceArgs(...argv: string[]): [string, string[]] {
   return [process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("src/cli/main.ts"), ...argv]];
 }
+
+/** What a path holds in a tree built by `commitTree`: file content, a symlink, a submodule link, or nothing. */
+export type TreeEntry = string | Buffer | { symlink: string } | { gitlink: string } | { exec: string | Buffer } | null;
+
+/**
+ * Commit a tree with exactly these names, built with git plumbing alone, and point `ref` at it.
+ * Each entry replaces (or, with `null`, removes) that path in `parent`'s tree. Nothing is written
+ * to the work tree or the repo's index, so the names are kept byte for byte on every host: a case
+ * twin like roadmap.md next to ROADMAP.md, a trailing dot or space, quotes, tabs, newlines and
+ * symlinks all land in the commit as given, even where the file system can't hold them (#317).
+ * Tests that need exact names in a branch use this, never writeFileSync plus `git add`.
+ * `parent` defaults to HEAD; `null` makes a root commit. Returns the new commit's sha.
+ */
+export function commitTree(repo: string, entries: Record<string, TreeEntry>, options: { parent?: string | null; ref?: string; message?: string } = {}): string {
+  const index = path.join(mkdtempSync(path.join(tmpdir(), "orchid-tree-")), "index");
+  // core.ignorecase off: git must never fold one of these names into another already in the tree.
+  // core.protectNTFS and core.protectHFS off: Git for Windows (and macOS) default them on, and the index then
+  // refuses names like `.claude./x`, `x.json:y` or a trailing space, so the tree would silently lose them.
+  const raw = (args: string[], input?: string | Buffer) =>
+    execFileSync("git", ["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "-c", "core.protectNTFS=false", "-c", "core.protectHFS=false", ...args], { cwd: repo, input, env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["pipe", "pipe", "pipe"] });
+  const plumb = (args: string[], input?: string | Buffer) => raw(args, input).trim();
+  try {
+    const parent = options.parent === undefined ? plumb(["rev-parse", "--verify", "HEAD"]) : options.parent === null ? undefined : plumb(["rev-parse", "--verify", `${options.parent}^{commit}`]);
+    if (parent) plumb(["read-tree", parent]);
+    const blob = (body: string | Buffer) => plumb(["hash-object", "-w", "--stdin"], body);
+    const lines = Object.entries(entries).map(([name, entry]) => {
+      if (entry === null) return `0 ${"0".repeat(40)}\t${name}\0`;
+      if (typeof entry === "string" || Buffer.isBuffer(entry)) return `100644 ${blob(entry)}\t${name}\0`;
+      if ("symlink" in entry) return `120000 ${blob(entry.symlink)}\t${name}\0`;
+      if ("gitlink" in entry) return `160000 ${entry.gitlink}\t${name}\0`;
+      return `100755 ${blob(entry.exec)}\t${name}\0`;
+    });
+    plumb(["update-index", "--add", "--replace", "-z", "--index-info"], lines.join(""));
+    const tree = plumb(["write-tree"]);
+    // A fixture must never silently lose a name: every requested path has to be in the tree (or, for null, gone).
+    const present = new Set(raw(["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree]).split("\0").filter(Boolean));
+    const lost = Object.entries(entries).filter(([name, entry]) => (entry === null) === present.has(name)).map(([name]) => JSON.stringify(name));
+    if (lost.length) throw new Error(`commitTree: git did not keep these names as given: ${lost.join(", ")}`);
+    const commit = plumb(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", options.message ?? "tree"]);
+    plumb(["update-ref", options.ref ?? "HEAD", commit]);
+    return commit;
+  } finally {
+    rmSync(path.dirname(index), { recursive: true, force: true });
+  }
+}
+
+/** Every path in `rev`'s tree, exactly as git stores it (no C-quoting). */
+export function treeNames(repo: string, rev: string): string[] {
+  return execFileSync("git", ["ls-tree", "-r", "-z", "--name-only", rev], { cwd: repo, encoding: "utf8" }).split("\0").filter(Boolean);
+}
+
+/**
+ * Whether the OS sandbox can run on this host at all, by the product's own rule (sandboxSupport), with
+ * every program it needs assumed installed. What happens inside the sandbox (hidden reads, its POSIX
+ * paths) is tested only where this holds: on native Windows no session is ever sandboxed, and faking
+ * one there tests a state that cannot happen (#317, class 4).
+ */
+export const SANDBOX_HOST = sandboxSupport(process.platform, () => true).supported;

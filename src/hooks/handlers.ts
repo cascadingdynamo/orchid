@@ -12,6 +12,7 @@ import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, den
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
+import { skillNameOf } from "../skills/skills.js";
 import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
@@ -74,6 +75,8 @@ export interface HookContext {
   project: Project;
   config: OrchidConfig;
   env: NodeJS.ProcessEnv;
+  /** Where the hook process runs (not the payload's cwd, which the caller writes). */
+  cwd?: string;
 }
 
 export { HOOK_EVENTS, type HookName };
@@ -253,8 +256,10 @@ export function subagentStart(payload: HookPayload, ctx: HookContext): HookResul
   // A reviewer's session is frozen from Claude Code's own SubagentStart (src/streams/blind-review.ts),
   // which runs with the orchestrator's environment (or the owner's, when no supervisor runs). A
   // worker's command piping a made-up payload into this hook carries its own role; one that dropped
-  // every variable while a supervisor runs is unconfirmed. Neither is it.
-  const who = actor(ctx.env).kind;
+  // every variable while a supervisor runs is unconfirmed. Neither is it. One that names the
+  // orchestrator but keeps its own session, or runs from its own worktree, is placed as the worker
+  // it is (#182), as every CLI path places its caller.
+  const who = actor(ctx.env, { agents: () => ledger.listAgents(), root: ctx.project.paths.root, cwd: ctx.cwd ?? process.cwd() }).kind;
   const mayBindReviewer = who === "orchestrator" || who === "owner";
   for (const agent of pending) {
     if (rowKind(ledger, agent) === "bound-reviewer" && !mayBindReviewer) {
@@ -527,7 +532,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
 
   // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
   if (tool === "Skill") {
-    const name = String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0];
+    const name = skillNameOf(input);
     if (name) recordSkillUse(ctx.project.ledger, name, payload.agent_id ?? payload.session_id);
   }
   if ((tool === "Write" || tool === "Edit" || tool === "MultiEdit") && input.file_path) {

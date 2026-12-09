@@ -6,7 +6,8 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import type { Command } from "commander";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
-import { withOrchidEnv } from "../setup/env.js";
+import { lastLoaded } from "../skills/last-loaded.js";
+import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
 import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
 import { orchidRoot, realShell, type Shell } from "../update/update.js";
@@ -51,7 +52,7 @@ function askOwnerIntent(root: string, deps: CliDeps, input: { name: string; desc
     if (!r.asked.length) return undefined;
     const what = r.asked.map((q) => INTENT_ASKED[q.agent_id!.slice("intent:".length) as IntentKind]);
     const list = what.length > 1 ? `${what.slice(0, -1).join(", ")}, and ${what.at(-1)}` : what[0];
-    return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal and task on its own. Nothing is set until you answer.`;
+    return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`;
   } finally {
     p.close();
   }
@@ -86,6 +87,26 @@ export function initRepository(shell: Shell, dir: string): { message: string; er
 }
 
 export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: Ask }, setExit: (code: number) => void): void {
+  /**
+   * `orchid setup --clear`: remove values from the secrets file. It is rewritten in place
+   * (writeEnvFile), so every running sandbox keeps it hidden; deleting the file instead would leave
+   * the next one Orchid makes readable to sandboxes already running (docs/guide/sandbox.md).
+   */
+  const clearSecrets = (list: string) => {
+    const names = list.split(",").map((n) => n.trim()).filter(Boolean);
+    const bad = names.find((n) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+    if (bad || !names.length) {
+      deps.err(`${bad ? `"${bad}" is not a variable name` : "No names given"}. Name the values to clear, comma-separated, such as --clear ORCHID_GITHUB_TOKEN.`);
+      setExit(1);
+      return;
+    }
+    const file = orchidEnvFile(deps.env);
+    const saved = readEnvFile(file);
+    const set = names.filter((n) => n in saved);
+    if (set.length) writeEnvFile(file, Object.fromEntries(set.map((n) => [n, undefined])), deps.env);
+    if (set.length) deps.out(`Cleared ${set.join(", ")} in ${file}.`);
+    for (const n of names.filter((n) => !set.includes(n))) deps.out(`${n} was not set in ${file}.`);
+  };
   program
     .command("setup")
     .description("Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.")
@@ -94,7 +115,9 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     .option("--no-discord", "skip Discord (use the terminal)")
     .option("--no-plugin-install", "do not install Orchid's Claude Code plugin with the claude CLI")
     .option("-y, --yes", "take every default without asking")
-    .action(async (opts: { template?: TemplateName; discord?: boolean; pluginInstall: boolean; yes?: boolean }) => {
+    .option("--clear <names>", "only remove these values from Orchid's secrets file, comma-separated (such as ORCHID_GITHUB_TOKEN); the file is rewritten in place, never deleted")
+    .action(async (opts: { template?: TemplateName; discord?: boolean; pluginInstall: boolean; yes?: boolean; clear?: string }) => {
+      if (opts.clear !== undefined) return clearSecrets(opts.clear);
       let root = gitRoot(deps.cwd);
       if (!root) {
         const shell = deps.shell ?? realShell;
@@ -189,7 +212,15 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     .description("Check everything Orchid needs on this machine and in this project, with how to fix each problem.")
     .option("--json", "print JSON")
     .action((opts: { json?: boolean }) => {
-      const checks = runDoctor({ root: gitRoot(deps.cwd), env: withOrchidEnv(deps.env), shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin") });
+      // A secrets file Orchid cannot read is one of the doctor's findings, not a crash.
+      let env = deps.env;
+      try {
+        env = withOrchidEnv(deps.env);
+      } catch {
+        // runDoctor reports it (the "Secrets file" check).
+      }
+      const root = gitRoot(deps.cwd);
+      const checks = runDoctor({ root, env, shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"), loaded: root ? lastLoaded(root, deps.env) : undefined });
       deps.out(opts.json ? JSON.stringify(checks, null, 2) : formatChecks(checks));
       if (checks.some((c) => c.level === "fail")) setExit(1);
     });

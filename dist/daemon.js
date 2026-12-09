@@ -41,6 +41,7 @@ import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
 import { takeSummary } from "./schedule/summary.js";
 import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
 import { listSkills } from "./skills/skills.js";
+import { recall } from "./recall/recall.js";
 import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
@@ -587,7 +588,7 @@ export async function startDaemon(options) {
                         if (o.outcome === "skipped")
                             act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`);
                         else
-                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
+                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"${o.tasks?.length ? ` with its listed task${o.tasks.length === 1 ? "" : "s"} ${o.tasks.join(", ")} as planned work` : ""}` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
                     }
                     askPieces(ledger);
                 }
@@ -595,8 +596,10 @@ export async function startDaemon(options) {
                 if (actorRuns(ledger, cfg, "skillRetire") && (!last || now.getTime() - Date.parse(last) >= 86_400_000)) {
                     r.project.ledger.setSetting("skills.retire.checked", now.toISOString());
                     const report = listSkills({ root, home: env.HOME, required: cfg.requiredPlugins });
-                    for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now))
-                        act(r, "skillRetire", `${n} has not been used in ${cfg.skills.retireAfterDays} days; asked whether to retire it.`);
+                    // Only skills Orchid made with the owner's approval (#269), with what is recalled about each.
+                    const recalled = (name) => recall(r.project.ledger, cfg, root, r.project.paths.dir, name, { max: 3 }).map((e) => `[${e.source}] ${e.ref}: ${e.text.slice(0, 160)}`);
+                    for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now, { recalled }))
+                        act(r, "skillRetire", `Asked whether to keep the skill ${n}: Orchid saw no sign of agents using it in ${cfg.skills.retireAfterDays} days.`);
                 }
             }
             catch (err) {

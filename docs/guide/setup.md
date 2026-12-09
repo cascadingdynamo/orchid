@@ -21,6 +21,9 @@ On GitHub, doctor warns when the login Orchid uses is an admin of the repository
 a fine-grained token for that one repository ([A narrow GitHub token](github.md#a-narrow-github-token)).
 Doctor and setup also recommend `pools.test` from the machine's CPU threads and memory, with the reason
 ("8 CPU threads, 16 GB: 3 test slots"); it is a heuristic ([Tests and memory](quality.md#tests-and-memory)).
+Doctor gives each MCP server that failed to start and each plugin that did not load cleanly in the
+last supervised session its own line, with the command to check it. That line is the only place
+they show: Orchid records each change in the ledger but posts nothing to #alerts.
 
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line

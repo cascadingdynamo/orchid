@@ -13,6 +13,8 @@ export interface CheckRun {
   url?: string;
   /** The forge's id for the run, to read its annotations. */
   id?: number;
+  /** The commit the forge says the check ran on, where it reports one (GitHub's head_sha). */
+  sha?: string;
 }
 
 /** One failure a check reported: the file and test (annotations, such as vitest's GitHub reporter writes). */
@@ -40,8 +42,8 @@ export class GhCiSource implements CiSource {
     const out: CheckRun[] = [];
     for (let page = 1; page <= 5; page++) {
       const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
-      const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string }[] };
-      out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url })));
+      const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string; head_sha?: string }[] };
+      out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}) })));
       if (body.check_runs.length < 100) break;
     }
     return out;

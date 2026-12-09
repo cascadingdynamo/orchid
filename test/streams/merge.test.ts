@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { OWNER } from "../../src/authority/index.js";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { protectedUnder, shellWriteProblem } from "../../src/authority/paths.js";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -8,13 +10,15 @@ import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pul
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { Project } from "../../src/ledger/project.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
-import { landReady } from "../../src/streams/land.js";
+import { landReady, protectedFilesChanged, protectedHold } from "../../src/streams/land.js";
+import { REFETCH } from "../../src/streams/pre-merge.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
-import { git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { commitTree, dropObject, git, tempDir, tempRepo, testProject, treeNames, type TreeEntry } from "../helpers.js";
 
 /**
  * Streams land on main only through a PR with green CI (issue #45). Each test runs the real
@@ -594,6 +598,280 @@ describe("protected files on a branch", () => {
     expect((await landReady(env))[0]!.action).toBe("merged");
   });
 
+  it("holds the PR, with no question, when git can't list what the branch changes (#293)", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const base = git(w.repo, "rev-parse", "main");
+    const held = protectedHold(env.ledger, w.repo, env.config, "parser", { number: 100, headSha: w.head(), baseSha: base });
+    expect(held.hold).toBe(`Orchid can't tell whether it changes protected files, because git could not list the files ${w.head().slice(0, 7)} changes since ${base.slice(0, 7)}, so it waits. ${REFETCH}`);
+    expect(held.question).toBeUndefined();
+    expect(env.ledger.listQuestions("open")).toEqual([]);
+  });
+
+  it("waits, with no digest, when git can't show a protected file's change, so one yes never covers another change (#308)", () => {
+    const repo = tempRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    const empty = createHash("sha256").update("").digest("hex").slice(0, 16);
+    const digests: string[] = [];
+    for (const body of ['{"permissions":{"allow":["Bash(ls)"]}}', '{"permissions":{"allow":["Bash(*)"]}}']) {
+      git(repo, "checkout", "-q", "-B", "b", base);
+      mkdirSync(path.join(repo, ".claude"), { recursive: true });
+      writeFileSync(path.join(repo, ".claude", "settings.json"), body);
+      git(repo, "add", "-f", ".claude/settings.json");
+      git(repo, "commit", "-q", "-m", "chore: settings");
+      const head = git(repo, "rev-parse", "HEAD");
+      const read = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(read.problem).toBeUndefined();
+      expect(read.files.map((f) => f.path)).toEqual([".claude/settings.json"]);
+      expect(read.digest).not.toBe(empty);
+      digests.push(read.digest);
+      // The blob is gone (or too big to read): the change can't be shown, so there is nothing to digest.
+      dropObject(repo, `${head}:.claude/settings.json`);
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "", problem: `git could not show .claude/settings.json at ${head.slice(0, 7)}`, fix: REFETCH });
+    }
+    expect(digests[0]).not.toBe(digests[1]);
+  });
+
+  it("waits when git can't read a partly protected file, rather than reading it as empty (#308)", () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "docs: roadmap");
+    const base = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", "-b", "b");
+    writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n\n## Phase 1\n");
+    git(repo, "commit", "-q", "-am", "docs: phase 1");
+    const head = git(repo, "rev-parse", "HEAD");
+    expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    dropObject(repo, `${base}:ROADMAP.md`);
+    dropObject(repo, `${head}:ROADMAP.md`);
+    expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).problem).toBe(`git could not show ROADMAP.md at ${base.slice(0, 7)}`);
+  });
+
+  describe("reads only the protected paths a branch changes, and reads their names as git writes them (#308)", () => {
+    // Branches are built with plumbing, so every name lands exactly as written on every host (#317).
+    const branchFrom = (files: (base: string) => Record<string, TreeEntry>) => {
+      const repo = tempRepo();
+      const base = commitTree(repo, { "ROADMAP.md": "# Roadmap\n\n<!-- orchid:purpose -->\nThe owner's purpose.\n<!-- /orchid:purpose -->\n" }, { message: "docs: roadmap" });
+      return { repo, base, head: commitTree(repo, files(base), { parent: base, ref: "refs/heads/b", message: "change" }) };
+    };
+
+    it("lets an unprotected submodule bump through", () => {
+      const { repo, base, head } = branchFrom((b) => ({ "vendor/lib": { gitlink: b } }));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    });
+
+    it("lets an unprotected file over 64 MB through", () => {
+      const { repo, base, head } = branchFrom(() => ({ "assets.bin": Buffer.alloc(65 * 1024 * 1024, 1) }));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    });
+
+    it("holds a submodule link put at ROADMAP.md, saying it is no longer a regular file", () => {
+      const { repo, base, head } = branchFrom((b) => ({ "ROADMAP.md": { gitlink: b } }));
+      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(found.problem).toBeUndefined();
+      expect(found.files).toEqual([{ path: "ROADMAP.md", why: "ROADMAP.md is no longer a regular file: on the branch it is a submodule link." }]);
+      expect(found.digest).not.toBe("");
+    });
+
+    it("holds a symlink put at a protected file the base doesn't have", () => {
+      const { repo, base, head } = branchFrom(() => ({ ".claude/settings.json": { symlink: "" } }));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude/settings.json", why: ".claude/settings.json is not a regular file: on the branch it is a symlink." }]);
+    });
+
+    it("says a protected file over 64 MB is too big to read, with advice that is not a fetch", () => {
+      const { repo, base, head } = branchFrom(() => ({ "ROADMAP.md": Buffer.alloc(65 * 1024 * 1024, 0x61) }));
+      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(found.problem).toBe(`ROADMAP.md at ${head.slice(0, 7)} is larger than Orchid reads (64 MB)`);
+      expect(found.fix).not.toBe(REFETCH);
+    });
+
+    it("says the base's copy of a protected file over 64 MB is the base's to shrink, not the branch's", () => {
+      const repo = tempRepo();
+      const base = commitTree(repo, { "ROADMAP.md": Buffer.alloc(65 * 1024 * 1024, 0x61) }, { message: "docs: big roadmap" });
+      const head = commitTree(repo, { "ROADMAP.md": "small\n" }, { ref: "refs/heads/b", message: "docs: small roadmap" });
+      const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      expect(found.problem).toBe(`ROADMAP.md at ${base.slice(0, 7)} is larger than Orchid reads (64 MB)`);
+      expect(found.fix).toMatch(/on the base/);
+      expect(found.fix).toMatch(/orchid stream merge/);
+      expect(found.fix).not.toMatch(/out of the branch/);
+    });
+
+    for (const file of ["é/.claude/settings.json", 'a"b/.claude/settings.json', ".orchid/supervisoré/x.json"]) {
+      it(`holds ${file}, whose name git would quote`, () => {
+        const { repo, base, head } = branchFrom(() => ({ [file]: "{}" }));
+        expect(treeNames(repo, head)).toContain(file);
+        expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files.map((f) => f.path)).toEqual([file]);
+      });
+    }
+
+    it("digests every protected file it names, so a file named like a pathspec can't drop out of the digest", () => {
+      const a = branchFrom(() => ({ ".claude/settings.json": '{"a":1}' }));
+      const b = branchFrom(() => ({ ".claude/settings.json": '{"a":1}', ":(exclude)z/.claude/settings.json": '{"evil":1}' }));
+      const da = protectedFilesChanged(a.repo, DEFAULT_CONFIG, a.head, a.base);
+      const db = protectedFilesChanged(b.repo, DEFAULT_CONFIG, b.head, b.base);
+      expect(db.files.map((f) => f.path).sort()).toEqual([".claude/settings.json", ":(exclude)z/.claude/settings.json"]);
+      expect(db.digest).not.toBe(da.digest);
+    });
+  });
+
+  describe("judges a branch's names as every OS a checkout may land on reads them (#308 round 3)", () => {
+    const ROAD = (p: string) => `# Roadmap\n\n<!-- orchid:purpose -->\n${p}\n<!-- /orchid:purpose -->\n`;
+    // Built with plumbing: on macOS and Windows a checkout folds roadmap.md into ROADMAP.md and
+    // Windows can't create a trailing dot or space, so a work tree can't hold these names (#317).
+    const branch = (files: (base: string) => Record<string, TreeEntry>) => {
+      const repo = tempRepo();
+      const base = commitTree(repo, { "ROADMAP.md": ROAD("Owner purpose."), "orchid.config.json": JSON.stringify({ gates: { a: 1 } }) }, { message: "init" });
+      return { repo, base, head: commitTree(repo, files(base), { parent: base, ref: "refs/heads/b", message: "change" }) };
+    };
+    const onPlatform = <T,>(os: NodeJS.Platform, run: () => T): T => {
+      const was = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { ...was, value: os });
+      try {
+        return run();
+      } finally {
+        Object.defineProperty(process, "platform", was);
+      }
+    };
+    const names: [string, string][] = [
+      ["roadmap.md", ROAD("Agent.")],
+      [".Claude/Settings.json", "{}"],
+      [".claude/settings.json.", "{}"],
+      [".claude/settings.json ", "{}"],
+      ["ROADMAP.md.", ROAD("Agent.")],
+      [".claude./settings.json", "{}"],
+      [".claude/settings.json:x", "{}"],
+      ["ORCHID.CONFIG.JSON", "{}"],
+      ["Roadmap.md", ROAD("Owner purpose.")],
+    ];
+    for (const os of ["linux", "darwin", "win32"] as const) {
+      for (const [name, text] of names) {
+        it(`holds ${JSON.stringify(name)} on ${os}`, () => {
+          const { repo, base, head } = branch(() => ({ [name]: text }));
+          expect(treeNames(repo, head)).toContain(name);
+          expect(onPlatform(os, () => protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).files.map((f) => f.path)).toEqual([name]);
+        });
+      }
+    }
+
+    it("keeps the edit rule host-based: on Linux an agent may write roadmap.md and a name ending in a dot", () => {
+      const scope = { kind: "orchestrator" as const, root: "/p" };
+      expect(onPlatform("linux", () => shellWriteProblem("roadmap.md", scope))).toBeUndefined();
+      expect(onPlatform("linux", () => shellWriteProblem(".claude/settings.json.", scope))).toBeUndefined();
+      expect(onPlatform("linux", () => shellWriteProblem(".claude/settings.json", scope))).toBeDefined();
+    });
+
+    for (const [at, to, why] of [
+      [".claude", "x", ".claude is a symlink on the branch, so .claude/settings.json could be anything."],
+      [".orchid", "x", ".orchid is a symlink on the branch, so .orchid/orchid.db could be anything."],
+      [".Claude", "x", ".Claude is a symlink on the branch, so .Claude/settings.json could be anything."],
+      [".config/git", "../cfg", ".config/git is a symlink on the branch, so .config/git/config could be anything."],
+    ] as const) {
+      it(`holds a symlink at ${at}, an ancestor of a protected path`, () => {
+        const { repo, base, head } = branch(() => ({ "x/settings.json": '{"permissions":{"allow":["Bash(*)"]}}', [at]: { symlink: to } }));
+        const found = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+        expect(found.problem).toBeUndefined();
+        expect(found.files).toEqual([{ path: at, why }]);
+        expect(found.digest).not.toBe("");
+      });
+    }
+
+    it("holds a gitlink at .claude", () => {
+      const { repo, base, head } = branch((b) => ({ ".claude": { gitlink: b } }));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude", why: ".claude is a submodule link on the branch, so .claude/settings.json could be anything." }]);
+    });
+
+    it("lets a symlink elsewhere through", () => {
+      const { repo, base, head } = branch(() => ({ "docs/x": { symlink: "y" } }));
+      expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
+    });
+
+    it("names which protected paths could lie under a path, in the widest fold", () => {
+      expect(protectedUnder(".claude")).toBe(".claude/settings.json");
+      expect(protectedUnder(".CLAUDE.")).toBe(".CLAUDE./settings.json");
+      expect(protectedUnder(".config")).toBe(".config/git/config");
+      expect(protectedUnder("a/.git")).toBeDefined();
+      expect(protectedUnder("docs/x")).toBeUndefined();
+      expect(protectedUnder(".orchid/plans")).toBeUndefined();
+    });
+  });
+
+  it("says what to do, and names no critical area, when git can't list the branch in a project with no doc map (#308)", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const lines = (await landReady(env))[0]!.lines.join(" ");
+    expect(lines).toContain(`PR #100 waits: Orchid can't tell what it changes, because git could not list the files ${w.head().slice(0, 7)} changes`);
+    expect(lines).toContain(REFETCH);
+    expect(REFETCH).toBe("Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.");
+    expect(lines).not.toMatch(/critical area/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("reads the base from the forge: moving the local base refs onto the branch doesn't hide its protected files", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    // While the checks are read, an agent points both base refs at the branch's head: an empty diff.
+    w.ci.onCheck = () => {
+      git(w.repo, "update-ref", "refs/remotes/origin/main", w.head());
+      git(w.repo, "update-ref", "refs/heads/main", w.head());
+    };
+    const r = await landReady(env);
+    expect(r[0]!.lines.join(" ")).toMatch(/protected files \(\.claude\/settings\.json\)/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("asks about protected files at stream pr against the forge's base, not the local refs (#308)", async () => {
+    const w = await world();
+    onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+    finish(w);
+    // While the PR opens, an agent points both local base refs at the branch's head: against them the diff is empty.
+    const create = w.pulls.create.bind(w.pulls);
+    w.pulls.create = async (pr) => {
+      git(w.repo, "update-ref", "refs/remotes/origin/main", w.head());
+      git(w.repo, "update-ref", "refs/heads/main", w.head());
+      return create(pr);
+    };
+    const opened = await w.orchid("stream", "pr", "parser");
+    expect(opened.err).toMatch(/changes protected files \(\.claude\/settings\.json\)/);
+  });
+
+  for (const forge of ["unreadable", "absent"] as const) {
+    it(`asks nothing at stream pr when the forge's base is ${forge}, and says the merge checks protected files (#308)`, async () => {
+      const w = await world();
+      onBranch(w, ".claude/settings.json", '{"permissions":{"allow":["Bash(*)"]}}');
+      finish(w);
+      w.pulls.branchHead = async () => {
+        if (forge === "unreadable") throw new Error("HTTP 502");
+        return undefined;
+      };
+      const opened = await w.orchid("stream", "pr", "parser");
+      expect(opened.err).toContain("PR #100: protected files are checked when it merges.");
+      expect(opened.err).not.toMatch(/changes protected files/);
+      expect(testProject(w.repo).ledger.listQuestions("open")).toEqual([]);
+    });
+  }
+
+  it("says nothing about protected files at stream pr, with no forge base, when the branch changes none (#308)", async () => {
+    const w = await world();
+    finish(w);
+    w.pulls.branchHead = async () => undefined;
+    const opened = await w.orchid("stream", "pr", "parser");
+    expect(opened.err).not.toMatch(/protected files/);
+  });
+
   it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
     const w = await world();
     const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
@@ -963,6 +1241,32 @@ describe("review before merge for critical areas (#110)", () => {
     expect((await rev.done("sub-1")).code).toBe(0);
   });
 
+  it("refuses the hook from a worker that names the orchestrator but keeps its own session or place (#182)", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    const place = path.join(tempDir(), "wk");
+    git(w.repo, "worktree", "add", "-q", "--detach", place, "orchid/parser");
+    const wk = await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--worktree", place, "--session", "wk-1");
+    expect(wk.code, wk.err).toBe(0);
+    const forged = { agent_id: "forged", agent_type: BLIND };
+    // Its own session, from the main checkout: the ledger names it a worker.
+    await subagentStart(w, { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "wk-1" }, forged);
+    // A session the ledger doesn't know, from its own worktree: the place names it a worker.
+    await subagentStart(w, { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "made-up" }, forged, { cwd: place });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    expect(env.ledger.listEvents({ kind: "subagent.claim_refused" }).map((e) => e.payload.caller)).toEqual(["worker", "worker"]);
+    expect(await rev.done("forged")).toMatchObject({ code: 1 });
+  });
+
+  it("lets the owner's own hook claim the reviewer when no supervisor runs (#182)", async () => {
+    const { w, env } = await heldForReview();
+    const rev = await spawnedReviewer(w, env.ledger);
+    await subagentStart(w, {}, { agent_id: "sub-1", agent_type: BLIND });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBe("sub-1");
+    expect(env.ledger.listEvents({ kind: "subagent.claim_refused" })).toEqual([]);
+    expect((await rev.done("sub-1")).code).toBe(0);
+  });
+
   it("refuses a binding made before the frozen copy (no worktree key)", async () => {
     const { w, env } = await heldForReview();
     const rev = await reviewer(w, "parser", "rev-1");
@@ -1036,6 +1340,19 @@ describe("review before merge for critical areas (#110)", () => {
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
+  it("holds the PR when git can't list what the branch changes (#293)", async () => {
+    const w = await critical("src/authority/grant.ts");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    // The head's tree is gone from the object store: the branch point is found, but the diff fails.
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const r = await landReady(env);
+    expect(r[0]!.action).toBe("waiting");
+    expect(r[0]!.lines.join(" ")).toContain(`can't tell whether it changes a critical area, because git could not list the files ${w.head().slice(0, 7)} changes since ${git(w.repo, "merge-base", "main", w.head()).slice(0, 7)}. ${REFETCH}`);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
   it("counts a change to a before-merge area's code as critical", async () => {
     const w = await critical("docs/doc-map.json");
     git(w.repo, "checkout", "-q", "orchid/parser");
@@ -1083,7 +1400,7 @@ describe("review before merge for critical areas (#110)", () => {
     w.ci.set(w.head(), "success");
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
-    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* does not parse/);
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* does not parse \(.*\)\. Fix docs\/doc-map\.json on main; Orchid tries again on its own\./);
   });
 
   it("tells the owner once after three review rounds on one stream, and keeps reviewing", async () => {

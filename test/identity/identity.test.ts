@@ -6,7 +6,7 @@ import { identityFindings, identityGate, imageSize, previewPage } from "../../sr
 import { postImage } from "../../src/ledger/images.js";
 import { buildCatalog, formatCatalog } from "../../src/reuse/catalog.js";
 import { justify } from "../../src/reuse/guard.js";
-import { git, tempRepo, testProject } from "../helpers.js";
+import { dropObject, git, tempRepo, testProject } from "../helpers.js";
 
 /** A 1×1 PNG, then patched to the given size in its header. */
 function png(width: number, height: number): Buffer {
@@ -95,6 +95,14 @@ describe("the identity gate", () => {
     const commit = git(t.repo, "rev-parse", "HEAD");
     return { ...t, task, commit };
   }
+
+  it("fails closed when git can't list what the branch changed (#293)", () => {
+    const t = uiTask();
+    // main's tree is gone: the branch point is found, but the list of changed files is not.
+    dropObject(t.repo, "main^{tree}");
+    expect(identityFindings(t.p.ledger, t.config, t.repo)).toMatchObject({ newFiles: [], newTokens: [], problem: expect.stringMatching(/^git could not list the files this branch changes since [0-9a-f]{7}$/) });
+    expect(identityGate(t.p.ledger, t.config, t.task, t.repo, t.commit, false)?.reason).toMatch(/^Orchid can't check T1's new assets and tokens: git could not list the files this branch changes since [0-9a-f]{7}\./);
+  });
 
   it("asks strict UI tasks for before and after screenshots, and leaves other tasks alone", () => {
     const t = uiTask();
