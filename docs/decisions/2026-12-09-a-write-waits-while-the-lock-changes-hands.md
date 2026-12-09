@@ -68,17 +68,22 @@ code 5), and never after it.
 
 ## Guards
 
+- `test/db/contend.ts` stages contention in the test's own process: the next attempts at a write
+  fail with SQLITE_BUSY, with or without another connection committing before each failure. Tests
+  count attempts instead of trusting another process to commit within one busy timeout, which a
+  loaded CI runner does not promise: the first version of the exec test failed on CI that way (its
+  helper process also crashed when it lost the lock between its own COMMIT and BEGIN).
 - `test/db/lock-wait.test.ts`: for each write path (transaction, `.exclusive`, `run`, `exec`,
-  `pragma`), a second process holds the write lock for several busy timeouts, committing every
-  20 ms; the write must succeed. A stuck holder must still fail the write after one timeout. A
-  writer that never lets go makes the write fail with the `LOCK_WAIT_WINDOWS` error, and a
-  `waitingUntil` deadline ends the wait first. Two statements in one `exec`, with another process
-  taking the lock between them and keeping it past a busy timeout, each run once. Every form of a
-  write through `get`/`all` is refused (19 forms) and every form of a read passes (13 forms). A
-  failing `query_only` switch leaks neither transaction nor count. A deferred write is refused;
-  bad busy timeouts are refused.
-- `test/ledger/lease.test.ts`: a lease wait with `waitMs: 300` against a ledger whose lock another
-  process keeps busy ends with `LEASE_WAIT` well before ten busy timeouts.
+  `pragma`), three busy attempts while another connection commits are waited through and the write
+  lands once; with no commit in between, the first busy attempt is reported. Endless busy attempts
+  with commits fail with the `LOCK_WAIT_WINDOWS` error after exactly that many; a `waitingUntil`
+  deadline ends the wait first and ends with its call. Two statements in one `exec`, with the lock
+  lost after the first commits, each run once. Every form of a write through `get`/`all` is refused
+  (19 forms) and every form of a read passes (13 forms). A failing `query_only` switch leaks
+  neither transaction nor count. One real second process that holds BEGIN IMMEDIATE until it is
+  killed checks that SQLite's own busy wait ends and is reported.
+- `test/ledger/lease.test.ts`: a lease wait with `waitMs: 300` against endless busy attempts with
+  commits ends with `LEASE_WAIT` after fewer than `LOCK_WAIT_WINDOWS` of them.
 - Opening a connection is limited to the files listed in `test/authority/supervised-ledger.test.ts`,
   and every connection goes through the constructor; the driver under it is private.
 
