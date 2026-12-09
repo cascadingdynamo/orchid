@@ -540,13 +540,27 @@ describe("every git process is timed and checked (#364, #375)", () => {
     const text = code(read(PROCESS));
     // Two starts, each of git by its absolute path with the options through timed().
     expect([...text.matchAll(/\b(?:spawnSync|execFileSync|execFile|spawn|exec|execSync|fork)\(/g)].length).toBe(2);
-    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options\)\)/g)].length).toBe(2);
+    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options, group\)\)/g)].length).toBe(2);
     expect(text).toMatch(/timeout: budgetOf\(options\.timeout\), killSignal: "SIGKILL"/);
-    // In its own process group (POSIX), and nothing it started outlives a stop: each start answers through settled().
-    expect(text).toMatch(/killSignal: "SIGKILL", \.\.\.\(OWN_GROUP \? \{ detached: true \} : \{\}\)/);
-    expect(text).toMatch(/return settled\(spawnSync\(gitProgram\(\), args, timed\(options\)\)/);
-    expect(text).toMatch(/return execFileSync\(gitProgram\(\), args, timed\(options\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\(/);
-    expect(text).toMatch(/if \(STOPPED\.has\([^)]*\)\)\) stopLeftovers\(r\.pid, startedAt\)/);
+    // In its own process group when Orchid has no terminal (POSIX; ownGroup, decided once per start and
+    // used for both the start and the stop), and nothing it started outlives a stop: each start answers through settled().
+    expect([...text.matchAll(/const group = ownGroup\(\);/g)].length).toBe(2);
+    expect(text).toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);
+    expect(text).not.toMatch(/detached: (?!true \})/);
+    expect(text).toMatch(/return settled\(spawnSync\(gitProgram\(\), args, timed\(options, group\)\)[^;]*, startedAt, group\);/);
+    expect(text).toMatch(/return execFileSync\(gitProgram\(\), args, timed\(options, group\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\([^;]*, startedAt, group\);/);
+    // Both ways node stops a git count as a stop, and what the stop left is said in the failure.
+    expect(text).toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
+    expect(text).toMatch(/if \(!STOPPED\.has\([^)]*\)\)\) return r;\n\s*const left = stopLeftovers\(r\.pid, startedAt, group\);/);
+    expect(text).toMatch(/cause: `git took longer than \$\{inWords\(budget\)\} and was stopped\$\{left\}`/);
+    expect(text).toMatch(/cause: `git printed more than Orchid reads \(64 MB\) and was stopped\$\{left\}`/);
+    // The mode is the terminal test (/dev/tty opens), and a POSIX git in Orchid's group is never sent a group kill.
+    const tree = code(read("src/shell/process-tree.ts"));
+    expect(tree).toMatch(/if \(platform === "win32"\) return false;\n\s*return !\(terminalForTests \?\? \(terminal \?\?= controllingTerminal\(\)\)\);/);
+    expect(tree).toMatch(/tryOpen\("\/dev\/tty"\)/);
+    expect(tree).toMatch(/if \(!group\) return GONE;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    // taskkill walks no tree by parent id (/T): a reused id's children would go too.
+    expect(tree).not.toMatch(/"\/T"/);
     // A budget of 0 or none is never passed on: node reads 0 as "wait forever".
     expect(text).toMatch(/timeout > 0 \? timeout : budgets\.git/);
   });
@@ -616,9 +630,18 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect(shellRuns(`const r = shell.run("git", ["describe"], root);`)).toEqual([{ line: 1, program: '"git"' }]);
     expect(shellRuns(`const r = o.shell.run(cmd, args, root);`)).toEqual([{ line: 1, program: "cmd" }]);
     // A new process start in the git layer, or an untimed one in process.ts, is caught.
-    const untimed = read(PROCESS).replace("spawnSync(gitProgram(), args, timed(options))", "spawnSync(gitProgram(), args, options)");
+    const untimed = read(PROCESS).replace("spawnSync(gitProgram(), args, timed(options, group))", "spawnSync(gitProgram(), args, options)");
     expect(untimed).not.toBe(read(PROCESS));
-    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options\)\)/g)].length).toBe(1);
+    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options, group\)\)/g)].length).toBe(1);
+    // A git always detached (no terminal test), a stop that forgets ENOBUFS, or a group kill of a git in Orchid's own group, is caught.
+    const always = code(read(PROCESS).replace("...(group ? { detached: true } : {})", "detached: true"));
+    expect(always).not.toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);
+    const onlyTimeout = code(read(PROCESS).replace('new Set(["ETIMEDOUT", "ENOBUFS"])', 'new Set(["ETIMEDOUT"])'));
+    expect(onlyTimeout).not.toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
+    const tree = read("src/shell/process-tree.ts");
+    const anyGroup = code(tree.replace("    if (!group) return GONE;\n", ""));
+    expect(anyGroup).not.toBe(code(tree));
+    expect(anyGroup).not.toMatch(/if \(!group\) return GONE;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
     expect(importsOf("src/git/worktrees.ts", `import { spawnSync } from "node:child_process";`).some((i) => i.from === CHILD)).toBe(true);
     expect(importsOf("src/streams/x.ts", `import { gitProcess } from "../git/process.js";`)).toEqual([{ from: PROCESS, names: [["gitProcess", "gitProcess"]], reexport: false }]);
   });

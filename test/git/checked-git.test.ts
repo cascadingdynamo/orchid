@@ -1,8 +1,10 @@
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/git/daemon-git.js";
-import { setGitBudgets } from "../../src/git/process.js";
+import { failureOf, setGitBudgets } from "../../src/git/process.js";
+import { controllingTerminal, ownGroup, setTerminalForTests } from "../../src/shell/process-tree.js";
 import { releaseConfig } from "../../src/release/config.js";
 import { checkVersioning } from "../../src/release/release.js";
 import { planUpdate, realShell, shellGit, type Shell, type ShellResult } from "../../src/update/update.js";
@@ -60,6 +62,8 @@ describe("runGit", () => {
     const r = tempRepo();
     // Long enough for git's shell to start on a slow runner; the child outlives it by far.
     const restore = setGitBudgets({ git: 3000 });
+    // As the daemon runs, with no terminal, even when this suite runs in one: git in its own group.
+    const noTerminal = setTerminalForTests(false);
     try {
       // A git whose alias starts a long-lived child in the repository and waits on it: the child keeps the folder as its cwd.
       const slow = runGit(["-c", "alias.slow=!sleep 60 & echo $! > child.pid; wait", "slow"], { cwd: r });
@@ -73,8 +77,87 @@ describe("runGit", () => {
       // Nothing holds the folder: it goes at once, with no retries (Windows refuses to remove a process's cwd).
       expect(() => rmSync(r, { recursive: true, force: true })).not.toThrow();
     } finally {
+      noTerminal();
       restore();
     }
+  });
+
+  it.skipIf(process.platform === "win32")("stops what a git that printed too much started, too (ENOBUFS)", () => {
+    const r = tempRepo();
+    const noTerminal = setTerminalForTests(false);
+    try {
+      // A git that starts a long-lived child, then prints past the run's maxBuffer: node stops it for that, not its budget.
+      const big = runGit(["-c", "alias.big=!sleep 60 & echo $! > child.pid; head -c 1000000 /dev/zero; wait", "big"], { cwd: r, maxBuffer: 1000 });
+      expect(big).toMatchObject({ ok: false, kind: "too-big" });
+      const pid = Number(readFileSync(path.join(r, "child.pid"), "utf8").trim());
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    } finally {
+      noTerminal();
+    }
+  });
+});
+
+describe("what a stop may have left is said (#382 review)", () => {
+  it("adds the stop's note to a timeout's and a too-big run's cause", () => {
+    const note = "2 processes it started may still be running";
+    expect(failureOf({ error: { code: "ETIMEDOUT" }, leftover: note }, 1000).cause).toBe(`git took longer than 1 s and was stopped; ${note}`);
+    expect(failureOf({ error: { code: "ENOBUFS" }, leftover: "Orchid could not list what it started, which may still be running" }).cause).toMatch(/was stopped; Orchid could not list what it started/);
+    expect(failureOf({ error: { code: "ETIMEDOUT" } }, 1000).cause).toBe("git took longer than 1 s and was stopped");
+  });
+});
+
+describe("git's process group follows the terminal (#382 review)", () => {
+  it("decides by whether /dev/tty opens: its own group with none, Orchid's with one; Windows never", () => {
+    const tried: string[] = [];
+    expect(controllingTerminal((f) => void tried.push(f))).toBe(true);
+    expect(tried).toEqual(["/dev/tty"]);
+    expect(
+      controllingTerminal(() => {
+        throw Object.assign(new Error("no tty"), { code: "ENXIO" });
+      }),
+    ).toBe(false);
+    const inTerminal = setTerminalForTests(true);
+    try {
+      expect(ownGroup("linux")).toBe(false);
+      expect(ownGroup("darwin")).toBe(false);
+    } finally {
+      inTerminal();
+    }
+    const noTerminal = setTerminalForTests(false);
+    try {
+      expect(ownGroup("linux")).toBe(true);
+      expect(ownGroup("win32")).toBe(false);
+    } finally {
+      noTerminal();
+    }
+  });
+
+  /** The probe (test/git/terminal-probe.ts) under `prefix`: this process's group, git's shell's, and whether it had a terminal. */
+  const probe = (prefix: (node: string[]) => string[]) => {
+    const root = path.resolve(__dirname, "../..");
+    const node = [process.execPath, path.join(root, "node_modules/tsx/dist/cli.mjs"), path.join(root, "test/git/terminal-probe.ts"), tempRepo()];
+    const [cmd, ...args] = prefix(node);
+    const r = spawnSync(cmd!, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, killSignal: "SIGKILL" });
+    const line = String(r.stdout).split(/\r?\n/).find((l) => l.startsWith("{"));
+    expect(line, `the probe said:\n${r.stdout}\n${r.stderr}`).toBeDefined();
+    return JSON.parse(line!) as { own: number; git: number; tty: boolean; ok: boolean };
+  };
+  const has = (cmd: string, ...args: string[]) => process.platform === "linux" && spawnSync(cmd, args, { stdio: "ignore" }).status === 0;
+  const quote = (a: string) => `'${a.replace(/'/g, "'\\''")}'`;
+
+  it.skipIf(!has("script", "-qec", "true", "/dev/null"))("in a terminal, git stays in Orchid's process group and can open the terminal", () => {
+    // util-linux `script` runs the probe on a new pseudo-terminal, its controlling terminal.
+    const seen = probe((node) => ["script", "-qec", node.map(quote).join(" "), "/dev/null"]);
+    expect(seen).toMatchObject({ ok: true, tty: true });
+    expect(seen.git).toBe(seen.own);
+  });
+
+  it.skipIf(!has("setsid", "-w", "true"))("with no terminal, git runs in a process group of its own", () => {
+    // setsid: a new session, with no controlling terminal, as the daemon runs.
+    const seen = probe((node) => ["setsid", "-w", ...node]);
+    expect(seen).toMatchObject({ ok: true, tty: false });
+    expect(seen.git).toBeGreaterThan(0);
+    expect(seen.git).not.toBe(seen.own);
   });
 });
 

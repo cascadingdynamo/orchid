@@ -53,16 +53,37 @@ areas: src/git, src/update, src/release, src/cli, src/setup, src/daemon.ts, src/
    of the timeout test). Now, when node stops a git (its budget, or too much output), the runner
    stops the rest too and answers only once it is gone, waiting at most 5 seconds
    (`src/shell/process-tree.ts`):
-   - POSIX: git runs in its own process group (`detached`, which spawnSync honours), and the group
-     is sent SIGKILL. Side effects, in a terminal only (the daemon has none): git has no
-     controlling terminal, so ssh can't ask for a key's passphrase there (an ssh agent still
-     works; Orchid's git already runs with `GIT_TERMINAL_PROMPT=0`), and Ctrl-C stops Orchid but
-     not a git it is waiting on, which runs on to its end.
+   - POSIX, when Orchid has no controlling terminal (the daemon under systemd, CI,
+     anything started outside a terminal; piping Orchid's output doesn't change it):
+     git runs in its own process group (`detached`, which spawnSync honours), and the group is
+     sent SIGKILL. Whether there is a terminal is decided the way ssh decides it: whether
+     `/dev/tty` opens. It is worked out once per process (`ownGroup` in process-tree.ts).
+   - POSIX in a terminal (`orchid release`'s fetch and push, `orchid update`'s ls-remote and fetch,
+     run by the owner): git stays in Orchid's own process group and session. node's `detached`
+     calls setsid(), which takes the terminal away from git: ssh could then not ask for a key's
+     passphrase or confirm an unknown host key (it fails closed), and Ctrl-C or a closed terminal
+     would not reach git. spawnSync blocks Orchid's JavaScript, so its own signal handlers can't
+     pass them on, and a git left hanging after Orchid died would have no budget at all. The trade
+     is explicit: in a terminal, a git stopped at its budget may leave what it started running
+     (the owner is there to see it and press Ctrl-C), and it is never sent a group kill, since
+     there is no group of its own and `-pid` could name another's. Rejected: a plain setpgid (node
+     doesn't offer it, and a background group can't read the terminal: SIGTTIN); walking /proc or
+     `pgrep -P` after the kill (spawnSync has already reaped git, and its children are reparented);
+     marking git's environment and scanning /proc for it (Linux only).
    - Windows has no process groups, and a dead parent's children keep its id as their parent. The
-     runner lists processes through Windows PowerShell (CIM), takes the killed git's children started
-     while it ran (a reused id never matches) and theirs, and stops them with `taskkill /T /F`. Both
-     programs are run by their absolute paths under the system folder. This costs a PowerShell
-     start (about a second), only on a stop.
+     runner lists processes through Windows PowerShell (CIM) and takes the killed git's children
+     started while it ran, and theirs. A child must start after git did (with 100 ms of slack for
+     the two clocks) and no later than git's end, with no slack there: one started after git died
+     is a reused id's. They are stopped with `taskkill /F` by id only. `/T` is not used, since it
+     walks children by parent id with no start-time check, so a reused id's children (another
+     program's) would go too. The list is read once more after the kill, for any child started
+     in between. Both programs are run by their absolute paths under the system folder. This
+     costs a PowerShell start or two (about a second each), only on a stop.
+   - What can't be stopped is said, never passed over. If something is still running after the
+     5-second wait, or the Windows process list can't be read (an empty list counts as a failed
+     one), the timeout's or too-big run's cause says so: "git took longer than 5 min and was
+     stopped; 2 processes it started may still be running", or "...; Orchid could not list what
+     it started, which may still be running".
    A git that exits by itself is not touched: a child it leaves on purpose (git's own background
    `gc`, which starts its own session) keeps running.
 
@@ -70,12 +91,23 @@ areas: src/git, src/update, src/release, src/cli, src/setup, src/daemon.ts, src/
 
 - `test/git/git-failure-guard.test.ts`: only process.ts imports a process starter in the git
   layer, only daemon-git.ts imports process.ts's starters, and each start goes through `timed()`
-  (own process group on POSIX) and answers through `settled()`, which stops what a stopped git left;
+  (its own process group on POSIX with no terminal: `ownGroup()`, decided once per start and used
+  for both the start and the stop) and answers through `settled()`, which stops what a git stopped
+  for either reason (ETIMEDOUT, ENOBUFS) left and puts what may remain in the cause; process-tree.ts
+  decides the mode by `/dev/tty`, sends no group kill to a git in Orchid's group, and runs taskkill
+  without `/T`;
   no package outside a short list and no hidden loader (`process.binding`, `require`,
   `Module._load`) is imported; a Shell runs git only in shellGit, and any other program it runs
   from a variable is listed with why it isn't git; no checked result's failure becomes `""`, `[]`
   or an empty Set or Map except where listed with why; a spawn result whose non-zero status
   returns empty is a swallow. Each rule has mutation cases.
+- `test/git/checked-git.test.ts`: with the mode forced to "no terminal" (`setTerminalForTests`, so
+  it holds when the suite itself runs in one), a git stopped at its budget, and one stopped for
+  printing too much, leave no child alive. On Linux, a probe (`test/git/terminal-probe.ts`) run
+  under util-linux `script` (a new pseudo-terminal) sees git's shell in its own process group,
+  able to open the terminal; run under `setsid` (no terminal) it sees git in a group of its own.
+  `test/shell/process-tree.test.ts` covers the Windows descendant search: reused ids before git
+  started and after it ended, and the second look after the kill.
 - `test/git/fifo-hang.test.ts`: with `.git/HEAD` a FIFO, and separately with a FIFO the global
   config includes, every entry point (execGit, spawnGit, runGit, agentRepoGit, the gate reads,
   shellGit, the versioning check, update's plan, the repository root, the worktree list, the owner
