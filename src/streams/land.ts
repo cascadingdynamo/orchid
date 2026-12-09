@@ -15,7 +15,7 @@ import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { clearWait, recordWait, type Wait, type WaitKind } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
-import { clearStage, syncVerifyStages } from "./verify-stage.js";
+import { cancelledByOrchid, clearStage, syncVerifyStages } from "./verify-stage.js";
 
 /**
  * Orchid lands its own work (first self-run: the owner had to merge every PR by hand). A
@@ -242,6 +242,16 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
     asked = held.question;
     return held.hold ? { kind: held.kind ?? "owner", text: held.hold } : undefined;
   });
+  // CI that is not green because Orchid cancelled the head's runs says so, not "failed" (#339).
+  const cancelled = r.pr?.headSha ? cancelledByOrchid(env.ledger, stream, r.pr.headSha) : undefined;
+  if (cancelled) {
+    const ci = r.waits.find((w) => w.kind === "ci-failed");
+    if (ci) {
+      const text = `${cancelled} (${ci.text}).`;
+      r.problems = r.problems.map((p) => (p === ci.text ? text : p));
+      ci.text = text;
+    }
+  }
   const out: LandOutcome = { ...r, warnings: r.warnings, asked, after: [] };
   if (!r.merged) return out;
   out.after = await finishMerge(env, stream);

@@ -15,7 +15,8 @@
  * never a job that runs and skips (GitHub counts a skipped required check as passed). Nothing
  * here names an operating system or a job: cost and relevance come from the project's file.
  */
-import { appendFileSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export interface Policy {
@@ -45,6 +46,8 @@ export interface PlanInput {
    * branch need not name Windows on the changed line). A file that could not be read is missing.
    */
   contents?: Record<string, string>;
+  /** Why the changed files' text was not all read (too much of it): then every platform is relevant. */
+  unread?: string;
   /** CI has no other run queued or running, so an early costly run takes nothing from anyone. */
   idle?: boolean;
 }
@@ -95,6 +98,7 @@ export function relevance(policy: Policy, platform: string, input: PlanInput): s
   const file = input.changed.find((f) => matches(p?.paths, f));
   if (file) return `${file} is ${platform}-specific`;
   if (!input.lines) return "the changed lines could not be read";
+  if (input.unread) return input.unread;
   for (const marker of p?.markers ?? []) {
     if (input.lines.some((l) => l.includes(marker))) return `a changed line names ${marker}`;
     const inFile = Object.entries(input.contents ?? {}).find(([, text]) => text.includes(marker));
@@ -152,48 +156,90 @@ export function policyProblem(policy: Policy): string | undefined {
 }
 
 /**
- * `git diff --name-status -M` lines as paths: both sides of a rename or copy, so a file moved out
- * of a platform's folder still counts as a change there.
+ * `git diff --name-status -z -M` output as paths: NUL-separated, so a name with a tab, a newline or
+ * non-ASCII letters parses as it is. Both sides of a rename or copy count, so a file moved out of a
+ * platform's folder still counts as a change there.
  */
-export function changedPaths(nameStatus: string[]): string[] {
-  return [...new Set(nameStatus.flatMap((l) => l.split("\t").slice(1)).filter(Boolean))];
+export function changedPaths(nameStatusZ: string): string[] {
+  const t = nameStatusZ.split("\0");
+  const out: string[] = [];
+  for (let i = 0; i < t.length; ) {
+    const status = t[i++];
+    if (!status) continue;
+    const sides = /^[RC]/.test(status) ? 2 : 1;
+    out.push(...t.slice(i, i + sides).filter(Boolean));
+    i += sides;
+  }
+  return [...new Set(out)];
 }
 
-/** What the plan job reads, from its environment and the checkout; `read` gives a file's text or undefined. */
-export function planInput(env: Record<string, string | undefined>, read: (file: string) => string | undefined): PlanInput {
+/** Text read from the changed files at most, in all; past it, the change counts as relevant to every platform. */
+export const READ_CAP = 16_000_000;
+
+/**
+ * What the plan job reads: `read` gives one of its own files (the policy, the diff in the runner's
+ * temp folder), `readChanged` a changed file of the checkout, or undefined when it may not be read.
+ */
+export function planInput(env: Record<string, string | undefined>, read: (file: string) => string | undefined, readChanged: (file: string) => string | undefined = read): PlanInput {
   let labels: string[] = [];
   try {
     labels = JSON.parse(env.PR_LABELS || "[]") as string[];
   } catch {
     labels = [];
   }
-  const lines = (file: string | undefined) => (file === undefined ? undefined : read(file)?.split("\n").filter(Boolean));
-  const status = lines(env.CHANGED_FILES);
-  const changed = status && changedPaths(status);
+  const raw = env.CHANGED_FILES === undefined ? undefined : read(env.CHANGED_FILES);
+  const changed = raw === undefined ? undefined : changedPaths(raw);
   const contents: Record<string, string> = {};
+  let total = 0;
+  let unread: string | undefined;
   for (const f of changed ?? []) {
-    const text = read(f);
-    if (text !== undefined) contents[f] = text;
+    const text = readChanged(f);
+    if (text === undefined) continue;
+    total += Buffer.byteLength(text);
+    if (total > READ_CAP) {
+      unread = `the changed files hold more than ${READ_CAP / 1_000_000} MB of text, more than the plan reads`;
+      break;
+    }
+    contents[f] = text;
   }
-  return { event: env.EVENT_NAME ?? "", draft: env.PR_DRAFT === "true", labels, changed, lines: lines(env.CHANGED_LINES), contents, idle: env.CI_IDLE === "true" };
+  const linesText = env.CHANGED_LINES === undefined ? undefined : read(env.CHANGED_LINES);
+  return { event: env.EVENT_NAME ?? "", draft: env.PR_DRAFT === "true", labels, changed, lines: linesText?.split("\n").filter(Boolean), contents, unread, idle: env.CI_IDLE === "true" };
 }
 
-/** A file's text, or undefined when it is missing, not a file, or too large to be source (2 MB). */
-function readText(file: string): string | undefined {
+/** A file the plan job wrote or owns, or undefined when it is missing. */
+function readOwn(file: string): string | undefined {
   try {
-    const st = statSync(file);
-    return st.isFile() && st.size <= 2_000_000 ? readFileSync(file, "utf8") : undefined;
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A changed file's text from the checkout at `root`, or undefined: when it is missing, a symlink,
+ * not a regular file, over 2 MB (not source), or reached through a symlinked folder that leads out
+ * of the checkout. The PR controls these paths, so nothing outside the checkout is ever read.
+ */
+export function readChangedFile(file: string, root = process.cwd()): string | undefined {
+  try {
+    const full = path.resolve(root, file);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 2_000_000) return undefined;
+    const real = realpathSync(full);
+    const top = realpathSync(root);
+    if (real !== top && !real.startsWith(top + path.sep)) return undefined;
+    return readFileSync(real, "utf8");
   } catch {
     return undefined;
   }
 }
 
 /** The plan job: inputs from the environment, outputs to GITHUB_OUTPUT, the why to the job summary. */
-export function runPlan(env: Record<string, string | undefined>, read: (file: string) => string | undefined = readText): { outputs: string[]; summary: string[]; problem?: string } {
+export function runPlan(env: Record<string, string | undefined>, read: (file: string) => string | undefined = readOwn, readChanged: (file: string) => string | undefined = (f) => readChangedFile(f)): { outputs: string[]; summary: string[]; problem?: string } {
   const policy = JSON.parse(read(env.CI_PLAN_POLICY ?? ".github/ci-plan.json") ?? "null") as Policy;
   const problem = policyProblem(policy);
   if (problem) return { outputs: [], summary: [], problem: `.github/ci-plan.json: ${problem}.` };
-  const input = planInput(env, read);
+  const input = planInput(env, read, readChanged);
   const plan = planCi(policy, input);
   const outputs = [`test=${JSON.stringify(plan.test)}`, `parts=${JSON.stringify(plan.parts)}`, `probes=${JSON.stringify(plan.probes)}`, `readme=${JSON.stringify(plan.readme)}`];
   const summary = [

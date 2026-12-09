@@ -52,7 +52,7 @@ jobs:
         run: |
           # A diff git can't make leaves both files out, and the planner then treats every platform as relevant.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            if git diff --name-status -M HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt" && git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/diff.txt"; then
+            if git diff --name-status -z -M HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt" && git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/diff.txt"; then
               grep -E '^[+-]' "$RUNNER_TEMP/diff.txt" | grep -vE '^(\+\+\+|---) ' > "$RUNNER_TEMP/lines.txt" || true
             else
               rm -f "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/lines.txt"
