@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * Guard (#304, part of #317 class 4): every socket or pipe Orchid listens on or connects to has a
- * path made by src/daemon/socket-path.ts, which fits the host's limit. Three layers:
+ * path made by src/daemon/socket-path.ts, which fits the host's limit. Four layers:
  *
  * 1. Only the files listed below open sockets at all (they take from node:net, http, tls and the
  *    like more than a type or isIP), each for the reason given; a new one fails until it is listed.
@@ -12,6 +12,11 @@ import { describe, expect, it } from "vitest";
  *    parameter types it SocketPath; a TCP server listens on a port and host, never a path.
  * 3. A SocketPath is made only in socket-path.ts: no `as SocketPath` elsewhere in src, and no socket
  *    file name or pipe name written out anywhere else (the sandbox's list of system sockets aside).
+ * 4. No file-system probe (exists, stat, access) of a socket path, but serveAgents' check for a stale
+ *    socket file, which runs on Unix only. On Windows the path is a named pipe, and probing it opens
+ *    it as a client, taking one of the daemon's waiting pipe instances: probes in a row made a
+ *    listening pipe look gone (#304, Windows CI). Lists of paths that may hold a socket keep it
+ *    without probing it (test/authority/sandbox-plan.test.ts checks the sandbox plan's).
  *
  * TypeScript then holds every caller: a plain string is not a SocketPath.
  */
@@ -37,6 +42,9 @@ const TCP_FILES: Record<string, string> = {
 const SYSTEM_SOCKETS: Record<string, string[]> = {
   "src/authority/sandbox.ts": ["/run/docker.sock", "/var/run/docker.sock"],
 };
+
+/** A file-system probe whose argument names a socket. */
+const PROBE = /\b(?:existsSync|statSync|lstatSync|accessSync|exists|stat|lstat|access)\(\s*[^)]*[sS]ocket/g;
 
 const NET_MODULES = "net|http|https|http2|tls|dgram";
 /** What a file may take from those modules without opening anything. */
@@ -87,6 +95,21 @@ describe("socket paths come from one function (#304)", () => {
     }
   });
 
+  it("probes a socket path on the file system only where it is a file (Unix), never a pipe", () => {
+    for (const f of SRC) {
+      const text = read(f);
+      const probes = [...text.matchAll(PROBE)].map((m) => m[0]);
+      if (f !== "src/daemon/rpc.ts") {
+        expect(probes, `${f} probes a socket path`).toEqual([]);
+        continue;
+      }
+      // serveAgents' stale-file check, inside its Unix branch.
+      expect(probes).toEqual(["existsSync(socket"]);
+      const at = text.indexOf("existsSync(socketPath");
+      expect(text.lastIndexOf("if (unix) {", at), "the stale-file check is Unix-only").toBeGreaterThan(text.lastIndexOf("\n}", at));
+    }
+  });
+
   it("catches what it is meant to catch", () => {
     // The patterns above, on lines a careless change would add.
     expect(opensSockets('import net from "node:net";')).toBe(true);
@@ -99,5 +122,7 @@ describe("socket paths come from one function (#304)", () => {
     expect([...'s.listen(path.join(root, "x"))'.matchAll(/\.listen\s*\(\s*([^,)]*)/g)][0]![1]).not.toBe("socketPath");
     expect([...'const p = path.join(root, ".orchid", "run", "agent.sock");'.matchAll(/[^"'`\s]*\.sock\b(?=["'`])/g)].map((m) => m[0])).toEqual(["agent.sock"]);
     expect(/\\\\\\\\\.\\\\pipe/i.test("`\\\\\\\\.\\\\pipe\\\\orchid`")).toBe(true);
+    expect([...'if (existsSync(own.socket)) x;'.matchAll(PROBE)].length).toBe(1);
+    expect([...'existsSync(path.join(root, "x"))'.matchAll(PROBE)].length).toBe(0);
   });
 });
