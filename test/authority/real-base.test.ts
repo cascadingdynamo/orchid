@@ -15,7 +15,7 @@ import { configValue, protectedChange, setConfigValue } from "../../src/authorit
 import { startDaemon } from "../../src/daemon.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { projectChecks } from "../../src/setup/doctor.js";
-import { git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { git, legacyStream, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
  * #89, detect and block (owner's decision): main's real head comes from the forge, never from git.
@@ -499,14 +499,22 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
   it("a stream open refused in its transaction takes back the place it just made (#317)", async () => {
     const w = world();
     const places = `${w.repo}-worktrees`;
-    // Another stream takes the branch while this open is between its checks and its write.
+    // Another stream tries to take the branch while this open is between its checks and its write:
+    // the open's reservation refuses it (#332). A row that got past the rule anyway (one written
+    // straight into the table) still refuses the open in its transaction, which takes its place back.
     const orig = w.pulls.headOf;
     let raced = false;
+    let rivalRefused = "";
     w.pulls.headOf = (b) => {
       if (!raced) {
         raced = true;
         const p = w.project();
-        p.ledger.addStream({ id: "rival", branch: "orchid/next" });
+        try {
+          p.ledger.addStream({ id: "rival", branch: "orchid/next" });
+        } catch (err) {
+          rivalRefused = (err as Error).message;
+        }
+        legacyStream(p.ledger, { id: "rival", branch: "orchid/next" });
         p.close();
       }
       return orig(b);
@@ -514,6 +522,7 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     const r = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
     expect(raced).toBe(true);
     expect(r.code).toBe(1);
+    expect(rivalRefused).toMatch(/being opened for stream next/);
     expect(r.err).toMatch(/stream rival's/);
     expect(existsSync(path.join(places, "next"))).toBe(false);
   });
