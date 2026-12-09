@@ -3,10 +3,10 @@
  * Discord path, hook and ledger write asks the same question the same way
  * (docs/decisions/2026-12-05-one-authority-check.md).
  */
-export { actor, runsIn, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, tagWorkerCommand, UNCONFIRMED_VAR, untagWorkerCommand, workerTag, type Actor, type ActorKind, type Where, type WorkerIds } from "./actor.js";
+export { actor, isReservedTag, RESERVED_NAMES, RESERVED_TAG_PREFIXES, runsIn, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, tagWorkerCommand, UNCONFIRMED_VAR, untagWorkerCommand, workerTag, type Actor, type ActorKind, type AgentRow, type Where, type WorkerIds } from "./actor.js";
 export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, requireOwner, withOwnerActionLog, type OwnerOnlyAction } from "./owner-only.js";
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
-export { askerTag, isReservedTag, ownerAnswered, RESERVED_TAG_PREFIXES } from "./tags.js";
+export { askerTag, ownerAnswered } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, protectedChange, real, shellWriteProblem, tryReal, UnresolvablePath, type EditRequest } from "./paths.js";
 export { shellAuthorityProblem, unreadableLine, type ShellScope } from "./bash.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock, type Supervision, type SupervisorLock } from "./supervised.js";
