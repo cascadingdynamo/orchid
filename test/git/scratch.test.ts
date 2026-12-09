@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { execGit, spawnGit } from "../../src/git/daemon-git.js";
 import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } from "../../src/git/scratch.js";
 import { orchidStateDir } from "../../src/setup/user-paths.js";
-import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
+import { bashPath, git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 /**
  * Orchid's scratch worktrees (#239): a revert, a release tree. They are made under Orchid's state
@@ -53,7 +53,7 @@ describe("Orchid's scratch folders (#239)", () => {
     // The agent swaps the worktree's .git for its own git folder. (Git for Windows marks the file
     // hidden, and Windows will not open a hidden file to overwrite it: it is removed first.)
     rmSync(path.join(wt, ".git"), { force: true });
-    writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(agentGitdir(e.script))}\n`);
+    writeGitFile(path.join(wt, ".git"), `gitdir: ${bashPath(agentGitdir(e.script))}\n`);
     writeFileSync(path.join(wt, ".gitattributes"), "* filter=x\n");
     writeFileSync(path.join(wt, "README.md"), "reverted\n");
     const who = ["-c", "user.name=Orchid", "-c", "user.email=o@example.com"];
@@ -91,7 +91,7 @@ describe("Orchid's scratch folders (#239)", () => {
     const repo = tempRepo();
     const wt = path.join(scratchDir("orchid-test-"), "wt");
     mkdirSync(wt);
-    writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(path.join(repo, ".git"))}\n`);
+    writeGitFile(path.join(wt, ".git"), `gitdir: ${bashPath(path.join(repo, ".git"))}\n`);
     expect(pinScratchWorktree(repo, wt)).toBe(false);
     expect(() => execGit(["-C", wt, "status"], { cwd: wt })).toThrow(/Orchid runs no git/);
   });

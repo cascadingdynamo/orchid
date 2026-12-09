@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { scratchRoot } from "../../src/git/scratch.js";
 import { inReleaseTree, removeReleaseTree, sweepReleaseTrees } from "../../src/release/tree.js";
 import { realShell } from "../../src/update/update.js";
-import { git, NO_SUCH_PID, tempDir, tempRepo } from "../helpers.js";
+import { git, NO_SUCH_PID, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 /**
  * Release trees live in Orchid's scratch folder (#239) and link the checkout's node_modules in (a junction on
@@ -166,7 +166,7 @@ describe("sweeping release trees left by killed runs", () => {
     symlinkSync(path.dirname(repo), via);
     const dead = folder(`orchid-release-${deadPid()}-${suffix()}`, undefined, repo);
     const id = readFileSync(path.join(dead, "wt", ".git"), "utf8").trim().split("/").pop()!;
-    writeFileSync(path.join(dead, "wt", ".git"), `gitdir: ${path.join(via, path.basename(repo), ".git", "worktrees", id)}\n`);
+    writeGitFile(path.join(dead, "wt", ".git"), `gitdir: ${path.join(via, path.basename(repo), ".git", "worktrees", id)}\n`);
     rmSync(path.join(repo, ".git", "worktrees"), { recursive: true, force: true });
     sweepReleaseTrees(realShell, repo);
     expect(existsSync(dead)).toBe(false);

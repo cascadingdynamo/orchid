@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { identityOf } from "../../src/fs/identity.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -76,7 +76,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     // Replaced, not overwritten: Git for Windows marks .git hidden, and Windows refuses to open a
     // hidden file for overwriting (EPERM).
     rmSync(path.join(wt, ".git"));
-    writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(evil)}\n`);
+    writeGitFile(path.join(wt, ".git"), `gitdir: ${bashPath(evil)}\n`);
     backupNow(repo, wt);
     expect(existsSync(path.join(wt, "PWNED"))).toBe(false);
   });

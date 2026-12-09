@@ -3,7 +3,7 @@ import { linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writ
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { copyOwnerSessionFiles } from "../../src/git/admin.js";
-import { tempDir } from "../helpers.js";
+import { tempDir, writeGitFile } from "../helpers.js";
 
 /** The owner's local Claude Code files copied into a place Orchid made (#265), with temp fixtures only. */
 describe("copying the owner's local Claude Code files into a place (#265)", () => {
@@ -103,7 +103,7 @@ describe("copying the owner's local Claude Code files into a place (#265)", () =
     const gitdir = path.join(t.outside, "gitdir");
     mkdirSync(path.join(gitdir, "info"), { recursive: true });
     rmSync(path.join(t.place, ".git"), { recursive: true, force: true });
-    writeFileSync(path.join(t.place, ".git"), `gitdir: ${gitdir}\n`);
+    writeGitFile(path.join(t.place, ".git"), `gitdir: ${gitdir}\n`);
     const r = copyOwnerSessionFiles(t.root, t.place);
     expect(r.excludeSkipped).toContain(`${path.join(t.place, ".git")} is a file pointing at another git folder`);
     // Nothing is written outside the place.
