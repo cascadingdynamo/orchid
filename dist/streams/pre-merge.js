@@ -4,6 +4,7 @@ import { baseOf, remoteOf } from "./merge.js";
 import { findingEvidence, preMergeReview, requestPreMergeReview } from "./blind-review.js";
 import { CLASS_SECTION, planClass } from "../ledger/spec.js";
 import { readText } from "../text/lines.js";
+import { codeSpan } from "../cli/hint.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 /**
@@ -180,7 +181,8 @@ export function preMergeHold(ledger, root, config, stream, pr) {
     }
     const told = ledger.getSetting(toldKey) === String(rounds);
     const cls = told ? streamClass(ledger, root, stream) : undefined;
-    const named = cls ? `Its plan names the class: ${cls.replace(/\.?$/, ".")}` : `Its plan names no class yet, so its fixes from round ${ROUNDS_TO_TELL} on ask for the class analysis.`;
+    // The plan's words, an agent's: quoted as code, with control and format characters gone.
+    const named = cls ? `Its plan says the class is ${codeSpan(cls.replace(/[\p{Cc}\p{Cf}]/gu, ""))} (the plan's words).` : `Its plan names no class yet, so its fixes from round ${ROUNDS_TO_TELL} on ask for the class analysis.`;
     const tell = told ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look. ${named}` : "";
     if (r.status === "pending")
         return { kind: "review-pending", text: `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}` };
