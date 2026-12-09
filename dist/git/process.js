@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { inWriteTransaction } from "../db/sqlite.js";
 import { programPath } from "../fs/program.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 /** The default budget of one git process. */
@@ -22,8 +23,10 @@ export function budgetOf(timeout) {
 }
 /** git's absolute path (src/fs/program.ts, #237). */
 export const gitProgram = () => programPath("git");
-/** A git process's options: node's, with the budget always set and SIGKILL as the stop. */
+/** A git process's options: node's, with the budget always set and SIGKILL as the stop. Refused under a ledger write transaction. */
 function timed(options) {
+    if (inWriteTransaction())
+        throw new GitRefusal("Orchid starts no git while it holds the ledger's write lock: a git that hangs would hold every other writer (#372). Read git before the transaction.");
     return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL" };
 }
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */

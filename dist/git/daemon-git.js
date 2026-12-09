@@ -1234,7 +1234,13 @@ export function spawnGit(args, options) {
     catch (err) {
         return { pid: 0, output: [], stdout: "", stderr: err.message, status: 1, signal: null, error: err };
     }
-    return gitProcess(inv.args, { ...options, env: inv.env });
+    try {
+        return gitProcess(inv.args, { ...options, env: inv.env });
+    }
+    catch (err) {
+        // Refused before it started (src/git/process.ts: under the ledger's write lock).
+        return { pid: 0, output: [], stdout: "", stderr: err.message, status: 1, signal: null, error: err };
+    }
 }
 /**
  * A copy of `source`'s history Orchid owns, for reading a repository an agent could have written
