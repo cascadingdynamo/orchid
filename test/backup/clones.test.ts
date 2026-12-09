@@ -1,11 +1,13 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { backupNow, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../../src/backup/index.js";
+import { backupNow, failureCategory, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { before, SNAPSHOT_ALERT_COOLDOWN_MS, snapshotFailed, snapshotWorked } from "../../src/supervisor/sandboxing.js";
-import { git, tempDir, tempRepo, testLedger } from "../helpers.js";
+import { withLease } from "../../src/ledger/lease.js";
+import { git, tempDir, tempRepo, testLedger, rootLedger } from "../helpers.js";
 
 const agentGit = (place: string, ...args: string[]) => git(place, "-c", "user.name=a", "-c", "user.email=a@x", ...args);
 
@@ -18,7 +20,7 @@ describe("snapshots of agents' clones", () => {
     agentGit(place, "add", "a.txt");
     agentGit(place, "commit", "-qm", "original");
     const original = agentGit(place, "rev-parse", "HEAD").trim();
-    backupNow(root, place);
+    backupNow(rootLedger(root), root, place);
     agentGit(place, "commit", "-q", "--amend", "-m", "rewritten");
     agentGit(place, "reflog", "expire", "--expire=now", "--all");
     agentGit(place, "gc", "-q", "--prune=now");
@@ -26,7 +28,7 @@ describe("snapshots of agents' clones", () => {
     for (const h of ["pre-receive", "post-receive", "reference-transaction", "post-update"]) writeFileSync(path.join(place, ".git", "hooks", h), `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
     const tips = savedTips(root, `refs/places/${worktreeKey(place)}/heads/orchid/s1`);
     expect(tips.map((t) => t.commit)).toContain(original);
-    restoreRef(root, `refs/places/${worktreeKey(place)}/heads/orchid/s1`, original);
+    restoreRef(rootLedger(root), root, `refs/places/${worktreeKey(place)}/heads/orchid/s1`, original);
     expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/orchid/s1").trim()).toBe(original);
     expect(existsSync(proof)).toBe(false);
   });
@@ -39,7 +41,7 @@ describe("snapshots of agents' clones", () => {
     agentGit(place, "add", "a.txt");
     agentGit(place, "commit", "-qm", "original");
     const original = agentGit(place, "rev-parse", "HEAD").trim();
-    backupNow(root, place);
+    backupNow(rootLedger(root), root, place);
     agentGit(place, "reset", "-q", "--hard", "HEAD~1");
     agentGit(place, "reflog", "expire", "--expire=now", "--all");
     agentGit(place, "gc", "-q", "--prune=now");
@@ -52,7 +54,7 @@ describe("snapshots of agents' clones", () => {
     const junk = path.join(tempDir(), "junk");
     writeFileSync(junk, "junk\n");
     git(place, "hash-object", "-w", junk);
-    restoreRef(root, `refs/places/${worktreeKey(place)}/heads/orchid/g1`, original);
+    restoreRef(rootLedger(root), root, `refs/places/${worktreeKey(place)}/heads/orchid/g1`, original);
     expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/orchid/g1").trim()).toBe(original);
     expect(existsSync(proof)).toBe(false);
   });
@@ -69,7 +71,7 @@ describe("snapshots of agents' clones", () => {
       throw new Error(text);
     });
     rmSync(b, { recursive: true, force: true });
-    restoreFiles(root, latestSnapshot(root, worktreeKey(b))!.commit, b);
+    restoreFiles(rootLedger(root), root, latestSnapshot(root, worktreeKey(b))!.commit, b);
     expect(readFileSync(path.join(b, "draft.md"), "utf8")).toBe("b's only copy\n");
   });
 
@@ -145,5 +147,24 @@ describe("snapshots of agents' clones", () => {
     snapshotWorked(ledger, place);
     failAt("unable to write new index file", t0 + SNAPSHOT_ALERT_COOLDOWN_MS + 20_000);
     expect(told).toHaveLength(3);
+  });
+
+  it("says another Orchid process held the backups when the lease wait ran out, not that git failed (#369)", () => {
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    const root = tempDir();
+    // What withLease throws when another live process held backup.git for the whole wait.
+    ledger.setSetting("lease:backup", JSON.stringify({ pid: process.ppid, host: os.hostname(), start: "", token: "ab12" }));
+    let err: unknown;
+    try {
+      withLease(ledger, "backup", () => 1, { waitMs: 100, startOf: () => undefined });
+    } catch (e) {
+      err = e;
+    }
+    expect(failureCategory(err)).toBe("lease");
+    const text = snapshotFailed(ledger, root, path.join(root, "place"), err as Error)!;
+    expect(text).toContain("another Orchid process was saving or pruning backups and did not finish within 30 seconds");
+    expect(text).toContain("restart Orchid");
+    expect(text).not.toContain("git failed");
+    expect(text).not.toContain("check that git can write");
   });
 });

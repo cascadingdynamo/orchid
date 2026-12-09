@@ -68,7 +68,8 @@ With no supervisor running there are no agents, and your terminal acts as before
 ## Agents act through the daemon
 
 Agents' `orchid` commands do not run in their own shell. The daemon listens on a socket at
-`<project>/.orchid/run/agent.sock` (a folder only your user can open) and gives each session its
+`<project>/.orchid/run/agent.sock` (a folder only your user can open; for a project whose path is
+too long for a socket there, a private folder of yours in the temp folder) and gives each session its
 path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
 carries it out as that agent, in its own process, with the ledger and your forge login that the
 agent's sandbox keeps out of its reach. Over the socket a command is always an agent's. Which
@@ -78,6 +79,9 @@ runs. So everything below that only you do is refused outright, and `supervise`,
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in
 orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
+project's worktrees come from `git worktree list`, kept in memory only while git's worktree
+records (each gitdir file, the worktrees folder, the repository's config) are unchanged, so a
+worktree removed or a record rewritten counts at the next call (#324). The
 daemon's own git runs no hooks or file monitors, whatever a worktree's config says, and never
 reads Git's system config, which a per-user Git install keeps where agents can write; on Windows
 it takes only the line-ending, long-path, TLS and credential-helper settings from it, as data
@@ -599,7 +603,14 @@ between two checks is still seen:
   acts. One the daemon did not run itself (from Discord) is forged: the tasks and streams it names
   go back to their status, a task it created out of the inbox goes back to the inbox, and what
   cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
-  with how to undo it.
+  with how to undo it. A merged or dropped stream is put back unless another live stream (or a
+  `stream open` still making its place) now has its branch or its place (the same folder, or one its
+  place lies inside). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
+  once, naming both streams and the branch or place: for example "x stays dropped because y now
+  works on branch orchid/w. To bring x back, finish or drop y, then run `orchid stream update x
+  --status open`." Nothing else stops a put-back: which branch the stream's own place has checked
+  out (another, none while a rebase runs, or one git cannot read) does not, so a forged drop cannot
+  be made to stick by changing that place.
 - Every gate that first acts on one of your answers records `owner.answer_used`. An answer the
   daemon did not apply from Discord (and that was not there when it started) is forged, even if it
   was put back before the watch looked; the alert says what the question unblocked.
@@ -657,6 +668,14 @@ runs: a script it calls (`source ./env.sh`, `bash run.sh`, `npm test`) can set a
 any git, and the check does not open it. Keeping what those scripts do in bounds is the OS
 sandbox's job.
 
+In sandboxed mode the command checks are a first filter. They may refuse more than the sandbox
+would, never less, and a form whose grammar is irregular is refused whole rather than modelled.
+Only in restricted mode are they the boundary. Claude Code's file tools (Read, Grep, Glob, Write, Edit)
+are the exception: no OS sandbox covers them in any mode, so their path checks are the boundary
+everywhere.
+[Guarantees by mode](guarantees.md) lists what holds in each mode and what enforces it
+([the decision](../decisions/2026-12-09-os-isolation-is-the-control.md)).
+
 None of the checks above hold against an agent that sets out to get around them: it runs as you,
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system
 sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) closes most of that
@@ -676,4 +695,5 @@ still apply to agents' own tool calls, the reads of your logins and Orchid's fol
 Orchid's private files (the secrets file, the dashboard's link file and setting) get an ACL for your account
 alone, which keeps other accounts out. Agents run as you, so it does not stop them, nor any other
 program running as you: such a program can read the link file. Native Windows is not the
-recommended setup; run Orchid under WSL2, which has the sandbox.
+recommended setup; run Orchid under WSL2, which has the sandbox. What is weaker there, row by row,
+is in [Guarantees by mode](guarantees.md#native-windows-what-is-weaker-and-why).

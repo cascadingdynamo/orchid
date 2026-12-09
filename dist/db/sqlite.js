@@ -40,11 +40,17 @@ function readOnlyTarget(file) {
     url.searchParams.set("immutable", "1");
     return url;
 }
-/** Write transactions open in this process, across every Database (inWriteTransaction). */
+/** Transactions open in this process, across every Database (inWriteTransaction). */
 let writeTransactions = 0;
 /**
  * Whether this process holds a write transaction on any Orchid database now: code that must never
  * run under the write lock (a git read, src/ledger/stream-place.ts readPlace) checks it and refuses.
+ *
+ * Every transaction counts from its BEGIN, deferred ones too: a deferred one takes the write lock
+ * at its first write, which the count cannot see coming (#379). `Database.transaction` is the only
+ * way to open one; `exec` and `prepare` refuse a statement that opens one, and
+ * test/db/raw-transactions.test.ts keeps BEGIN, COMMIT, ROLLBACK and SAVEPOINT out of every other
+ * module.
  */
 export function inWriteTransaction() {
     return writeTransactions > 0;
@@ -99,9 +105,9 @@ export default class Database {
         }
         const st = this.raw.prepare(sql);
         const out = {
-            run: (...p) => st.run(...p),
-            get: (...p) => st.get(...p),
-            all: (...p) => st.all(...p),
+            run: (...p) => this.outsideTransaction(() => st.run(...p)),
+            get: (...p) => this.outsideTransaction(() => st.get(...p)),
+            all: (...p) => this.outsideTransaction(() => st.all(...p)),
         };
         this.statements.set(sql, out);
         if (this.statements.size > STATEMENT_CACHE)
@@ -112,8 +118,39 @@ export default class Database {
     get cachedStatements() {
         return this.statements.size;
     }
+    /** Run `sql`, one or more statements. Opening a transaction here is refused: use `transaction`. */
     exec(sql) {
-        this.raw.exec(sql);
+        this.outsideTransaction(() => this.raw.exec(sql));
+    }
+    /**
+     * Run `work`, and refuse it if it left a transaction open that was not open before: one begun by
+     * a raw BEGIN or SAVEPOINT would hold the write lock without inWriteTransaction knowing (#379).
+     * The transaction is rolled back first, so the refusal leaves the database as it found it.
+     */
+    outsideTransaction(work) {
+        const before = this.raw.isTransaction;
+        const opened = () => {
+            if (before || !this.raw.isTransaction)
+                return false;
+            try {
+                this.raw.exec("ROLLBACK");
+            }
+            catch {
+                /* the error thrown says what happened */
+            }
+            return true;
+        };
+        let out;
+        try {
+            out = work();
+        }
+        catch (err) {
+            opened(); // a BEGIN, then a statement that failed: never leave it open
+            throw err;
+        }
+        if (opened())
+            throw new Error("A transaction was opened outside Database.transaction(), so the write-transaction count would miss it. Wrap the work in db.transaction(...) instead.");
+        return out;
     }
     close() {
         this.statements.clear();
@@ -143,6 +180,10 @@ export default class Database {
      * wrote in between, SQLite cannot upgrade the stale read and answers "database is locked" at
      * once, with no busy wait (#317: parallel `task add`). Taking the lock at BEGIN waits out the
      * other writer instead. `.deferred` stays for a caller that only reads.
+     *
+     * This is the one way to open a transaction (#379). Each one counts toward inWriteTransaction from
+     * its BEGIN to its end, whatever the mode: a deferred one may write, and so take the write lock, at
+     * any point inside.
      */
     transaction(fn) {
         const run = (mode) => (...args) => {
@@ -173,9 +214,7 @@ export default class Database {
                 }
             }
             this.raw.exec(`BEGIN ${mode.toUpperCase()}`);
-            const writes = mode !== "deferred";
-            if (writes)
-                writeTransactions++;
+            writeTransactions++;
             try {
                 const out = fn(...args);
                 this.raw.exec("COMMIT");
@@ -193,8 +232,7 @@ export default class Database {
                 throw err;
             }
             finally {
-                if (writes)
-                    writeTransactions--;
+                writeTransactions--;
             }
         };
         return Object.assign(run("immediate"), {

@@ -5,7 +5,7 @@ import { ALLOW, OWNER, requestApproval, saveUndoPoint } from "../../src/authorit
 import { backupNow } from "../../src/backup/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { parseWhen } from "../../src/cli/undo.js";
-import { addWorktree, git, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, git, tempRepo, testProject, rootLedger } from "../helpers.js";
 
 async function orchid(cwd: string, env: NodeJS.ProcessEnv, ...argv: string[]) {
   const out: string[] = [];
@@ -26,7 +26,7 @@ describe("orchid undo and orchid restore", () => {
     git(wt, "add", "a.txt");
     git(wt, "commit", "-qm", "first");
     const before = git(wt, "rev-parse", "HEAD").trim();
-    const snap = backupNow(repo, wt, {});
+    const snap = backupNow(rootLedger(repo), repo, wt, {});
     const ask = { kind: "destructive" as const, command: "git commit --amend -m second", cwd: wt, agent: "w1", what: "rewrites the last commit", risk: "rewrites git history", recommend: ALLOW as typeof ALLOW, why: "own unpushed work", snapshot: snap?.ref };
     const q = requestApproval(project.ledger, ask).question;
     expect(q.text).toContain("Latest snapshot: refs/snapshots/");
@@ -48,7 +48,7 @@ describe("orchid undo and orchid restore", () => {
     testProject(repo);
     const wt = addWorktree(repo, "gone");
     writeFileSync(path.join(wt, "notes.md"), "keep me\n");
-    backupNow(repo, wt, {});
+    backupNow(rootLedger(repo), repo, wt, {});
     rmSync(path.join(wt, "notes.md"));
     const r = await orchid(repo, {}, "restore", "--worktree", wt, "--at", new Date(Date.now() + 1000).toISOString());
     expect(r.err).toBe("");

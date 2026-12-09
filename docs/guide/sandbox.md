@@ -13,6 +13,13 @@ Agents run as your Unix user. Three layers keep them from doing damage with that
 
 This page says what each layer covers and what none of them cover.
 
+In sandboxed mode, Orchid's command checks are a first filter. They refuse early, with a clear
+reason, and may refuse more than the sandbox would. The sandbox is what stops a command from
+reading your logins or writing outside its place. Only in restricted mode, where there is no
+sandbox, are the checks the boundary. [Guarantees by mode](guarantees.md) lists each promise in
+each mode, what enforces it and its known limits.
+([The decision](../decisions/2026-12-09-os-isolation-is-the-control.md).)
+
 ## The operating system sandbox
 
 Orchid starts every session with Claude Code's sandbox switched on. It uses bubblewrap on Linux
@@ -98,8 +105,16 @@ The settings are built in `src/authority/sandbox.ts`:
     elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too, and
     so are `update.json`, `daemon.json` and `update-check.json` in the job queue's folder;
   - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
-  - the folder your other projects sit in (when it is under your home folder);
-  - your `agentSandbox.extraDenyRead` paths.
+  - the folder your other projects sit in, when it is inside your home folder (not home itself),
+    for the orchestrator and every worker alike. It is judged as written and where links lead: a
+    folder of projects reached through a link is judged where it leads, so one that leads out of
+    your home folder isn't hidden. The project, its worktrees and checks areas, and what the
+    session writes (its place, cache and temp folder, your `extraWrite`) stay reachable. This deny
+    is skipped only when something the session writes is that very folder (an `extraWrite` of the
+    folder, or a temp folder that is the folder itself);
+  - your `agentSandbox.extraDenyRead` paths. Don't also list one of them in `extraWrite`: the two
+    conflict. On Linux the write wins and the folder stays readable; on macOS it is written but not
+    read back (not verified on macOS).
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
   write there seems to work but never reaches the real folder. When one of these paths is a
@@ -124,9 +139,17 @@ The settings are built in `src/authority/sandbox.ts`:
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 - **The daemon socket** (`.orchid/run/agent.sock`) is reachable, so `orchid` commands work.
+  - When the project's path is too long for a socket there (about 80 bytes on macOS, 84 on
+    Linux), the socket goes in `orchid-<uid>/<project hash>/` in the daemon's temp folder (or in
+    /tmp), a 0700 folder Orchid makes and checks before each start.
+  - No agent can write those folders, and a session can read only its own socket in them.
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
-    systemd, ssh-agent and X11.
+    systemd, ssh-agent and X11. They stay hidden when the temp folder or an `extraWrite` holds
+    them (`/tmp/.X11-unix`, the ssh-agent's `/tmp/ssh-XXXX`). When the folder can't be hidden
+    because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
+    socket and the session bus are hidden as files instead. Other sockets in such a folder (in
+    `/run/user/<uid>` as an `extraWrite`) are reachable.
 
 ### Git under the sandbox
 
@@ -280,7 +303,9 @@ holds).
 ### Restricted mode (no operating system sandbox)
 
 With `"agentSandbox": { "required": false }` on a machine without a sandbox, Orchid's checks are all
-there is. So more of it needs you:
+there is: here they are the boundary, not a first filter. The rows marked Restricted in
+[Guarantees by mode](guarantees.md) say what still holds, and what is weaker on native Windows. So
+more of it needs you:
 
 - **Runs without asking:**
   - commands whose every part only reads (the read-only list), git's reading subcommands, and
@@ -408,6 +433,13 @@ They are kept in `<project>/.orchid/backup.git`:
 - a repository nested in the worktree (a submodule too) is skipped: its files are its own
   repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.
+
+Every write to backup.git runs whole under one lease in the project's ledger: a snapshot pass, a
+tip save (the daemon, each hook, `orchid undo`), a restore, and the daily prune with its gc. So a
+prune never deletes the objects of a snapshot or save still in progress, nor a snapshot index in
+use, nor loses a tip save's record (#324, #369, #368). A snapshot that waits more than 30 s for it
+fails like any failed snapshot, and the alert says another Orchid process was saving or pruning
+backups. A lease is taken over only when its process is provably gone, never from a live one.
 
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).

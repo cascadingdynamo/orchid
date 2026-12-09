@@ -1,9 +1,88 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, hookBudget, suiteWorkers, withinBudget } from "../time-budget.js";
+import { bareTimeouts, type BareTimeout } from "../timeout-check.js";
 
 const testDir = path.join(import.meta.dirname, "..");
+const root = path.join(testDir, "..");
+
+/** The check reads the whole TypeScript program of src and test once, for both tests below. */
+const CHECK_BUDGET = budget(30_000, "starts the TypeScript compiler on the whole program of src and test");
+
+/** Test files the check reads as if they were on disk: each form of a timeout, bare and through budget(). */
+const FIXTURE_PREFIX = "test/env/timeout-forms-";
+const FIXTURES: Record<string, string> = {
+  "test/env/timeout-forms-1.test.ts": [
+    'import { beforeAll, describe, it, test, vi } from "vitest";',
+    'import { budget, DEFAULT_BUDGET_MS, defaultBudget } from "../time-budget.js";',
+    "const fn = () => {};",
+    "const SLOW = 30_000;",
+    'const GOOD = budget(30_000, "a stated budget with its reason");',
+    "const timeout = 30_000;",
+    "const opts = { timeout: SLOW };",
+    "const goodOpts = { timeout: GOOD };",
+    'it("literal", fn, 30_000); // bad: a number literal',
+    'it("literal ok", fn, budget(30_000, "a stated budget with its reason")); // ok: budget() in place',
+    'it("own line", fn,',
+    "  30_000, // bad: a number on its own line",
+    ");",
+    'it("own line ok", fn,',
+    '  budget(30_000, "a stated budget with its reason"), // ok: budget() on its own line',
+    ");",
+    'it("constant", fn, SLOW); // bad: a named constant',
+    'it("constant ok", fn, GOOD); // ok: a constant set from budget()',
+    'it("product", fn, 30 * 1000); // bad: a product of numbers',
+    'it("imported", fn, DEFAULT_BUDGET_MS); // bad: a constant imported from another file',
+    'it("other call", fn, defaultBudget()); // bad: a call that is not budget()',
+    'it("conditional", fn, process.env.X ? GOOD : 5_000); // bad: one branch of a conditional',
+    'it("conditional ok", fn, process.env.X ? GOOD : budget(5_000, "a stated budget with its reason")); // ok: both branches',
+    'it("options first", { timeout: 30_000 }, fn); // bad: an options object before the body',
+    'it("options first ok", { timeout: GOOD }, fn); // ok: options object with budget()',
+    'it("options last", fn, {',
+    "  timeout:",
+    "    30_000, // bad: timeout: on a line of its own",
+    "});",
+    'it("options last ok", fn, {',
+    "  timeout:",
+    "    GOOD, // ok: timeout: on a line of its own",
+    "});",
+    'it("options constant", opts, fn); // bad: an options object held in a constant',
+    'it("options constant ok", goodOpts, fn); // ok: an options constant with budget()',
+    'it("shorthand", { timeout }, fn); // bad: shorthand timeout',
+    'it("spread", { ...opts }, fn); // bad: an options object spread in',
+    'describe("suite", fn, 30_000); // bad: a suite',
+    'describe("suite ok", fn, GOOD); // ok: a suite',
+    'it.each([1])("each %s", fn, 30_000); // bad: it.each(...)(...)',
+    'it.each([1])("each ok %s", fn, GOOD); // ok: it.each(...)(...)',
+    'test.skipIf(false)("skipIf", fn, 30_000); // bad: a modifier with arguments',
+    'test.skipIf(false)("skipIf ok", fn, GOOD); // ok: a modifier with arguments',
+    "beforeAll(fn, 30_000); // bad: a hook",
+    "beforeAll(fn, GOOD); // ok: a hook",
+    "vi.setConfig({ testTimeout: 30_000 }); // bad: vi.setConfig",
+    "vi.setConfig({ testTimeout: GOOD }); // ok: vi.setConfig",
+    "setTimeout(fn, 10); // ok: a timer, not a test",
+    "",
+  ].join("\n"),
+  // A function named budget is not the budget: only test/time-budget.ts's counts.
+  "test/env/timeout-forms-2.test.ts": [
+    'import { it } from "vitest";',
+    'import { budget as real } from "../time-budget.js";',
+    "const budget = (ms: number, _reason: string) => ms;",
+    "const test = (_name: string, _a: unknown, _b: number) => {};",
+    'it("fake budget", () => {}, budget(30_000, "a stated budget with its reason")); // bad: a budget() of its own',
+    'it("renamed budget", () => {}, real(30_000, "a stated budget with its reason")); // ok: the real budget() renamed on import',
+    'test("a helper named test", () => {}, 30_000); // ok: a local function named test, not vitest\'s',
+    "",
+  ].join("\n"),
+};
+
+let found: BareTimeout[] | undefined;
+/** The check's findings over the real test files and the fixtures, read once. */
+function checked(): BareTimeout[] {
+  found ??= bareTimeouts(root, Object.fromEntries(Object.entries(FIXTURES).map(([f, text]) => [path.join(root, f), text])));
+  return found;
+}
 
 describe("the suite's time budget (#218, #336)", () => {
   it("gives a test that states none 15 s, or 60 s on Windows", () => {
@@ -38,19 +117,27 @@ describe("the suite's time budget (#218, #336)", () => {
   });
 
   it("is stated only through budget(ms, reason): no test's timeout is a bare number", () => {
-    const files = readdirSync(testDir, { recursive: true }).map(String).filter((f) => f.endsWith(".test.ts"));
-    const bare: string[] = [];
-    for (const f of files) {
-      readFileSync(path.join(testDir, f), "utf8")
-        .split("\n")
-        .forEach((l, i) => {
-          // `}, 30_000);` closing a test, or `{ timeout: 30_000 }` given to it/test/describe.
-          if (/^\s*\}, [0-9][0-9_]*\);\s*$/.test(l) || (/\b(it|test|describe)(\.\w+)*\(/.test(l) && /\btimeout: [0-9]/.test(l))) bare.push(`test/${f.split(path.sep).join("/")}:${i + 1}: ${l.trim()}`);
-        });
-    }
-    // test/db/ticks.test.ts's `}, 10);` closes a setInterval, not a test.
-    expect(bare.filter((b) => !b.startsWith("test/db/ticks.test.ts:"))).toEqual([]);
-  });
+    // Read through the TypeScript program (test/timeout-check.ts), with the self-test's files below.
+    expect(checked().filter((b) => !b.file.startsWith(FIXTURE_PREFIX))).toEqual([]);
+  }, CHECK_BUDGET);
+
+  // The check itself, mutation-style (#363; #317 class 4: a guard must not pass vacuously): each
+  // form a timeout can take is written once bare (`// bad`) and once through budget() (`// ok`).
+  // The line-by-line check this replaces caught only a literal on the line of `it(` or `}, 30_000);`:
+  // a constant, `30 * 1000`, `timeout:` on its own line or an options object all passed it.
+  it("finds every form of a bare timeout, and passes the same timeout given through budget()", () => {
+    const found = checked().filter((b) => b.file.startsWith(FIXTURE_PREFIX));
+    const marked = (file: string, mark: string) =>
+      FIXTURES[file]!.split("\n").flatMap((l, i) => (l.includes(`// ${mark}:`) ? [`${file}:${i + 1} ${l.slice(l.indexOf(`// ${mark}:`) + mark.length + 4).trim()}`] : []));
+    const expected = Object.keys(FIXTURES).flatMap((f) => marked(f, "bad"));
+    const label = (b: BareTimeout) => expected.find((e) => e.startsWith(`${b.file}:${b.line} `)) ?? `${b.file}:${b.line} (not marked bad: ${b.text})`;
+    expect(found.map(label).sort()).toEqual([...expected].sort());
+    // Every bad form has its good twin, so each form is proven both ways.
+    expect(expected.length).toBeGreaterThanOrEqual(15);
+    expect(Object.keys(FIXTURES).flatMap((f) => marked(f, "ok")).length).toBeGreaterThanOrEqual(10);
+    // The report says where the value comes from instead.
+    expect(found.find((b) => b.text === "SLOW")?.why).toBe("SLOW: 30_000 is a number written in place, not budget()");
+  }, CHECK_BUDGET);
 
   it("fails a slow test on a developer's machine and warns on CI", () => {
     expect(guardAction({})).toBe("fail");

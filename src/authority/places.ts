@@ -3,6 +3,8 @@ import { tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
 import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolveGitDirs, StampCache, stampEntries, type Stamp } from "../fs/stamp-cache.js";
 
 /**
  * Where an agent's command may point Orchid: the main checkout and its git worktrees. The daemon
@@ -12,26 +14,74 @@ import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
  * after following links, so no command becomes a way around the sandbox.
  */
 export function projectPlaces(root: string): string[] {
-  const hit = cache.get(root);
-  if (hit && Date.now() - hit.at < 2_000) return hit.places;
   const places = [root];
   try {
-    const out = execGit(["-C", root, ...WORKTREE_LIST], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    places.push(...parseWorktreePorcelain(out).map((w) => w.path));
+    // One command asks many times (every option, every config path): git is asked again only when
+    // what its listing reads changed (worktreeListStamp).
+    places.push(...worktreeLists.get(root, () => worktreeListStamp(root), () => listedPlaces(execGit(["-C", root, ...WORKTREE_LIST], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }))));
   } catch {
     // Not a git repository: only the root.
   }
   // Agents' own clones live in <project>-worktrees/ and <project>-checks/ (src/git/admin.ts), next
-  // to the main checkout, which git lists first.
+  // to the main checkout, which git lists first. Read afresh each time: a folder listing, no git.
   // Only the places in them, never the areas themselves: an area's top is not an agent's place.
   const main = places[1] ?? root;
   places.push(...placesIn(main, "worktrees"), ...placesIn(main, "checks"));
-  // One command asks many times (every option, every config path): git is asked once a moment.
-  cache.set(root, { at: Date.now(), places });
   return places;
 }
 
-const cache = new Map<string, { at: number; places: string[] }>();
+/**
+ * The worktree paths in `git worktree list --porcelain -z` output, each in the one spelling the
+ * resolver gives (real()): git on Windows writes `C:/Users/...` and may keep an 8.3 short name,
+ * where every other path Orchid holds is `C:\Users\...` in its long form. A path the resolver
+ * refuses is kept as git wrote it; insidePlaces refuses it as a place all the same.
+ */
+export function listedPlaces(output: string): string[] {
+  return parseWorktreePorcelain(output).map((w) => tryReal(w.path) ?? w.path);
+}
+
+/**
+ * The worktree paths `git worktree list` gives, per project root (#324; #317 class 3). The answer
+ * bounds where the daemon acts for an agent, so it is kept only against a stamp of every file the
+ * listing reads its paths from (worktreeListStamp), never on a timer.
+ */
+export const worktreeLists = new StampCache<string[]>("worktree lists");
+
+/**
+ * A stamp of what `git worktree list` reads its paths from: the root's `.git`, the common git
+ * folder and its config files, the `worktrees/` folder and each worktree's `gitdir` file. None
+ * when the git folders cannot be told, when the config includes other files (the files an include
+ * names are not stamped here), or when a gitdir is relative (git lists it by its real path, which a
+ * link can change): the answer is then not kept.
+ */
+export function worktreeListStamp(root: string): Stamp | undefined {
+  const dirs = resolveGitDirs(root);
+  if (!dirs) return undefined;
+  const config = path.join(dirs.common, "config");
+  try {
+    if (/^\s*\[\s*include/im.test(readFileSync(config, "utf8"))) return undefined;
+  } catch {
+    // No config: stamped as missing below.
+  }
+  const admin = path.join(dirs.common, "worktrees");
+  let names: string[] = [];
+  try {
+    names = readdirSync(admin).sort();
+  } catch {
+    // No linked worktrees: stamped as missing below.
+  }
+  // A relative gitdir (worktree.useRelativePaths) is listed by its real path, which a link along
+  // it can change with no file here changing: such a listing is not kept. An absolute one is listed
+  // as written, and insidePlaces resolves links at each check.
+  for (const n of names) {
+    try {
+      if (!path.isAbsolute(readFileSync(path.join(admin, n, "gitdir"), "utf8").trim())) return undefined;
+    } catch {
+      // No gitdir file: stamped as missing below.
+    }
+  }
+  return stampEntries([path.join(root, ".git"), dirs.gitdir, dirs.common, config, path.join(dirs.common, "config.worktree"), admin, ...names.flatMap((n) => [path.join(admin, n), path.join(admin, n, "gitdir")])]);
+}
 
 /**
  * The one check for every path an agent hands the daemon: command options and arguments

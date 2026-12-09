@@ -1,4 +1,4 @@
-import { callDaemon, callClaims, SOCKET_VAR, type ClientIo } from "../daemon/rpc.js";
+import { callDaemon, callClaims, givenSocket, SOCKET_VAR, type ClientIo } from "../daemon/rpc.js";
 
 /**
  * The `orchid` command in an agent's shell: when Orchid gave the session its daemon's socket
@@ -27,7 +27,7 @@ export interface ClientDeps {
 
 export function runThroughDaemon(argv: string[], deps: ClientDeps): Promise<number> {
   return callDaemon(
-    deps.env[SOCKET_VAR]!,
+    givenSocket(deps.env[SOCKET_VAR]!),
     { argv, cwd: deps.cwd, identity: callClaims(deps.env) },
     { out: deps.out, err: deps.err, stdin: deps.stdin ?? readStdin, exec: deps.exec, env: deps.env },
   );

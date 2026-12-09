@@ -1,7 +1,8 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { programPath, tryProgramPath } from "../../src/fs/program.js";
+import { forgetStampCaches } from "../../src/fs/stamp-cache.js";
 import { realShell } from "../../src/update/update.js";
 import { tempDir } from "../helpers.js";
 
@@ -13,6 +14,43 @@ function planted(name: string): string {
   writeFileSync(path.join(dir, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   return dir;
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+  forgetStampCaches();
+});
+
+/** Wait past the filesystem's timestamp tick, so the next write lands in a later one. */
+function nextTick(): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+}
+
+describe("a program lookup is kept only while every name it tried is unchanged (#324)", () => {
+  // Each test moves the clock a minute ahead, so the lookup is kept (a stamp is trusted two seconds
+  // after its newest time), then changes what is on PATH: the next lookup must see it.
+  const clockAhead = () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+  };
+
+  it.runIf(posix)("sees a program put earlier on PATH, one made not runnable, and one removed", () => {
+    const early = tempDir();
+    const late = planted("orchid-kept");
+    const env = { PATH: `${early}:${late}` };
+    clockAhead();
+    expect(programPath("orchid-kept", env)).toBe(path.join(late, "orchid-kept"));
+    expect(programPath("orchid-kept", env)).toBe(path.join(late, "orchid-kept"));
+    nextTick();
+    writeFileSync(path.join(early, "orchid-kept"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(programPath("orchid-kept", env)).toBe(path.join(early, "orchid-kept"));
+    nextTick();
+    chmodSync(path.join(early, "orchid-kept"), 0o644);
+    expect(programPath("orchid-kept", env)).toBe(path.join(late, "orchid-kept"));
+    nextTick();
+    rmSync(path.join(late, "orchid-kept"));
+    expect(tryProgramPath("orchid-kept", env)).toBeUndefined();
+  });
+});
 
 describe("one resolver for the programs Orchid starts (#237)", () => {
   it.runIf(posix)("takes a program only from PATH's absolute folders, never the working folder or a relative entry", () => {

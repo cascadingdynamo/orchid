@@ -148,6 +148,20 @@ export function testLedger(file: string, options?: LedgerOptions): Ledger {
   return ledger;
 }
 
+/** The project ledger of `root` (`<root>/.orchid/orchid.db`), one per root in a test, closed after it. */
+export function rootLedger(root: string): Ledger {
+  let ledger = rootLedgers.get(root);
+  if (!ledger) {
+    ledger = testLedger(path.join(root, ".orchid", "orchid.db"));
+    rootLedgers.set(root, ledger);
+    onCleanup(() => {
+      rootLedgers.delete(root);
+    });
+  }
+  return ledger;
+}
+const rootLedgers = new Map<string, Ledger>();
+
 /** A JobQueue on `file`, closed after the test. */
 export function testQueue(...args: ConstructorParameters<typeof JobQueue>): JobQueue {
   const queue = new JobQueue(...args);
