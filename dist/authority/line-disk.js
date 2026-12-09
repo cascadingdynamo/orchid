@@ -186,11 +186,12 @@ function linkTarget(from, source) {
     }
     const to = expandPath(base, source.text);
     // Absolute, or `~`: the target as it is.
-    if (to !== base + path.sep + source.text)
+    if (to === UNKNOWN || /^~/.test(source.text) || path.isAbsolute(source.text))
         return to;
     // `base` is real, no link in it, so its own `..` are text: `sub/deeper` + `../../fh` is fh. Past the first
-    // name the target gives, a `..` is kept: that name may be a link on disk.
-    const parts = source.text.split(/[\\/]+/);
+    // name the target gives, a `..` is kept: that name may be a link on disk. Split at this host's separators
+    // only: on Linux and macOS `..\\x` is one name, on Windows two (round 20, #317 class 4).
+    const parts = source.text.split(process.platform === "win32" ? /[\\/]+/ : /\/+/);
     let k = 0;
     let folder = base;
     for (; k < parts.length && (parts[k] === ".." || parts[k] === "." || parts[k] === ""); k++)

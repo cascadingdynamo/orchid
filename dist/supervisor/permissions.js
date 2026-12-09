@@ -14,6 +14,7 @@ import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { expandAdvice, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
 import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
+import { rsyncRemote, tarRemote } from "../authority/remote.js";
 import { parseShell } from "../shell/shell.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 /** Tools that read or plan and never need asking. */
@@ -259,16 +260,6 @@ const given = (program, names) => (args) => mayHave(program, args, names);
 /** Link-follows and lists of names by the program's own tables (OptionTable.follows, namesFrom): for tar, by GNU tar's and bsdtar's both. */
 const tableFollows = (program) => (args) => mayFollowLinks(program, args);
 const tableNames = (program) => (args) => namesFromList(program, args);
-/**
- * GNU tar reads an archive named `host:file` (a colon before any slash) on that host, through rsh
- * (round 9): another program, so never allowed. `--force-local` turns that off, but the archive can
- * as well be named `./host:file`.
- */
-const tarRemote = (could, value) => (could.includes("-f") || could.includes("--file")) && value !== undefined && /^[^/]*:/.test(value)
-    ? `the tar archive "${value}" (GNU tar reads an archive named host:file on that host, through rsh: write it as ./${value})`
-    : undefined;
-/** rsync copies to or from another host for `host:path`, `host::module` or `rsync://` (a colon before any slash), starting ssh or a socket (round 9). */
-const rsyncRemote = (operand) => /^[^/]*:/.test(operand) ? `the rsync path "${operand}" (rsync copies to or from another host for host:path, and starts ssh for it: copy between folders here)` : undefined;
 /** git reads every file under its work tree with --no-index, --untracked or --no-exclude-standard (any abbreviation git takes). */
 const GIT_WHOLE = { short: "", long: ["--no-index", "--untracked", "--no-exclude-standard"] };
 /**
