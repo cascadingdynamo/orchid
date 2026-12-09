@@ -2,7 +2,6 @@ import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
-import { mayHave, readings, surelyHas } from "../shell/options.js";
 import { parseShell } from "../shell/shell.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
@@ -12,7 +11,7 @@ import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { LineDisk, STEADY } from "./line-disk.js";
 import { pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
-import { programWrites, WRITER_NAMES } from "./writes.js";
+import { programHardLinks, programWrites, WRITER_NAMES } from "./writes.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
  * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
@@ -783,8 +782,6 @@ const RISKY_LETTER = {
 };
 /** The archivers, where a word bash may rewrite may also become an `@` word (src/supervisor/permissions.ts atSentence). */
 const ARCHIVERS = new Set(["tar", "gtar", "bsdtar", "zip"]);
-/** The options of one reading that may be any of `names`. */
-const given = (options, names) => options.filter((o) => o.could.some((c) => names.includes(c)));
 /** Whether a word names a folder now, links followed (round 14, the disk rule): undefined when bash may rewrite it or Orchid can't place it. */
 function folderNow(word, dir, scope) {
     if (word.made || mayExpand(word.source))
@@ -928,22 +925,18 @@ function commandProblem(words, at, scope, dynamic, sources) {
     if (isGit(words[0] ?? ""))
         return gitProblem(words, at, scope);
     // A hard link to a protected file is the file itself under another name, which no path check sees.
-    // Read by the shared option reader, as copyWrites reads them: a link is symbolic only when every reading says so.
-    const hardLinks = (name === "ln" && !surelyHas("ln", argWords, ["-s", "--symbolic"])) || (name === "cp" && mayHave("cp", argWords, ["-l", "--link"]));
-    for (const read of hardLinks ? readings(name, argWords) : []) {
-        const ops = read.operandWords.map((w) => w.text);
-        const toDir = given(read.options, ["-t", "--target-directory"]).length > 0;
-        for (const source of toDir || ops.length === 1 ? ops : ops.slice(0, -1)) {
-            if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope))
-                return `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;
-        }
-    }
-    // rsync's --link-dest hard-links what the folder it names holds into the target: a link to a protected file is that file.
-    for (const read of name === "rsync" ? readings(name, argWords) : []) {
-        for (const o of given(read.options, ["--link-dest"])) {
-            const source = o.value ?? "";
-            if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope))
-                return `\`rsync --link-dest=${source}\` hard-links the files in ${source}, which agents may not write; a hard link would let them. Copy without --link-dest.`;
+    // What a command hard-links is the table's answer (writes.ts programHardLinks, round 20), find -exec's too.
+    const hardLinks = programHardLinks(name, argWords);
+    if (typeof hardLinks === "string")
+        return hardLinks;
+    for (const { source: { text: source }, folder, unplaced } of hardLinks) {
+        if (unplaced && !path.isAbsolute(source))
+            return `\`${name}\` hard-links ${source} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
+        if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope)) {
+            // rsync's --link-dest hard-links what the folder it names holds into the target.
+            return folder
+                ? `\`rsync --link-dest=${source}\` hard-links the files in ${source}, which agents may not write; a hard link would let them. Copy without --link-dest.`
+                : `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;
         }
     }
     // The one table of what a program writes (src/authority/writes.ts), shared with the callback's read-only check.
@@ -961,7 +954,7 @@ function commandProblem(words, at, scope, dynamic, sources) {
         const into = file.lands ? ` (where it lands in ${file.lands.target.text})` : "";
         if (problem)
             return `\`${name}\` writes ${file.text}${into}: ${problem}`;
-        if (name === "ln" && underOrchid(file.text, at.dir, scope.root))
+        if (file.link?.how === "link" && underOrchid(file.text, at.dir, scope.root))
             return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
     }
     return undefined;

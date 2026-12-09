@@ -1,7 +1,7 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
-import { readings } from "../shell/options.js";
+import { mayHave, readings, surelyHas } from "../shell/options.js";
 import { sedOnlyPrints } from "../supervisor/readonly.js";
 /** An option's value as a word: its text and its glob source (src/shell/options.ts). */
 const valueArg = (o) => ({ text: o.value ?? "", source: o.valueSource ?? o.value ?? "" });
@@ -200,13 +200,37 @@ const RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su", "env"
  * runs is not in the words.
  */
 function findWrites(args) {
-    const out = [];
+    const read = findRead(args);
+    if (typeof read === "string")
+        return read;
+    const out = [...read.prints];
+    for (const run of read.runs) {
+        const writes = programWrites(run.program, run.args);
+        if (typeof writes === "string")
+            return writes;
+        for (const w of writes) {
+            if (w.text.includes("{}") || w.lands?.source.text.includes("{}"))
+                return `\`find ${run.primary} ${run.words}\` writes {}, each file find finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
+            // The inner command's own marks (a link, round 20) come with its names.
+            out.push(run.unplaced ? { ...w, unplaced: true } : w);
+        }
+    }
+    return out;
+}
+/**
+ * find's expression read once (round 20): the files its print primaries write, and the commands it runs
+ * (-exec, -execdir, -ok, -okdir), each as its own program's words. THE one reading of them, for what
+ * they write (findWrites) and what they hard-link (programHardLinks). A shell or wrapper there is refused.
+ */
+function findRead(args) {
+    const prints = [];
+    const runs = [];
     for (let i = 0; i < args.length; i++) {
         const t = args[i].text;
         if (FIND_PRINTS.has(t)) {
             const file = args[i + 1];
             if (file)
-                out.push(file);
+                prints.push(file);
             continue;
         }
         if (!FIND_RUNS.has(t))
@@ -221,16 +245,9 @@ function findWrites(args) {
         const program = commandName(inner[0].text);
         if (RUNNERS.has(program) || mayExpand(inner[0].source))
             return `\`find ${t} ${inner[0].text}\` runs a command Orchid can't read from find's words, and it may write any file. Run the command on the files by name.`;
-        const writes = programWrites(program, inner.slice(1));
-        if (typeof writes === "string")
-            return writes;
-        for (const w of writes) {
-            if (w.text.includes("{}") || w.lands?.source.text.includes("{}"))
-                return `\`find ${t} ${inner.map((x) => x.text).join(" ")}\` writes {}, each file find finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
-            out.push(t === "-execdir" || t === "-okdir" ? { ...w, unplaced: true } : w);
-        }
+        runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(" "), unplaced: t === "-execdir" || t === "-okdir" });
     }
-    return out;
+    return { prints, runs };
 }
 /** The tar modes that write the archive: create, append, update, catenate. */
 const TAR_WRITES_ARCHIVE = ["-c", "-r", "-u", "-A", "--create", "--append", "--update", "--catenate", "--concatenate"];
@@ -375,7 +392,7 @@ function copyWrites(name, args) {
                     const landed = landing(t, s, false, true, false);
                     if (typeof landed === "string")
                         return landed;
-                    writes.push(...landed.map((l) => (l === "contents" ? { ...t, contents: true } : { ...l, tree: recursive, lands: { target: t, source: s, how: "name", always: true } })));
+                    writes.push(...landed.map((l) => (l === "contents" ? { ...t, contents: true, ...LINK } : { ...l, tree: recursive, lands: { target: t, source: s, how: "name", always: true }, ...LINK })));
                 }
             }
         }
@@ -387,14 +404,19 @@ function copyWrites(name, args) {
         const suffixes = given(read.options, ["-S", "--suffix"]).map(valueArg);
         for (const t of targets) {
             // The target itself: written whole with -T, or by a recursive copy, when it is no folder now.
-            writes.push({ ...t, tree: recursive || (noTarget && name !== "mv"), ...whole(sources), ...(noTarget ? {} : { unlessFolder: true }) });
+            // It is where the link is made when it is no folder (a source lands as it, and -T names it so);
+            // a target written with a trailing / is a folder or the command fails: no link there, only under
+            // it (round 17), and one only folders' contents land in is a folder.
+            const linkAt = (noTarget || landsByName(t, sources, parents, rsync, relative)) && !(/\/$/.test(t.text) && !t.made && !mayExpand(t.source));
+            writes.push({ ...t, tree: recursive || (noTarget && name !== "mv"), ...whole(sources), ...(noTarget ? {} : { unlessFolder: true }), ...(linkAt ? LINK : {}) });
+            // A backup of the target (-b, -S) is the target moved aside: a link if it was one.
             for (const suffix of suffixes)
-                writes.push({ text: t.text + suffix.text, source: t.source + suffix.source, ...(noTarget ? {} : { unlessFolder: true }) });
+                writes.push({ text: t.text + suffix.text, source: t.source + suffix.source, ...(noTarget ? {} : { unlessFolder: true }), ...LINK });
             if (noTarget)
                 continue;
             // rsync names Orchid can't see land anywhere under the target.
             if (filesFrom)
-                writes.push({ ...t, contents: true });
+                writes.push({ ...t, contents: true, ...LINK });
             const always = rsync && (/\/$/.test(t.text) || sources.length > 1 || relative || mkpath);
             for (const s of sources) {
                 const landed = landing(t, s, parents, rsync, relative);
@@ -402,20 +424,99 @@ function copyWrites(name, args) {
                     return landed;
                 for (const l of landed) {
                     if (l === "contents") {
-                        writes.push({ ...t, contents: true });
+                        writes.push({ ...t, contents: true, ...LINK });
                         continue;
                     }
                     const how = parents || relative ? "path" : "name";
                     const base = { target: t, source: s, how, ...(always ? { always } : {}), ...(rsync ? { ifSourceFolder: true } : {}) };
-                    writes.push({ ...l, tree: recursive, ...whole([s]), lands: base });
+                    writes.push({ ...l, tree: recursive, ...whole([s]), lands: base, ...LINK });
                     for (const suffix of suffixes)
-                        writes.push({ text: l.text + suffix.text, source: l.source + suffix.source, lands: { ...base, suffix } });
+                        writes.push({ text: l.text + suffix.text, source: l.source + suffix.source, lands: { ...base, suffix }, ...LINK });
                 }
             }
         }
         out.push(...writes);
     }
-    return out;
+    return linkMarks(name, args, out);
+}
+/** A name copyWrites marks as one a link may be made at; linkMarks settles how, by the program and its options. */
+const LINK = { link: { how: "copy" } };
+/** Whether some source lands in target `t` as a name of its own (not only a folder's contents, which make `t` a folder). */
+function landsByName(t, sources, parents, rsync, relative) {
+    return sources.some((s) => {
+        const landed = landing(t, s, parents, rsync, relative);
+        return typeof landed === "string" || landed.some((l) => l !== "contents");
+    });
+}
+/**
+ * The link marks of a copying program's names (round 20; the reading is round 17's). ln makes a link
+ * at every name it writes, with where it leads when its target is written out. cp and rsync make none
+ * when every option they carry is on NO_LINK_OPTIONS (cp follows a source that is a link, rsync skips
+ * one); a mv with only those makes one only by moving one, so its names carry the sources. install
+ * copies contents and makes no link. Any other option may make, copy or move one.
+ */
+function linkMarks(name, args, out) {
+    if (name === "install")
+        return out.map(({ link: _, ...w }) => w);
+    if (name === "ln")
+        return lnMarks(args, out);
+    if (!onlyNoLinkOptions(name, args))
+        return out;
+    if (name !== "mv")
+        return out.map(({ link: _, ...w }) => w);
+    const moved = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+    return out.map((w) => (w.link && moved.length ? { ...w, link: { how: "copy", ifMoved: moved } } : w));
+}
+/**
+ * ln's names (round 16): a link at each, leading to its source when Orchid can tell which, read from
+ * the link's own folder for a symbolic link and from where ln runs with -r or for a hard link.
+ * Unknown where the target is a word bash may rewrite, there is more than one, or the options' reading differs.
+ */
+function lnMarks(args, out) {
+    const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
+    const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
+    const relative = surelyHas("ln", args, ["-r", "--relative"]);
+    const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+    const sources = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+    return out.map((w) => {
+        const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
+        const placed = known && source !== undefined && !source.made && !mayExpand(source.source);
+        return { ...w, link: { how: "link", ...(placed ? { target: { source, from: symbolic && !relative ? "link" : "cwd" } } : {}) } };
+    });
+}
+/**
+ * What a command hard-links (round 20, from bash.ts's check by name): ln without -s for sure, and cp
+ * that may be given -l, each source it names; rsync --link-dest, the folder; and the same under find's
+ * -exec, -execdir, -ok and -okdir, through this one reading.
+ */
+export function programHardLinks(name, args) {
+    const program = commandName(name);
+    if (program === "find") {
+        const read = findRead(args);
+        if (typeof read === "string")
+            return read;
+        const out = [];
+        for (const run of read.runs) {
+            const inner = programHardLinks(run.program, run.args);
+            if (typeof inner === "string")
+                return inner;
+            out.push(...(run.unplaced ? inner.map((h) => ({ ...h, unplaced: true })) : inner));
+        }
+        return out;
+    }
+    const out = [];
+    if (program === "rsync")
+        for (const r of readings("rsync", args))
+            out.push(...given(r.options, ["--link-dest"]).map((o) => ({ source: valueArg(o), folder: true })));
+    const hard = (program === "ln" && !surelyHas("ln", args, ["-s", "--symbolic"])) || (program === "cp" && mayHave("cp", args, ["-l", "--link"]));
+    for (const read of hard ? readings(program, args) : []) {
+        const ops = read.operandWords;
+        const toDir = given(read.options, ["-t", "--target-directory"]).length > 0;
+        out.push(...(toDir || ops.length === 1 ? ops : ops.slice(0, -1)).map((source) => ({ source })));
+    }
+    // Each once, whichever readings name it.
+    const key = (h) => `${h.folder ? "d" : "f"}\0${h.source.text}\0${h.source.source}`;
+    return out.filter((h, i) => out.findIndex((o) => key(o) === key(h)) === i);
 }
 /**
  * Where source `s` lands in target `t`, for each word bash makes of its braces: `<t>/<its last name>`;

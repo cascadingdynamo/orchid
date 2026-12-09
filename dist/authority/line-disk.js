@@ -2,11 +2,10 @@ import { lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
-import { mayHave, surelyHas } from "../shell/options.js";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
-import { pathKey, spellings } from "./real-path.js";
-import { onlyNoLinkOptions, programWrites, WRITERS } from "./writes.js";
+import { pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
+import { programWrites, WRITERS } from "./writes.js";
 const CALM = { spellings: [], disturbed: false, relinked: false, linked: false, through: [] };
 /**
  * What the other commands of the line may do, for judging one command. THE one entry point for every
@@ -58,7 +57,7 @@ const segs = (p) => p.split(/[\\/]+/).filter((s) => s !== "" && s !== ".").map((
 /**
  * The Names of one absolute path: one per spelling (round 19), as written and after each link on disk,
  * so a write to `rr/x` with `rr -> r` there counts as one to `r/x` for every other command of the line.
- * `spelled` false: as written only (ln's own link, whose spellings lnLinks adds with where each leads).
+ * `spelled` false: as written only (a link with its target, whose spellings madeLinks adds with where each leads).
  */
 function namesAt(p, broad, spelled = true) {
     return (spelled ? spellings(p) : [p]).map((s) => ({ raw: segs(s), norm: segs(path.resolve(s)), broad }));
@@ -126,69 +125,78 @@ export function diskEffect(words, dir, dynamic = [], sources = words) {
     }
     else
         return ANYWHERE;
+    // Written from a folder Orchid can't place (find -execdir): any name, and a link anywhere if it makes one.
+    if (written.some((w) => w.unplaced))
+        return { ...ANYWHERE, linksAnywhere: written.some((w) => w.link !== undefined) };
     const names = [];
-    const landed = [];
+    const links = [];
     for (const a of written) {
         const found = nameOf(a, dir);
         if (found === undefined)
-            return ANYWHERE;
+            return a.link ? { ...ANYWHERE, linksAnywhere: true } : ANYWHERE;
         // A folder another's contents land in (`cp -R dist/. out/`) changes under it: anything there, as a glob's names.
         const n = a.contents ? found.map((x) => ({ ...x, broad: true })) : found;
         names.push(...n);
-        const target = a.lands === undefined && !a.contents;
-        // mv's own sources are removed, not made; a target only folders' contents land in is a folder, no link.
-        if (target && name === "mv" && a.unlessFolder === undefined && a.tree === undefined && a.treeIf === undefined)
-            continue;
-        if (target && !written.some((w) => w.lands))
-            continue;
-        // A target written with a trailing / is a folder or the command fails: cp, mv and rsync never make
-        // a link there (symlink() and rename() refuse the name), only under it, which its landed names hold
-        // (round 17: `mkdir -p dist && cp -r src/* dist/` read dist itself as a link the cp may make).
-        if (target && /\/$/.test(a.text) && !a.made && !mayExpand(a.source))
-            continue;
-        landed.push(...n);
+        // Whether a link may be made here is the table's answer (writes.ts Written.link, round 20), never the program's name.
+        if (a.link)
+            links.push(...(a.link.target ? madeLinks(a, a.link.target, dir) : n.map((name) => ({ name }))));
     }
-    // Round 17: cp, mv and rsync count as making no link only when every option they carry is on the
-    // allowlist of options that make none (writes.ts NO_LINK_OPTIONS); any other option, one Orchid can't
-    // place included, may make one (`cp -s` links a plain file). With only those, cp follows a source
-    // that is a link and rsync skips one, so neither makes a link.
-    const copier = name === "cp" || name === "mv" || name === "rsync";
-    const noLinkOptions = copier && onlyNoLinkOptions(name, args);
-    const linker = name === "ln" || (copier && !(noLinkOptions && name !== "mv"));
-    if (!linker)
-        return { anywhere: false, names, linksAnywhere: false, links: [], ...(makes ? { makes } : {}) };
-    if (name === "ln")
-        return { anywhere: false, names, linksAnywhere: false, links: lnLinks(written, args, dir) };
-    // mv with only such options makes a link only by moving one (round 16: `mv a.md b.md && cp b.md
+    // A mv with only options that make no link makes one only by moving one (round 16: `mv a.md b.md && cp b.md
     // c.md` reads no link). A source that is a plain file now is no link unless another command of the
-    // line may change it, which the line decides (LineDisk). Any other copy counts its landed names as links.
-    const moved = noLinkOptions ? [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))] : [];
+    // line may change it, which the line decides (LineDisk).
+    const marked = written.filter((w) => w.link);
+    const moved = marked.every((w) => w.link.ifMoved) ? [...new Set(marked.flatMap((w) => w.link.ifMoved))] : [];
     const plain = moved.length > 0 && moved.every((src) => plainFile(src, dir));
     const sourceNames = plain ? moved.flatMap((src) => nameOf(src, dir) ?? []) : [];
-    return { anywhere: false, names, linksAnywhere: false, links: landed.map((name) => ({ name })), ...(plain ? { linksIfChanged: sourceNames } : {}) };
+    return { anywhere: false, names, linksAnywhere: false, links, ...(makes ? { makes } : {}), ...(plain ? { linksIfChanged: sourceNames } : {}) };
 }
 /**
- * The links ln makes, each with where it leads when the target is written out (round 16: `ln -s dist d
- * && ls d` reads dist). A symbolic link's target is read from the link's own folder (with -r, from
- * where ln runs); a hard link is the file named. Undefined where Orchid can't tell: a target bash may
- * rewrite, more than one, or options whose reading differs.
+ * The links made at a name whose target the table read (ln, round 16: `ln -s dist d && ls d` reads
+ * dist): one under every spelling of the name (round 19), each leading where linkTarget places it.
+ * Only names Orchid can place one by one: a glob or brace name is a link that leads where it can't tell.
  */
-function lnLinks(written, args, dir) {
-    const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
-    const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
-    const relative = surelyHas("ln", args, ["-r", "--relative"]);
-    const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
-    const sources = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
-    return written.flatMap((w) => {
-        const names = nameOf(w, dir, false) ?? [];
-        const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
-        const at = w.made || mayExpand(w.source) ? UNKNOWN : expandPath(dir, w.text);
-        const target = !known || source === undefined || source.made || mayExpand(source.source) || at === UNKNOWN ? UNKNOWN : expandPath(symbolic && !relative ? path.dirname(at) : dir, source.text);
-        // Each name under every spelling (round 19); one placed with its target leads there from each.
-        if (target === UNKNOWN || names.length !== 1)
-            return (nameOf(w, dir) ?? []).map((name) => ({ name }));
-        return spellings(at).map((s) => ({ name: namesAt(s, false, false)[0], at: s, to: target }));
-    });
+function madeLinks(w, target, dir) {
+    const one = nameOf(w, dir, false) ?? [];
+    const at = w.made || mayExpand(w.source) ? UNKNOWN : expandPath(dir, w.text);
+    const from = at === UNKNOWN ? UNKNOWN : target.from === "link" ? path.dirname(at) : dir;
+    const to = one.length === 1 ? linkTarget(from, target.source) : UNKNOWN;
+    if (to === UNKNOWN)
+        return (nameOf(w, dir) ?? []).map((name) => ({ name }));
+    return spellings(at).map((s) => ({ name: namesAt(s, false, false)[0], at: s, to, from }));
+}
+/**
+ * THE one place a link the line makes is given a target (#317 class 1, round 20). The OS reads a
+ * relative target from the REAL folder (`from`: the link's own folder for a symbolic link, where ln runs
+ * for -r and a hard link), after every link above it on disk, not from the folder as written: with `o
+ * -> sub/deeper` there, `ln -s ../../fh o/k` leads to sub/deeper/../../fh, not o/../../fh. So `from` is
+ * placed by real() and the target joined to it as written, `..` kept for real() to walk. UNKNOWN where
+ * Orchid can't tell; where the line itself may change `from`, LineDisk makes it unknown too.
+ */
+function linkTarget(from, source) {
+    if (source.made || mayExpand(source.source) || from === UNKNOWN)
+        return UNKNOWN;
+    let base;
+    try {
+        base = real(from);
+    }
+    catch (e) {
+        if (e instanceof UnresolvablePath)
+            return UNKNOWN;
+        throw e;
+    }
+    const to = expandPath(base, source.text);
+    // Absolute, or `~`: the target as it is.
+    if (to !== base + path.sep + source.text)
+        return to;
+    // `base` is real, no link in it, so its own `..` are text: `sub/deeper` + `../../fh` is fh. Past the first
+    // name the target gives, a `..` is kept: that name may be a link on disk.
+    const parts = source.text.split(/[\\/]+/);
+    let k = 0;
+    let folder = base;
+    for (; k < parts.length && (parts[k] === ".." || parts[k] === "." || parts[k] === ""); k++)
+        if (parts[k] === "..")
+            folder = path.dirname(folder);
+    return k === parts.length ? folder : (folder.endsWith(path.sep) ? folder : folder + path.sep) + parts.slice(k).join(path.sep);
 }
 /** Whether a source word names a plain file now, no link and no folder: one bash leaves as written, placed. */
 function plainFile(word, dir) {
@@ -254,6 +262,20 @@ export class LineDisk {
             // A line the walk can't read: everything may change (the checkers refuse it anyway).
             this.events.push({ group: -2, effect: { ...ANYWHERE, linksAnywhere: true }, text: "" });
         }
+        // A link's relative target is read from a folder (linkTarget) the line itself may change (round 20):
+        // another link made at or above it, or a write there, on any spelling. Then where it leads is unknown.
+        for (const e of this.events) {
+            if (!e.effect.links.some((l) => l.from !== undefined))
+                continue;
+            const links = e.effect.links.map((l) => {
+                if (l.from === undefined || l.to === undefined)
+                    return l;
+                const from = spellings(l.from).map((s) => ({ raw: segs(s), norm: segs(path.resolve(s)), broad: false }));
+                const moved = this.events.some((o) => o !== e && (o.effect.linksAnywhere || o.effect.links.some((m) => from.some((f) => related(f, m.name, false))) || (o.group !== e.group && !o.effect.makes && o.effect.names.some((m) => from.some((f) => related(f, m, false))))));
+                return moved ? { name: l.name } : l;
+            });
+            e.effect = { ...e.effect, links };
+        }
         // A copy of plain files makes links only where another command may change a source first.
         for (const e of this.events) {
             const sources = e.effect.linksIfChanged;
@@ -292,8 +314,9 @@ export class LineDisk {
                     }
                     // Through it (`d/x` with d a link to dist is dist/x), or, for a link under a folder read whole, all of its target.
                     const rel = path.relative(path.resolve(l.at), path.resolve(abs));
+                    // Joined as written (round 20): path.join would read a `..` in the target as text, where the OS follows the links on its way.
                     if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)))
-                        out.push({ path: path.join(l.to, rel), whole: false });
+                        out.push({ path: rel === "" ? l.to : l.to + path.sep + rel, whole: false });
                     else if (tree || l.name.broad)
                         out.push({ path: l.to, whole: true });
                     else
