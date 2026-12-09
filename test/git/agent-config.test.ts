@@ -287,6 +287,20 @@ describe("the owner's global config is read with its includes, where git works (
     }
   });
 
+  it("places `~\\` as a home path on Windows only (PR #283 round 7)", async () => {
+    const { includedFile } = await import("../../src/git/daemon-git.js");
+    const origin = path.join(path.sep, "cfg", "gitconfig");
+    const HOME = path.join(path.sep, "home", "me");
+    expect(includedFile("~\\mine", origin, HOME, "win32")).toBe(path.join(HOME, "mine"));
+    expect(includedFile("~/mine", origin, HOME, "win32")).toBe(path.join(HOME, "mine"));
+    expect(includedFile("~/mine", origin, HOME, "linux")).toBe(path.join(HOME, "mine"));
+    // Elsewhere `~\mine` is the home of a user named `\mine`: not placed.
+    expect(includedFile("~\\mine", origin, HOME, "linux")).toBeUndefined();
+    expect(includedFile("~bob/x", origin, HOME, "win32")).toBeUndefined();
+    expect(includedFile("%(prefix)/etc/x", origin, HOME, "win32")).toBeUndefined();
+    expect(includedFile("rel", origin, HOME, "linux")).toBe(path.join(path.dirname(origin), "rel"));
+  });
+
   it("reads the owner's values again once the global config or a file it includes changes (#317, class 3)", () => {
     const repo = tempRepo();
     const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i one\n", "");

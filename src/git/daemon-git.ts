@@ -325,13 +325,24 @@ export function ownerConfigFiles(env: NodeJS.ProcessEnv, at?: GlobalAt): string[
     const nl = parts[i + 1]!.indexOf("\n");
     const key = (nl < 0 ? parts[i + 1]! : parts[i + 1]!.slice(0, nl)).toLowerCase();
     if (nl < 0 || !/^include(if\..*)?\.path$/.test(key)) continue;
-    const value = parts[i + 1]!.slice(nl + 1);
-    if ((value.startsWith("~") && !value.startsWith("~/")) || value.startsWith("%(")) return undefined;
-    const named = value.startsWith("~/") ? path.join(home, value.slice(2)) : value;
-    files.push(path.isAbsolute(named) ? named : path.join(path.dirname(origin), named));
+    const file = includedFile(parts[i + 1]!.slice(nl + 1), origin, home);
+    if (file === undefined) return undefined;
+    files.push(file);
   }
   if (at?.gitDir) files.push(path.join(ownGitDir(at.gitDir), "HEAD"));
   return [...new Set(files)];
+}
+
+/**
+ * The file an `include.path` value names, read in `origin`; undefined when Orchid cannot place it as
+ * git does (`~user/`, `%(prefix)/`). On Windows `~\\` is the home folder too (PR #283 round 7):
+ * listing a file git may not read only makes Orchid read the values again sooner, never later.
+ */
+export function includedFile(value: string, origin: string, home: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  const homeRelative = value.startsWith("~/") || (platform === "win32" && value.startsWith("~\\"));
+  if ((value.startsWith("~") && !homeRelative) || value.startsWith("%(")) return undefined;
+  const named = homeRelative ? path.join(home, value.slice(2)) : value;
+  return path.isAbsolute(named) ? named : path.join(path.dirname(origin), named);
 }
 
 /** Where git works, for reading the owner's global config as git would read it there. */
