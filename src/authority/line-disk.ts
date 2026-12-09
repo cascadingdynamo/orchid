@@ -5,7 +5,7 @@ import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js"
 import { mayHave, surelyHas } from "../shell/options.js";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
-import { pathKey } from "./real-path.js";
+import { pathKey, spellings } from "./real-path.js";
 import { onlyNoLinkOptions, programWrites, WRITERS, type Arg, type Written } from "./writes.js";
 
 /**
@@ -29,7 +29,7 @@ import { onlyNoLinkOptions, programWrites, WRITERS, type Arg, type Written } fro
  *   its links lead now and as written (links are no proof of safety).
  *   `relinked(p)` is the same less what mkdir and touch only make (round 16): they make no link and
  *   put nothing under a name, so a path is judged as written past its links only where it holds.
- * - `linkedAt(p)`: another command may make a link at p or a folder above it (for a whole tree,
+ * - `linked`: another command may make a link at p or a folder above it (for a whole tree,
  *   under it too). No judgment can follow a link that is not there yet, so the write is refused. A
  *   read is judged where the link leads when ln's target is written out (`through`, round 16). A cp
  *   or rsync whose every option is on the allowlist of options that make no link (writes.ts
@@ -42,6 +42,12 @@ import { onlyNoLinkOptions, programWrites, WRITERS, type Arg, type Written } fro
  * the same program writing .claude/settings.json itself, which no line rule can see either; the OS
  * sandbox is the control for both (#337, round 16 F-1). Only a line Orchid can't read at all is read
  * as making links anywhere.
+ *
+ * Every one of these is asked of every spelling of p (round 19): as written, and after each link on
+ * disk is followed (real-path.ts spellings), and each command's own names are recorded under every
+ * spelling too. Asked of the text alone, a link already on disk led around them: with `rr -> r`
+ * there, `ln -s .claude r && cp evil rr/settings.json` asked about rr, and real() then followed rr to
+ * the r not yet made. DiskView.at is the only way to ask (its raw questions are private).
  *
  * Both checkers use this: the hook (bash.ts) for every write and the callback
  * (src/supervisor/permissions.ts) for its redirects and its reads.
@@ -81,16 +87,16 @@ interface Effect {
   linksIfChanged?: Name[];
 }
 
-/** What the other commands of the line may do, for judging one command. */
-export interface DiskView {
+/** Where a read through a link another command of the line makes leads; undefined: one Orchid can't follow. */
+export type Way = { path: string; whole: boolean } | undefined;
+
+/** The raw questions, each about ONE spelling of a path. Private to this module: only DiskView.at asks them. */
+interface Raw {
   /** Another command may write `abs`, something under it or a folder above it. */
   disturbed(abs: string): boolean;
-  /** Another command may make a link at `abs` or a folder above it (`tree`: or under it). */
-  linkedAt(abs: string, tree?: boolean): boolean;
   /**
    * Another command may change where `abs` leads, or what is under it (round 16): `disturbed`, less a
-   * folder or empty file mkdir or touch only makes, which is no link and holds nothing new. A path is
-   * judged as written, links not followed, only where this holds.
+   * folder or empty file mkdir or touch only makes, which is no link and holds nothing new.
    */
   relinked(abs: string): boolean;
   /**
@@ -98,13 +104,64 @@ export interface DiskView {
    * above it (`tree`: or under it), or undefined for a link Orchid can't follow. Empty: none.
    * `whole`: the link lies under `abs`, so everything at its target is read.
    */
-  through(abs: string, tree?: boolean): ({ path: string; whole: boolean } | undefined)[];
+  through(abs: string, tree: boolean): Way[];
+}
+
+/** What the line may do to one path, on every route the OS may take to it (DiskView.at). */
+export interface PathOnLine {
+  /** The path's spellings: as written first, then after each link on disk (real-path.ts spellings). */
+  spellings: string[];
+  /** Another command may write it, something under it or a folder above it, on any spelling. */
+  disturbed: boolean;
+  /**
+   * Another command may change where it leads or what is under it, on any spelling (round 16): less
+   * what mkdir and touch only make. Where this holds, every spelling is judged as written too.
+   */
+  relinked: boolean;
+  /** Another command may make a link at it or a folder above it (`tree`: or under it), on any spelling. A write there is refused. */
+  linked: boolean;
+  /** For a read: where each such link leads (round 16), or undefined for one Orchid can't follow. */
+  through: Way[];
+}
+
+const CALM: PathOnLine = { spellings: [], disturbed: false, relinked: false, linked: false, through: [] };
+
+/**
+ * What the other commands of the line may do, for judging one command. THE one entry point for every
+ * link question about a path (#317 class 1, round 19): `at(path)`. It asks each question of every
+ * spelling of the path, as written and after each link on disk, so a link already there that leads
+ * to a name the line makes (`rr -> r`, then `ln -s .claude r && cp evil rr/settings.json`) is on the
+ * route. The raw per-spelling questions are a private field: no code outside this module can ask one
+ * of a path as written alone (test/authority/line-disk-entry.test.ts guards the names too).
+ */
+export class DiskView {
+  readonly #raw: Raw | undefined;
   /** The other commands of the line that may change the disk, as written, for a refusal to name. */
-  changers: string[];
+  readonly changers: string[];
+
+  constructor(raw: Raw | undefined, changers: string[]) {
+    this.#raw = raw;
+    this.changers = changers;
+  }
+
+  /** Every link question for `abs` (an absolute path, `..` kept, or UNKNOWN), on every route to it. `tree`: a folder taken whole. */
+  at(abs: string, tree = false): PathOnLine {
+    const raw = this.#raw;
+    if (raw === undefined) return { ...CALM, spellings: [abs] };
+    const all = abs === UNKNOWN ? [abs] : spellings(abs);
+    const through = all.flatMap((s) => raw.through(s, tree));
+    return {
+      spellings: all,
+      disturbed: all.some((s) => raw.disturbed(s)),
+      relinked: all.some((s) => raw.relinked(s)),
+      linked: through.length > 0,
+      through,
+    };
+  }
 }
 
 /** Nothing else on the line changes the disk. */
-export const STEADY: DiskView = { disturbed: () => false, linkedAt: () => false, relinked: () => false, through: () => [], changers: [] };
+export const STEADY = new DiskView(undefined, []);
 
 const NONE: Effect = { anywhere: false, names: [], linksAnywhere: false, links: [] };
 const ANYWHERE: Effect = { anywhere: true, names: [], linksAnywhere: false, links: [] };
@@ -122,12 +179,21 @@ const DEVICES = /^\/dev\/(null|stdout|stderr)$/;
 /** A path's segments, compared as the file system compares names. */
 const segs = (p: string) => p.split(/[\\/]+/).filter((s) => s !== "" && s !== ".").map((s) => pathKey(s));
 
-/** The Name for a word written from `dir`, or undefined when Orchid can't place it. */
-function nameOf(word: Arg, dir: string): Name[] | undefined {
+/**
+ * The Names of one absolute path: one per spelling (round 19), as written and after each link on disk,
+ * so a write to `rr/x` with `rr -> r` there counts as one to `r/x` for every other command of the line.
+ * `spelled` false: as written only (ln's own link, whose spellings lnLinks adds with where each leads).
+ */
+function namesAt(p: string, broad: boolean, spelled = true): Name[] {
+  return (spelled ? spellings(p) : [p]).map((s) => ({ raw: segs(s), norm: segs(path.resolve(s)), broad }));
+}
+
+/** The Names for a word written from `dir`, or undefined when Orchid can't place it. */
+function nameOf(word: Arg, dir: string, spelled = true): Name[] | undefined {
   if (word.made || dir === UNKNOWN) return undefined;
   if (!mayExpand(word.source)) {
     const p = expandPath(dir, word.text);
-    return p === UNKNOWN ? undefined : [{ raw: segs(p), norm: segs(path.resolve(p)), broad: false }];
+    return p === UNKNOWN ? undefined : namesAt(p, false, spelled);
   }
   if (unmarked(word.source, "$`") >= 0) return undefined;
   const alts = braceWords(word.source);
@@ -139,13 +205,13 @@ function nameOf(word: Arg, dir: string): Name[] | undefined {
     const k = parts.findIndex((p) => mayExpand(p));
     if (k === 0 && !alt.startsWith("/")) {
       if (/^~/.test(alt)) return undefined;
-      out.push({ raw: segs(dir), norm: segs(path.resolve(dir)), broad: true });
+      out.push(...namesAt(dir, true, spelled));
       continue;
     }
     const prefix = globUnescape(parts.slice(0, k < 0 ? parts.length : k).join("/")) || "/";
     const p = expandPath(dir, prefix);
     if (p === UNKNOWN) return undefined;
-    out.push({ raw: segs(p), norm: segs(path.resolve(p)), broad: k >= 0 });
+    out.push(...namesAt(p, k >= 0, spelled));
   }
   return out;
 }
@@ -223,12 +289,14 @@ function lnLinks(written: Written[], args: Arg[], dir: string): Link[] {
   const relative = surelyHas("ln", args, ["-r", "--relative"]);
   const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
   const sources = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
-  return written.flatMap((w) => {
-    const names = nameOf(w, dir) ?? [];
+  return written.flatMap((w): Link[] => {
+    const names = nameOf(w, dir, false) ?? [];
     const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
     const at = w.made || mayExpand(w.source) ? UNKNOWN : expandPath(dir, w.text);
     const target = !known || source === undefined || source.made || mayExpand(source.source) || at === UNKNOWN ? UNKNOWN : expandPath(symbolic && !relative ? path.dirname(at) : dir, source.text);
-    return names.map((name) => (target === UNKNOWN || names.length !== 1 ? { name } : { name, at, to: target }));
+    // Each name under every spelling (round 19); one placed with its target leads there from each.
+    if (target === UNKNOWN || names.length !== 1) return (nameOf(w, dir) ?? []).map((name) => ({ name }));
+    return spellings(at).map((s) => ({ name: namesAt(s, false, false)[0]!, at: s, to: target }));
   });
 }
 
@@ -324,9 +392,9 @@ export class LineDisk {
     const effects = this.events.filter((e) => e.group !== group).map((e) => e.effect);
     if (!effects.some((e) => e.anywhere || e.names.length || e.linksAnywhere)) return STEADY;
     const name = (abs: string): Name | undefined => (abs === UNKNOWN ? undefined : { raw: segs(abs), norm: segs(path.resolve(abs)), broad: false });
-    const through = (abs: string, tree = false) => {
+    const through = (abs: string, tree: boolean) => {
       const n = name(abs);
-      const out: ({ path: string; whole: boolean } | undefined)[] = [];
+      const out: Way[] = [];
       for (const e of effects) {
         if (e.linksAnywhere) out.push(undefined);
         for (const l of e.links) {
@@ -346,7 +414,7 @@ export class LineDisk {
       }
       return out;
     };
-    return {
+    const raw: Raw = {
       disturbed: (abs) => {
         const n = name(abs);
         return n === undefined || effects.some((e) => e.anywhere || e.names.some((m) => related(n, m, true)));
@@ -356,10 +424,9 @@ export class LineDisk {
         // mkdir and touch make a folder or an empty file, or leave one there as it is: no link, nothing new under it.
         return n === undefined || effects.some((e) => e.anywhere || (!e.makes && e.names.some((m) => related(n, m, true))));
       },
-      linkedAt: (abs, tree = false) => through(abs, tree).length > 0,
       through,
-      changers: [...new Set(this.events.filter((e) => e.group !== group && (e.effect.anywhere || e.effect.names.length > 0)).map((e) => e.text).filter((t) => t !== ""))],
     };
+    return new DiskView(raw, [...new Set(this.events.filter((e) => e.group !== group && (e.effect.anywhere || e.effect.names.length > 0)).map((e) => e.text).filter((t) => t !== ""))]);
   }
 
   /** The view from every command at once (a checker that does not walk the line event by event). */

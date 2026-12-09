@@ -234,7 +234,26 @@ export function processPath(p: string, use: "write" | "read"): boolean {
   });
 }
 
-function walk(p: string): string {
+/**
+ * Every spelling of a path the OS walks on its way to it (#317 class 1, round 19): the path as given,
+ * then the path after each link on disk is followed, component by component as real() walks it
+ * (`..` kept as written after the link, as the OS reads it), and real()'s answer. A question about
+ * what a line does to a path must be asked of each: `rr/x` with `rr -> r` on disk is also `r/x`.
+ * A path real() refuses (a loop, a per-process link) gives the spellings walked before it stopped;
+ * every check refuses it through real() anyway.
+ */
+export function spellings(p: string): string[] {
+  const out = [p];
+  try {
+    walk(plainForm(p), (s) => out.push(s));
+    out.push(real(p));
+  } catch (e) {
+    if (!(e instanceof UnresolvablePath)) throw e;
+  }
+  return [...new Set(out)];
+}
+
+function walk(p: string, seen?: (spelling: string) => void): string {
   const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
   const root = path.parse(abs).root;
   let done = driveRoot(root, p);
@@ -275,6 +294,7 @@ function walk(p: string): string {
     } else {
       todo.unshift(...parts(target));
     }
+    if (seen) seen(todo.length === 0 ? done : done.endsWith(path.sep) ? done + todo.join(path.sep) : done + path.sep + todo.join(path.sep));
   }
   return done;
 }
