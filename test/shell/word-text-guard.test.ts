@@ -66,7 +66,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/writes.ts", holds: "if (inner.some((a) => /\\{(", why: "fd's placeholders in its command's words, which fdRead refuses; a word bash may rewrite there counts as `{}` (holdsEach)" },
   { file: "authority/writes.ts", holds: "if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))", why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/writes.ts", holds: 'const words = before.filter((a) => !a.text.startsWith("-"));', why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
-  { file: "supervisor/permissions.ts", holds: "if (to[0] === undefined) {", why: "where a link on disk leads (real()), not a word" },
   { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
   {
     file: "supervisor/permissions.ts",

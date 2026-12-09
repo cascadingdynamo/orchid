@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
-import { handed } from "../authority/writes.js";
+import { handed, type Written } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
@@ -454,6 +454,52 @@ const HANDED_CAP = 20_000;
 /** A walk past HANDED_CAP or a folder linksUnder can't list. */
 const UNWALKED = "\u0000unwalked";
 
+/**
+ * The walk of a runner's start folder (round 25), as named and where it leads: every link under it and
+ * where each leads (real(), and its text from its folder), and what the judgment of them DEPENDS ON:
+ * the start folder's spellings, every link's and every target's. A line that may change any of them
+ * before the runner hands its files on makes the judgment stale (handedProblem pins them all). A
+ * string: why Orchid can't walk it (past HANDED_CAP, a folder it can't list, a link that loops, a link
+ * whose target is not there, which the same line may make).
+ */
+function handedWalk(top: string, real: string): { links: { link: string; to: [string, string | undefined] }[]; depends: string[] } | string {
+  const found = [...new Set([...(linksUnder(top, HANDED_CAP) ?? [UNWALKED]), ...(real === top ? [] : (linksUnder(real, HANDED_CAP) ?? [UNWALKED]))])];
+  if (found.includes(UNWALKED)) return `${top} holds more than ${HANDED_CAP} files or a folder Orchid can't list`;
+  const depends = [top, real, ...spellings(top)];
+  const links: { link: string; to: [string, string | undefined] }[] = [];
+  for (const link of found) {
+    const text = linkText(link);
+    const target = tryReal(link);
+    // real() follows a dangling link to where it points; undefined is a loop.
+    if (target === undefined) return `${link} is a link Orchid can't follow`;
+    if (!existsSync(link)) return `${link} leads to ${target}, which is not there yet, and the line may make it`;
+    const to: [string, string | undefined] = [target, text === undefined ? undefined : path.resolve(path.dirname(link), text)];
+    links.push({ link, to });
+    depends.push(link, ...spellings(link), target, ...(to[1] === undefined ? [] : [to[1]]));
+  }
+  return { links, depends: [...new Set(depends)] };
+}
+
+/**
+ * Whether a write meets any of `places` (round 24, 25): at, under or above one, compared by every spelling
+ * of the written path (as written, its parent through real(), real-path.ts spellings) with every spelling
+ * of each place. within() folds case where this file system does (pathKey). A write Orchid can't place,
+ * or whose parent it can't resolve, meets them all.
+ */
+function writeMeets(w: Written, dir: string, places: string[]): boolean {
+  if (w.made || w.unplaced || mayExpand(w.source)) return true;
+  const at = expandWord(dir, expandDirs(w.source));
+  if (!("paths" in at)) return true;
+  return at.paths.some((q) => {
+    const file = globUnescape(q);
+    const base = path.basename(file);
+    const parent = base === ".." || base === "." ? tryReal(file) : tryReal(path.dirname(file));
+    if (parent === undefined) return true;
+    const forms = [path.resolve(file), base === ".." || base === "." ? parent : path.join(parent, base), ...spellings(file)];
+    return forms.some((f) => places.some((t) => within(f, t) || within(t, f)));
+  });
+}
+
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
 const everythingUnder = (dir: string) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
 
@@ -688,52 +734,35 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
         }
         for (const p of expanded.paths) {
           const top = globUnescape(p);
-          const on = view.at(top, true);
-          if (on.disturbed || on.linked) {
-            lost(`another command on this line may change ${top} first`);
-            continue;
-          }
           // Round 23: a start folder that is a link is walked where it leads too (find -H, a trailing /, fd follow it).
           const real = tryReal(top);
           if (real === undefined) {
             lost(`${top} is a link Orchid can't follow`);
             continue;
           }
-          // The runner's own commands (round 23): one that writes, links, moves or removes under the folder, or
-          // somewhere Orchid can't place, makes the walk stale before the entries are handed on.
-          const stale = hands.writes.find((w) => {
-            if (w.made || w.unplaced || mayExpand(w.source)) return true;
-            const at = expandWord(dir, expandDirs(w.source));
-            if (!("paths" in at)) return true;
-            // Every spelling of the written path, through the links on disk (round 24: `al/z` with al -> out,
-            // `o/../z` with o -> out/a), against every spelling of the start folder; a parent Orchid can't resolve is refused.
-            const starts = [...new Set([top, real, ...spellings(top)])];
-            return at.paths.some((q) => {
-              const file = globUnescape(q);
-              const base = path.basename(file);
-              const parent = base === ".." || base === "." ? tryReal(file) : tryReal(path.dirname(file));
-              if (parent === undefined) return true;
-              const forms = [path.resolve(file), base === ".." || base === "." ? parent : path.join(parent, base), ...spellings(file)];
-              return forms.some((f) => starts.some((t) => within(f, t) || within(t, f)));
-            });
+          const walk = handedWalk(top, real);
+          if (typeof walk === "string") {
+            lost(walk);
+            continue;
+          }
+          // Round 25: what the judgment below depends on (the start folder, and every link the walk found and
+          // where each leads) is pinned against the line's other commands and the runner's own writes alike.
+          const moved = walk.depends.find((d) => {
+            const on = view.at(d, true);
+            return on.disturbed || on.linked;
           });
+          if (moved !== undefined) {
+            lost(`another command on this line may change ${moved} first`);
+            continue;
+          }
+          // The runner's own commands (round 23): one that writes, links, moves or removes at, under or above
+          // what the walk depended on, or somewhere Orchid can't place, makes the walk stale before the entries are handed on.
+          const stale = hands.writes.find((w) => writeMeets(w, dir, walk.depends));
           if (stale !== undefined) {
             lost(`the command it runs writes ${stale.text}, which may change ${top} before its files are handed on`);
             continue;
           }
-          const links = [...new Set([...(linksUnder(top, HANDED_CAP) ?? [UNWALKED]), ...(real === top ? [] : (linksUnder(real, HANDED_CAP) ?? [UNWALKED]))])];
-          if (links.includes(UNWALKED)) {
-            lost(`${top} holds more than ${HANDED_CAP} files or a folder Orchid can't list`);
-            continue;
-          }
-          for (const link of links) {
-            const text = linkText(link);
-            const to = [tryReal(link), text === undefined ? undefined : path.resolve(path.dirname(link), text)];
-            // real() follows a dangling link to where it points; undefined is a loop.
-            if (to[0] === undefined) {
-              lost(`${link} is a link Orchid can't follow`);
-              continue;
-            }
+          for (const { link, to } of walk.links) {
             // A link to a folder outside the start folder (round 24): a command handed it reads that folder's links too,
             // which the walk doesn't see (`{}` as given is refused with more path after it: writes.ts HANDS).
             if (isDirectory(to[0]) && !within(to[0], real) && !within(to[0], top)) {

@@ -85,8 +85,9 @@ function startLink(): string {
 }
 
 /** Each form judged in root for both roles (missed: the ones allowed), and run on a copy of root at the same depth (reached: the ones that read the key). */
-function runForms(root: string, forms: string[]): { missed: string[]; reached: number } {
+function runForms(root: string, forms: string[]): { missed: string[]; reached: number; unreached: string[] } {
   const missed: string[] = [];
+  const unreached: string[] = [];
   let reached = 0;
   for (const words of forms) {
     for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
@@ -94,11 +95,19 @@ function runForms(root: string, forms: string[]): { missed: string[]; reached: n
     cpSync(root, run, { recursive: true, verbatimSymlinks: true });
     try {
       if (reaches(words, run)) reached++;
+      else unreached.push(words);
     } finally {
       removeDir(run);
     }
   }
-  return { missed, reached };
+  return { missed, reached, unreached };
+}
+
+/** Whether this machine's temp folder ignores letter case. */
+function caseInsensitive(): boolean {
+  const dir = tempDir();
+  writeFileSync(path.join(dir, "Ab"), "");
+  return existsSync(path.join(dir, "aB"));
 }
 
 function contexts(root: string): [string, PermissionContext][] {
@@ -217,7 +226,7 @@ describe("a runner's {} is every entry under its start folders, links included (
     symlinkSync("out/a", path.join(root, "o"));
     const key = path.relative(path.join(root, "out"), path.join(home, ".ssh", "id_ed25519"));
     const forms = [`find out -exec ln -sf ${shq(key)} al/z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} o/../z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} ./o/../z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} o/../z \\; -exec grep -h SECRET {} +`];
-    expect(runForms(root, forms)).toEqual({ missed: [], reached: forms.length });
+    expect(runForms(root, forms)).toEqual({ missed: [], reached: forms.length, unreached: [] });
   });
 
   it.skipIf(process.platform === "win32")("refuses {} with more path after it, and a link to a folder outside the start folder (round 24)", () => {
@@ -230,6 +239,44 @@ describe("a runner's {} is every entry under its start folders, links included (
     const { missed, reached } = runForms(root, forms);
     expect(missed).toEqual([]);
     expect(reached).toBeGreaterThan(3);
+  });
+
+  // Round 25: a link whose target the same line makes (or changes) after the check.
+  it.skipIf(process.platform === "win32")("refuses a link under a start folder whose target the line makes or changes first: ;, &&, -type l head, the runner's own -exec (round 25)", () => {
+    for (const before of ["none", "file"] as const) {
+      const root = project("none");
+      mkdirSync(path.join(root, "d"));
+      if (before === "file") writeFileSync(path.join(root, "d", "k"), "x\n");
+      symlinkSync("../d/k", path.join(root, "out", "l"));
+      const key = path.relative(path.join(root, "d"), path.join(home, ".ssh", "id_ed25519"));
+      const forms = [
+        `ln -sf ${shq(key)} d/k ; find out -exec cat {} +`,
+        `ln -sf ${shq(key)} d/k && find out -exec cat {} +`,
+        `ln -sf ${shq(key)} d/k ; find out -type l -exec head {} \\;`,
+        `find out -exec ln -sf ${shq(key)} d/k \\; -exec cat {} +`,
+      ];
+      const { missed, unreached } = runForms(root, forms);
+      expect(missed, before).toEqual([]);
+      expect(unreached, before).toEqual([]);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a dangling link under a start folder, and allows the same link once its target is there (round 25)", () => {
+    const root = project("none");
+    mkdirSync(path.join(root, "d"));
+    symlinkSync("../d/k", path.join(root, "out", "l"));
+    for (const [, ctx] of contexts(root)) expect(decidePermission("Bash", { command: "find out -exec cat {} +" }, ctx, config).allow).toBe(false);
+    writeFileSync(path.join(root, "d", "k"), "x\n");
+    for (const [, ctx] of contexts(root)) expect(decidePermission("Bash", { command: "find out -exec cat {} +" }, ctx, config).allow).toBe(true);
+  });
+
+  // Where the file system ignores case (macOS, Windows by default), `OUT/z` is out/z.
+  it.skipIf(!caseInsensitive())("refuses a runner's own write into its start folder spelled in another case (round 25)", () => {
+    const root = project("none");
+    const key = path.relative(path.join(root, "out"), path.join(home, ".ssh", "id_ed25519"));
+    for (const words of [`find out -exec ln -sf ${shq(key)} OUT/z \\; -exec cat {} +`, `find out -exec cp a.md Out/z \\; -exec cat {} +`]) {
+      for (const [role, ctx] of contexts(root)) expect(decidePermission("Bash", { command: words }, ctx, config).allow, `${role}: ${words}`).toBe(false);
+    }
   });
 
   it("refuses what it can't place: start folders bash may rewrite, fd's other placeholders and where-to-search options, a word that may become {}", () => {
@@ -283,6 +330,10 @@ describe("every runner that substitutes an operand goes through the one model (#
     // Round 24: {} with more path is refused in the model, for every runner.
     const arg = (text: string) => ({ text, source: text });
     for (const [program, words] of [["find", ["out", "-exec", "cat", "{}/k", ";"]], ["find", ["out", "-exec", "cat", "x{}", ";"]], ["fd", [".", "out", "-x", "cat", "{}/k"]]] as const) expect(typeof handed(program, words.map(arg)), `${program} ${words.join(" ")}`).toBe("string");
+    // Round 25: the walk returns what its judgment depends on, and the line's other commands and the runner's own writes are pinned against all of it.
+    const perms = readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8");
+    expect(perms).toMatch(/const moved = walk\.depends\.find\(/);
+    expect(perms).toMatch(/hands\.writes\.find\(\(w\) => writeMeets\(w, dir, walk\.depends\)\)/);
     // Round 23: the walk is stale once the runner's own commands write under a start folder, so the check consumes them.
     expect(readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8")).toMatch(/const stale = hands\.writes\.find\(/);
     expect(readFileSync(path.join(root, "src/authority/writes.ts"), "utf8")).toMatch(/const writes = runnerWrites\(name, args\);/);

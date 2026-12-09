@@ -656,3 +656,15 @@ places through a folder link that the walk never saw. Such a word is refused in 
 handed), for every runner. A link under a start folder to a folder outside it is refused too: a
 command handed it (`grep -R {}`) reads that folder's links. A walk of those folders could replace the
 refusal later.
+
+**What the walk depends on (round 25).** In round 24 a link under a start folder was judged by its
+target as checked. When that target was missing, or the same line changed it first (`ln -s <key> d/k ;
+find out -exec cat {} +` with out/l -> ../d/k), the read went to the key. The class: the walk's view
+goes stale between the check and the run, within one line. The walk (permissions.ts handedWalk) now
+returns what its judgment depends on: the start folder's spellings, and every link it found, with
+every spelling of the link and where it leads, by real() and by its text. The line's other commands
+(the pinning pass) and the runner's own writes (writeMeets, every spelling, as in round 24) are
+compared with all of it, and any write at, under or above one is refused. A dangling link under a
+start folder is refused outright. within() compares by pathKey, which folds letter case where this
+file system ignores it (macOS, Windows), so `OUT/z` meets out. A test runs that case where the temp
+folder ignores case.
