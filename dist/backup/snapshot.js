@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "../fs/stamp-cache.js";
-import { withLease } from "../ledger/lease.js";
+import { LEASE_WAIT, withLease } from "../ledger/lease.js";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
     if (raw === undefined)
@@ -43,6 +43,9 @@ function fromStamp(s) {
  * the work tree's top (GIT_WORK_TREE, the root being outside it).
  */
 function bgit(root, args, extra = {}, input, run = execGit) {
+    // Only a read may run outside backup.git's lease (#368): every git that writes to or deletes from it runs under the lease.
+    if (!BACKUP_READS.has(args[0]) && !leased.has(path.resolve(root)))
+        throw new Error(`Orchid ran git ${args[0]} in ${backupDir(root)} without holding its lease; every git that writes there runs under it (src/backup/snapshot.ts withBackupLease).`);
     const env = {};
     for (const [k, v] of Object.entries(process.env))
         if (!k.startsWith("GIT_"))
@@ -57,8 +60,10 @@ function bgit(root, args, extra = {}, input, run = execGit) {
         env: { ...env, GIT_DIR: backupDir(root), GIT_CONFIG_NOSYSTEM: "1", ...extra },
     }).trim();
 }
-/** Make backup.git (bare, Orchid's own config) when it is missing. */
-export function ensureBackup(root) {
+/** The git commands that only read backup.git (and, for ls-files, a snapshot index): the only ones bgit runs outside its lease. */
+const BACKUP_READS = new Set(["for-each-ref", "ls-files", "cat-file", "rev-parse", "diff-tree"]);
+/** Make backup.git (bare, Orchid's own config) when it is missing. Under its lease (it writes the config). */
+function ensureBackup(root) {
     const dir = backupDir(root);
     if (existsSync(path.join(dir, "HEAD")))
         return;
@@ -105,18 +110,43 @@ export function worktreeHead(root, worktree) {
 }
 const tipsFile = (root) => path.join(backupDir(root), "orchid-tips.json");
 /**
- * backup.git's lease between Orchid's processes (#324, #369): the daemon, each hook process and
- * `orchid undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under
- * it, with the refs it describes: a prune that deletes a saved tip and drops its record cannot
- * interleave with a save that read the record before and writes it back after (the record would
- * come back naming a ref that is gone, and that tip would not be saved again until its branch
- * moved). The prune's gc runs under it too, so it never deletes objects a fetch has written and
- * not yet named. A row in the project's ledger (src/ledger/lease.ts), which every one of those
- * processes holds; the git runs outside any ledger transaction.
+ * backup.git's lease between Orchid's processes (#324, #369, #368): the daemon, each hook process
+ * and `orchid undo` snapshot, save tips and restore, and the daemon prunes. Every one of those is
+ * one whole operation under the lease, so none interleaves with another:
+ *
+ * - The prune's `gc --prune=now` deletes every object no ref names. A snapshot names its objects
+ *   only at its end (add, write-tree, commit-tree, then update-ref), as a tip save does (fetch);
+ *   a gc between the first and the last would delete objects of a snapshot whose ref is then
+ *   saved, and an approval would go ahead on a backup that cannot be restored.
+ * - The prune removes the snapshot indexes (they may name objects gc deleted): never one a
+ *   snapshot is using.
+ * - orchid-tips.json is read and written with the refs it describes: a prune that deletes a saved
+ *   tip and drops its record cannot interleave with a save that read the record before and writes
+ *   it back after (the record would name a ref that is gone).
+ * - A restore reads a snapshot's objects while no prune can delete them.
+ *
+ * It is held by construction: bgit refuses any git but a read in backup.git unless this process
+ * holds the lease for that root now (`leased`). Taken again inside itself (a snapshot pass that
+ * saves tips and snapshots each place), it is already held and the work just runs. A row in the
+ * project's ledger (src/ledger/lease.ts), which every one of those processes holds; the git runs
+ * outside any ledger transaction.
  */
-function withBackupLease(ledger, fn) {
-    return withLease(ledger, "backup", fn);
+export function withBackupLease(ledger, root, fn) {
+    const key = path.resolve(root);
+    if (leased.has(key))
+        return fn();
+    return withLease(ledger, "backup", () => {
+        leased.add(key);
+        try {
+            return fn();
+        }
+        finally {
+            leased.delete(key);
+        }
+    });
 }
+/** The project roots whose backup.git lease this process holds now (withBackupLease). */
+const leased = new Set();
 function readSavedTips(root) {
     try {
         const raw = JSON.parse(readFileSync(tipsFile(root), "utf8"));
@@ -132,8 +162,10 @@ function readSavedTips(root) {
  * refs/tips/<stamp>/..., so a rewritten or deleted branch's old commits stay reachable here.
  */
 export function saveTips(ledger, root, now = new Date()) {
-    ensureBackup(root);
-    return withBackupLease(ledger, () => saveTipsLocked(root, now));
+    return withBackupLease(ledger, root, () => {
+        ensureBackup(root);
+        return saveTipsLocked(root, now);
+    });
 }
 function saveTipsLocked(root, now) {
     const current = currentTips(root);
@@ -219,9 +251,12 @@ export function refuseEmptySnapshot(root, worktree, work, skipped, nested) {
  * is the same as the last snapshot's, unless `force` (an undo point always gets its own ref).
  * An unchanged worktree costs two git (ls-files, add); the head is read only to store a commit.
  */
-export function snapshotWorktree(root, worktree, options = {}) {
+export function snapshotWorktree(ledger, root, worktree, options = {}) {
     if (!existsSync(worktree))
         return undefined;
+    return withBackupLease(ledger, root, () => snapshotLocked(root, worktree, options));
+}
+function snapshotLocked(root, worktree, options) {
     ensureBackup(root);
     const now = options.now ?? new Date();
     const key = worktreeKey(worktree);
@@ -339,10 +374,13 @@ export function snapshotWorktree(root, worktree, options = {}) {
     }
 }
 /** Why a snapshot failed, as a fixed category: the alert's text and its dedupe key. The raw stderr goes to the ledger only. */
-export const FAILURE_CATEGORIES = ["index-write", "lock", "missing-object", "permission", "gate-refusal", "other"];
+export const FAILURE_CATEGORIES = ["lease", "index-write", "lock", "missing-object", "permission", "gate-refusal", "other"];
 export function failureCategory(err) {
     const e = err;
     const text = `${e?.message ?? ""}\n${e?.stderr ?? ""}`;
+    // Another Orchid process held backup.git (a prune's gc, or another snapshot pass) for the whole wait: not git's failure.
+    if (err?.code === LEASE_WAIT)
+        return "lease";
     if (/Orchid runs no git|its index could not be read|came out empty|was not stored/.test(text))
         return "gate-refusal";
     if (missingObject(err))
@@ -397,14 +435,16 @@ function refExists(root, ref) {
 }
 /** Snapshot the worktree and save the tips: what runs before an agent's command and on the timer. */
 export function backupNow(ledger, root, worktree, options = {}) {
-    saveTips(ledger, root, options.now);
-    return worktree ? snapshotWorktree(root, worktree, options) : undefined;
+    return withBackupLease(ledger, root, () => {
+        saveTips(ledger, root, options.now);
+        return worktree ? snapshotWorktree(ledger, root, worktree, options) : undefined;
+    });
 }
 /** Drop snapshots and saved tips older than the retention, then let git drop what nothing names. */
 export function pruneBackups(ledger, root, retentionDays, now = new Date()) {
     if (!existsSync(backupDir(root)))
         return 0;
-    return withBackupLease(ledger, () => pruneLocked(root, retentionDays, now));
+    return withBackupLease(ledger, root, () => pruneLocked(root, retentionDays, now));
 }
 function pruneLocked(root, retentionDays, now) {
     const cutoff = now.getTime() - retentionDays * 86_400_000;
@@ -438,7 +478,10 @@ function pruneLocked(root, retentionDays, now) {
     return old.length;
 }
 /** Write a snapshot's files back into `worktree` (made again when it was deleted). Files it lacks are left alone. */
-export function restoreFiles(root, commit, worktree) {
+export function restoreFiles(ledger, root, commit, worktree) {
+    return withBackupLease(ledger, root, () => restoreFilesLocked(root, commit, worktree));
+}
+function restoreFilesLocked(root, commit, worktree) {
     mkdirSync(worktree, { recursive: true });
     const index = path.join(backupDir(root), "orchid-index", `restore-${process.pid}`);
     const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
@@ -466,7 +509,10 @@ export function savedTips(root, ref) {
  * `refs/places/<key>/heads/<b>` as branch <b> of that agent's clone, pushed with its receive side
  * pinned (no hooks of the clone's run).
  */
-export function restoreRef(root, ref, commit) {
+export function restoreRef(ledger, root, ref, commit) {
+    withBackupLease(ledger, root, () => restoreRefLocked(root, ref, commit));
+}
+function restoreRefLocked(root, ref, commit) {
     const m = /^refs\/places\/([^/]+)\/heads\/(.+)$/.exec(ref);
     if (m) {
         const place = clonePlaces(root).get(m[1]);

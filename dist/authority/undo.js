@@ -1,5 +1,5 @@
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
-import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../backup/index.js";
+import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
 const key = (id) => `undo:${id}`;
 export function saveUndoPoint(ledger, root, input, now = new Date()) {
     const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
@@ -28,9 +28,13 @@ export function applyUndo(ledger, root, id) {
     const point = getUndoPoint(ledger, id);
     if (!point)
         throw new Error(`No undo point ${id}. Undo points are named in the approval receipts.`);
+    // One operation under backup.git's lease (#368): no prune deletes what it reads back meanwhile.
+    return withBackupLease(ledger, root, () => applyPoint(ledger, root, id, point));
+}
+function applyPoint(ledger, root, id, point) {
     const done = [];
     if (point.snapshot) {
-        const n = restoreFiles(root, point.snapshot, point.place);
+        const n = restoreFiles(ledger, root, point.snapshot, point.place);
         done.push(`Put back ${n} file(s) in ${point.place} as they were at ${point.at}.`);
     }
     saveTips(ledger, root);
@@ -43,7 +47,7 @@ export function applyUndo(ledger, root, id) {
         if (forward?.ok && forward.out)
             continue;
         // Moved back, rewritten, or git can't tell: put back, saying where it was so nothing is lost.
-        restoreRef(root, ref, sha);
+        restoreRef(ledger, root, ref, sha);
         const unsure = forward && !forward.ok ? `; Orchid put it back because ${forward.why}` : "";
         done.push(`${ref}: back to ${sha.slice(0, 9)}${cur ? ` (it was at ${cur.slice(0, 9)}${unsure})` : " (it had been deleted)"}.`);
     }
@@ -51,19 +55,22 @@ export function applyUndo(ledger, root, id) {
     return done.length ? done : ["Nothing to put back: the files and refs are as they were."];
 }
 /** Put a worktree's files back as they were at `at` (the latest snapshot then), and optionally a ref. */
-export function restoreAt(root, input) {
+export function restoreAt(ledger, root, input) {
+    return withBackupLease(ledger, root, () => restoreAtLocked(ledger, root, input));
+}
+function restoreAtLocked(ledger, root, input) {
     const snap = latestSnapshot(root, worktreeKey(input.worktree), input.at);
     const out = [];
     if (!snap)
         out.push(`No snapshot of ${input.worktree} at or before ${new Date(input.at).toISOString()}.`);
     else
-        out.push(`Put back ${restoreFiles(root, snap.commit, input.worktree)} file(s) from the snapshot of ${new Date(snap.at).toISOString()}.`);
+        out.push(`Put back ${restoreFiles(ledger, root, snap.commit, input.worktree)} file(s) from the snapshot of ${new Date(snap.at).toISOString()}.`);
     if (input.ref) {
         const tip = savedTips(root, input.ref).filter((t) => t.at <= input.at).at(-1);
         if (!tip)
             out.push(`No saved tip of ${input.ref} at or before then.`);
         else {
-            restoreRef(root, input.ref, tip.commit);
+            restoreRef(ledger, root, input.ref, tip.commit);
             out.push(`${input.ref}: back to ${tip.commit.slice(0, 9)} (saved ${new Date(tip.at).toISOString()}).`);
         }
     }

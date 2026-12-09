@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
-import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
@@ -92,6 +92,7 @@ const toldKey = (place) => `backup.told:${path.resolve(place)}`;
 /** The most causes kept in one place's told map. */
 const TOLD_PER_PLACE = 20;
 const CATEGORY_WORDS = {
+    lease: "another Orchid process was saving or pruning backups and did not finish within 30 seconds",
     "index-write": "git could not write its snapshot index",
     lock: "a git lock was held",
     "missing-object": "the snapshot store is missing an object",
@@ -138,7 +139,9 @@ export function snapshotFailed(ledger, root, place, err, now = Date.now()) {
     const cause = CATEGORY_WORDS[category];
     return (`Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
         `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
-        `Orchid tries again before each command. If this keeps happening, check that git can write ${backupDir(root)}, and report this message.`);
+        (category === "lease"
+            ? `Orchid tries again before each command. If this keeps happening, restart Orchid (a process that has ended holds nothing), and report this message.`
+            : `Orchid tries again before each command. If this keeps happening, check that git can write ${backupDir(root)}, and report this message.`));
 }
 /** A snapshot of `place` worked: a failure told before is over. */
 export function snapshotWorked(ledger, place) {
@@ -160,26 +163,31 @@ export function before(root, place, config, ledger, tell) {
     try {
         // Read fresh for every command: the destructive-command checks judge against it.
         const head = worktreeHead(root, place);
-        // One listing of the latest snapshots serves every place in this pass (#193).
-        const latest = latestSnapshots(root);
-        const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
-        snapshotWorked(ledger, place);
-        // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
-        // can delete another's place; what it held a moment before is kept.
-        for (const other of clonePlaces(root).values()) {
-            if (path.resolve(other) === path.resolve(place))
-                continue;
-            try {
-                snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest, onRebuild });
-                snapshotWorked(ledger, other);
+        // The whole pass is one operation under backup.git's lease (#368): no prune in another process
+        // deletes what it lists, stores or reads back.
+        const { snap, changed } = withBackupLease(ledger, root, () => {
+            // One listing of the latest snapshots serves every place in this pass (#193).
+            const latest = latestSnapshots(root);
+            const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
+            snapshotWorked(ledger, place);
+            // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
+            // can delete another's place; what it held a moment before is kept.
+            for (const other of clonePlaces(root).values()) {
+                if (path.resolve(other) === path.resolve(place))
+                    continue;
+                try {
+                    snapshotWorktree(ledger, root, other, { maxFileMb: config.backups.maxFileMb, latest, onRebuild });
+                    snapshotWorked(ledger, other);
+                }
+                catch (err) {
+                    failed(other, err);
+                }
             }
-            catch (err) {
-                failed(other, err);
-            }
-        }
+            return { snap, changed: snap ? snapshotChanges(root, snap.commit) : [] };
+        });
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
         const repo = agentPlaceOf(place) ? place : root;
-        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };
+        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed }), snapshot: snap?.ref };
     }
     catch (err) {
         failed(place, err);
