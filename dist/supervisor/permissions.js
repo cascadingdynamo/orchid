@@ -1,4 +1,4 @@
-import { linksUnder, linkText, PROCESS_WHY, processPath, standardStream, tryReal, within } from "../authority/real-path.js";
+import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { handed } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
@@ -608,9 +608,17 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                         const at = expandWord(dir, expandDirs(w.source));
                         if (!("paths" in at))
                             return true;
+                        // Every spelling of the written path, through the links on disk (round 24: `al/z` with al -> out,
+                        // `o/../z` with o -> out/a), against every spelling of the start folder; a parent Orchid can't resolve is refused.
+                        const starts = [...new Set([top, real, ...spellings(top)])];
                         return at.paths.some((q) => {
-                            const file = path.resolve(dir, globUnescape(q));
-                            return [top, real].some((t) => within(file, t) || within(t, file));
+                            const file = globUnescape(q);
+                            const base = path.basename(file);
+                            const parent = base === ".." || base === "." ? tryReal(file) : tryReal(path.dirname(file));
+                            if (parent === undefined)
+                                return true;
+                            const forms = [path.resolve(file), base === ".." || base === "." ? parent : path.join(parent, base), ...spellings(file)];
+                            return forms.some((f) => starts.some((t) => within(f, t) || within(t, f)));
                         });
                     });
                     if (stale !== undefined) {
@@ -628,6 +636,12 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                         // real() follows a dangling link to where it points; undefined is a loop.
                         if (to[0] === undefined) {
                             lost(`${link} is a link Orchid can't follow`);
+                            continue;
+                        }
+                        // A link to a folder outside the start folder (round 24): a command handed it reads that folder's links too,
+                        // which the walk doesn't see (`{}` as given is refused with more path after it: writes.ts HANDS).
+                        if (isDirectory(to[0]) && !within(to[0], real) && !within(to[0], top)) {
+                            lost(`${link} leads to the folder ${to[0]}, outside ${top}, whose links Orchid doesn't walk`);
                             continue;
                         }
                         for (const t of to) {

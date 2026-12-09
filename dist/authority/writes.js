@@ -322,6 +322,12 @@ export function handed(program, args) {
     const hands = HANDS[name](args);
     if (hands === undefined || typeof hands === "string")
         return hands;
+    // `{}` with more path around it (`{}/k`, `{}x`; round 24): through a link to a folder it names what
+    // the walk of the start folders never sees, so Orchid can't tell what it reaches.
+    const read = RUN_READERS[name](args);
+    const joined = typeof read === "string" ? undefined : read.runs.flatMap((run) => run.args).find((a) => holdsEach(a) && !(a.source === "{}" && !a.made));
+    if (joined !== undefined)
+        return `the command it runs names \`${joined.text}\`, {} with more of a path, which Orchid can't follow through the links it hands on`;
     const writes = runnerWrites(name, args);
     return typeof writes === "string" ? writes : { ...hands, writes };
 }
