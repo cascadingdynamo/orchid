@@ -202,8 +202,33 @@ describe("review before merge for critical areas (#110)", () => {
     w.ci.set(w.head(), "success");
     const r = await landReady(env);
     expect(r[0]!.lines.join(" ")).toContain("this is pre-merge review round 4 for parser");
+    expect(r[0]!.lines.join(" ")).toContain("Its plan names no class yet, so its fixes from round 3 on ask for the class analysis.");
     expect(await landReady(env)).toEqual([]);
     expect(env.ledger.listEvents({ kind: "stream.premerge_rounds" })).toHaveLength(1);
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", round: 4 });
+  });
+  it("from review round 3, a finding's fix is a class round, and the owner's notice names the plan's class (#339 P3)", async () => {
+    const { w, env } = await heldForReview();
+    const finding = { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted" };
+    const early = recordFinding(env.ledger, "parser", finding, "rev-1");
+    finishBlindReview(env.ledger, "parser", "rev-1");
+    expect((await w.orchid("task", "show", early.id)).out).not.toContain("Class round");
+    for (const h of ["a", "b"]) requestPreMergeReview(env.ledger, "parser", { head: h.repeat(40), areas: ["authority"] });
+    const late = recordFinding(env.ledger, "parser", finding, "rev-3");
+    finishBlindReview(env.ledger, "parser", "rev-3");
+    const shown = (await w.orchid("task", "show", late.id)).out;
+    expect(shown).toContain("Class round: pre-merge review round 3 of parser found this, so a point fix may not be enough. Before fixing:");
+    expect(shown).toContain('- Write the class analysis (the "Class and foundation" section of `orchid spec template`) in T1\'s plan if it has none, or correct it if this finding proves it wrong.');
+    expect(shown).toContain("- Name the structural option: stop patching and change the structure, so the rule is made in one place.");
+    expect(shown).toContain("- A point fix can still be right: say why in the stream's notes.");
+
+    // The next round's notice names the class the plan gives.
+    writeFileSync(path.join(w.repo, ".orchid", "plans", "T1.md"), "# T1\n\n## Class and foundation\n- Class: 1, re-implementing another program's parser.\n");
+    w.commitOnBranch("fix: round four");
+    expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
+    w.ci.set(w.head(), "success");
+    const told = (await landReady(env))[0]!.lines.join(" ");
+    expect(told).toContain("this is pre-merge review round 4 for parser");
+    expect(told).toContain("Its plan names the class: 1, re-implementing another program's parser.");
   });
 });

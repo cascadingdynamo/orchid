@@ -7,7 +7,7 @@ import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { templateComments } from "../../src/ledger/plans.js";
-import { acceptanceIds, approvalTag, checkSpec, departsFrom, isConfiguredTestLine, type ProjectChecks, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
+import { acceptanceIds, approvalTag, checkSpec, departsFrom, isConfiguredTestLine, type ProjectChecks, planClass, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
 import { ownerHold } from "../../src/streams/land.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 
@@ -21,6 +21,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
 }
 
 const BASE = `# F1\n\n## Scope\nCSV export.\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\nexport.js\n\n## Redo-better candidates\nNone found.\n`;
+const CLASS = `## Class and foundation\n- Class: 5, one rule written in several places.\n- Rule lives in: quote() in export.js; a search finds no other place that quotes.\n- Enforced by: the CSV writer itself; nothing is parsed.\n- Tests: test/export.test.js, one table of inputs.\n`;
 const SPEC = `## Problem\nUsers want their data out.\n\n## Extends\nThe JSON exporter in export.js.\n\n## Acceptance criteria\n- AC1: rows export as CSV.\n- AC2: commas are quoted.\n\n## Non-goals\nExcel.\n\n## Assumed reading\n"Export" means CSV, the format asked for.\n\n## Easier next time\nA format registry; not needed yet.\n`;
 
 function repo(gates: Record<string, string> = { spec: "block", acceptance: "block", selfcheck: "off" }) {
@@ -93,7 +94,7 @@ describe("specs", () => {
     let l = new Ledger(path.join(r, ".orchid", "orchid.db"));
     expect(l.listQuestions()).toEqual([]);
     l.close();
-    plan(r, "H1", HIGH + SPEC);
+    plan(r, "H1", HIGH + SPEC + CLASS);
     const asked = await orchid(r, ["task", "ready", "H1"]);
     expect(asked.err).toMatch(/needs the owner's approval of its plan\..*Asked the owner \(question #(\d+)\)/);
     l = new Ledger(path.join(r, ".orchid", "orchid.db"));
@@ -111,7 +112,7 @@ describe("specs", () => {
   it("landing high-risk work rides on the plan approval; it asks again only when the work departs from the plan (#286 D3)", async () => {
     const r = repo({ spec: "block", acceptance: "block", selfcheck: "off", approval: "block" });
     await orchid(r, ["task", "add", "H1", "Rotate the signing keys", "--status", "planned"]);
-    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC + CLASS;
     plan(r, "H1", HIGH);
     await orchid(r, ["task", "ready", "H1"]);
     const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
@@ -327,5 +328,33 @@ describe("specs", () => {
     expect(l.getSetting("task.kind:B2")).toBe("foundation");
     l.close();
     expect((await orchid(r, ["roadmap", "render"])).out).toMatch(/> B2 · planned · foundation · Split huge.ts/);
+  });
+  it("a high-risk plan, and a plan whose Files fall in a before-merge area, answer Class and foundation (#339 P1)", async () => {
+    expect(SPEC_TEMPLATE).toContain("## Class and foundation\n");
+    expect(checkSpec(BASE + SPEC, "feature", true).missing).toEqual(["Class and foundation"]);
+    expect(checkSpec(BASE + SPEC + CLASS, "feature", true).missing).toEqual([]);
+    expect(checkSpec(BASE + SPEC, "feature").missing).toEqual([]);
+    expect(planClass(BASE + SPEC + CLASS)).toBe("5, one rule written in several places.");
+    expect(planClass(BASE + SPEC)).toBeUndefined();
+
+    const r = repo();
+    mkdirSync(path.join(r, "docs"), { recursive: true });
+    writeFileSync(path.join(r, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/**"], docs: ["README.md"], review: "before-merge" }, { name: "export", code: ["export.js"], docs: ["README.md"] }] }));
+    // High risk: the spec needs the section too.
+    await orchid(r, ["task", "add", "H1", "Rotate the signing keys", "--status", "planned"]);
+    plan(r, "H1", BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC);
+    expect((await orchid(r, ["task", "ready", "H1"])).err).toMatch(/H1 is high risk, so its plan needs a spec: Class and foundation\./);
+    // A small low-risk task whose Files fall in a before-merge area needs only this section, not a whole spec.
+    await orchid(r, ["task", "add", "T1", "Grant check", "--status", "planned"]);
+    plan(r, "T1", BASE.replace("export.js", "src/authority/grant.ts"));
+    const held = await orchid(r, ["task", "ready", "T1"]);
+    expect(held.code).toBe(1);
+    expect(held.err).toMatch(/T1's plan Files fall in a before-merge area \(authority\), so its plan needs: Class and foundation\./);
+    plan(r, "T1", BASE.replace("export.js", "src/authority/grant.ts") + CLASS);
+    expect((await orchid(r, ["task", "ready", "T1"])).out).toBe("T1: ready");
+    // Files outside every before-merge area: no section asked.
+    await orchid(r, ["task", "add", "T2", "Export", "--status", "planned"]);
+    plan(r, "T2", BASE);
+    expect((await orchid(r, ["task", "ready", "T2"])).out).toBe("T2: ready");
   });
 });

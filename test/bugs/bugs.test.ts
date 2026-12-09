@@ -6,7 +6,9 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
+import { OWNER } from "../../src/authority/index.js";
 import { healAfterFailure } from "../../src/streams/heal.js";
+import { recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: string) {
@@ -224,5 +226,50 @@ describe("flaky tests", () => {
     expect(rep.err).toContain("2 of 4 passed: flaky.");
     expect(rep.err).not.toContain("Confirm with --repeat");
     expect((await orchid(repo, ["bug", "list"])).out).toMatch(/0 hit\(s\) \(\+\d+ flaky\)/);
+  });
+});
+
+describe("findings of the pre-merge review", () => {
+  it("make a pre-merge finding's fix add a test that names it; the owner may pass one exact commit without one (#339 P2)", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "block", gates: { selfcheck: "off" } }));
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "config");
+    await orchid(repo, ["stream", "open", "parser"]);
+    await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
+    git(repo, "checkout", "-q", "-b", "orchid/parser");
+    const found = git(repo, "rev-parse", "HEAD");
+    let l = ledgerOf(repo);
+    requestPreMergeReview(l, "parser", { head: found, areas: ["authority"] });
+    const finding = (title: string) => recordFinding(l, "parser", { title, scenario: "Parsing an empty file crashes.", evidence: "$ node parse.js ''\nTypeError" }, "rev-1").id;
+    expect([finding("Empty input crashes"), finding("A race on reload")]).toEqual(["PRE-parser-1", "PRE-parser-2"]);
+    l.close();
+
+    // A changed test that does not name the finding is not its test.
+    writeFileSync(path.join(repo, "parser.js"), "module.exports = (s) => s ?? '';\n");
+    writeFileSync(path.join(repo, "parser.test.js"), "require('node:assert').ok(true);\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "fix: empty input");
+    await orchid(repo, ["task", "update", "PRE-parser-1", "--status", "verifying", "--force"]);
+    await orchid(repo, ["run", "test", "--task", "PRE-parser-1", "--", "true"]);
+    const refused = await orchid(repo, ["task", "done", "PRE-parser-1"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain(`PRE-parser-1 fixes a finding of the pre-merge review of ${found.slice(0, 10)}, so it needs a test that fails there and names PRE-parser-1 (in its name or a comment)`);
+    writeFileSync(path.join(repo, "parser.test.js"), "// PRE-parser-1: empty input, one row of the input table\nrequire('node:assert').equal(require('./parser')(undefined), '');\n");
+    git(repo, "commit", "-qam", "test: empty input");
+    await orchid(repo, ["run", "test", "--task", "PRE-parser-1", "--", "true"]);
+    expect((await orchid(repo, ["task", "done", "PRE-parser-1"])).out).toBe("PRE-parser-1: built");
+
+    // A finding that can't be tested deterministically: the owner is asked about this exact commit.
+    await orchid(repo, ["task", "update", "PRE-parser-2", "--status", "verifying", "--force"]);
+    await orchid(repo, ["run", "test", "--task", "PRE-parser-2", "--", "true"]);
+    const asked = await orchid(repo, ["task", "done", "PRE-parser-2", "--reason", "a timing race; no deterministic test"]);
+    expect(asked.code).toBe(1);
+    const q = Number(/the owner is asked \(question #(\d+)\)/.exec(asked.err)?.[1]);
+    l = ledgerOf(repo);
+    expect(l.getQuestion(q)!.text).toContain(`[${git(repo, "rev-parse", "HEAD").slice(0, 10)}]`);
+    l.answerQuestion(q, "yes", OWNER);
+    l.close();
+    expect((await orchid(repo, ["task", "done", "PRE-parser-2"])).out).toBe("PRE-parser-2: built");
   });
 });
