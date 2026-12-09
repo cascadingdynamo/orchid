@@ -38,11 +38,16 @@ export default class Database {
      * lock, and SQLite answers "database is locked" at once, without its busy wait, when two openers
      * each hold a read lock and want it; so the switch is retried until the timeout, as the busy wait
      * would have.
+     *
+     * `readOnly` opens the file so SQLite refuses every write, and leaves the journal mode as it is
+     * (a diagnostic reads, never changes, the file: #332).
      */
     constructor(file, shared) {
-        const { busyTimeoutMs } = shared; // read before opening, so a bare open leaves no handle behind
-        this.raw = new DatabaseSync(file);
+        const { busyTimeoutMs, readOnly } = shared; // read before opening, so a bare open leaves no handle behind
+        this.raw = new DatabaseSync(file, { readOnly: readOnly === true });
         this.pragma(`busy_timeout = ${busyTimeoutMs}`);
+        if (readOnly)
+            return;
         const deadline = Date.now() + busyTimeoutMs;
         for (;;) {
             try {

@@ -9,8 +9,8 @@ export const LEDGER_BUSY_MS = 5000;
  * Ledger's job, not the opener's: a side reader never changes the schema. On a refusal no handle is
  * left open (#178).
  */
-export function openLedgerDb(file) {
-    const db = new Database(file, { busyTimeoutMs: LEDGER_BUSY_MS });
+export function openLedgerDb(file, options = {}) {
+    const db = new Database(file, { busyTimeoutMs: LEDGER_BUSY_MS, readOnly: options.readOnly });
     try {
         db.pragma("foreign_keys = ON");
         assertNotNewer(db);
