@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { API, SymbolFlags, TypeFlags, type Checker, type Project, type Symbol } from "typescript/unstable/sync";
-import { SyntaxKind, type Expression, type Identifier, type Node, type SourceFile } from "typescript/unstable/ast";
+import { NodeFlags, SyntaxKind, type Expression, type Identifier, type Node, type SourceFile } from "typescript/unstable/ast";
 import {
   isAsExpression,
   isBinaryExpression,
@@ -22,6 +22,7 @@ import {
   isStringLiteral,
   isTypeAssertion,
   isVariableDeclaration,
+  isVariableDeclarationList,
 } from "typescript/unstable/ast/is";
 
 /**
@@ -153,7 +154,8 @@ class FileCheck {
   /** Collect a call's timeout arguments; returns whether what is written inside the call runs on Windows. */
   private call(callee: Expression, args: readonly Expression[], windows: boolean): boolean {
     if (isPropertyAccessExpression(callee) && isIdentifier(callee.expression) && callee.expression.text === "vi" && callee.name.text === "setConfig") {
-      this.windows = windows;
+      // vitest runs a skipped suite's body while collecting, so a setConfig in it applies on Windows too.
+      this.windows = true;
       for (const a of args) for (const key of ["testTimeout", "hookTimeout"]) this.options(a, key);
       return windows;
     }
@@ -193,8 +195,13 @@ class FileCheck {
       return v === undefined ? undefined : !v;
     }
     if (isIdentifier(e)) {
-      const decl = this.resolve(e, depth);
-      return decl && decl !== e && !isIdentifier(decl) ? this.onWindows(decl as Expression, depth + 1) : undefined;
+      // Only a const: a `let` may be set to something else before the test reads it.
+      const sym = this.symbol(e);
+      const decl = sym && this.declaration(sym);
+      if (!decl || !isVariableDeclaration(decl) || !decl.initializer) return undefined;
+      const list = decl.parent;
+      if (!list || !isVariableDeclarationList(list) || (list.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return undefined;
+      return this.onWindows(decl.initializer, depth + 1);
     }
     if (!isBinaryExpression(e)) return undefined;
     // A constant may be declared in another file: read the text from the file the condition is in.

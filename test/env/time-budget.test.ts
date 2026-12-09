@@ -78,7 +78,7 @@ const FIXTURES: Record<string, string> = {
   ].join("\n"),
   // #412: whether a budget's test runs on Windows, read from its own and its describe's modifiers.
   "test/env/timeout-forms-3.test.ts": [
-    'import { beforeAll, describe, it } from "vitest";',
+    'import { beforeAll, describe, it, vi } from "vitest";',
     'import { budget } from "../time-budget.js";',
     "const fn = () => {};",
     'const WIN = process.platform === "win32";',
@@ -104,6 +104,12 @@ const FIXTURES: Record<string, string> = {
     '    it("deeper", fn, budget(1_014, "a stated budget with its reason")); // windows: no',
     "  });",
     '}, budget(1_015, "a stated budget with its reason")); // windows: no',
+    'let MUT = process.platform === "win32";',
+    "MUT = false;",
+    'it.skipIf(MUT)("a let, set again before the test reads it", fn, budget(1_017, "a stated budget with its reason")); // windows: yes',
+    'describe.skipIf(WIN)("a skipped suite whose body vitest still runs while collecting", () => {',
+    '  vi.setConfig({ testTimeout: budget(1_018, "a stated budget with its reason") }); // windows: yes',
+    "});",
     'describe("a suite that runs", () => {',
     '  it("inner", fn, budget(1_016, "a stated budget with its reason")); // windows: yes',
     "});",
