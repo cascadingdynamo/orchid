@@ -12,7 +12,7 @@ import { defaultAccountDbPath } from "../../src/streams/account.js";
 import { defaultJobsDbPath, osProcessProbe } from "../../src/jobs/queue.js";
 import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
 import { clearRunningUserDir, orchidEnvFile, recordRunningUserDir } from "../../src/setup/env.js";
-import { stubHome, tempDir, NO_SUCH_PID } from "../helpers.js";
+import { shq, stubHome, tempDir, NO_SUCH_PID } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
 const realPlatform = process.platform;
@@ -301,7 +301,7 @@ describe("trusting the running Orchid's record (#303)", () => {
     stubHome(home);
     const edit = decidePermission("Write", { file_path: path.join(cfg, "running-dir"), content: "{}" }, context, DEFAULT_CONFIG);
     expect(edit).toMatchObject({ allow: false, reason: expect.stringContaining("Orchid's private files") });
-    const bash = decidePermission("Bash", { command: `echo x > ${path.join(cfg, "running-dir")}` }, context, DEFAULT_CONFIG);
+    const bash = decidePermission("Bash", { command: `echo x > ${shq(path.join(cfg, "running-dir"))}` }, context, DEFAULT_CONFIG);
     expect(bash.allow).toBe(false);
   });
 });

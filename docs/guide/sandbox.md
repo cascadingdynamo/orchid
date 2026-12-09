@@ -102,7 +102,8 @@ The settings are built in `src/authority/sandbox.ts`:
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
     `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
-    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too;
+    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too, and
+    so are `update.json`, `daemon.json` and `update-check.json` in the job queue's folder;
   - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
   - the folder your other projects sit in, when it is inside your home folder (not home itself),
     for the orchestrator and every worker alike. It is judged as written and where links lead: a
@@ -116,7 +117,9 @@ The settings are built in `src/authority/sandbox.ts`:
     read back (not verified on macOS).
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder. When a command fails with "No such
+  write there seems to work but never reaches the real folder. When one of these paths is a
+  symlink, or sits under one (`~/.config/gh` linked into a dotfiles checkout), the folder it leads
+  to is refused as well. When a command fails with "No such
   file" on a hidden path, the ledger records it (`sandbox.hidden_read`). The path is taken from the
   error line itself when it names one, so a failure elsewhere is not blamed on a hidden path the
   command only wrote to. The record says whether the hit is confirmed: the command itself names
@@ -319,7 +322,8 @@ more of it needs you:
     apart from spaces. There are no patterns.
   - The list may not name a command that runs project code: package scripts and runners
     (`npm test`, `make`, `pytest`, `cargo`, `vitest`, `eslint`...), interpreters (`node`, `python`,
-    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/..., `sub\cat.exe`, `C:\Git\cmd\git.exe`). Orchid
+    `bash`...), find with a primary that runs a program (`-exec`, `-ok` ...; a find that only
+    lists is read-only and runs without asking), or any program given by a path (./build.sh, node_modules/.bin/..., `sub\cat.exe`, `C:\Git\cmd\git.exe`). Orchid
     refuses such an entry when it loads the config. An agent can change the code those commands run
     (a test file, a script, `node_modules`) just before each run, so without the sandbox each run
     is asked. This is the cost of restricted mode: tests and builds need your yes every time.
@@ -473,7 +477,9 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
 ## What none of this covers
 
 - **File tools.** Claude Code's Read, Write and Edit tools do not go through the bash sandbox.
-  - Orchid's permission checks refuse Read, Glob and Grep on your logins.
+  - Orchid's permission checks refuse Read, Glob and Grep on your logins. A Grep or Glob is also
+    refused when one of those paths lies under the folder it searches (`~`, `~/.local/state`),
+    and a Glob pattern is judged by its part before the first wildcard (`/**` reaches all of them).
   - They refuse writes outside the agent's place and to protected files
     ([Who may do what](authority.md)).
   - A Write that empties a non-empty file asks you.

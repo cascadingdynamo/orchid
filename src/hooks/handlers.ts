@@ -9,7 +9,7 @@ import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { readToolProcessProblem } from "../authority/sandbox.js";
-import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
+import { destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { BACKUP_FAILED } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
@@ -446,7 +446,7 @@ function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: strin
     );
   if (hit.endsWith(UNREADABLE))
     return deny(
-      `Orchid: \`${hit.slice(0, -UNREADABLE.length).trim()}\` is shell Orchid cannot read (such as case, a function, or an unclosed quote), and it may run git, ` +
+      `Orchid: \`${hit.slice(0, -UNREADABLE.length).trim()}\` is shell Orchid can't read (such as case, a function, or an unclosed quote), and it may run git, ` +
         `so it is refused. Run the git command on its own; streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`,
     );
   if (hit.endsWith(TOO_DEEP))
@@ -596,7 +596,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         agent: agent?.id ?? role,
         stream: agent?.stream_id ?? undefined,
         what: d.what,
-        risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+        risk: destructiveRisk(d.kind),
         lost: d.lost,
         recommend: d.ownWork ? ALLOW : DENY,
         why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",

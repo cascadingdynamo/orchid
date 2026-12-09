@@ -138,8 +138,9 @@ describe("shell authority: the same refusals for both roles", () => {
   });
 
   it("the orchestrator's git writes no working tree in the main checkout: landing goes through PRs", () => {
+    // `.claude` is where the settings files land: refused as a protected write before the main-checkout rule (#226 round 13).
+    expect(orch("git checkout evil .claude")).toMatch(/protected file/);
     for (const c of [
-      "git checkout evil .claude",
       "git checkout -b feature",
       "git switch other",
       "git restore src/a.ts",

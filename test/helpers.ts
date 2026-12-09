@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, ftruncateSync, mkdtempSync, openSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
@@ -11,6 +11,7 @@ import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
 import { hookBudget, withinBudget } from "./time-budget.js";
 import { closeDatabasesUnder } from "./open-databases.js";
+import { parseShell, type Command } from "../src/shell/shell.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -94,7 +95,39 @@ export function tempDir(prefix = TEMP_PREFIX): string {
  */
 export function removeDir(dir: string): void {
   closeDatabasesUnder(dir);
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw e;
+    // A tree deeper than a path may be long (a probe's `cp -r .. docs` on macOS copies the folder into
+    // itself until the names are too long): hoisted flat, then removed.
+    flatten(dir);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+/** Every folder under `dir` moved up to `dir` itself, one level at a time, so no path is longer than `dir/<name>/<name>`. */
+export function flatten(dir: string): void {
+  const todo = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  for (let k = 0, n = 0; k < todo.length; k++) {
+    const at = path.join(dir, todo[k]!);
+    for (const e of readdirSync(at, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const name = `~flat${n++}`;
+      renameSync(path.join(at, e.name), path.join(dir, name));
+      todo.push(name);
+    }
+  }
+}
+
+/**
+ * `p` as one quoted word in a bash command line, whatever it holds: a test's temp folder on Windows
+ * (`C:\Users\...`), one with a space, a quote. Bash reads an unquoted `\` as an escape (Git Bash turns
+ * `C:\Users` into `C:Users`, a drive-relative path), so a path a test puts into a command goes through
+ * this or bashPath (round 20, #317 class 4; test/env/command-paths.test.ts guards it).
+ */
+export function shq(p: string): string {
+  return `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
 /**
@@ -269,12 +302,36 @@ export function treeNames(repo: string, rev: string): string[] {
 }
 
 /**
+ * A command's first simple command as bash reads it (#226 round 12): its words after quote removal and
+ * their glob sources (quoted characters marked literal), as the permission checks get them. A test that
+ * hands a check plain strings reads `'.[]'` as the glob `.[]`.
+ */
+export function shellWords(command: string): [string[], string[]] {
+  const parsed = parseShell(command);
+  if (!parsed.ok) throw new Error(`cannot parse ${command}: ${parsed.error}`);
+  const first = parsed.script.list.pipelines[0]!.items[0] as Command;
+  return [first.words.map((w) => w.text), first.words.map((w) => w.source)];
+}
+
+/**
  * Whether the OS sandbox can run on this host at all, by the product's own rule (sandboxSupport), with
  * every program it needs assumed installed. What happens inside the sandbox (hidden reads, its POSIX
  * paths) is tested only where this holds: on native Windows no session is ever sandboxed, and faking
  * one there tests a state that cannot happen (#317, class 4).
  */
 export const SANDBOX_HOST = sandboxSupport(process.platform, () => true).supported;
+
+/**
+ * `items` dealt into slices of at most `size`, round-robin (round 21): item i goes to slice i mod n.
+ * Each slice holds an even share of every run of like items, so one family that costs more than the
+ * rest (probes listed together) can't fill one slice and push it past the test timeout.
+ */
+export function deal<T>(items: readonly T[], size: number): T[][] {
+  const n = Math.max(1, Math.ceil(items.length / size));
+  const out: T[][] = Array.from({ length: n }, () => []);
+  items.forEach((item, i) => out[i % n]!.push(item));
+  return out;
+}
 
 /**
  * Write `text` as the whole of a `.git` file, in place when it is there. Git for Windows makes

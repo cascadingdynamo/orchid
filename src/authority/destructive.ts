@@ -3,10 +3,12 @@ import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
+import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { localPathWords } from "./remote.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -22,6 +24,9 @@ import { LINE_BREAK } from "../text/lines.js";
  */
 
 export type DestructiveKind = "delete" | "discard" | "history";
+
+/** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
+export const destructiveRisk = (kind: DestructiveKind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
 
 export type DestructiveVerdict =
   | { class: "never"; kind: DestructiveKind; problem: string }
@@ -107,7 +112,7 @@ function mergeArchive(vs: DestructiveVerdict[]): DestructiveVerdict | undefined 
  */
 function deleteVerdict(file: string | undefined, word: string, scope: DestructiveScope, how: string): DestructiveVerdict | undefined {
   if (file === undefined) {
-    return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid cannot resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+    return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
   }
   const boundary = place(scope.worktree ?? scope.root);
   const root = place(scope.root);
@@ -146,12 +151,25 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   return undefined;
 }
 
-/** The deletes, overwrites and history edits in one simple command. */
-function commandVerdicts(words: string[], dir: string, scope: DestructiveScope): DestructiveVerdict[] {
+/** The programs commandVerdicts reads the options of to tell what they delete. */
+const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
+
+/** The deletes, overwrites and history edits in one simple command; `sources` are the words' glob sources. */
+function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, sources: readonly string[] = []): DestructiveVerdict[] {
   const name = commandName(words[0] ?? "");
   const args = words.slice(1);
   const out: DestructiveVerdict[] = [];
+  // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
+  // what the program deletes is unknown, so it is asked about. The checks below read words as written.
+  const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? a) && mayStartWith(sources[k + 1] ?? a, "-")) : -1;
+  if (hidden >= 0) {
+    const word = args[hidden]!;
+    return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
+  }
+  // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
+  const local = localPathWords(words, sources);
   const del = (w: string, how = name) => {
+    if (!local(w)) return;
     const v = deleteVerdict(resolvePath(dir, w), w, scope, how);
     if (v) out.push(v);
   };
@@ -304,8 +322,8 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
   walkCommands<true>(
     command,
     start,
-    (words, at) => {
-      found.push(...commandVerdicts(words, at.dir, scope));
+    (words, at, _depth, _dynamic, _patterns, sources) => {
+      found.push(...commandVerdicts(words, at.dir, scope, sources));
       return undefined;
     },
     () => undefined as unknown as true,
