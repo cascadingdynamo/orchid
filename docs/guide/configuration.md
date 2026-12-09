@@ -20,6 +20,12 @@ unless set to `false` (default `{}`). `hooks` is listed too but is always on: it
 guards are safety rules, so `actors.hooks: false` is refused; what each does and what off means is in
 [What acts on its own](actors.md). `idle.after` names a release tag
 (such as `"v0.1.0"`): Orchid goes [Idle](actors.md#idle) once it exists (default: unset).
+`idle.hours` lists the [working hours](actors.md#working-hours), such as
+`["weekdays 09:00-18:00", "fri 22:00-02:00"]`; outside them Orchid is idle (default: unset, so it
+works all day). The object form `{"windows": [...], "landing": true}` lets already-approved work
+land outside them (`landing` is off by default). `timeZone` (an IANA name such as
+`"Europe/Berlin"`; default: the machine's) is the zone scheduled jobs and working hours read their
+times in; a name Node does not know is refused.
 
 `questions` sets two windows in minutes after you answer a question in Discord (0 turns each off): `changeWindowMinutes` (5) keeps the Change answer button, and `noteWindowMinutes` (10) lets Note and thread replies attach to the question; see [How you answer questions](questions.md#how-you-answer-questions).
 

@@ -24,6 +24,7 @@ import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledge
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
@@ -43,7 +44,7 @@ import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
 import { projectForge, type ForgeLinks } from "../forge/forge.js";
-import { actorRuns, idleState, isIdle, leaveIdle, ownerIdle, ownerResume, ownerSpendFreely, ownerSpendPaced, ROADMAP_DONE, spendFreelyText } from "../actors/index.js";
+import { actorRuns, HOURS, idleStatus, type HoursSource, ownerIdle, ownerLeaveIdle, ownerResume, ownerSpendFreely, ownerSpendPaced, spendFreelyText } from "../actors/index.js";
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
@@ -1345,12 +1346,12 @@ export class ControlBot {
     const budget = usageBudget(this.ledger, config);
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
     // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
-    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand)];
+    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
     for (const x of streams) {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
       const state = awaitingMerge(this.ledger, x)
-        ? "built, waiting to merge"
+        ? `built, ${waitLabel(this.ledger, x)}`
         : current
           ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
           : activeEditor(this.ledger, x.id)
@@ -1748,7 +1749,7 @@ export class ControlBot {
     if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer")) return reply("Orchid only takes answers from its owner.");
     if (customId === IDLE_RESUME) {
       // The notice's edit is the confirmation.
-      if (leaveIdle(this.ledger, "owner (Discord)")) this.options.supervisor?.noticeIdle?.();
+      if (ownerLeaveIdle(this.ledger, "owner (Discord)", this.hoursSource())) this.options.supervisor?.noticeIdle?.();
       return this.sync();
     }
     const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
@@ -1838,14 +1839,29 @@ export class ControlBot {
     this.updateStatus(items.length);
   }
 
+  /**
+   * The working hours for the status line, /orchid status and a resume: a config that does not
+   * load reads as no hours here, so a typo never stops the status or a resume (loadConfig's error
+   * reaches the owner where the config is read for work).
+   */
+  private hoursSource(): HoursSource {
+    try {
+      return loadConfig(this.options.project.paths.root);
+    } catch {
+      return {};
+    }
+  }
+
   private updateStatus(mine: number): void {
     const sup = this.options.supervisor?.status();
     const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "stopped";
-    // Idle is a lasting state, so it stays in the status line beside the waiting count.
-    const idle = isIdle(this.ledger);
+    // Idle is a lasting state, so it stays in the status line beside the waiting count, with
+    // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
+    const st = idleStatus(this.ledger, this.hoursSource());
+    const idle = st.state === "maintenance" ? "Maintenance" : st.state !== "idle" ? undefined : st.idle?.by === HOURS && st.untilText ? `Idle until ${st.untilText}` : "Idle";
     // Unsandboxed agents are a lasting state too: the badge leads the line (src/authority/sandbox.ts).
     const badge = modeBadge(this.ledger);
-    const base = (waiting: number) => (waiting ? `${idle ? "Idle · " : ""}${waiting} waiting on you` : idle ? "Idle" : state);
+    const base = (waiting: number) => (waiting ? `${idle ? `${idle} · ` : ""}${waiting} waiting on you` : (idle ?? state));
     const line = (waiting: number) => (badge ? `${badge} · ${base(waiting)}` : base(waiting));
     if (this.scope) {
       // Each Orchid reports its own line; the presence joins every project's (one bot user for all).
@@ -1953,7 +1969,7 @@ export class ControlBot {
         return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
       }
       case "resume":
-        switch (await ownerResume(this.ledger, sup, "owner (Discord)")) {
+        switch (await ownerResume(this.ledger, sup, "owner (Discord)", this.hoursSource())) {
           case "left-idle":
             return reply("✅ Resumed", { ephemeral: true });
           case "no-supervisor":
@@ -2148,7 +2164,7 @@ export class ControlBot {
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.streamTasks(x.id);
-      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "built, waiting to merge" : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
       const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)] as const).filter(([, m]) => m === "strict" || m === "block");
       if (tight.length) lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);
     }
@@ -2342,8 +2358,13 @@ export class ControlBot {
     } else {
       lines.push("No supervisor running.");
     }
-    const idle = idleState(this.ledger);
-    if (idle) lines.push(`**Idle** since <t:${Math.round(Date.parse(idle.since) / 1000)}:f>: ${idle.by === ROADMAP_DONE ? "the roadmap is done; only fixes run" : "no new development"}. /orchid resume continues it.`);
+    // The reason and the next change come from the one formatter every status display uses (#415).
+    const st = idleStatus(this.ledger, this.hoursSource());
+    const since = st.idle ? `<t:${Math.round(Date.parse(st.idle.since) / 1000)}:f>` : "";
+    if (st.state === "maintenance") lines.push(`**Maintenance** since ${since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. /orchid resume starts development again.`);
+    else if (st.idle?.by === HOURS) lines.push(`**Idle** outside working hours${st.untilText ? `; work starts again ${st.untilText}` : ""}. /orchid resume starts work now.`);
+    else if (st.idle) lines.push(`**Idle** since ${since}: no new development. /orchid resume continues it.`);
+    else if (st.line) lines.push(st.line);
     const agents = this.ledger.listAgents();
     const count = (s: string) => agents.filter((a) => a.status === s).length;
     lines.push(`Agents: ${count("running")} running, ${count("queued")} queued, ${count("blocked")} blocked, ${count("stalled")} stalled.`);

@@ -28,7 +28,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task list`: List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
 - `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
-- `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
+- `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it. A bug or security fix with no issue takes a proof too: in Maintenance its fix starts only once reproduced.
 - `orchid task checklist <id>`: What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
 - `orchid task spike <id>`: Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.

@@ -1,4 +1,5 @@
 import { questionTaskId, reminderPings } from "../ledger/questions.js";
+import { isCheckerFor } from "../streams/verify.js";
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { sessionModel } from "../models/session.js";
 import { orchestratorPlace } from "../git/admin.js";
@@ -31,7 +32,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, idleState, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
+import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
@@ -259,7 +260,8 @@ export class Supervisor {
   private reloadingPlugin = false;
   private readonly activeSkills = new Map<string, { name: string; at: number; code: boolean }>();
   /** Idle as the orchestrator last heard it, so a change is told once. */
-  private idleTold?: boolean;
+  /** The Idle variant the orchestrator was last told of (null: not idle); undefined before the start. */
+  private idleTold?: string | null;
   /** The ledger's pause as last followed; undefined until start. */
   private pauseSeen?: boolean;
   /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
@@ -740,7 +742,7 @@ export class Supervisor {
     // Skills belong to the session that started them.
     this.activeSkills.clear();
     // The fresh prompt already says whether Orchid is idle.
-    this.idleTold = isIdle(this.ledger);
+    this.idleTold = idleState(this.ledger)?.by ?? null;
     this.compactions = 0;
     this.checkpointFailures = 0;
     this.turnsThisSession = 0;
@@ -1399,14 +1401,22 @@ export class Supervisor {
    */
   noticeIdle(): void {
     const idle = idleState(this.ledger);
-    if (this.idleTold === undefined || this.idleTold === !!idle || !this.session) return;
-    this.idleTold = !!idle;
+    // Told per variant: the owner's Idle replacing a working-hours one is a change too (#415).
+    const variant = idle?.by ?? null;
+    if (this.idleTold === undefined || this.idleTold === variant || !this.session) return;
+    this.idleTold = variant;
     const cmd = this.options.config.hookCommand;
+    const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
+    const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`;
+    if (idle?.by === ROADMAP_DONE) return void this.sendFromHuman(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
+    if (idle?.by === HOURS) {
+      const st = idleStatus(this.ledger, this.options.config);
+      const landing = this.options.config.idle?.hours?.landing ? " Already-approved work still lands through Orchid's auto-land." : "";
+      return void this.sendFromHuman(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
+    }
     this.sendFromHuman(
-      idle?.by === ROADMAP_DONE
-        ? `Orchid: Idle is on (roadmap done). ${roadmapDoneBrief(cmd)}`
-        : idle
-        ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes. When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`
+      idle
+        ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
         : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`,
     );
   }
@@ -1818,7 +1828,7 @@ export class Supervisor {
         if (!agent || agent.role !== "worker") continue;
         // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
         // When the roadmap is done, a fix task still gets one.
-        if (workerStartHeld(ledger, agent.task_id)) {
+        if (workerStartHeld(ledger, agent.task_id, isCheckerFor(ledger, agent.id, agent.task_id))) {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }

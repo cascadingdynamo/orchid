@@ -1,4 +1,4 @@
-import { isIdle, isPaused } from "./actors/index.js";
+import { idleStatus, isPaused } from "./actors/index.js";
 import { loadConfig } from "./config.js";
 import { questionTaskId, tasksWithOpenQuestion } from "./ledger/questions.js";
 import { prRequired } from "./streams/merge.js";
@@ -141,8 +141,25 @@ export function projectView(src, now) {
         hardLimit: config.usage.hardLimit,
         topTier: config.models?.allowTop ? modelLabel(config.models.tiers.top) : undefined,
     });
-    const control = !src.supervisor ? null : isPaused(ledger) || src.supervisor.state === "paused" ? "paused" : isIdle(ledger) ? "idle" : "active";
-    return { key: src.name, name: src.name, control, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
+    const st = idleStatus(ledger, config, now);
+    const paused = isPaused(ledger) || src.supervisor?.state === "paused";
+    const control = !src.supervisor ? null : paused ? "paused" : st.state === "working" ? "active" : st.state;
+    // The reason belongs to the Idle state it explains: none while paused, since Pause comes first.
+    const reason = control && !paused ? (st.line ?? null) : null;
+    const hours = paused ? undefined : hoursBadge(st);
+    return { key: src.name, name: src.name, control, reason, until: reason ? (st.until ?? null) : null, health: hours ? [...health, hours] : health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
+}
+/**
+ * The working hours' next change as a badge (#415), last in the health row so a change of its
+ * text moves nothing before it: "Work starts Mon 09:00" in the schedule's Idle, "Hours end 18:00" while
+ * working inside them, "Resumed until Mon 09:00" after a Resume outside them. None for Maintenance,
+ * the plain Idle, or a project without working hours. The state itself is the state button's.
+ */
+export function hoursBadge(st) {
+    if (!st.line || !st.untilText || st.state === "maintenance")
+        return undefined;
+    const text = st.resumed ? `Resumed until ${st.untilText}` : st.state === "idle" ? `Work starts ${st.untilText}` : `Hours end ${st.untilText}`;
+    return { text, tone: "plain", kind: "hours" };
 }
 /** The test and build queue in one line. */
 export function queueLine(jobs) {

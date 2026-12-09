@@ -1,4 +1,7 @@
-import type { Ledger } from "../ledger/ledger.js";
+import type { Ledger, Task } from "../ledger/ledger.js";
+import { servesOf } from "../direction/record.js";
+import { cantReproduce, isBugTask, reproduction } from "../streams/verify.js";
+import { hoursAt, hoursConfig, whenText, type WorkingHours } from "./hours.js";
 
 /**
  * Idle mode (Marc, 2026-12-05): the orchestrator stays on as a chatbot with its context, and
@@ -14,7 +17,7 @@ const FIRED_KEY = "idle.after.fired";
 export interface IdleState {
   /** ISO time it began. */
   since: string;
-  /** Who turned it on: "owner", "owner (Discord)", "idle.after (v0.1.0)", or "roadmap done" (fixes still run). */
+  /** Who turned it on: "owner", "owner (Discord)", "idle.after (v0.1.0)", "roadmap done" (Maintenance), or "working hours". */
   by: string;
 }
 
@@ -32,25 +35,39 @@ export function isIdle(ledger: Ledger): boolean {
   return ledger.getSetting(KEY) !== undefined;
 }
 
-/** Turn Idle on. False when it already was. */
+/**
+ * Turn Idle on. False when it already was. The one precedence rule between variants: any other
+ * variant replaces a working-hours Idle (the owner's Idle, idle.after, roadmap done, a forgery's
+ * Idle), so the start of working hours can never end it; working hours never replace another.
+ */
 export function enterIdle(ledger: Ledger, by: string, now = new Date()): boolean {
-  if (isIdle(ledger)) return false;
-  ledger.transaction(() => {
+  return ledger.transaction(() => {
+    const was = idleState(ledger);
+    if (was && !(was.by === HOURS && by !== HOURS)) return false;
     ledger.setSetting(KEY, JSON.stringify({ since: now.toISOString(), by } satisfies IdleState));
-    ledger.logEvent("idle.entered", { by }, by);
+    ledger.logEvent("idle.entered", was ? { by, replaced: was.by } : { by }, by);
+    return true;
   });
-  return true;
 }
 
-/** Turn Idle off. False when it was not on. */
+/** Turn Idle off, whatever turned it on: the owner's way out. False when it was not on. */
 export function leaveIdle(ledger: Ledger, by: string): boolean {
-  const was = idleState(ledger);
-  if (!was) return false;
-  ledger.transaction(() => {
+  return ledger.transaction(() => {
+    const was = idleState(ledger);
+    if (!was) return false;
     ledger.setSetting(KEY, undefined);
-    ledger.logEvent("idle.left", { by, since: was.since }, by);
+    ledger.logEvent("idle.left", { by, since: was.since, was: was.by }, by);
+    return true;
   });
-  return true;
+}
+
+/**
+ * Turn Idle off only when `variant` turned it on: the way out for Orchid's own triggers (working
+ * hours, roadmap done). Checked and cleared in one transaction, so a trigger can never end an Idle
+ * someone else entered, even one entered a moment before.
+ */
+export function leaveIdleOf(ledger: Ledger, variant: string, by: string): boolean {
+  return ledger.transaction(() => (idleState(ledger)?.by === variant ? leaveIdle(ledger, by) : false));
 }
 
 /**
@@ -71,7 +88,14 @@ export function idleAfter(ledger: Ledger, tag: string | undefined, tagExists: (t
  */
 export const ROADMAP_DONE = "roadmap done";
 
-/** Whether Orchid is idle because the roadmap is done, so fixes go through. */
+/**
+ * The working-hours variant (#415): outside the owner's `idle.hours` Orchid is in its ordinary
+ * Idle, entered by the schedule. It holds what the owner's Idle holds; `idle.hours.landing` lets
+ * the auto-land pass through (src/actors/registry.ts).
+ */
+export const HOURS = "working hours";
+
+/** Whether Orchid is in Maintenance (the roadmap-done Idle), so reproduced bug and security fixes go through. */
 export function fixesAllowed(ledger: Ledger): boolean {
   return idleState(ledger)?.by === ROADMAP_DONE;
 }
@@ -79,6 +103,41 @@ export function fixesAllowed(ledger: Ledger): boolean {
 /** Fix work: the fix lane (bug and security fixes; a critical task opens in it too). */
 export function isFixWork(task: { lane: string; severity?: string }): boolean {
   return task.lane === "fix" || task.severity === "critical";
+}
+
+/**
+ * The work Maintenance keeps (#130, #415): bug and security fixes (the fix lane, and critical
+ * tasks). A queued task outside it ends Maintenance (src/streams/roadmap-done.ts); one inside it
+ * stays and goes through in two steps: a checking agent may reproduce it (maintenanceCheck), and
+ * once reproduced the fix itself may run (maintenanceWork). Starting and ending ask the same pair.
+ */
+export function maintenanceKeeps(task: { lane: string; severity?: string }): boolean {
+  return isFixWork(task);
+}
+
+/**
+ * What Maintenance lets work on now (#415): reproduced bugs and security issues, nothing wider.
+ * The one rule every Maintenance gate asks for the fix itself (orchid next, task starts, fix
+ * streams, implementers): work Maintenance keeps, that
+ * - has a recorded reproduction (src/streams/verify.ts) or serves an evidenced bug, or
+ * - is a bug or security issue from the forge not found unreproducible, whose repro gate still
+ *   refuses work until a verifier reproduces it.
+ * Fix-lane wording or critical severity with no proof waits for its reproduction (maintenanceCheck).
+ */
+export function maintenanceWork(ledger: Ledger, task: Task): boolean {
+  if (!maintenanceKeeps(task)) return false;
+  if (reproduction(ledger, task.id) || servesOf(ledger, task.id)?.kind === "bug") return true;
+  return task.issue !== null && isBugTask(ledger, task) && !cantReproduce(ledger, task.id);
+}
+
+/**
+ * Whether a checking agent may start in Maintenance for `task`: for any work Maintenance keeps,
+ * so every bug and security fix can get the reproduction that lets its fix run. `checker` is the
+ * fact Orchid set, never the agent's own --kind: the agent was registered with --reproduce or
+ * --verify for this task (isCheckerFor, src/streams/verify.ts).
+ */
+export function maintenanceCheck(task: { lane: string; severity?: string }, checker: boolean): boolean {
+  return checker && maintenanceKeeps(task);
 }
 
 /**
@@ -95,25 +154,37 @@ export function idleHolds(ledger: Ledger, fix = false): boolean {
  * Whether a worker for `taskId` serves fix work: its task is in the fix lane or critical. A worker
  * with no task, or a task the ledger does not have, does not. Private: workerStartHeld is the rule.
  */
-function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined): boolean {
+function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, checker: boolean): boolean {
   const task = taskId ? ledger.getTask(taskId) : undefined;
-  return !!task && isFixWork(task);
+  return !!task && (maintenanceWork(ledger, task) || maintenanceCheck(task, checker));
 }
 
 /**
  * Whether Idle holds starting a worker for `taskId` (#170): the one rule for every place a worker
  * starts. `orchid agent start` and the PreToolUse hook (spawnProblem), `agent register --role
  * worker`, and the supervisor's fresh agent for a failed worker all ask it, through
- * workerStartRefusal or directly; none restates it (a test keeps it so). In the roadmap-done
- * variant a worker starts only for fix work; in the owner's Idle, none starts.
+ * workerStartRefusal or directly; none restates it (a test keeps it so). In Maintenance (the
+ * roadmap-done variant) an implementer starts only for reproduced fix work (maintenanceWork), and a
+ * checking agent Orchid registered for the task (`checker`: isCheckerFor, never the agent's
+ * --kind) for any fix work (maintenanceCheck); in any other Idle, none starts. Every caller
+ * passes `checker` (a test keeps it so).
  */
-export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined): boolean {
-  return idleHolds(ledger, workerIsFixWork(ledger, taskId));
+export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined, checker: boolean): boolean {
+  return idleHolds(ledger, workerIsFixWork(ledger, taskId, checker));
 }
 
 /** Why Idle holds starting a worker for `taskId`, or undefined when it may start (workerStartHeld). */
-export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, cmd = "orchid"): string | undefined {
-  return workerStartHeld(ledger, taskId) ? idleRefusal(WORKER_START, cmd, fixesAllowed(ledger)) : undefined;
+export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, config: RefusalSource, checker: boolean): string | undefined {
+  return workerStartHeld(ledger, taskId, checker) ? idleRefusalNow(ledger, WORKER_START, config) : undefined;
+}
+
+/** What a refusal needs of the config: the command name, and the working hours for when work starts again. */
+export type RefusalSource = HoursSource & { hookCommand?: string };
+
+/** Why `what` is refused in the Idle that holds now, worded for its variant (idleRefusal). */
+export function idleRefusalNow(ledger: Ledger, what: string, config: RefusalSource = {}): string {
+  const st = idleStatus(ledger, config);
+  return idleRefusal(what, config.hookCommand ?? "orchid", st.state === "maintenance", st.idle?.by === HOURS ? st.untilText : undefined);
 }
 
 /** The move a worker-start refusal names. */
@@ -122,16 +193,17 @@ const WORKER_START = "starting a worker";
 /** What the orchestrator is told in the roadmap-done variant: its prompt and the live notice say the same. */
 export function roadmapDoneBrief(cmd = "orchid"): string {
   return (
-    "The roadmap is done: every ROADMAP task's issue is closed. Keep answering the owner. Reproduced bug and security fixes still run " +
-    `(fix-lane tasks: \`${cmd} next\` offers them), and open PRs still land. Start no new feature, no planning from roadmap gaps and no upkeep ` +
+    "Orchid is in Maintenance: the roadmap is done, and every ROADMAP task's issue is closed. Keep answering the owner. Reproduced bug and security fixes still run " +
+    `(\`${cmd} next\` offers them), and open PRs still land. Start no new feature, no planning from roadmap gaps and no upkeep ` +
     `for its own sake (a failing check with evidence is a bug): Orchid refuses them. File what the owner asks for with \`${cmd} task add\` ` +
     "(it goes to the inbox). Work resumes when a new ROADMAP task is merged or the owner resumes."
   );
 }
 
-/** Why a development move is refused in Idle, and what to do instead. */
-export function idleRefusal(what: string, cmd = "orchid", roadmapDone = false): string {
-  if (roadmapDone) return `Refused: the roadmap is done, so ${what} waits. Only bug and security fixes run until a new ROADMAP task is merged or the owner resumes. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
+/** Why a development move is refused in Idle, and what to do instead. `idle` names the variant, so each says when work starts again. */
+export function idleRefusal(what: string, cmd = "orchid", roadmapDone = false, until?: string): string {
+  if (roadmapDone) return `Refused: Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or the owner resumes. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
+  if (until) return `Refused: Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or the owner resumes. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
   return `Refused: Orchid is idle, so ${what} waits until the owner resumes. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
 }
 
@@ -139,6 +211,8 @@ export function idleRefusal(what: string, cmd = "orchid", roadmapDone = false): 
 export interface IdleConfig {
   /** A release tag such as "v0.1.0": go idle once that release exists. */
   after?: string;
+  /** Working hours (src/actors/hours.ts): outside them Orchid is idle. Unset: it works all day. */
+  hours?: WorkingHours;
 }
 
 export function idleConfig(raw: unknown, file: string): IdleConfig {
@@ -146,5 +220,117 @@ export function idleConfig(raw: unknown, file: string): IdleConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${file}: idle must be an object, such as {"after": "v0.1.0"}`);
   const after = (raw as IdleConfig).after;
   if (after !== undefined && (typeof after !== "string" || !after.trim() || /\s/.test(after))) throw new Error(`${file}: idle.after must be a release tag, such as "v0.1.0"`);
-  return { after };
+  const hours = hoursConfig((raw as { hours?: unknown }).hours, file);
+  return hours ? { after, hours } : { after };
+}
+
+/** The owner's Resume outside working hours lasts until this time (ISO): the start of the next window. */
+export const HOURS_OVERRIDE_KEY = "idle.hours.override";
+
+/** What the working hours need of the config. */
+export interface HoursSource {
+  idle?: IdleConfig;
+  timeZone?: string;
+}
+
+function overrideUntil(ledger: Ledger): number | undefined {
+  const raw = ledger.getSetting(HOURS_OVERRIDE_KEY);
+  const ms = raw ? Date.parse(raw) : NaN;
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/**
+ * The owner leaves Idle (#415): any variant ends. Outside working hours it records that the
+ * owner's Resume lasts until the next window starts, so the schedule does not go straight back to
+ * Idle; from then on the working hours decide again. Every owner Resume goes through here: Discord's
+ * /orchid resume and the notice's button, the dashboard's state button and `orchid idle off`.
+ */
+export function ownerLeaveIdle(ledger: Ledger, by: string, config: HoursSource = {}, now = new Date()): boolean {
+  return ledger.transaction(() => {
+    if (!leaveIdle(ledger, by)) return false;
+    const hours = config.idle?.hours;
+    const at = hours ? hoursAt(hours, now.getTime(), config.timeZone) : undefined;
+    if (at && !at.inside && at.next !== undefined) ledger.setSetting(HOURS_OVERRIDE_KEY, new Date(at.next).toISOString());
+    return true;
+  });
+}
+
+/** What the working-hours trigger did: Idle entered or left, or nothing. */
+export type HoursChange = "entered" | "left" | undefined;
+
+/**
+ * The working-hours trigger (#415): the one place the schedule changes Idle. The daemon calls it
+ * on its 60 s tick, and it judges the time each call, so a restart, a sleep or a clock jump just
+ * reaches the right state at the next tick.
+ * - Inside working hours (or none set): the owner's override is spent, and a working-hours Idle
+ *   ends. Only that variant: `leaveIdleOf(HOURS)` cannot end any other.
+ * - Outside: unless the owner's Resume still holds, Idle is entered as working hours. A held Idle
+ *   of any variant stays as it is (`enterIdle` never replaces one with working hours).
+ * It touches only Idle and its override: never the pause, usage or claims.
+ * Throws when the state afterwards is not what it should be (the write did not hold), so the
+ * daemon reports the failure instead of retrying in silence.
+ */
+export function workingHours(ledger: Ledger, config: HoursSource, now = new Date()): HoursChange {
+  const hours = config.idle?.hours;
+  const at = hours ? hoursAt(hours, now.getTime(), config.timeZone) : undefined;
+  if (!at || at.inside) {
+    if (ledger.getSetting(HOURS_OVERRIDE_KEY) !== undefined) ledger.setSetting(HOURS_OVERRIDE_KEY, undefined);
+    const left = leaveIdleOf(ledger, HOURS, HOURS);
+    if (idleState(ledger)?.by === HOURS) throw new Error("Idle was still on after Orchid left it");
+    return left ? "left" : undefined;
+  }
+  const until = overrideUntil(ledger);
+  if (until !== undefined && until > now.getTime()) return undefined;
+  if (ledger.getSetting(HOURS_OVERRIDE_KEY) !== undefined) ledger.setSetting(HOURS_OVERRIDE_KEY, undefined);
+  const entered = enterIdle(ledger, HOURS, now);
+  if (!isIdle(ledger)) throw new Error("Idle was still off after Orchid turned it on");
+  return entered ? "entered" : undefined;
+}
+
+/** Who did it, as the owner reads it. */
+export function whoText(by: string): string {
+  if (by === "owner") return "you";
+  if (by === "owner (Discord)") return "you, on Discord";
+  if (by === ROADMAP_DONE) return "Orchid, because the roadmap is done";
+  if (by === HOURS) return "the working hours";
+  const after = /^idle\.after \((.+)\)$/.exec(by);
+  if (after) return `idle.after, once ${after[1]} existed`;
+  return by;
+}
+
+/** The state as the owner sees it, with the reason and the next change, for every status display (#415). */
+export interface IdleStatus {
+  /** Maintenance is the roadmap-done Idle; the stored state is the same Idle. */
+  state: "working" | "idle" | "maintenance";
+  idle?: IdleState;
+  /** The schedule's next change, when working hours are set: when work starts again, or when the working hours end. */
+  until?: number;
+  /** `until` as the owner reads it, in timeZone: "18:00" or "Mon 09:00". */
+  untilText?: string;
+  /** Working outside working hours because the owner resumed. */
+  resumed?: boolean;
+  /**
+   * One sentence on the reason and the next change, for the cases only the working hours or
+   * Maintenance add; undefined for the plain Idle and for working without hours, which each
+   * display words as before.
+   */
+  line?: string;
+}
+
+/** The one formatter behind `orchid idle status`, Discord's status line and /orchid status, the dashboard's state button and the orchestrator's notices. */
+export function idleStatus(ledger: Ledger, config: HoursSource = {}, now = Date.now()): IdleStatus {
+  const idle = idleState(ledger);
+  if (idle?.by === ROADMAP_DONE) return { state: "maintenance", idle, line: "Maintenance: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features." };
+  const hours = config.idle?.hours;
+  const at = hours ? hoursAt(hours, now, config.timeZone) : undefined;
+  const override = overrideUntil(ledger);
+  const resumed = !idle && !!at && !at.inside && override !== undefined && override > now;
+  const until = resumed ? override : at?.next;
+  const untilText = until !== undefined ? whenText(until, now, config.timeZone) : undefined;
+  if (idle?.by === HOURS) return { state: "idle", idle, until, untilText, line: untilText ? `Idle outside working hours; work starts again ${untilText}.` : "Idle outside working hours." };
+  if (idle) return { state: "idle", idle };
+  if (!at) return { state: "working" };
+  if (resumed) return { state: "working", until, untilText, resumed, line: `Working outside working hours because you resumed, until ${untilText}.` };
+  if (at.inside) return { state: "working", until, untilText, line: untilText ? `Working; working hours end ${untilText}.` : "Working; the working hours cover every hour." };
+  return { state: "working", until, untilText };
 }

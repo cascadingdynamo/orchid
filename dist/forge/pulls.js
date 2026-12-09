@@ -174,6 +174,8 @@ export function protectedRejection(text) {
     return /protected branch|GH006|GH013|repository rule|must be made through a pull request|pre-receive hook declined|not allowed to push/i.test(text);
 }
 const PASSING = new Set(["success", "neutral", "skipped"]);
+/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
+const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 /**
  * Whether a commit's checks allow it into main. With a required list, each named check must
  * have passed (a rerun that passed counts) and others are ignored; without one, every check
@@ -184,13 +186,13 @@ export function checksState(runs, required) {
     for (const r of runs)
         byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
     const names = required?.length ? required : [...byName.keys()];
-    const s = { green: false, passed: [], failed: [], pending: [], missing: [] };
+    const s = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [] };
     for (const name of names) {
         const mine = byName.get(name);
         if (!mine?.length)
             s.missing.push(name);
         else if (mine.some((r) => r.status !== "completed"))
-            s.pending.push(name);
+            (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
         else if (mine.some((r) => PASSING.has(r.conclusion ?? "")))
             s.passed.push(name);
         else
@@ -199,11 +201,12 @@ export function checksState(runs, required) {
     s.green = names.length > 0 && s.passed.length === names.length;
     return s;
 }
-/** "failed: a, b; still running: c; not reported: d", for refusals. */
+/** "failed: a, b; still running: c; waiting for a CI runner: d; not reported: e", for refusals. */
 export function describeChecks(s) {
     const parts = [
         s.failed.length ? `failed: ${s.failed.join(", ")}` : "",
         s.pending.length ? `still running: ${s.pending.join(", ")}` : "",
+        s.queued.length ? `waiting for a CI runner: ${s.queued.join(", ")}` : "",
         s.missing.length ? `not reported: ${s.missing.join(", ")}` : "",
     ].filter(Boolean);
     return parts.length ? parts.join("; ") : "no checks ran";

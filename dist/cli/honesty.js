@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import { agentPath, callerOf } from "../authority/index.js";
+import { maintenanceKeeps } from "../actors/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
 import { gitState } from "../git/git-state.js";
@@ -8,8 +9,8 @@ import { taskWorktree } from "../ledger/gates.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
 import { baseHead, baseOf } from "../streams/landed.js";
-import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
-import { recordVerification, statusLabel } from "../streams/work-state.js";
+import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, recordVerification, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { statusLabel } from "../streams/work-state.js";
 import { readText } from "../text/lines.js";
 /** Who runs the command (callerOf): a worker is named by its binding, its session record or its worktree, so independence holds. */
 const callerHere = (deps, _p) => callerOf(deps);
@@ -68,7 +69,7 @@ export function registerHonestyCommands(program, task, ctx) {
     });
     task
         .command("repro <id>")
-        .description("The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.")
+        .description("The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it. A bug or security fix with no issue takes a proof too: in Maintenance its fix starts only once reproduced.")
         .option("--command <command>", "the command or test that shows the problem")
         .option("--output <text>", "what it printed that is wrong")
         .option("--test <name>", "the reproducing test (file or name); it stays in the suite, and CI on main failing in it reopens the issue")
@@ -76,11 +77,18 @@ export function registerHonestyCommands(program, task, ctx) {
         .action((id, opts) => {
         const p = ctx.open();
         const t = taskOf(p, id);
-        if (!t.issue)
-            throw new Error(`${id} did not come from an issue; there is nothing to reproduce.`);
+        // A bug or security fix with no issue still needs its proof in Maintenance (#415), so it can record one.
+        if (!t.issue && !maintenanceKeeps(t))
+            throw new Error(`${id} did not come from an issue and is not a bug or security fix; there is nothing to reproduce.`);
         const actor = actorOf(deps, p);
         if (opts.cant) {
-            const r = recordCantReproduce(p.ledger, t, opts.cant, actor, ownerFiled(p.ledger, t.issue));
+            // The same rule as a reproduction (#433): only you or the checking agent Orchid registered for it.
+            const problem = checkRecorderProblem(p.ledger, t, callerHere(deps, p), "reproduce");
+            if (problem)
+                throw new Error(problem);
+            if (!t.issue)
+                throw new Error(`${id} did not come from an issue, so there is nobody to tell. Leave it unreproduced: in Maintenance its fix does not start.`);
+            const r = recordCantReproduce(p.ledger, t, opts.cant, actor, ownerFiled(p.ledger, t.issue), callerHere(deps, p));
             ctx.refresh();
             return deps.out(r.dropped ? `${id}: not reproduced, so not worked. Issue #${t.issue} gets the ${CANT_REPRODUCE_LABEL} label on the next sync.` : `${id}: not reproduced. The owner filed issue #${t.issue}, so it is blocked and they are asked (question #${r.question}).`);
         }
@@ -88,7 +96,7 @@ export function registerHonestyCommands(program, task, ctx) {
             throw new Error("Give --command and --output (what is wrong), or --cant <why>.");
         recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor }, callerHere(deps, p));
         ctx.refresh();
-        deps.out(`${id}: issue #${t.issue} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
+        deps.out(`${id}: ${t.issue ? `issue #${t.issue}` : "the problem"} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
     });
     task
         .command("checklist <id>")
@@ -116,8 +124,8 @@ export function registerHonestyCommands(program, task, ctx) {
         const p = ctx.open();
         const config = loadConfig(p.paths.root);
         const t = taskOf(p, id);
-        // The same rule as the reproduction: whoever worked on the task does not verify it.
-        const problem = independenceProblem(p.ledger, t, callerHere(deps, p));
+        // The same rule as the reproduction (#433): only you or the verifier Orchid registered for it, never one who worked on it.
+        const problem = checkRecorderProblem(p.ledger, t, callerHere(deps, p), "verify");
         if (problem)
             throw new Error(problem);
         const report = parseVerification(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file)));
@@ -126,7 +134,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const commit = opts.commit ?? baseHead(p.paths.root, config);
         if (!commit)
             throw new Error("Could not read the default branch's head here; pass --commit <sha>.");
-        recordVerification(p.ledger, id, { commit, proof: report.proof, points: report.points, actor: actorOf(deps, p) });
+        recordVerification(p.ledger, t, { commit, proof: report.proof, points: report.points, actor: actorOf(deps, p) }, callerHere(deps, p));
         const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
         ctx.refresh();
         deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left, so the issue stays open: ${left.map((x) => `"${x}"`).join(", ")}.` : `${id}: every point checked on ${commit.slice(0, 10)}.`);

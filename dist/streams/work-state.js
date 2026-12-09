@@ -19,7 +19,8 @@ export function savedPr(ledger, stream) {
     return v?.number ? { number: v.number, url: v.url ?? "" } : undefined;
 }
 const landedKey = (task) => `work.landed:${task}`;
-const verifiedKey = (task) => `work.verified:${task}`;
+/** Where a task's verification is kept. Written only through recordVerification (src/streams/verify.ts), which asks who may record it. */
+export const verifiedKey = (task) => `work.verified:${task}`;
 function parse(raw) {
     try {
         return JSON.parse(raw ?? "null") ?? undefined;
@@ -42,12 +43,6 @@ export function clearLanding(ledger, taskId) {
         ledger.setSetting(landedKey(taskId), "");
     if (ledger.getSetting(verifiedKey(taskId)))
         ledger.setSetting(verifiedKey(taskId), "");
-}
-export function recordVerification(ledger, taskId, v) {
-    const full = { ...v, at: new Date().toISOString() };
-    ledger.setSetting(verifiedKey(taskId), JSON.stringify(full));
-    ledger.logEvent("task.verified", { task: taskId, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
-    return full;
 }
 export function verification(ledger, taskId) {
     return parse(ledger.getSetting(verifiedKey(taskId)));

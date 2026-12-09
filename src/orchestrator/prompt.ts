@@ -7,7 +7,7 @@ import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
-import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
+import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections } from "../direction/intent.js";
 import { ownerAnswered } from "../authority/index.js";
@@ -15,15 +15,20 @@ import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
 import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
-import type { Ledger } from "../ledger/ledger.js";
+import type { Agent, Ledger } from "../ledger/ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
 export function spawnTaskId(ledger: Ledger, input: Record<string, unknown>): string | undefined {
+  return spawnAgent(ledger, input)?.task_id || undefined;
+}
+
+/** The registered agent a spawn's `[orchid:<id>]` tag names, if any. */
+export function spawnAgent(ledger: Ledger, input: Record<string, unknown>): Agent | undefined {
   const id = AGENT_TAG_PATTERN.exec(`${String(input.description ?? "")}\n${String(input.prompt ?? "")}`)?.[1];
-  return (id && ledger.getAgent(id)?.task_id) || undefined;
+  return id ? ledger.getAgent(id) : undefined;
 }
 
 /**
@@ -195,13 +200,14 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   }
   if (config.roleNote) parts.push("", config.roleNote);
   const idle = idleState(project.ledger);
-  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is idle: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd)}`);
+  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is in Maintenance: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd)}`);
   else if (idle) {
+    const until = idle.by === HOURS ? idleStatus(project.ledger, config).untilText : undefined;
     parts.push(
       "",
-      "## Orchid is idle",
+      idle.by === HOURS ? "## Orchid is idle outside working hours" : "## Orchid is idle",
       "",
-      `Turned on by ${idle.by} at ${idle.since}. Answer the owner as usual; start no development. Orchid refuses new`,
+      `${idle.by === HOURS ? `Since ${idle.since}, until working hours start${until ? ` at ${until}` : ""}, or the owner resumes.` : `Turned on by ${idle.by} at ${idle.since}.`} Answer the owner as usual; start no development. Orchid refuses new`,
       "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
       `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
     );

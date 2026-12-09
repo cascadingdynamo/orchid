@@ -133,6 +133,11 @@ come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses
 set `merge.requiredChecks`, because "every check that ran passed" can be true before slower
 workflows have even started. A check that failed and then passed on a rerun counts as passed.
 
+When a PR waits on its checks, the reason names each one by state: `failed: …`, `still running:
+…`, `waiting for a CI runner: …` (queued, with no runner yet) and `not reported: …` (not started on
+that commit). Waiting for a runner or a report is a wait on CI capacity: it is shown, apart from
+review, and does not slow new streams by itself ([Finish before starting](operations.md#finish-before-starting)).
+
 ```json
 "merge": { "requiredChecks": ["ubuntu-latest · Node 22", "ubuntu-latest · Node 24", "ubuntu-latest · Node 26"] }
 ```

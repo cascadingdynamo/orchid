@@ -53,7 +53,10 @@ it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resu
 `answer`, `next`, `streams`, `priority`, `usage`. `/orchid usage` shows how usage pacing is set and
 what holds work back; `/orchid usage set:free` spends freely until the next weekly reset, and
 `set:paced` ends it sooner ([Usage pacing](operations.md#usage-pacing)). `/orchid idle` stops development while the orchestrator
-stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)). If a halt's cause still
+stays on to chat, and `/orchid resume` ends it ([Idle](actors.md#idle)); outside
+[working hours](actors.md#working-hours) a resume lasts until the next window starts. The bot's
+status line says "Idle until Mon 09:00" for the schedule's Idle, and "Maintenance" when the
+roadmap is done. If a halt's cause still
 holds (no sandbox, say), `/orchid resume` answers with the reason and the fix. `/orchid skills`
 shows the skills and plugins the last supervised session loaded, the same list as `orchid skills`
 ([Skills](operations.md#skills)). #alerts gets each

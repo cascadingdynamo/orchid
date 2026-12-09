@@ -278,7 +278,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
             if (action === "idle")
                 ownerIdle(ledger, sup, DASHBOARD_OWNER_LABEL);
             else
-                await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL);
+                await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL, loadConfig(r.project.paths.root));
         });
         send(res, 200, "application/json", JSON.stringify(renderRegions(view.fresh())));
     }

@@ -18,6 +18,7 @@ import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/ind
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } from "./authority/sandbox.js";
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
+import { checkTimeZone } from "./actors/hours.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
 
 /** A config error that knows its fix, for doctor's fix line. */
@@ -436,6 +437,8 @@ export function loadConfig(root: string): OrchidConfig {
   if (!Number.isInteger(config.branches.archiveAfterDays) || config.branches.archiveAfterDays < 1) throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);
   config.actors = actorSwitches((raw as { actors?: unknown }).actors, CONFIG_FILE);
   config.idle = idleConfig((raw as { idle?: unknown }).idle, CONFIG_FILE);
+  // Read by scheduled jobs and working hours (#415): a zone Node does not know is refused, not read as UTC.
+  config.timeZone = checkTimeZone((raw as { timeZone?: unknown }).timeZone, CONFIG_FILE);
   config.skills = { ...DEFAULT_CONFIG.skills, ...((raw as Partial<OrchidConfig>).skills ?? {}) };
   config.intake = { ...DEFAULT_CONFIG.intake, ...((raw as Partial<OrchidConfig>).intake ?? {}) };
   config.questions = { ...DEFAULT_CONFIG.questions, ...((raw as Partial<OrchidConfig>).questions ?? {}) };

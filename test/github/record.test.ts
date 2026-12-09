@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { landingProof, recordLanding, recordVerification, statusLabel, workState } from "../../src/streams/work-state.js";
+import { landingProof, recordLanding, statusLabel, workState } from "../../src/streams/work-state.js";
+import { recordVerification } from "../../src/streams/verify.js";
 import { taskChecklist } from "../../src/streams/verify.js";
 import { describe, expect, it } from "vitest";
 import { recordBug } from "../../src/bugs/bugs.js";
@@ -118,7 +119,7 @@ describe("GitHub as the record", () => {
     expect(gh.posted.filter((c) => /not verified yet/.test(c.body))).toHaveLength(2);
     for (const id of ["T1", "T2"]) {
       const t = ledger.getTask(id)!;
-      recordVerification(ledger, id, { commit: "f00d", proof: "npm test => 12 passed", actor: "verifier", points: taskChecklist(ledger, t).map((text) => ({ text, ok: true, evidence: "checked" })) });
+      recordVerification(ledger, ledger.getTask(id)!, { commit: "f00d", proof: "npm test => 12 passed", actor: "verifier", points: taskChecklist(ledger, t).map((text) => ({ text, ok: true, evidence: "checked" })) }, { id: "owner", kind: "owner" });
     }
     const landed = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(landed.closedIssues.sort()).toEqual(["T1", "T2"]);

@@ -34,6 +34,23 @@ function parseTime(text: string): { hour: number; minute: number } | undefined {
   return { hour, minute };
 }
 
+/**
+ * A set of days in the words schedules use: "daily", "weekdays", "weekends", a day name ("mon",
+ * "friday"), or a list ("mon,wed", "sat sun"). Days are 0 (Sunday) to 6. Undefined when any word is
+ * not a day, so a typo is refused rather than read as fewer days.
+ */
+export function parseDaySet(input: string): number[] | undefined {
+  const text = input.toLowerCase().trim();
+  if (/^(daily|every day|each day)$/.test(text)) return ALL;
+  if (/^(weekdays?|every weekday)$/.test(text)) return WEEKDAYS;
+  if (/^weekends?$/.test(text)) return [0, 6];
+  const words = text.split(/[\s,]+/).filter(Boolean);
+  if (!words.length) return undefined;
+  const days = words.map(dayIndex);
+  if (days.some((d) => d === undefined)) return undefined;
+  return [...new Set(days as number[])].sort();
+}
+
 /** Read a plain-English schedule. Throws with examples when the words are not understood. */
 export function parseWhen(input: string): When {
   const text = input.toLowerCase().replace(/[,.;]+(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
@@ -92,7 +109,7 @@ export function describeWhen(w: When): string {
 }
 
 /** Wall-clock parts of `date` in `timeZone` (the machine's when undefined). */
-function wall(date: Date, timeZone?: string) {
+export function wall(date: Date, timeZone?: string) {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short" })
       .formatToParts(date)
@@ -102,7 +119,7 @@ function wall(date: Date, timeZone?: string) {
 }
 
 /** The instant a wall-clock time in `timeZone` falls on. */
-function instant(y: number, mo: number, d: number, h: number, mi: number, timeZone?: string): number {
+export function instant(y: number, mo: number, d: number, h: number, mi: number, timeZone?: string): number {
   const guess = Date.UTC(y, mo - 1, d, h, mi);
   const w = wall(new Date(guess), timeZone);
   const offset = Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi) - guess;
