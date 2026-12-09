@@ -1,5 +1,5 @@
 
-import { actor as callerOf, agentPath } from "../authority/index.js";
+import { callerOf, agentPath } from "../authority/index.js";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig } from "../config.js";
@@ -24,13 +24,13 @@ interface Ctx {
 /** `orchid health`, `orchid ratchet`, `orchid task spike`, `orchid sweep` and `orchid standards`. */
 export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
   const { deps } = ctx;
-  const actor = () => callerOf(deps.env).id;
+  const actor = () => callerOf(deps).id;
 
   const health = program.command("health").description("Code health: budgets per metric, and ratchets where code is already outside them.");
   health
     .command("check", { isDefault: true })
     .description("Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.")
-    .option("--task <id>", "the task (default: ORCHID_TASK_ID); runs in its worktree")
+    .option("--task <id>", "the task (default: the task you work on); runs in its worktree")
     .option("--stream <id>", "run in this stream's worktree")
     .option("--base <ref>", "compare with this ref (default: main or master)")
     .option("--write", "tighten improved bars and keep granted exceptions in the baseline file (commit it)")
@@ -39,7 +39,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .action(async (opts: { task?: string; stream?: string; base?: string; write?: boolean; all?: boolean; json?: boolean }) => {
       const p = ctx.open();
       const config = loadConfig(p.paths.root);
-      const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
+      const taskId = opts.task ?? callerOf(deps).task;
       const task = taskId ? p.ledger.getTask(taskId) : undefined;
       if (taskId && !task) throw new Error(`No task with id ${taskId}`);
       const where = runLocation(p, deps.cwd, taskId, opts.stream);
@@ -90,7 +90,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
       const task = p.ledger.getTask(opts.task);
       if (!task) throw new Error(`No task with id ${opts.task}`);
       const strict = effectiveMode(p.ledger, config, "ratchet", task) === "strict";
-      const r = requestException(p.ledger, { metric: metric as MetricName, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric as MetricName) }, { owner: callerOf(deps.env).kind === "owner", actor: actor() });
+      const r = requestException(p.ledger, { metric: metric as MetricName, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric as MetricName) }, { owner: callerOf(deps).kind === "owner", actor: actor() });
       ctx.refresh();
       deps.out(r.message);
       if (!r.granted && !r.question) ctx.setExit(1);
@@ -128,7 +128,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
       p.ledger.transaction(() => {
         const t = p.ledger.getTask(id);
         if (!t) throw new Error(`No task with id ${id}`);
-        requireKindChange(p.ledger, callerOf(deps.env), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
+        requireKindChange(p.ledger, callerOf(deps), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
         const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
         if (mixed) throw new Error(`Refused: ${mixed}`);
         setSpike(p.ledger, id, !opts.off);

@@ -313,8 +313,9 @@ there is. So more of it needs you:
   `orchid doctor` for as long as this lasts.
 - **Workers are not kept apart.** Each worker still gets a session and a socket of its own, but
   nothing at the operating system level stops one from writing another's clone, reading its temp
-  folder, or calling the daemon on the shared socket while claiming to be the orchestrator. Only
-  Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
+  folder, or calling the daemon on the shared socket, which is bound to the orchestrator's session,
+  and so acting as the orchestrator. It can also read another session's environment, key
+  included. Only Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
   named pipes are not a security boundary either.
 
 ## Destructive commands

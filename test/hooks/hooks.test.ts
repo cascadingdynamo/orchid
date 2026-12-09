@@ -251,11 +251,11 @@ describe("PreCompact hook", () => {
     const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     ledger.startSession("s1", "startup");
     ledger.close();
-    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
+    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/Keep the summary short/);
     // The supervisor counts compactions itself; PostCompact must not add to it.
-    await hook(repo, "post-compact", { session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
+    await hook(repo, "post-compact", { session_id: "s1" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     const after = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(after.getSession("s1")!.compactions).toBe(0);
     after.close();
@@ -267,10 +267,10 @@ describe("PreCompact hook", () => {
     ledger.startSession("s1", "startup");
     ledger.recordCompaction("s1");
     ledger.close();
-    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
+    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/supervisor will checkpoint and clear/);
-    const manual = await hook(repo, "pre-compact", { trigger: "manual" }, { ORCHID_SUPERVISED: "1" });
+    const manual = await hook(repo, "pre-compact", { trigger: "manual" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     expect(manual.code).toBe(0);
   });
 
@@ -350,7 +350,7 @@ describe("hook binary", () => {
     const r = spawnSync(node, args, {
       cwd: repo,
       input: JSON.stringify({ trigger: "auto", session_id: "s1", cwd: repo }),
-      env: { ...process.env, ORCHID_SUPERVISED: "1" },
+      env: { ...process.env, ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" },
       encoding: "utf8",
     });
     expect(r.status).toBe(2);

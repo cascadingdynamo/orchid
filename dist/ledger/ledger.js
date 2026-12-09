@@ -1,6 +1,6 @@
 import { openLedgerDb } from "./open.js";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
-import { isReservedTag, RESERVED_NAMES, requireOwner } from "../authority/index.js";
+import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -16,6 +16,9 @@ export function agentIdProblem(id) {
     // Orchid's own askers ("heal:T7", "supervisor") are never an agent's id, whoever registers it (#317).
     if (isReservedTag(id))
         return `Agent id ${JSON.stringify(id.slice(0, 80))} is reserved for Orchid's own askers (an id with ":", ${RESERVED_NAMES.join(", ")}, or a name starting with "owner"). Pick a plain id, or leave out --id.`;
+    // "orchestrator" and "worker" are what Orchid calls an agent with no row of its own: a row under one could pass for it (#318).
+    if (ROLE_IDS.includes(id.toLowerCase()))
+        return `Agent id ${JSON.stringify(id)} is the name Orchid gives an agent with no id of its own. Pick another id, or leave out --id.`;
     if (!AGENT_ID_PATTERN.test(id) || id.includes(".."))
         return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
     return undefined;

@@ -1,5 +1,5 @@
 import { execRunner } from "../forge/cli.js";
-import { laneFor } from "../streams/lane.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { foundBy } from "../direction/record.js";
 import { LINE_BREAK } from "../text/lines.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
@@ -284,16 +284,31 @@ export class FakeIssueSource {
     }
 }
 export const issueTaskId = (n) => `GH-${n}`;
-function laneAndSeverity(labels) {
-    const lane = labels.find((l) => l.startsWith("lane:"))?.slice(5);
+/**
+ * A `lane:<x>` label's lane and a `severity:<x>` label's severity. A lane no slot or pacing rule
+ * knows (not built in, not in orchid.config.json's `lanes`) is no lane (#315): the task takes
+ * laneFor's default instead, and `unknownLane` says what was dropped, for the log.
+ */
+function laneAndSeverity(labels, lanes) {
+    const named = labels.find((l) => l.startsWith("lane:"))?.slice(5);
+    let lane;
+    let unknownLane;
+    if (named !== undefined) {
+        try {
+            lane = checkLane(named, lanes);
+        }
+        catch {
+            unknownLane = named;
+        }
+    }
     const sev = labels.find((l) => l.startsWith("severity:"))?.slice(9);
-    return { lane, severity: sev === "critical" || sev === "normal" || sev === "minor" ? sev : undefined };
+    return { lane, unknownLane, severity: sev === "critical" || sev === "normal" || sev === "minor" ? sev : undefined };
 }
 /**
  * One sync pass: issues labelled `label` become inbox tasks; `orchid:queued` promotes them;
  * closed issues finish or drop their task; task progress goes back as a label and a comment.
  */
-export async function syncIssues(ledger, source, label) {
+export async function syncIssues(ledger, source, label, lanes = {}) {
     const result = { added: [], dropped: [], promoted: [], closed: [], wroteBack: [] };
     const issues = await source.list(label);
     for (const issue of issues) {
@@ -310,7 +325,12 @@ export async function syncIssues(ledger, source, label) {
             }
             continue;
         }
-        const { lane, severity } = laneAndSeverity(issue.labels);
+        const { lane, unknownLane, severity } = laneAndSeverity(issue.labels, lanes);
+        // Logged once per issue and label, not on every pass.
+        if (unknownLane !== undefined && ledger.getSetting(`github.lane_unknown:${issue.number}`) !== unknownLane) {
+            ledger.setSetting(`github.lane_unknown:${issue.number}`, unknownLane);
+            ledger.logEvent("task.lane_label_unknown", { issue: issue.number, label: `lane:${unknownLane}`.slice(0, 100) }, "github");
+        }
         // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
         if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body)
             ledger.setSetting(`github.body:${issue.number}`, issue.body);
