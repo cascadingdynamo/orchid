@@ -216,8 +216,8 @@ describe("the watch puts a file back as a new file", () => {
   });
 });
 
-describe("the watch puts a linked settings file back through the link", () => {
-  it("keeps the owner's symlink and restores its target", () => {
+describe("the watch never puts a linked settings file back through the link", () => {
+  it("replaces the owner's symlink with a plain file and leaves its target alone", () => {
     const repo = tempRepo();
     mkdirSync(path.join(repo, ".claude"), { recursive: true });
     const settings = path.join(repo, ".claude", "settings.json");
@@ -229,9 +229,12 @@ describe("the watch puts a linked settings file back through the link", () => {
     watch.start();
     try {
       writeFileSync(settings, '{"permissions":{"allow":["Bash(*)"]}}');
-      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
-      expect(lstatSync(settings).isSymbolicLink()).toBe(true);
-      expect(readFileSync(target, "utf8")).toBe('{"permissions":{}}');
+      const found = watch.check().map((f) => f.what);
+      expect(found).toContain(".claude/settings.json changed");
+      expect(found.filter((f) => f.startsWith(`.claude/settings.json was a link to ${target}.`))).toHaveLength(1);
+      expect(lstatSync(settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
+      expect(readFileSync(target, "utf8")).toBe('{"permissions":{"allow":["Bash(*)"]}}');
       expect(watch.check()).toEqual([]);
     } finally {
       watch.stop();
@@ -293,7 +296,7 @@ describe("the watch puts a linked settings file back through the link", () => {
     }
   });
 
-  it("refuses an owner's link whose target became a link (a chain), leaving everything alone", () => {
+  it("replaces an owner's link whose target became a link (a chain), writing into neither", () => {
     const t = linked();
     symlinkSync(t.owned, t.settings);
     const l = ledgerOf(t.repo);
@@ -302,8 +305,9 @@ describe("the watch puts a linked settings file back through the link", () => {
     try {
       rmSync(t.owned);
       symlinkSync(t.outside, t.owned);
-      expect(watch.check().map((f) => f.what).join("\n")).toMatch(/settings\.json could not be put back.*itself a link/);
-      expect(lstatSync(t.settings).isSymbolicLink()).toBe(true);
+      watch.check();
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(t.settings, "utf8")).toBe(SAFE);
       expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
       expect(watch.check()).toEqual([]);
     } finally {
@@ -312,7 +316,7 @@ describe("the watch puts a linked settings file back through the link", () => {
     }
   });
 
-  it("refuses plainly, naming link and target, when the link's target is gone, and leaves the link", () => {
+  it("replaces the link with a plain file when its target is gone, and tells the owner once", () => {
     const repo = tempRepo();
     mkdirSync(path.join(repo, ".claude"), { recursive: true });
     const settings = path.join(repo, ".claude", "settings.json");
@@ -325,8 +329,9 @@ describe("the watch puts a linked settings file back through the link", () => {
     try {
       rmSync(target);
       const found = watch.check().map((f) => f.what);
-      expect(found.join("\n")).toMatch(/settings\.json could not be put back.*link/);
-      expect(lstatSync(settings).isSymbolicLink()).toBe(true);
+      expect(found.join("\n")).toContain(`.claude/settings.json was a link to ${target}.`);
+      expect(lstatSync(settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
       // Alerted once, not at every look.
       expect(watch.check()).toEqual([]);
     } finally {
