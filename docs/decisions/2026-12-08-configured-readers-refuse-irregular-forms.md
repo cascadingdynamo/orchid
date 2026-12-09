@@ -499,3 +499,72 @@ set rsync's environment, so turning the aliases off is no one-line change and is
 in test/authority/hook-callback-agree.test.ts, run through both checkers and on disk: writes through
 ln, cp -s, tee, a redirect, mv and rsync, and credential reads, which the callback must refuse
 everywhere.
+
+## Facts about the links a line makes come from the disk and the table (round 20)
+
+The round 19 review found two more members of the class, both older than round 19. With `o ->
+sub/deeper` on disk, `ln -s ../../../../fh o/k && cat o/k/.ssh/id_ed25519` read a key (`fh` being
+the owner's home), and so did the same through an absolute `o`, or with `ln -s ../../fh o` making a
+link inside it. And `find . -maxdepth 0 -exec ln -s .claude r \; && cp evil r/settings.json` wrote
+.claude/settings.json, as did `-exec cp -P lc r`, `-exec mv lc r` and the worker's `echo EVIL > r`
+after `-exec ln -s ROADMAP.md r`.
+
+**Why.** Round 19 made every QUESTION about a path go through its spellings on disk. Two FACTS the
+questions compare against were still read from the text:
+
+- Where a link the line makes leads. A symbolic link's relative target is read by the OS from the
+  link's real folder, after every link above it. Orchid placed it from the folder as written
+  (`o/../../..`) and then joined the rest of the path to it as text, so `..` climbed out of `o`
+  instead of out of `sub/deeper`.
+- Whether a command makes links at all. The table of writes (writes.ts) already read find's
+  `-exec` command and returned its written names, but line-disk.ts decided "makes links" from the
+  outer program's name (`ln`, `cp`, `mv`, `rsync`), so `find` made none. The hook's hard-link check
+  keyed on the name in the same way, so `find -exec ln .claude/settings.json h` was not judged as
+  a hard link.
+
+This is the fifth round running to find a member, so this round removes the two places where a link
+fact is built from text, not the two cases.
+
+**The class, restated.** A judgment about a path the line touches, built from the path or the
+program as written, where the OS or the program decides by what is on disk or by what actually runs.
+Round 19 closed it for the questions; this round closes it for the facts they compare against.
+
+**(a) A made link's target is judged where the OS resolves it.** line-disk.ts `linkTarget` is the
+one function that computes where a link the line makes leads, and every Link with a target is built
+through it. A relative target is placed from the REAL folder the OS reads it from: the link's own
+folder for a symbolic link, the folder ln runs in for `ln -r` and a hard link, each after every link
+on disk (real()). The part of a path past the link is joined to the target as written, `..` kept,
+so the check that judges it walks it as the OS does. Where the line itself may change that folder or
+a folder above it (another link the line makes there, a write at or above it on any spelling, `mkdir`
+and `touch` excepted), the target can't be pinned: it is unknown, and a read through it is refused.
+
+**(b) Whether a command makes a link comes from the table.** writes.ts marks every name a command may
+make a link at (`Written.link`): ln's names with where each leads, a copy's or a move's names unless
+every option it carries is on NO_LINK_OPTIONS (a mv with only those makes a link only by moving one,
+`link.ifMoved`). find's `-exec`, `-execdir`, `-ok` and `-okdir` return the inner command's names from
+the same table, so the mark comes with them; a link made from a folder Orchid can't place
+(`-execdir`) may be anywhere. The hard links a command makes (ln without -s, cp -l, rsync
+--link-dest) come from the table too (`programHardLinks`), through find the same way. line-disk.ts and
+bash.ts no longer compare a program's name to decide either; a guard test
+(test/authority/link-makers.test.ts) fails if any authority module, or the callback, does, and a
+table-driven test checks that every program and option the on-disk run shows makes a link carries
+the mark, directly and under every runner the table reads.
+
+`cp -T` and `mv -T` name the link itself, and now count as making one there (`cp -sT
+.claude/settings.json r && cp evil r`).
+
+**Known over-refusals, kept.** A read through a relative link made under a folder the line also
+changes (`mv o o.old && mkdir o && ln -s ../x o/k && cat o/k/f`, where o stops being a link) is read
+as leading where Orchid can't tell, and refused. Run the commands that change the folder on a line of
+their own first. A `find -exec` that makes a link, then a write through it on the same line, is
+refused as `ln` on its own is.
+
+**The guard.** test/authority/hook-callback-agree.test.ts adds two probe families, run through both
+checkers and, where both pass, on disk: (i) a link made inside a folder that is a link on disk,
+relative and absolute, at depths reaching the project's .claude (writes) and HOME (reads, which the
+callback refuses everywhere); (ii) every runner the table reads (find -exec, -execdir, -ok, -okdir)
+around every link maker (ln -s, ln, cp -s, -P, -a, -d, mv, rsync -l, -a).
+
+**A flake, by class.** The test that refuses every W probe in both checkers ran all of them in one
+test, serially; each round added probes, and under the full suite it passed its time limit. It runs
+in slices of 25 now, as the agreement test does, so its time no longer grows with the probe count.
