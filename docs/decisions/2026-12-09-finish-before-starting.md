@@ -34,11 +34,17 @@ so nothing tied new starts to how much unmerged work was piling up.
   new stream that piles onto stuck work because its lane exempts it.
 - **Proportionate response.** The overlap check applies while any PR is stuck, which holds only
   overlapping work. When more are stuck than the norm, a slot is kept for each fix round they
-  need, and `orchid next` continues streams with an open PR first.
+  need, and `orchid next` continues streams with an open PR first (without pressure its order is
+  taskOrder's alone). Critical work skips the floor, locally and on the account.
 - **Cross-project** (clarification 2). The claim gains `finishing` (the fix-round floor). Its
   `wanting` counts only work that `blockedBy` lets through, and its share is scaled by
   norm / stuck. `accountAllows` subtracts every project's floor from the free slots, so freed
-  slots flow to other projects through the existing line, and come back as the project lands.
+  slots flow to other projects through the existing line, and come back as the project lands. The
+  floor is bounded twice: the claim keeps at most `maxStreams − open`, and `accountAllows` keeps
+  at most the project's fair share less what it runs, so one backlog can't starve the account.
+- **Records age out.** The land pass rewrites each record every pass (`LAND_PASS_MS`, which the
+  daemon's landing timer uses too). One not refreshed for 3 passes is ignored, and a closed PR's
+  record is cleared, so a wait no pass watches never holds work.
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.
 
 **Left for later** (follow-up issues): `orchid next` naming a finishing action for a stuck PR with

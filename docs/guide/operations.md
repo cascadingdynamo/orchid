@@ -118,20 +118,24 @@ streams can worsen a backlog too.
   changes files that PR changes or works in, or whose task depends on a task in it, waits for it
   to land. Independent work still starts. Critical work keeps its exception.
 - **A floor for fix rounds.** When more PRs are stuck than this project normally has waiting at
-  once, a slot is kept for each fix round they need, and `orchid next` continues streams with an
-  open PR before others. The norm is the project's own landing rate times its median time to
+  once, a slot is kept for each fix round they need (critical work is never held by it), and
+  `orchid next` continues streams with an open PR before others. The norm is the project's own landing rate times its median time to
   land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
   a fixed count.
 - **Other projects on the account.** A backlogged project wants only work that does not worsen
   its backlog, and its share falls with how far past its norm it is. The slots it leaves go to
-  other projects, except its fix-round floor, which no project's new work takes. Both come back
-  as its PRs land.
+  other projects, except its fix-round floor, which no project's new work takes. The floor is never
+  more than the project could run itself, nor more than its fair share of the account leaves, so
+  one backlogged project can't starve the others. Both come back as its PRs land.
+- **Old records don't hold work.** The land pass refreshes each PR's wait every pass. A record it
+  has not refreshed for 3 passes (landing off, or the pass failing) is ignored, and a closed PR's
+  record is cleared.
 - **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
 
 `orchid status`, `orchid next` and the Discord board say it in one sentence, for example:
-`Finishing first: 3 of Orchid's PRs are stuck on fixes or a long wait (usually 1.7 wait at a time
-here), so new work in their files waits and 2 slots are kept for their fix rounds; other work
-still starts.` A refused open names the PR and the file:
+`Finishing first: 3 of Orchid's PRs are stuck, and this project usually has about 2 PRs waiting,
+so new work in their files waits and 2 slots are kept to fix them. Other work still starts.`
+A refused open names the PR and the file:
 `O1 waits for PR #11 (parser) to land: both change src/parser/lexer.ts`. `orchid stream list` and
 the Discord board show a finished stream's wait as "waiting on CI capacity" apart from "waiting on
 review", "waiting on review fixes" and "CI failed".
