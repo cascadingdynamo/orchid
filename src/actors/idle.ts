@@ -131,12 +131,13 @@ export function maintenanceWork(ledger: Ledger, task: Task): boolean {
 }
 
 /**
- * Whether a checking agent (a verifier or reproducer: kind `reviewer`) may start in Maintenance for
- * `task`: for any work Maintenance keeps, so every bug and security fix can get the reproduction
- * that lets its fix run.
+ * Whether a checking agent may start in Maintenance for `task`: for any work Maintenance keeps,
+ * so every bug and security fix can get the reproduction that lets its fix run. `checker` is the
+ * fact Orchid set, never the agent's own --kind: the agent was registered with --reproduce or
+ * --verify for this task (isCheckerFor, src/streams/verify.ts).
  */
-export function maintenanceCheck(task: { lane: string; severity?: string }, kind: string | undefined): boolean {
-  return kind === "reviewer" && maintenanceKeeps(task);
+export function maintenanceCheck(task: { lane: string; severity?: string }, checker: boolean): boolean {
+  return checker && maintenanceKeeps(task);
 }
 
 /**
@@ -153,9 +154,9 @@ export function idleHolds(ledger: Ledger, fix = false): boolean {
  * Whether a worker for `taskId` serves fix work: its task is in the fix lane or critical. A worker
  * with no task, or a task the ledger does not have, does not. Private: workerStartHeld is the rule.
  */
-function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, kind?: string): boolean {
+function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, checker: boolean): boolean {
   const task = taskId ? ledger.getTask(taskId) : undefined;
-  return !!task && (maintenanceWork(ledger, task) || maintenanceCheck(task, kind));
+  return !!task && (maintenanceWork(ledger, task) || maintenanceCheck(task, checker));
 }
 
 /**
@@ -164,15 +165,17 @@ function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, kind
  * worker`, and the supervisor's fresh agent for a failed worker all ask it, through
  * workerStartRefusal or directly; none restates it (a test keeps it so). In Maintenance (the
  * roadmap-done variant) an implementer starts only for reproduced fix work (maintenanceWork), and a
- * checking agent (`kind` reviewer) for any fix work (maintenanceCheck); in any other Idle, none starts.
+ * checking agent Orchid registered for the task (`checker`: isCheckerFor, never the agent's
+ * --kind) for any fix work (maintenanceCheck); in any other Idle, none starts. Every caller
+ * passes `checker` (a test keeps it so).
  */
-export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined, kind?: string): boolean {
-  return idleHolds(ledger, workerIsFixWork(ledger, taskId, kind));
+export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined, checker: boolean): boolean {
+  return idleHolds(ledger, workerIsFixWork(ledger, taskId, checker));
 }
 
 /** Why Idle holds starting a worker for `taskId`, or undefined when it may start (workerStartHeld). */
-export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, config: RefusalSource = {}, kind?: string): string | undefined {
-  return workerStartHeld(ledger, taskId, kind) ? idleRefusalNow(ledger, WORKER_START, config) : undefined;
+export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, config: RefusalSource, checker: boolean): string | undefined {
+  return workerStartHeld(ledger, taskId, checker) ? idleRefusalNow(ledger, WORKER_START, config) : undefined;
 }
 
 /** What a refusal needs of the config: the command name, and the working hours for when work starts again. */

@@ -67,7 +67,7 @@ import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
-import { needsReproduction } from "../streams/verify.js";
+import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
@@ -518,10 +518,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
         opts.worktree = checkWorktree(p.ledger, p.paths.root, name, rev);
         opts.kind = "reviewer";
-        opts.task ??= opts.verify ?? opts.reproduce;
+        const checks = opts.verify ?? opts.reproduce;
+        if (checks && opts.task && opts.task !== checks) throw new Error(`--task ${opts.task} and --${opts.verify ? "verify" : "reproduce"} ${checks} name different tasks: a checking agent checks the task it is registered for.`);
+        opts.task ??= checks;
       }
+      // Set by Orchid, never by --kind: this command registers a checking agent for its task.
+      const checker = !!(opts.verify ?? opts.reproduce);
       // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root), opts.kind) : undefined;
+      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root), checker) : undefined;
       if (idle) {
         p.ledger.logEvent("idle.refused", { what: "starting a worker" });
         deps.err(idle);
@@ -533,6 +537,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (stream && !s) throw new Error(`No stream ${stream}`);
       const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session) : undefined;
       if (holder) throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
+      // A checking agent is someone else: never the session registering it.
+      if (checker && opts.session && opts.session === who().session) throw new Error(`--session ${opts.session} is your own session: a checking agent runs in a session of its own.`);
       const created = p.ledger.registerAgent({
         stream_id: stream,
         kind: opts.kind,
@@ -547,6 +553,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         last_summary: opts.summary,
       });
       if (opts.review) bindReviewer(p.ledger, created.id, opts.review);
+      if (checker) bindChecker(p.ledger, created.id, opts.task, opts.verify ? "verify" : "reproduce");
       refresh();
       if (opts.json) json(created);
       else deps.out(created.id);
@@ -565,6 +572,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--json", "print the agent as JSON")
     .action((id: string, opts) => {
       const p = open();
+      // A checking agent's task, worktree and session are the ones Orchid registered it with (#433).
+      if ((opts.session !== undefined || opts.worktree !== undefined || opts.task !== undefined) && isCheckerFor(p.ledger, id, p.ledger.getAgent(id)?.task_id)) {
+        throw new Error(`${id} is a checking agent Orchid registered for ${p.ledger.getAgent(id)!.task_id}: its task, worktree and session stay as registered. Register a fresh one with --reproduce or --verify.`);
+      }
       // Session and worktree are who an agent is (src/authority/actor.ts): only the owner or the orchestrator moves them.
       if (opts.session !== undefined || opts.worktree !== undefined) {
         requireIdentityEdit(who());

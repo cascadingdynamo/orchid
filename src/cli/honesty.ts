@@ -12,7 +12,7 @@ import type { Project } from "../ledger/project.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
 import { baseHead, baseOf } from "../streams/landed.js";
-import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
 import type { CliDeps } from "./app.js";
 import { readText } from "../text/lines.js";
@@ -98,6 +98,9 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       if (!t.issue && !maintenanceKeeps(t)) throw new Error(`${id} did not come from an issue and is not a bug or security fix; there is nothing to reproduce.`);
       const actor = actorOf(deps, p);
       if (opts.cant) {
+        // The same rule as a reproduction (#433): only you or the checking agent Orchid registered for it.
+        const problem = checkRecorderProblem(p.ledger, t, callerHere(deps, p)) ?? independenceProblem(p.ledger, t, callerHere(deps, p));
+        if (problem) throw new Error(problem);
         if (!t.issue) throw new Error(`${id} did not come from an issue, so there is nobody to tell. Leave it unreproduced: in Maintenance its fix does not start.`);
         const r = recordCantReproduce(p.ledger, t, opts.cant, actor, ownerFiled(p.ledger, t.issue));
         ctx.refresh();

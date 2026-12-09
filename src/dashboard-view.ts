@@ -27,8 +27,8 @@ export interface Badge {
   tone: Tone;
   /** Words the badge leaves out, for its tooltip. */
   title?: string;
-  /** "mode": the usage mode badge, drawn at a fixed width so its text changing moves nothing. */
-  kind?: "mode";
+  /** "mode": the usage mode badge; "hours": the working hours' next change. Drawn at a fixed width so their text changing moves nothing. */
+  kind?: "mode" | "hours";
 }
 
 /**
@@ -270,14 +270,14 @@ export function projectView(src: ViewSource, now: number): ProjectView {
 
 /**
  * The working hours' next change as a badge (#415), last in the health row so a change of its
- * text moves nothing before it: "Back Mon 09:00" in the schedule's Idle, "Hours end 18:00" while
+ * text moves nothing before it: "Work starts Mon 09:00" in the schedule's Idle, "Hours end 18:00" while
  * working inside them, "Resumed until Mon 09:00" after a Resume outside them. None for Maintenance,
  * the plain Idle, or a project without working hours. The state itself is the state button's.
  */
 export function hoursBadge(st: IdleStatus): Badge | undefined {
   if (!st.line || !st.untilText || st.state === "maintenance") return undefined;
-  const text = st.resumed ? `Resumed until ${st.untilText}` : st.state === "idle" ? `Back ${st.untilText}` : `Hours end ${st.untilText}`;
-  return { text, tone: "plain" };
+  const text = st.resumed ? `Resumed until ${st.untilText}` : st.state === "idle" ? `Work starts ${st.untilText}` : `Hours end ${st.untilText}`;
+  return { text, tone: "plain", kind: "hours" };
 }
 
 /** The test and build queue in one line. */

@@ -1,4 +1,5 @@
 import { questionTaskId, reminderPings } from "../ledger/questions.js";
+import { isCheckerFor } from "../streams/verify.js";
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
@@ -1824,7 +1825,7 @@ export class Supervisor {
         if (!agent || agent.role !== "worker") continue;
         // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
         // When the roadmap is done, a fix task still gets one.
-        if (workerStartHeld(ledger, agent.task_id, agent.kind)) {
+        if (workerStartHeld(ledger, agent.task_id, isCheckerFor(ledger, agent.id, agent.task_id))) {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }

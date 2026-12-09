@@ -1,4 +1,5 @@
 import { HOOK_EVENTS, type HookName } from "./hook-set.js";
+import { isCheckerFor } from "../streams/verify.js";
 import { execGit } from "../git/daemon-git.js";
 import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
@@ -759,7 +760,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
 
   // Idle: no new workers, even with no ledger entry required (spawnProblem holds a tagged one too).
   // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
-  const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config, spawnAgent(ctx.project.ledger, input)?.kind) : undefined;
+  const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config, isCheckerFor(ctx.project.ledger, spawnAgent(ctx.project.ledger, input)?.id, spawnTaskId(ctx.project.ledger, input))) : undefined;
   if (idle) {
     ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
     return deny(idle);
