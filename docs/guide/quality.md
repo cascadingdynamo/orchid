@@ -44,7 +44,10 @@ changes", "no base" or "no commits". The evidence gate also refuses when git can
 the tree is clean. The gate reports why git failed and what to do about it, in
 its own mode: a warning in warn mode, a refusal in block mode. The ratchet's health check and
 `orchid check` stop and fail
-([why](../decisions/2026-12-09-a-failed-git-read-is-never-nothing-changed.md)).
+([why](../decisions/2026-12-09-a-failed-git-read-is-never-nothing-changed.md)). The same holds
+outside the gates: `orchid release`, its versioning check, `orchid update` and setup read git through
+one checked runner, so a failed read is never "no tag" or "no commits"
+([why](../decisions/2026-12-09-every-git-process-is-timed-and-checked.md)).
 
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode. It also lists each quiet gate

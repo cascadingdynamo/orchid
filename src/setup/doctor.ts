@@ -9,7 +9,7 @@ import { listSkills, type SessionLoaded } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
 import { modeText } from "../streams/usage-hold.js";
-import type { Shell } from "../update/update.js";
+import { shellGit, type Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
@@ -233,8 +233,11 @@ export function machineSteps(o: DoctorOptions): DoctorStep[] {
       name: "git",
       blocking: true,
       run: () => {
-        const git = o.shell.run("git", ["--version"], emptyDir(o.env), plainEnv(o.env));
-        return git.code === 0 ? gitVersionCheck(git.stdout.trim()) : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL };
+        const git = shellGit(o.shell, ["--version"], emptyDir(o.env), { env: plainEnv(o.env) });
+        if (git.ok) return gitVersionCheck(git.out.trim());
+        // git that is there but hangs or is stopped is not "not found".
+        if (git.kind === "timeout" || git.kind === "signal" || git.kind === "refused") return { name: "git", level: "fail", blocking: true, detail: git.why, fix: git.fix };
+        return { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL };
       },
     },
     {

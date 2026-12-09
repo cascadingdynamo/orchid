@@ -83,10 +83,11 @@ export function haveCommit(root: string, names: BaseNames, sha: string): string 
   return undefined;
 }
 
-/** One line per commit in `from..to`, newest first, at most `max`. Only words in a refusal: none when git can't list them. */
+/** One line per commit in `from..to`, newest first, at most `max`. Only words in a refusal: when git can't list them, that line says so. */
 function commitsBetween(root: string, from: string, to: string, max = 5): string[] {
   const listed = commits(root, from, to, { max: max + 1 });
-  const lines = listed.ok ? listed.out.map((c) => `${c.sha.slice(0, 7)} ${c.body.split(LINE_BREAK)[0]}`) : [];
+  if (!listed.ok) return [`(the commits can't be listed: ${listed.why})`];
+  const lines = listed.out.map((c) => `${c.sha.slice(0, 7)} ${c.body.split(LINE_BREAK)[0]}`);
   return lines.length > max ? [...lines.slice(0, max), "..."] : lines;
 }
 

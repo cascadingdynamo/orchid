@@ -157,7 +157,10 @@ Agents commit in their clone. They can fetch from the main repository, which the
 name a filter, a textconv or an fsmonitor program, and its `.git` can point anywhere. So:
 
 - Every git Orchid runs goes through one function (`src/git/daemon-git.ts`; a test refuses any other
-  way to start git). It runs with replace refs and grafts off (`GIT_NO_REPLACE_OBJECTS=1`,
+  way to start git), and every git process starts in one place (`src/git/process.ts`) with a time
+  budget and SIGKILL at its end. A FIFO an agent puts where git expects HEAD or a config file makes
+  that git fail as timed out, never hang Orchid
+  ([why](../decisions/2026-12-09-every-git-process-is-timed-and-checked.md)). It runs with replace refs and grafts off (`GIT_NO_REPLACE_OBJECTS=1`,
   `GIT_GRAFT_FILE=/dev/null`), so a `git replace --graft` or `.git/info/grafts` cannot make other
   commits look like main's history.
 - Git aimed at an agent's place runs with `GIT_DIR` pinned to a mirror only the daemon writes

@@ -35,7 +35,8 @@ vi.mock("../../src/git/daemon-git.js", async (actual) => {
       Object.defineProperty(process, "platform", faked);
     }
   };
-  return { ...real, execGit: ((...a: Parameters<typeof real.execGit>) => onHost(() => real.execGit(...a))) as typeof real.execGit };
+  // gate-read reads through runGit (#364): it runs on the host too.
+  return { ...real, execGit: ((...a: Parameters<typeof real.execGit>) => onHost(() => real.execGit(...a))) as typeof real.execGit, runGit: ((...a: Parameters<typeof real.runGit>) => onHost(() => real.runGit(...a))) as typeof real.runGit };
 });
 import { commitTree, dropObject, git, tempDir, tempRepo, testProject, treeNames, type TreeEntry } from "../helpers.js";
 

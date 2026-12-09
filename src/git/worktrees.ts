@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
+import { readRegularFile } from "../fs/regular-file.js";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
@@ -125,7 +126,8 @@ export function agentClones(repoDir: string): Worktree[] {
       const gitdir = path.join(dir, n, ".git");
       try {
         if (!lstatSync(gitdir).isDirectory()) continue;
-        const head = readFileSync(path.join(gitdir, "HEAD"), "utf8");
+        // Never waits on a FIFO an agent put there (#375).
+        const head = readRegularFile(path.join(gitdir, "HEAD"), 4096);
         const m = /^ref: refs\/heads\/(.+)$/m.exec(head);
         out.push({ path: placeKey(path.join(dir, n)) ?? path.join(dir, n), branch: m?.[1]?.trim(), bare: false, detached: !m, main: false, prunable: false });
       } catch {

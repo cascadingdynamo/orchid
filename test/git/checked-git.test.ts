@@ -1,0 +1,90 @@
+import path from "node:path";
+import { writeFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { runGit } from "../../src/git/daemon-git.js";
+import { setGitBudgets } from "../../src/git/process.js";
+import { releaseConfig } from "../../src/release/config.js";
+import { checkVersioning } from "../../src/release/release.js";
+import { planUpdate, realShell, shellGit, type Shell, type ShellResult } from "../../src/update/update.js";
+import { git, tempRepo } from "../helpers.js";
+
+/**
+ * The checked git runner (#364, #375): runGit and a Shell's shellGit say "ok" with git's output, or
+ * fail with why and a kind; an exit besides 0 is an answer only where the caller names it and git
+ * said nothing else. Release and update never read a failed run as "no tag" or "not an ancestor".
+ */
+
+/** A Shell whose git answers by subcommand; anything else fails as git would. */
+function fakeShell(answers: Record<string, ShellResult>): Shell & { seen: string[][] } {
+  const seen: string[][] = [];
+  return {
+    seen,
+    run(cmd, args) {
+      seen.push([cmd, ...args]);
+      if (cmd !== "git") return { code: 127, stdout: "", stderr: `${cmd}: not here` };
+      return answers[args[0]!] ?? { code: 128, stdout: "", stderr: `fatal: no fake answer for ${args[0]}` };
+    },
+  };
+}
+
+describe("runGit", () => {
+  it("names answer exits, and takes one only when git said nothing else", () => {
+    const r = tempRepo();
+    const head = git(r, "rev-parse", "HEAD");
+    git(r, "commit", "-q", "--allow-empty", "-m", "two");
+    const two = git(r, "rev-parse", "HEAD");
+    expect(runGit(["merge-base", "--is-ancestor", two, head], { cwd: r, answers: [1] })).toMatchObject({ ok: true, status: 1 });
+    expect(runGit(["merge-base", "--is-ancestor", head, two], { cwd: r, answers: [1] })).toMatchObject({ ok: true, status: 0 });
+    // A bad revision is 128 with git's words: a failure, never the "no".
+    const bad = runGit(["merge-base", "--is-ancestor", "nope", two], { cwd: r, answers: [1, 128] });
+    expect(bad).toMatchObject({ ok: false, kind: "error" });
+    expect(!bad.ok && bad.why).toMatch(/^git merge-base failed: fatal: Not a valid object name nope/);
+  });
+
+  it("stops a git past its budget and says it timed out", () => {
+    const r = tempRepo();
+    const restore = setGitBudgets({ git: 300 });
+    try {
+      // `git -c alias...` running a shell that sleeps: a git that never answers in time.
+      const slow = runGit(["-c", "alias.slow=!sleep 2", "slow"], { cwd: r });
+      expect(slow).toMatchObject({ ok: false, kind: "timeout" });
+      expect(!slow.ok && slow.why).toMatch(/took longer than 300 ms/);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("git through a Shell is checked (#364)", () => {
+  it("gives ok, a named answer, or a failure with why", () => {
+    const shell = fakeShell({ "rev-parse": { code: 0, stdout: "abc\n", stderr: "" }, describe: { code: 128, stdout: "", stderr: "fatal: No names found, cannot describe anything.\n" }, log: { code: 128, stdout: "", stderr: "fatal: bad object HEAD\n" } });
+    expect(shellGit(shell, ["rev-parse", "HEAD"], "/r")).toEqual({ ok: true, out: "abc\n", status: 0 });
+    expect(shellGit(shell, ["describe"], "/r", { answers: [128], quiet: /^fatal: No names found/ })).toMatchObject({ ok: true, status: 128 });
+    expect(shellGit(shell, ["log"], "/r", { answers: [128], quiet: /^fatal: No names found/ })).toMatchObject({ ok: false, why: "git log failed: fatal: bad object HEAD" });
+    // A failure the real shell typed (a timeout) keeps its kind.
+    const typed: Shell = { run: () => ({ code: 1, stdout: "", stderr: "x", failure: { why: "git log failed: git took longer than 1 s and was stopped", fix: "f", kind: "timeout" } }) };
+    expect(shellGit(typed, ["log"], "/r", { answers: [1] })).toMatchObject({ ok: false, kind: "timeout" });
+  });
+
+  it("the versioning check reports a describe that failed, and reads only git's 'No names found' as no tag", () => {
+    const r = tempRepo();
+    writeFileSync(path.join(r, "package.json"), JSON.stringify({ name: "x", version: "0.1.0" }));
+    const config = releaseConfig({ push: false });
+    expect(checkVersioning({ root: r, config, shell: realShell })).toEqual([]);
+    const broken = fakeShell({ describe: { code: 128, stdout: "", stderr: "fatal: unable to read tree 1234\n" } });
+    expect(checkVersioning({ root: r, config, shell: broken })).toEqual([expect.stringMatching(/^Orchid could not read the latest release tag, so the versions were not checked: git describe failed: fatal: unable to read tree/)]);
+  });
+
+  it("update's plan stops on a merge-base that failed, never reading it as local commits", () => {
+    const shell = fakeShell({
+      status: { code: 0, stdout: "", stderr: "" },
+      fetch: { code: 0, stdout: "", stderr: "" },
+      "rev-parse": { code: 0, stdout: "", stderr: "" },
+      "merge-base": { code: 128, stdout: "", stderr: "fatal: bad object deadbeef\n" },
+    });
+    let n = 0;
+    const real = shell.run.bind(shell);
+    shell.run = (cmd, args, cwd, env) => (args[0] === "rev-parse" ? { code: 0, stdout: `${(++n).toString().repeat(40)}\n`, stderr: "" } : real(cmd, args, cwd, env));
+    expect(() => planUpdate(shell, "/orchid", "origin/main")).toThrow(/git merge-base failed: fatal: bad object deadbeef/);
+  });
+});

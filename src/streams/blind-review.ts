@@ -1,4 +1,4 @@
-import { changedFiles, commitAt } from "../git/gate-read.js";
+import { changedFiles, commitAt, type Checked } from "../git/gate-read.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { runsIn, type Actor } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
@@ -222,13 +222,13 @@ export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
 }
 
 /** The files the diff under review changes, gitlinks included: from where the stream began to its pinned head (or its branch). */
-export function reviewedFiles(ledger: Ledger, stream: string, root: string): string[] {
+export function reviewedFiles(ledger: Ledger, stream: string, root: string): Checked<string[]> {
   const r = activeReview(ledger, stream);
   const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
-  if (!r?.start || !to) return [];
+  if (!r?.start || !to) return { ok: true, out: [] };
   // Every changed tree entry, a submodule link included (#341): diff-tree, not Orchid's porcelain diff.
-  const out = changedFiles(root, r.start, to);
-  return out.ok ? out.out : [];
+  // A list git can't give is passed on as it is, never "no files" (#364).
+  return changedFiles(root, r.start, to);
 }
 
 /**
