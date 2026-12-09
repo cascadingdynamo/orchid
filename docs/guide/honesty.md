@@ -111,8 +111,10 @@ twice. `orchid next` says when.
 - **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
   when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
-  `orchid task verify <id> --file <report>`. Nobody who worked on the task (its owner, the agents
-  registered for it, its stream's implementers, by agent or session) may reproduce or verify it,
+  `orchid task verify <id> --file <report>`. Only that verifier, registered with
+  `--verify <id>`, or you may record it (#433). Nobody who worked on the task (its owner, the
+  agents registered for it other than its checkers, its stream's implementers, by agent or
+  session) may reproduce or verify it,
   and a checked line must name its point: an empty claim, or one of a few letters, covers
   nothing. Until every point is checked, the issue stays open
   with one comment listing what is left (gate `close_verify`). When the verifier's report says
