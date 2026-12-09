@@ -471,6 +471,10 @@ export function sandboxPlan(input) {
     const denyRead = [...credentialPaths(planEnv, home, reach), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
     // Claude Code sources its shell snapshot from ~/.claude before each command.
     // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
+    // The own socket is kept without looking for it. On Windows it is a named pipe, and a file-system
+    // probe of a pipe (existsSync: an access and a stat) opens it as a client: each probe takes one of
+    // the few pipe instances the daemon keeps waiting until the daemon serves that empty call, so a
+    // few probes in a row make the pipe look gone to the next one (#304).
     const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), own];
     return {
         mode: "sandboxed",
@@ -486,7 +490,7 @@ export function sandboxPlan(input) {
             // False: Claude Code ignores dangerouslyDisableSandbox, so no allow rule can approve an unsandboxed retry.
             allowUnsandboxedCommands: false,
             excludedCommands: [],
-            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === own) },
+            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => p === root || p === own || exists(p)) },
             network: {
                 allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
                 strictAllowlist: true,
