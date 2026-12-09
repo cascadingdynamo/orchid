@@ -77,6 +77,10 @@ describe("sessionModel: choosing and recording (#256)", () => {
     mkdirSync(path.join(repo, "docs"), { recursive: true });
     writeFileSync(path.join(repo, "docs/doc-map.json"), JSON.stringify({ areas: [{ name: "release", code: ["src/release/**"], docs: [], review: "before-merge" }, { name: "sandbox", code: ["src/sandbox/**"], docs: [] }] }));
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ models: { roles: { implementer: "small" }, criticalAreas: ["sandbox"] } }));
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "map");
+    // The map is read at the base Orchid last verified with the forge (#294).
+    ledger.setSetting("base.verified", git(repo, "rev-parse", "HEAD"));
     const config = loadConfig(repo);
     worker(ledger);
     mkdirSync(path.join(project.paths.dir, "plans"), { recursive: true });
@@ -103,11 +107,44 @@ describe("sessionModel: choosing and recording (#256)", () => {
     git(repo, "add", ".");
     git(repo, "commit", "-qm", "x");
     git(repo, "checkout", "-q", "main");
+    ledger.setSetting("base.verified", git(repo, "rev-parse", "main"));
     const config = loadConfig(repo);
     worker(ledger);
     ledger.updateStream("s1", { branch: "feat/s1" });
     expect(sessionModel(project, config, { session: "a", agent: "w1", workerType: "orchid:implementer" }).model).toBe("opus");
     expect(ledger.getSession("a")!.model_reason).toMatch(/floor for authority work/);
+  });
+
+  it("reads the doc map at the verified base, so an edit to the working tree's map can't lower a worker's model (#294)", () => {
+    const { repo, project, ledger } = setup();
+    mkdirSync(path.join(repo, "docs"), { recursive: true });
+    writeFileSync(path.join(repo, "docs/doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/**"], docs: [], review: "before-merge" }] }));
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ models: { roles: { implementer: "small" } } }));
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "map");
+    ledger.setSetting("base.verified", git(repo, "rev-parse", "HEAD"));
+    const config = loadConfig(repo);
+    worker(ledger);
+    mkdirSync(path.join(project.paths.dir, "plans"), { recursive: true });
+    writeFileSync(path.join(project.paths.dir, "plans", "T1.md"), "## Files\n- `src/authority/x.ts`\n");
+    // The orchestrator drops the area's review, or the area, from the main checkout's map.
+    writeFileSync(path.join(repo, "docs/doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/**"], docs: [] }] }));
+    expect(sessionModel(project, config, { session: "a", agent: "w1", workerType: "orchid:implementer" }).model).toBe("opus");
+    expect(ledger.getSession("a")!.model_reason).toMatch(/floor for authority work/);
+    writeFileSync(path.join(repo, "docs/doc-map.json"), "{ not json");
+    expect(sessionModel(project, config, { session: "b", agent: "w1", workerType: "orchid:implementer" }).model).toBe("opus");
+    expect(ledger.getSession("b")!.model_reason).toMatch(/floor for authority work/);
+  });
+
+  it("work that names files, with no base verified yet, starts at the floor: its areas are unknown (#294)", () => {
+    const { repo, project, ledger } = setup();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ models: { roles: { implementer: "small" } } }));
+    const config = loadConfig(repo);
+    worker(ledger);
+    mkdirSync(path.join(project.paths.dir, "plans"), { recursive: true });
+    writeFileSync(path.join(project.paths.dir, "plans", "T1.md"), "## Files\n- `src/other.ts`\n");
+    expect(sessionModel(project, config, { session: "a", agent: "w1", workerType: "orchid:implementer" }).model).toBe("opus");
+    expect(ledger.getSession("a")!.model_reason).toMatch(/critical areas unknown/);
   });
 
   it("a blind reviewer always gets the floor", () => {

@@ -4,14 +4,15 @@ import { isBoundReviewer } from "../streams/blind-review.js";
 import type { ModelEvent, StartOptions } from "../supervisor/session.js";
 import { MODEL_ROLES, type ModelRole } from "./config.js";
 import { criticalWork } from "./critical.js";
+import { lastVerified } from "../authority/real-base.js";
 import { BELOW_TOP, pickModel } from "./pick.js";
 import { recordDecline, recordRunning, recordSelection, topDeclined, type SessionWork } from "./record.js";
 
 /**
  * The one call a session start makes for its model (#256): pick it for the session's role and
  * work, record the choice, and hand back what goes into StartOptions. The orchestrator's start
- * (src/supervisor/supervisor.ts) passes it to sessionStartOptions (src/supervisor/session-start.ts),
- * where it is required.
+ * (src/supervisor/supervisor.ts) and a worker's (WorkerPool.start, src/supervisor/workers.ts) both
+ * pass it to sessionStartOptions (src/supervisor/session-start.ts), where it is required.
  */
 
 export interface SessionModelInput {
@@ -38,7 +39,7 @@ export function sessionModel(project: Project, config: OrchidConfig, input: Sess
   // What makes work critical is read only when models are configured: unset changes nothing.
   const sel = pickModel(config, {
     role,
-    critical: config.models ? criticalWork({ root: project.paths.root, orchidDir: project.paths.dir, config, role, task, stream }) : undefined,
+    critical: config.models ? criticalWork({ root: project.paths.root, orchidDir: project.paths.dir, config, role, base: lastVerified(ledger), task, stream }) : undefined,
     declinedTop: config.models?.allowTop ? topDeclined(ledger, work) : undefined,
   });
   recordSelection(ledger, work, sel);

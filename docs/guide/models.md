@@ -35,14 +35,14 @@ Each session runs as a role. With `models` set and no override, a role starts on
 | `diagnoser` | `strong` |
 | `blind-reviewer` | `strong` |
 
-`models.roles` overrides a role's tier: `{"roles": {"verifier": "small"}}`. Workers get their role
-from their worker type when they run in sessions of their own
-([#106](https://github.com/cascadingdynamo/orchid/issues/106)). A worker that runs as the
-orchestrator's subagent runs on the orchestrator's model; its stream shows no badge of its own.
-Until then only `roles.orchestrator` has an effect.
+`models.roles` overrides a role's tier: `{"roles": {"verifier": "small"}}`. Under the supervisor,
+workers run in sessions of their own ([#106](https://github.com/cascadingdynamo/orchid/issues/106))
+and get their role from their worker type (`orchid:implementer`, `orchid:verifier` and so on), or
+`blind-reviewer` when registered as one. A worker that runs as the orchestrator's subagent (without
+the supervisor) runs on the orchestrator's model; its stream shows no badge of its own.
 
-While `models` is set, every subagent of the orchestrator runs on the orchestrator's model. Orchid
-starts its session with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and
+While `models` is set, every subagent runs on its session's model. Orchid starts every session, the
+orchestrator's and each worker's, with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and
 `CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP` on, and `CLAUDE_CODE_SUBAGENT_MODEL` and
 `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` cleared. So a model pinned by an agent definition is dropped:
 a built-in agent's (`claude-code-guide` pins haiku), a plugin's (`feature-dev:code-reviewer` pins
@@ -69,10 +69,12 @@ Work is critical when it is:
 - a task with risk `high` or severity `critical`;
 - in a critical area: an area of `docs/doc-map.json` with `"review": "before-merge"`, or one named
   in `models.criticalAreas`, judged by the files the task's plan names and the files its stream's
-  branch has changed;
-- work whose critical areas Orchid can't read: the stream's branch exists but git can't compare it
-  with the base, git can't read the project folder as a repository, or `docs/doc-map.json` doesn't
-  parse.
+  branch has changed. The map is read at the base Orchid last verified with the forge, as the
+  pre-merge review reads it, never from the main checkout's files, which agents can edit
+  ([#294](https://github.com/cascadingdynamo/orchid/issues/294));
+- work whose critical areas Orchid can't read: work that names files while no base has been
+  verified yet, a stream's branch git can't compare with that base, a project folder git can't read
+  as a repository, or a `docs/doc-map.json` at that base that can't be read or doesn't parse.
 
 The floor is `small`, `standard` or `strong`, never `top`, because the top tier can decline work.
 

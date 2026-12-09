@@ -85,7 +85,7 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   `model.selected` per start, `model.fallback` per decline, `model.changed` per change of a
   stream's model.
 - **Shown per stream, as a badge.** A stream's model is its running editor's session's. An editor
-  that runs as the orchestrator's subagent (before #106 lands, workers are subagents) shows no
+  that runs as the orchestrator's subagent (without the supervisor, workers are subagents) shows no
   badge: it runs on the orchestrator's model, which `orchid status` names once, and repeating it on
   every row would say the same thing in many places. The dashboard puts it in a fixed-width cell of
   the stream row, present when empty, so a badge coming or going moves nothing; the reason is the
@@ -102,9 +102,18 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   that ended the turn gets its own line. Both say how long a top-tier decline holds the work below.
 - **One call at session start, no routing subsystem.** `sessionModel()` (src/models/session.ts)
   picks, records and returns `model`, `fallbackModel` and an `onModel` callback that the SDK
-  adapter calls with what Claude Code reports. The orchestrator's start spreads it in. Worker
-  sessions (#106, PR #234) take the same one call in place of `model: config.model`, with their
-  worker type and agent; until then workers are subagents and inherit the orchestrator's model.
+  adapter calls with what Claude Code reports. Every session start passes it to the one
+  session builder (`sessionStartOptions`, src/supervisor/session-start.ts), where it is a required
+  field: the orchestrator's start with its role, a worker's (`WorkerPool.start`, #106) with its
+  worker type and agent. The subagent variables go into the one session environment
+  (`sessionEnv`), so they hold in every session.
+- **Critical areas are read at the verified base (#294).** The doc map that says which areas are
+  before-merge is read at the base Orchid last verified with the forge (`lastVerified`,
+  src/authority/real-base.ts), with `mapAt` from the pre-merge hold, and the stream's branch is
+  compared with that base, through src/git/gate-read.ts. The main checkout's working tree is not
+  read: the orchestrator can edit it, and could drop an area's `"review": "before-merge"` before a
+  worker's session starts. Work that names files while no base has been verified, or whose map at
+  the base can't be read, counts as critical areas unknown and starts at the floor.
 
 ## What was checked
 

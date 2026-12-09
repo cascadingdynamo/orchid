@@ -1,12 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { MAP_FILE, mappedAreas } from "../docs/hits.js";
 import type { Stream, Task } from "../ledger/ledger.js";
 import { taskFiles } from "../ledger/plans.js";
 import { ownsPath } from "../streams/next.js";
 import { commitAt } from "../git/gate-read.js";
-import { changedAgainstBase, unknownChanges } from "../streams/pre-merge.js";
+import { changedAgainstBase, mapAt, unknownChanges } from "../streams/pre-merge.js";
 import type { ModelRole } from "./config.js";
 
 /**
@@ -15,6 +12,12 @@ import type { ModelRole } from "./config.js";
  * whose critical areas can't be read (it fails closed); or work in a critical
  * area, the doc map's before-merge areas (#110) and those `models.criticalAreas` names, by the
  * files the task's plan names or its stream's branch changes.
+ *
+ * The doc map is read at the base Orchid last verified with the forge (`base`, lastVerified in
+ * src/authority/real-base.ts), as the pre-merge hold reads it (mapAt in src/streams/pre-merge.ts),
+ * never from the main checkout's working tree: the orchestrator can edit that, and could drop an
+ * area's `"review": "before-merge"` before a worker's session starts (#294). Git is read only
+ * through src/git/gate-read.ts, so a failed read is "unknown", never "no changes".
  */
 
 export interface CriticalInput {
@@ -23,6 +26,8 @@ export interface CriticalInput {
   orchidDir: string;
   config: OrchidConfig;
   role: ModelRole;
+  /** The base head Orchid last verified with the forge (lastVerified): the doc map and the branch's changes are read against it. */
+  base?: string;
   task?: Task;
   stream?: Stream;
 }
@@ -46,41 +51,32 @@ export function criticalWork(w: CriticalInput): string | undefined {
   }
 }
 
-/** The doc map's problem, when it exists and can't be used; mappedAreas() passes over one quietly. */
-function mapProblem(root: string): boolean {
-  const file = path.join(root, MAP_FILE);
-  if (!existsSync(file)) return false;
-  try {
-    return !Array.isArray((JSON.parse(readFileSync(file, "utf8")) as { areas?: unknown }).areas);
-  } catch {
-    return true;
-  }
-}
-
 /** The critical areas the work touches; undefined when they can't be known. */
 function criticalAreas(w: CriticalInput): string[] | undefined {
-  if (mapProblem(w.root)) return undefined;
-  const named = w.config.models?.criticalAreas ?? [];
-  const areas = mappedAreas(w.root, w.config.docs)
-    .map((m) => m.area)
-    .filter((a) => a.review === "before-merge" || named.includes(a.name));
-  if (!areas.length) return [];
-  const branch = w.stream?.branch ? branchFiles(w.root, w.config, w.stream.branch) : [];
+  const branch = w.stream?.branch ? branchFiles(w.root, w.config, w.stream.branch, w.base) : [];
   if (branch === undefined) return undefined;
   const files = [...(w.task ? taskFiles(w.orchidDir, w.root, w.task) : []), ...branch];
+  // Work that names no file touches no area, whatever the map says.
+  if (!files.length) return [];
+  if (!w.base) return undefined;
+  const map = mapAt(w.root, w.base);
+  if (map.problem) return undefined;
+  const named = w.config.models?.criticalAreas ?? [];
+  const areas = [...map.areas, ...w.config.docs.map].filter((a) => a.review === "before-merge" || named.includes(a.name));
   return [...new Set(areas.filter((a) => files.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name))];
 }
 
 /**
- * The files the stream's branch changed: none while the branch doesn't exist yet (git proves it
- * absent), undefined when that can't be told (the root isn't a repository git can read) or when git
- * can't read its base, where it left the base, or the diff. Git is read through src/git/gate-read.ts,
- * so a failed read is "unknown", never "no changes".
+ * The files the stream's branch changed since the verified base: none while the branch doesn't
+ * exist yet (git proves it absent), undefined when that can't be told (the root isn't a repository
+ * git can read), when there is no verified base, or when git can't read where the branch left the
+ * base or the diff.
  */
-function branchFiles(root: string, config: OrchidConfig, branch: string): string[] | undefined {
+function branchFiles(root: string, config: OrchidConfig, branch: string, base: string | undefined): string[] | undefined {
   const at = commitAt(root, `refs/heads/${branch}`);
   if (!at.ok) return undefined;
   if (at.out === undefined) return [];
-  const changed = changedAgainstBase(root, config, at.out);
+  if (!base) return undefined;
+  const changed = changedAgainstBase(root, config, at.out, base);
   return unknownChanges(config, at.out, changed) ? undefined : changed.names;
 }

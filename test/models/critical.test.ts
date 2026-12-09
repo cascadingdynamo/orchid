@@ -40,18 +40,30 @@ describe("critical areas fail closed (#256 review)", () => {
     git(t.repo, "commit", "-qm", "x");
     git(t.repo, "checkout", "-q", "main");
     t.ledger.addStream({ id: "s1", display_name: "S", status: "open", branch: "feat/s1" } as never);
-    return t;
+    return { ...t, base: git(t.repo, "rev-parse", "main") };
   }
-  const input = (t: ReturnType<typeof project>) => ({ root: t.repo, orchidDir: t.project.paths.dir, config: t.config(), role: "implementer" as const, stream: t.ledger.getStream("s1") });
+  // The base Orchid last verified with the forge: main as the map's commit left it (#294).
+  const input = (t: ReturnType<typeof project> & { base?: string }, base: string | null = t.base ?? null) => ({ root: t.repo, orchidDir: t.project.paths.dir, config: t.config(), role: "implementer" as const, base: base ?? undefined, stream: t.ledger.getStream("s1") });
   const writeMap = (repo: string, text: string) => {
     mkdirSync(path.join(repo, "docs"), { recursive: true });
     writeFileSync(path.join(repo, "docs/doc-map.json"), text);
   };
 
-  it("a branch that exists but has no base git can read is critical: areas unknown", () => {
+  it("a branch that exists, with no verified base to compare it with, is critical: areas unknown", () => {
     const t = withBranch((r) => writeMap(r, JSON.stringify(MAP)));
-    git(t.repo, "branch", "-q", "-m", "main", "trunk");
-    expect(criticalWork(input(t))).toBe("critical areas unknown");
+    expect(criticalWork(input(t, null))).toBe("critical areas unknown");
+  });
+
+  it("a verified base git can't read is critical: areas unknown", () => {
+    const t = withBranch((r) => writeMap(r, JSON.stringify(MAP)));
+    expect(criticalWork(input(t, "0".repeat(40)))).toBe("critical areas unknown");
+  });
+
+  it("the map at the verified base decides, never the working tree's (#294)", () => {
+    const t = withBranch((r) => writeMap(r, JSON.stringify({ areas: [{ name: "all", code: ["**"], docs: [], review: "before-merge" }] })));
+    expect(criticalWork(input(t))).toBe("all work");
+    writeMap(t.repo, JSON.stringify({ areas: [] }));
+    expect(criticalWork(input(t))).toBe("all work");
   });
 
   it("a branch with no merge-base with the base is critical: areas unknown", () => {
@@ -77,7 +89,7 @@ describe("critical areas fail closed (#256 review)", () => {
     const t = project();
     writeMap(t.repo, JSON.stringify(MAP));
     t.ledger.addStream({ id: "s1", display_name: "S", status: "open", branch: "feat/not-yet" } as never);
-    expect(criticalWork(input(t))).toBeUndefined();
+    expect(criticalWork(input(t, git(t.repo, "rev-parse", "HEAD")))).toBeUndefined();
   });
 
   it("a root that isn't a git repository is critical, not a branch that doesn't exist yet: areas unknown", () => {
@@ -85,7 +97,7 @@ describe("critical areas fail closed (#256 review)", () => {
     writeMap(root, JSON.stringify(MAP));
     writeFileSync(path.join(root, "orchid.config.json"), JSON.stringify({ models: {} }));
     const stream = { id: "s1", display_name: "S", status: "open", branch: "feat/s1" } as never;
-    expect(criticalWork({ root, orchidDir: path.join(root, ".orchid"), config: loadConfig(root), role: "implementer", stream })).toBe("critical areas unknown");
+    expect(criticalWork({ root, orchidDir: path.join(root, ".orchid"), config: loadConfig(root), role: "implementer", base: "0".repeat(40), stream })).toBe("critical areas unknown");
   });
 
   it("a readable branch outside every critical area is not critical", () => {
