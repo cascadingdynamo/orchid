@@ -557,7 +557,8 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect(text).toMatch(/cause: `git printed more than Orchid reads \(64 MB\) and was stopped\$\{left\}`/);
     // The mode is the terminal test (/dev/tty opens), and a POSIX git in Orchid's group is never sent a group kill.
     const tree = code(read("src/shell/process-tree.ts"));
-    expect(tree).toMatch(/if \(platform === "win32"\) return false;\n\s*return !\(terminalForTests \?\? \(terminal \?\?= controllingTerminal\(\)\)\);/);
+    expect(tree).toMatch(/if \(platform === "win32"\) return false;\n\s*return !\(terminalForTests \?\? terminalNow\(\)\);/);
+    expect(tree).toMatch(/terminalNow: \(\) => boolean = controllingTerminal\)/);
     expect(tree).toMatch(/tryOpen\("\/dev\/tty"\)/);
     expect(tree).toMatch(/if \(!group\) return SHARED_GROUP;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
     // ...and says what it started may still be running, never "gone".

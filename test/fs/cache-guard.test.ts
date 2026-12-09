@@ -49,7 +49,6 @@ const ALLOWED: Record<string, string> = {
   "backup/snapshot.ts leased": `${OWN_STATE}: the roots whose backup.git lease this process holds now, added and dropped in the same call (withBackupLease); bgit refuses a write outside it`,
   "git/gate-read.ts settings": "the gate-read timeout, a setting tests shorten (setGateReadTimeout), not a remembered answer",
   "git/process.ts budgets": "the git and helper time budgets, settings tests shorten, not a remembered answer",
-  "shell/process-tree.ts terminal": `${OWN_STATE}: whether this process has a controlling terminal, worked out once; a process does not gain or lose one`,
   "shell/process-tree.ts terminalForTests": "a hook tests set to answer as if there were a terminal or none; empty in Orchid itself",
   "supervisor/fake.ts claudeVersion": FAKE,
   "supervisor/fake.ts loaded": FAKE,

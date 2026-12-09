@@ -157,6 +157,16 @@ describe("git's process group follows the terminal (#382 review)", () => {
     }
   });
 
+  it("asks again at every git start: a daemon whose terminal closed gets its own group from then on (#382 review)", () => {
+    // A terminal that is there, then gone (`orchid daemon & disown`, its terminal closed), then back.
+    const answers = [true, false, true];
+    const terminalNow = () => answers.shift()!;
+    expect(ownGroup("linux", terminalNow)).toBe(false);
+    expect(ownGroup("linux", terminalNow)).toBe(true);
+    expect(ownGroup("linux", terminalNow)).toBe(false);
+    expect(answers).toEqual([]);
+  });
+
   /** The probe (test/git/terminal-probe.ts) under `prefix`: this process's group, git's shell's, and whether it had a terminal. */
   const probe = (prefix: (node: string[]) => string[]) => {
     const root = path.resolve(__dirname, "../..");
