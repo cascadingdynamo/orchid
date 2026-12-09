@@ -225,3 +225,14 @@ describe("user-level config in tests", () => {
   });
 });
 
+// #317 (tests that depend on the host): os.homedir() reads USERPROFILE on Windows, so a test that
+// stubs HOME alone passes on Linux and fails on Windows. stubHome (test/helpers.ts) stubs both.
+describe("stubbing the home folder", () => {
+  it("goes through stubHome, never HOME alone", () => {
+    const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith(".ts") ? [path.join(dir, e.name)] : []));
+    const stray = files(path.join(repoRoot, "test"))
+      .filter((f) => path.basename(f) !== "helpers.ts")
+      .filter((f) => /stubEnv\(\s*["'`]HOME["'`]/.test(readFileSync(f, "utf8")));
+    expect(stray.map((f) => path.relative(repoRoot, f))).toEqual([]);
+  });
+});

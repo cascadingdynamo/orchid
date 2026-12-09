@@ -11,6 +11,8 @@ import { expectMode, tempDir, tempRepo } from "./helpers.js";
 import { browserCommand, installLauncher, launcherEntry, openInBrowser } from "../src/dashboard-link.js";
 import { readdirSync, statSync } from "node:fs";
 import { OWNER_TERMINAL_COMMANDS } from "../src/daemon/agent-call.js";
+import { recordRunningUserDir } from "../src/setup/env.js";
+import { windowsProgram } from "../src/shell/system-program.js";
 
 const RUNNING: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
 let cleanup: (() => Promise<void>)[] = [];
@@ -76,7 +78,7 @@ describe("orchid dashboard --open", () => {
   const config = () => path.join(tempDir(), "config");
   const linkIn = (xdg: string) => path.join(xdg, "orchid", "dashboard-link");
 
-  async function open(env: NodeJS.ProcessEnv, opened: string[], extra: { dashboardWaitMs?: number } = {}, cwd = tempDir()) {
+  async function open(env: NodeJS.ProcessEnv, opened: string[], extra: { dashboardWaitMs?: number; home?: string } = {}, cwd = tempDir()) {
     const out: string[] = [];
     const err: string[] = [];
     const code = await runCli(["dashboard", "--open"], { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), openUrl: (u) => opened.push(u), ...extra });
@@ -114,6 +116,19 @@ describe("orchid dashboard --open", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("orchid supervise --dashboard 7420");
     expect(opened).toEqual([]);
+  });
+
+  // #188: the shell may set XDG_CONFIG_HOME where the service does not; the link is in the running Orchid's folder.
+  it("uses the folder the running Orchid recorded, whatever this shell's XDG_CONFIG_HOME says", async () => {
+    const home = tempDir();
+    const service = config();
+    recordRunningUserDir({ XDG_CONFIG_HOME: service }, "linux", home);
+    const { file } = await dashboard(tempRepo(), linkIn(service));
+    const link = readFileSync(file, "utf8").trim();
+    const opened: string[] = [];
+    const r = await open({ XDG_CONFIG_HOME: config() }, opened, { home });
+    expect(r.code).toBe(0);
+    expect(opened).toEqual([link]);
   });
 
   it("is refused in an agent's environment, and the daemon never runs it for an agent", async () => {
@@ -204,7 +219,10 @@ describe("opening the browser without the link on a command line", () => {
   it("hands the page's path to xdg-open, open or start, never the link", () => {
     expect(browserCommand("/c/o.html", "linux")).toEqual(["xdg-open", ["/c/o.html"]]);
     expect(browserCommand("/c/o.html", "darwin")).toEqual(["open", ["/c/o.html"]]);
-    expect(browserCommand("C:\\o.html", "win32")).toEqual(["cmd", ["/c", "start", "", "C:\\o.html"]]);
+    // #188: never through cmd.exe, which reads a `&` in the path (a profile folder named A&B) as a second command.
+    expect(browserCommand("C:\\Users\\A&B\\o.html", "win32")).toEqual([windowsProgram("explorer.exe", "win32"), ["C:\\Users\\A&B\\o.html"]]);
+    // By its absolute path in the Windows folder, never a bare name looked up in the working folder (#237).
+    expect(path.win32.isAbsolute(browserCommand("C:\\o.html", "win32")[0])).toBe(true);
   });
 });
 

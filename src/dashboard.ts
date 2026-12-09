@@ -65,6 +65,8 @@ export interface DashboardOptions {
   accessKey?: StoredKey;
   /** How long the first wrong key waits for its answer (default WRONG_KEY_DELAY_MS; tests pass 0). */
   wrongKeyDelayMs?: number;
+  /** The wrong-key record, for tests to watch its holds (default: a new one with wrongKeyDelayMs). */
+  wrongKeys?: WrongKeys;
   /** The clock, for tests. */
   now?: () => number;
 }
@@ -130,7 +132,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   /** The unused one-time code, if any, and when it stops working: one at a time, as the file holds one. */
   let pending: { code: Buffer; until: number; timer: NodeJS.Timeout } | undefined;
   const sessions = new Sessions(now);
-  const wrongKeys = new WrongKeys(now, options.wrongKeyDelayMs);
+  const wrongKeys = options.wrongKeys ?? new WrongKeys(now, options.wrongKeyDelayMs);
   let requestTimer: NodeJS.Timeout | undefined;
   let cookieName = "orchid_dashboard";
   let address = "";
@@ -250,13 +252,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     if (!typed || !keyMatches(typed, accessKey!)) {
       // A wrong key waits, longer each time from the same address; a right one never does (src/dashboard-access.ts).
       const hold = wrongKeys.fail(req.socket.remoteAddress ?? "");
-      if (hold > 0) {
-        try {
-          await new Promise((r) => setTimeout(r, hold));
-        } finally {
-          wrongKeys.release();
-        }
-      }
+      await wrongKeys.hold(hold);
       return redirect(res, "/login?n=wrong");
     }
     // Only a session a one-time link opens may act; a key session reads (#167 adds its actions).
@@ -332,6 +328,8 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   server.close = ((cb?: (err?: Error) => void) => {
     if (running === me) running = undefined;
     clearInterval(requestTimer);
+    // Held wrong keys are answered now: a hold never delays stopping Orchid (#261).
+    wrongKeys.stop();
     dropLink();
     return close(cb);
   }) as typeof server.close;

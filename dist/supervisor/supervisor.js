@@ -2,7 +2,7 @@ import { questionTaskId, reminderPings } from "../ledger/questions.js";
 import { everyTick, isClosedDbError } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
-import { credentialPaths, hiddenRead, sandboxPlan } from "../authority/sandbox.js";
+import { credentialPaths, hiddenRead } from "../authority/sandbox.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { learnRatio } from "../streams/ratio.js";
 import { randomUUID } from "node:crypto";
@@ -27,7 +27,7 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, idleState, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { approve, backupTick, before, prepareSandbox, sandboxInput, WRITING_TOOLS } from "./sandboxing.js";
+import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 /**
  * Which agent a session's call is: a worker's own session is always that worker; in the
@@ -211,7 +211,14 @@ export class Supervisor {
             this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
             this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
         }
-        const next = sandboxPlan(sandboxInput(root, this.options.config, { supported: true, missing: [] }, this.ledger, this.ownEnv()));
+        let next;
+        try {
+            next = planSandbox(root, this.options.config, { supported: true, missing: [] }, this.ledger, this.ownEnv());
+        }
+        catch (err) {
+            this.alertOnce("sandbox-update", `Orchid could not update the running session's sandbox: ${err.message}`);
+            return;
+        }
         if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings))
             return;
         this.sandboxPlan = next;
@@ -543,6 +550,7 @@ export class Supervisor {
             }
         }
         // The OS sandbox (#80): set up for it, or refuse to start agents without it (fail closed).
+        // It makes the secrets file first (planSandbox); a failure there stops the start, as any other here does.
         const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, this.ledger, this.ownEnv());
         this.ledger.setSetting(MODE_SETTING, plan.mode);
         this.sandboxPlan = plan;

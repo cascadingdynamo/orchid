@@ -7,8 +7,7 @@ import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } 
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
-import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
-import { orchidEnvFile } from "../setup/env.js";
+import { appMenuDirs, envFileDenies, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
 import { lockfilesIn } from "../setup/lockfile.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
@@ -94,22 +93,33 @@ export function expandHome(p, home = os.homedir()) {
 /**
  * The credential paths, absolute: CREDENTIAL_PATHS plus Orchid's private user folder wherever it
  * may be ($XDG_CONFIG_HOME/orchid, %APPDATA%\orchid), from the same helper
- * the write side uses (src/setup/user-paths.ts), and the secrets file itself where ORCHID_ENV_FILE
- * puts it elsewhere (it holds the GitHub token, #80). Also Orchid's machine state wherever it may
+ * the write side uses (src/setup/user-paths.ts), and the secrets file where ORCHID_ENV_FILE puts it
+ * elsewhere (it holds the GitHub token, #80), with its folder when that is the file's own,
+ * else the file alone (envFileDenies, #303; `places` are the folders that must stay reachable: the
+ * project, its worktrees, what agents may write). Also Orchid's machine state wherever it may
  * be, and the account database (spend and usage of every project) and job queue with their SQLite
  * side files where ORCHID_ACCOUNT_DB and ORCHID_JOBS_DB put them elsewhere (#221): resolved by the
  * same helpers that open them, so the hidden file is the opened one.
  */
-export function credentialPaths(env = process.env, home = os.homedir()) {
-    return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), path.resolve(orchidEnvFile(env)), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
+export function credentialPaths(env = process.env, home = os.homedir(), places = []) {
+    return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), ...envFileDenies(env, home, places), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
 }
 /**
- * Folders no agent writes, in the sandbox (denyWrite) and in every mode's refusals: the app menu,
- * where an entry's Exec runs as the owner, and Orchid's machine state, which holds the empty folder
- * git takes hooks from on Windows and tools run in (src/setup/empty-dir.ts, #184).
+ * Folders no agent writes, in the sandbox (denyWrite, which wins over the owner's extraWrite) and
+ * in every mode's refusals: the app menu, where an entry's Exec runs as the owner; Orchid's
+ * machine state, which holds the empty folder git takes hooks from on Windows and tools run in
+ * (src/setup/empty-dir.ts, #184); and Orchid's private files (#303): its folder wherever it may
+ * be, the folder the running Orchid recorded, and the secrets file (as credentialPaths). An agent
+ * that wrote there could point the owner's commands at a folder it reads, or plant settings.
  */
-export function writeDeniedPaths(env = process.env, home = os.homedir()) {
-    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home)])];
+export function writeDeniedPaths(env = process.env, home = os.homedir(), places = []) {
+    const running = runningUserDir(home);
+    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places)])];
+}
+/** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
+export function privateWriteDenied(env = process.env, home = os.homedir(), places = []) {
+    const running = runningUserDir(home);
+    return [...new Set([...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places)])];
 }
 /**
  * Whether `file` is one of `list` (or under one), judged where it really leads and as written;
@@ -138,18 +148,42 @@ function pathUnder(file, list, home, allowed, unresolved = "hit") {
     return judge(real) ?? judge(path.resolve(raw));
 }
 /** Whether `file` is one of the credential paths (or under one), for restricted mode and the Read tool. */
-export function credentialPath(file, extra = [], home = os.homedir(), allowed = [], env = process.env) {
-    return pathUnder(file, [...credentialPaths(env, home), ...extra], home, allowed);
+export function credentialPath(file, extra = [], home = os.homedir(), allowed = [], env = process.env, places = []) {
+    return pathUnder(file, [...credentialPaths(env, home, places), ...extra], home, allowed);
 }
 /** Whether `file` is in a folder no agent writes (writeDeniedPaths), for the Write/Edit tools and Bash. */
-export function writeDeniedPath(file, env = process.env, home = os.homedir()) {
+export function writeDeniedPath(file, env = process.env, home = os.homedir(), places = []) {
     // An unresolvable path is refused by the edit and shell checks, with their own reason.
-    return pathUnder(file, writeDeniedPaths(env, home), home, [], "pass");
+    return pathUnder(file, writeDeniedPaths(env, home, places), home, [], "pass");
 }
 /** Where a project's stream worktrees go: `<project>-worktrees/` next to it, like `<project>-checks/`. */
 export { worktreesRoot };
 export function checksRoot(root) {
     return path.join(path.dirname(root), `${path.basename(root)}-checks`);
+}
+/**
+ * What agents of one project may write, without a session's narrowing: every place in the
+ * project's two areas, their package caches, the temp folder and the owner's extraWrite. The
+ * doctor and the tool checks use it; a session's sandbox writes only its own place and cache.
+ */
+export function projectWritable(root, extraWrite, home = os.homedir(), tmp = os.tmpdir()) {
+    return [...placesIn(root, "worktrees"), ...placesIn(root, "checks"), agentCacheDir(root), tmp, ...extraWrite.map((p) => expandHome(p, home))];
+}
+/**
+ * What must stay reachable to a project's agents, so a secrets file beside it is denied by name,
+ * never its whole folder (#303): the project, its worktrees and checks areas, and `writable` (what
+ * agents write). The sandbox plan, the tool checks and the doctor all pass this to the deny side.
+ */
+export function agentReach(root, writable) {
+    return [root, worktreesRoot(root), checksRoot(root), ...writable];
+}
+/**
+ * The areas agents can write in, wholes: the worktrees and checks areas (every place is in one),
+ * the temp folder and the owner's extraWrite. A secrets file inside one is open to a rename of a
+ * folder above it, which on Linux carries the file out from under a mask by name (#303 review).
+ */
+export function agentWriteAreas(root, extraWrite, home = os.homedir(), tmp = os.tmpdir()) {
+    return [worktreesRoot(root), checksRoot(root), tmp, ...extraWrite.map((p) => expandHome(p, home))];
 }
 /** Agents' own package caches, so a poisoned cache never reaches the owner's own npm or tools. */
 export function agentCacheDir(root) {
@@ -364,10 +398,12 @@ export function sandboxPlan(input) {
     // Claude Code files the orchestrator's session reads from its cwd.
     const place = orchestratorPlace(root);
     const planEnv = input.env ?? process.env;
+    // What must stay reachable, so a secrets file beside it is denied by name, not its folder (#303).
+    const reach = agentReach(root, allowWrite);
     // A worker's own place: the owner's local Claude Code files Orchid copied in (#265) stay its own,
     // while the project's tracked Claude Code files there are the worker's to change.
     const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
-    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home)];
+    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach)];
     // Other projects next to this one stay unread; this project, its worktrees and checks do not.
     const parent = path.dirname(root);
     // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
@@ -384,7 +420,7 @@ export function sandboxPlan(input) {
     const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
     // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
     const run = session ? [path.join(root, ".orchid", "run")] : [];
-    const denyRead = [...credentialPaths(planEnv, home), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
+    const denyRead = [...credentialPaths(planEnv, home, reach), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
     // Claude Code sources its shell snapshot from ~/.claude before each command.
     // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
     const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];

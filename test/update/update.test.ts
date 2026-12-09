@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyReady, restoreLedgerBackups, runKeeper } from "../../src/update/keeper.js";
 import { applyUpdate, describePlan, planUpdate, readUpdateState, realShell, RESTART_CODE, writeUpdateState, type Shell } from "../../src/update/update.js";
+import { EXIT_CONFIG } from "../../src/setup/setup-problem.js";
 import { claudeVersionProblem, compareVersions, parseClaudeVersion } from "../../src/update/versions.js";
 import { runCli } from "../../src/cli/app.js";
 import { git, tempDir } from "../helpers.js";
@@ -118,6 +119,20 @@ describe("orchid update", () => {
 });
 
 describe("keeper", () => {
+  // #303 review, round 4 (N5): a setup problem (a bad secrets file) is not a crash to restart.
+  it("stops, without restarting, when Orchid exits on a setup problem", async () => {
+    const c = checkout();
+    const exits = [1, EXIT_CONFIG, 0];
+    const logs: string[] = [];
+    let spawned = 0;
+    const code = await runKeeper({ spawnChild: async () => (spawned++, exits.shift()!), shell: shell().s, root: c.root, env: c.env, log: (t) => logs.push(t) });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(spawned).toBe(2);
+    expect(logs.join("\n")).toContain("Orchid exited with 1; restarting (1).");
+    expect(logs.join("\n")).toContain("Orchid stopped on a setup problem");
+    expect(logs.join("\n")).not.toContain("restarting (2)");
+  });
+
   it("applies a ready update on a restart exit, and rolls back a version that dies at once", async () => {
     const c = checkout();
     const from = git(c.root, "rev-parse", "HEAD");
@@ -143,6 +158,21 @@ describe("keeper", () => {
     expect(heads).toEqual([from, to, from]);
     expect(readUpdateState(c.env)).toMatchObject({ status: "rolled-back", announced: false });
     expect(logs.join("\n")).toContain("rolling back");
+  });
+
+  it("a setup problem right after an update stops the keeper and does not roll the update back", async () => {
+    const c = checkout();
+    const from = git(c.root, "rev-parse", "HEAD");
+    const to = c.commit("src/a.ts", "x\n", "feature");
+    git(c.root, "fetch", "-q", "origin");
+    const { s, calls } = shell();
+    writeUpdateState({ status: "applied", from, to, allowMigration: false, pluginOnly: false, requestedAt: "", appliedAt: new Date().toISOString(), projects: [] }, c.env);
+    const logs: string[] = [];
+    const code = await runKeeper({ spawnChild: async () => EXIT_CONFIG, shell: s, root: c.root, env: c.env, log: (t) => logs.push(t) });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(readUpdateState(c.env)).toMatchObject({ status: "applied" });
+    expect(logs.join("\n")).not.toContain("rolling back");
+    expect(calls).toEqual([]);
   });
 
   // A child ended by a closed output pipe (#271) is restarted, never taken for a clean stop (exit 0,

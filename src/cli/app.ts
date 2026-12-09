@@ -32,7 +32,8 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
-import { gateMode, loadConfig, type OrchidConfig } from "../config.js";
+import { ConfigError, gateMode, loadConfig, type OrchidConfig } from "../config.js";
+import { EXIT_CONFIG, SetupProblem } from "../setup/setup-problem.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
@@ -142,6 +143,8 @@ export interface CliDeps {
   releases?: ReleasePublisher;
   /** Tells a live worktree-setup claim from a dead one; tests pass a fake. */
   processes?: ProcessProbe;
+  /** Your home folder (default os.homedir()), where the running Orchid records its private folder; tests pass their own. */
+  home?: string;
   /** Pull requests for `orchid stream pr` and `stream merge`; default the project's forge. */
   pulls?: PullRequests;
   /**
@@ -1928,6 +1931,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   let hookExit = 0;
+  /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
+  let supervising = false;
 
   program
     .command("run [kind] [command...]")
@@ -2486,6 +2491,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerActorCommands(program, { deps, open, json });
   registerUndoCommands(program, { deps, open });
 
+  /** The private folder the owner's dashboard commands share with the running Orchid (src/setup/user-paths.ts). */
+  const ownerDir = async () => (await import("../setup/user-paths.js")).ownerUserDir(deps.env, process.platform, deps.home);
+
   program
     .command("skills")
     .description("Skills Orchid's agents can use, as the last supervised session loaded them (else read from disk, as a guess), and the plugins, flagging missing required ones.")
@@ -2538,7 +2546,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // The owner's own terminal or app menu only: an agent never gets the link, nor asks for one.
         if (isAgentEnv(deps.env)) throw new Error("Only the owner opens the dashboard signed in; agents cannot run `orchid dashboard --open`.");
         const { dashboardLinkFile, openDashboard, openInBrowser } = await import("../dashboard-link.js");
-        const file = dashboardLinkFile(deps.env);
+        const file = dashboardLinkFile(deps.env, await ownerDir());
         // The link goes to the browser through a private page, never on a command line; the page goes once the link is used.
         const openUrl = deps.openUrl ?? ((url: string) => openInBrowser(url, path.dirname(file), { until: () => !existsSync(file) }));
         const opened = await openDashboard({ file, openUrl, waitMs: deps.dashboardWaitMs });
@@ -2548,7 +2556,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       if (!opts.link) {
         const { dashboardSettingsFile, readDashboardSettings, whoCanSee } = await import("../dashboard-settings.js");
-        deps.out(whoCanSee(readDashboardSettings(dashboardSettingsFile(deps.env))));
+        deps.out(whoCanSee(readDashboardSettings(dashboardSettingsFile(deps.env, await ownerDir()))));
         deps.out("Open it with `orchid dashboard --open`; turn it on or off with `orchid dashboard on` or `orchid dashboard off`.");
         return;
       }
@@ -2560,6 +2568,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   // The dashboard setting (src/dashboard-settings.ts): a file in Orchid's private folder, which agents can neither read nor write.
+  // The folder is the running Orchid's (ownerUserDir), so a shell with another XDG_CONFIG_HOME meets it there (#188).
   const settingFor = async (what: string) => {
     if (isAgentEnv(deps.env)) throw new Error(`\`orchid dashboard ${what}\` is for the owner's own terminal; agents cannot run it.`);
     return import("../dashboard-settings.js");
@@ -2574,7 +2583,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--host <names>", "other names the page answers to, comma-separated, such as your Tailscale or reverse-proxy name; needs the access key; empty to clear")
     .action(async (o: { port?: number; network?: boolean; thisComputerOnly?: boolean; host?: string }) => {
       const { dashboardSettingsFile, readDashboardSettings, writeDashboardSettings, whoCanSee, NO_KEY_REFUSAL, HOSTS_NEED_KEY } = await settingFor("on");
-      const file = dashboardSettingsFile(deps.env);
+      const file = dashboardSettingsFile(deps.env, await ownerDir());
       const was = readDashboardSettings(file);
       if (o.network && o.thisComputerOnly) throw new Error("Choose one: --network or --this-computer-only.");
       if (o.port !== undefined && (o.port < 1 || o.port > 65535)) throw new Error("The port must be between 1 and 65535.");
@@ -2596,7 +2605,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Serve no dashboard: a running Orchid closes it, open tabs included.")
     .action(async () => {
       const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("off");
-      deps.out(whoCanSee(writeDashboardSettings(dashboardSettingsFile(deps.env), { on: false })));
+      deps.out(whoCanSee(writeDashboardSettings(dashboardSettingsFile(deps.env, await ownerDir()), { on: false })));
       deps.out(FOLLOWS);
     });
   dashboard
@@ -2605,7 +2614,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--remove", "remove the key: the dashboard is then served on this computer only, at 127.0.0.1, and the names for a proxy are cleared")
     .action(async (o: { remove?: boolean }) => {
       const { dashboardSettingsFile, writeDashboardSettings, whoCanSee } = await settingFor("key");
-      const file = dashboardSettingsFile(deps.env);
+      const file = dashboardSettingsFile(deps.env, await ownerDir());
       if (o.remove) {
         deps.out(whoCanSee(writeDashboardSettings(file, { key: undefined, network: false, hosts: [] })));
         deps.out(FOLLOWS);
@@ -2654,7 +2663,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         });
         return;
       }
+      supervising = true;
       const { startDaemon, loadProjects } = await import("../daemon.js");
+      // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
+      const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
+      recordRunningUserDir(deps.env, process.platform, deps.home);
       // One Claude login is shared by every project on the machine: pace and cap across them all.
       // Sessions inherit this, so `orchid stream open` in any project sees the same account.
       if (!deps.env.ORCHID_ACCOUNT_DB) {
@@ -2671,7 +2684,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const env = withOrchidEnv(deps.env);
         const need = (k: string) => {
           const v = env[k];
-          if (!v) throw new Error(`Missing ${k}. Run orchid setup --discord, or start with --no-discord.`);
+          if (!v) throw new SetupProblem(`Missing ${k}. Run orchid setup --discord, or start with --no-discord.`);
           return v;
         };
         const { DiscordJsChatClient } = await import("../discord/discordjs.js");
@@ -2755,9 +2768,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       deps.out(restarting ? "Stopping for the update..." : "Stopping...");
       if (restarting) hookExit = RESTART_CODE;
-      server?.close();
+      // The page first, every connection with it, so nothing on it acts while the rest stops (the same close `orchid dashboard off` uses).
+      if (server) await (await import("../dashboard-host.js")).closeNow(server);
       await follower?.stop();
       await daemon.stop();
+      // A clean stop takes its record away, so no later command trusts a folder no Orchid uses (#303).
+      clearRunningUserDir(deps.home);
     });
 
   try {
@@ -2774,6 +2790,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return r.code;
     }
     deps.err(`orchid: ${(err as Error).message}`);
+    // A setup problem (a bad secrets file, a bad config, missing Discord values) stops Orchid for
+    // good: a restart would only repeat it (src/setup/setup-problem.ts).
+    if (supervising && (err instanceof SetupProblem || err instanceof ConfigError)) {
+      (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+      deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
+      return EXIT_CONFIG;
+    }
     return 1;
   } finally {
     project?.close();

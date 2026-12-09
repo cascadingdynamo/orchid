@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { JobQueue } from "../src/jobs/queue.js";
 import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
@@ -29,6 +29,17 @@ export async function runCleanups(list: (() => void | Promise<void>)[]): Promise
     }
   }
   if (errors.length) throw errors[0];
+}
+
+/**
+ * Point os.homedir() at `home` for the rest of the test, on every OS: it reads HOME on Linux and
+ * macOS and USERPROFILE on Windows, so stubbing HOME alone changes nothing there (#317, tests that
+ * depend on the host). The caller undoes it with vi.unstubAllEnvs(). A guard in
+ * test/env/isolation.test.ts keeps tests from stubbing HOME alone.
+ */
+export function stubHome(home: string): void {
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
 }
 
 /**

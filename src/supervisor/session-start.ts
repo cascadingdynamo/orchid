@@ -26,7 +26,7 @@ export interface SessionStartInput {
   sessionId: string;
   systemPromptAppend: string;
   firstMessage: string;
-  /** The session's sandbox plan (sandboxInput in sandboxing.ts): its settings and its caches' environment. */
+  /** The session's sandbox plan (planSandbox in sandboxing.ts): its settings and its caches' environment. */
   plan: SandboxPlan;
   /** Who the session is and where Orchid's files are; the rest of its environment comes from the config and the plan. */
   env: Omit<SessionEnvInput, "config" | "planEnv" | "pluginDir">;
