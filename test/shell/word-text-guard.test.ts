@@ -164,7 +164,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/sandbox.ts", "const holdsTmp = toTmp === \"\" || (!toTmp.startsWith(\"..\") && !path.isAbs"],
     ["authority/sandbox.ts", "const siblings = underHome && !underHome.startsWith(\"..\") && !path.isAbs"],
     ["authority/sandbox.ts", "const sockets = linux ? socketDenies(planEnv).filter((p) => p !== tmp &&"],
-    ["authority/tags.ts", "return t.includes(\":\") || RESERVED_NAMES.has(t) || t.startsWith(\"owner\")"],
+    ["authority/actor.ts", "return t.includes(\":\") || RESERVED_NAMES.includes(t) || t.startsWith(\"owner\")"],
     ["authority/watch.ts", "const archive = q?.agent_id?.startsWith(\"archive:\") ? \" Archived files m"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "not a command word: a path Orchid resolved, a name from Orchid's own tables or config, a line a program printed, or text Orchid wrote" })),
   ...([
