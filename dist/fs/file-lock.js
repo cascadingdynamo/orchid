@@ -1,18 +1,29 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe } from "../jobs/process-probe.js";
+import { inodeText } from "./identity.js";
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const HOLDER = "holder";
+const SWEEP_MS = 60_000;
 function sleep(ms) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-/** The holder text of the lock folder `lock`, or undefined when there is none to read. */
-function read(lock) {
+function see(lock) {
     try {
-        return readFileSync(path.join(lock, HOLDER), "utf8");
+        const s = lstatSync(lock, { bigint: true });
+        return { kind: s.isDirectory() ? "dir" : "file", id: `${inodeText(s)}:${s.birthtimeNs}:${s.mtimeNs}:${s.isDirectory()}`, mtimeMs: Number(s.mtimeMs) };
+    }
+    catch {
+        return undefined;
+    }
+}
+/** The holder text at `lock`, or undefined when there is none to read. */
+function read(lock, kind = "dir") {
+    try {
+        return readFileSync(kind === "dir" ? path.join(lock, HOLDER) : lock, "utf8");
     }
     catch {
         return undefined;
@@ -21,18 +32,24 @@ function read(lock) {
 function parse(text) {
     try {
         const h = JSON.parse(text ?? "");
-        return typeof h.pid === "number" && typeof h.host === "string" && typeof h.start === "string" && typeof h.token === "string" && /^[0-9a-f]+$/.test(h.token) ? h : undefined;
+        if (!(typeof h.pid === "number" && typeof h.host === "string" && typeof h.token === "string" && /^[0-9a-f]+$/.test(h.token)))
+            return undefined;
+        // A start in a form this reader does not give (an earlier form's) is not one it can check.
+        return { ...h, start: typeof h.start === "string" && /^(linux|darwin):/.test(h.start) ? h.start : "" };
     }
     catch {
         return undefined;
     }
 }
+const runPs = (args, options) => execFileSync("/bin/ps", args, { ...options, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+/** The environment `ps` runs in: fixed, so its text does not depend on who asks (locale, time zone). */
+export const PS_ENV = { LC_ALL: "C", LANG: "C", TZ: "UTC0", PATH: "/usr/bin:/bin" };
 /**
- * A process's start, read the same way for this process and any other, or undefined where it
- * cannot be read. Never from the wall clock: Linux gives the boot id and the start in clock ticks
- * since boot; macOS gives the start ps reports, kept as the text ps prints.
+ * A process's start, read the same way for this process and any other, in a fixed environment,
+ * or undefined where it cannot be read. Never from the wall clock: Linux gives the boot id and the
+ * start in clock ticks since boot; macOS the start `ps` prints in the C locale and UTC.
  */
-export function processStart(pid, platform = process.platform) {
+export function processStart(pid, platform = process.platform, ps = runPs) {
     if (platform === "linux") {
         const ticks = osProcessProbe.startToken(pid);
         let boot;
@@ -46,7 +63,7 @@ export function processStart(pid, platform = process.platform) {
     }
     if (platform === "darwin") {
         try {
-            const out = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+            const out = ps(["-o", "lstart=", "-p", String(pid)], { env: { ...PS_ENV } }).trim();
             return out ? `darwin:${out}` : undefined;
         }
         catch {
@@ -81,11 +98,8 @@ export function holderGone(h, startOf = processStart) {
     const now = startOf(h.pid);
     return now !== undefined && now !== h.start;
 }
-/**
- * Make the lock folder `lock` holding `text`, only if there is none: built under a temporary name,
- * renamed into place. False when a lock is there.
- */
-function exclusiveCreate(lock, text, token) {
+/** Make the lock folder `lock` holding `text`, only if nothing is there. False when something is. */
+function exclusiveCreate(lock, text, token, io) {
     const tmp = `${lock}.${token}.tmp`;
     mkdirSync(tmp, { mode: 0o700 });
     try {
@@ -96,13 +110,17 @@ function exclusiveCreate(lock, text, token) {
         finally {
             closeSync(fd);
         }
-        renameSync(tmp, lock);
+        io.rename(tmp, lock);
         return true;
     }
     catch (err) {
         const code = err.code;
-        // A lock folder is never empty, so the rename fails onto one: ENOTEMPTY or EEXIST (POSIX), EPERM (Windows).
-        if (code === "ENOTEMPTY" || code === "EEXIST" || (code === "EPERM" && existsSync(lock)))
+        // Something at the lock's name: a lock folder (never empty: ENOTEMPTY or EEXIST on POSIX), a
+        // file (ENOTDIR, EEXIST), or anything on Windows (EPERM, EACCES). ENOENT: the sweep took our
+        // temporary folder (only after a clock step); try again.
+        // Any of these may also mean the lock was moved aside between the rename and a look at it:
+        // false either way, and the caller tries again until its wait runs out.
+        if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR" || code === "EPERM" || code === "EACCES" || code === "EISDIR")
             return false;
         throw err;
     }
@@ -110,75 +128,145 @@ function exclusiveCreate(lock, text, token) {
         rmSync(tmp, { recursive: true, force: true });
     }
 }
-/** Remove the lock folder `lock`, which holds `text`: moved aside under a name of our own, then deleted. */
-function remove(lock, text, token) {
-    if (read(lock) !== text)
-        return;
+const RETRY = new Set(["EPERM", "EACCES", "EBUSY"]);
+/**
+ * Remove what is at `lock` while `still(seen, text)` says it is the one meant: moved aside under a
+ * name of our own, then deleted. The rename is retried for `io.releaseMs` (Windows refuses it while
+ * a file in the folder is open); false when what is there is another one, and an error when it
+ * cannot be moved.
+ */
+function remove(lock, still, token, io) {
     const aside = `${lock}.${token}.gone`;
-    try {
-        renameSync(lock, aside);
-    }
-    catch {
-        return;
+    const until = Date.now() + io.releaseMs;
+    for (let pause = 5;; pause = Math.min(pause * 2, 200)) {
+        const seen = see(lock);
+        if (!seen || !still(seen, read(lock, seen.kind)))
+            return false;
+        try {
+            io.rename(lock, aside);
+            break;
+        }
+        catch (err) {
+            const code = err.code ?? "";
+            if (code === "ENOENT")
+                return false;
+            if (!RETRY.has(code) || Date.now() >= until)
+                throw new Error(`Orchid could not remove the lock ${lock} (${code || err.message}); other Orchid processes wait for it until it is removed.`, { cause: err });
+            sleep(pause);
+        }
     }
     rmSync(aside, { recursive: true, force: true });
+    return true;
 }
 function me() {
     return { pid: process.pid, host: os.hostname(), start: ownStart(), token: randomBytes(12).toString("hex") };
 }
+/** Whether what is at a lock's name is gone: a holder provably gone, or something that says nothing and is older than the grace. */
+function judge(seen, text, io) {
+    const h = parse(text);
+    if (h)
+        return holderGone(h);
+    return Date.now() - seen.mtimeMs > io.graceMs;
+}
+/** The name of a lock's takeover marker: for its token, or for what it is on disk when it names none. */
+function markerOf(lock, seen, text) {
+    const token = parse(text)?.token ?? `x${createHash("sha256").update(`${seen.id}\0${text ?? ""}`).digest("hex").slice(0, 24)}`;
+    return `${lock}.takeover-${token}`;
+}
 /**
- * Remove `lock`, which held `held` (text) whose holder is gone, if this process wins the right to:
- * the exclusive create of a marker named for its token. False when another process has it.
+ * Remove `lock`, seen as `seen` holding `held`, if this process wins the right to: the exclusive
+ * create of its marker. False when another process has it.
  */
-function takeOver(lock, held, holder, depth = 0) {
+function takeOver(lock, seen, held, io, depth = 0) {
     if (depth > 8)
         return false;
-    const marker = `${lock}.takeover-${holder.token}`;
+    const marker = markerOf(lock, seen, held);
     const mine = me();
     const text = JSON.stringify(mine);
-    if (!exclusiveCreate(marker, text, mine.token)) {
+    if (!exclusiveCreate(marker, text, mine.token, io)) {
         // Another taker has it, or one died holding it: that marker is taken over the same way.
-        const other = read(marker);
-        const h = parse(other);
-        if (other !== undefined && h && holderGone(h))
-            takeOver(marker, other, h, depth + 1);
+        const ms = see(marker);
+        const other = ms && read(marker, ms.kind);
+        if (ms && judge(ms, other, io))
+            takeOver(marker, ms, other, io, depth + 1);
         return false;
     }
     try {
-        remove(lock, held, mine.token);
+        remove(lock, (s, t) => s.id === seen.id && t === held, mine.token, io);
     }
     finally {
-        remove(marker, text, mine.token);
+        remove(marker, (_, t) => t === text, mine.token, io);
     }
     return true;
 }
+/** Delete temporary and moved-aside folders of `lock` a crash left, and gone takeover markers. */
+function sweep(lock, io) {
+    const dir = path.dirname(lock);
+    const base = `${path.basename(lock)}.`;
+    let names;
+    try {
+        names = readdirSync(dir).filter((n) => n.startsWith(base));
+    }
+    catch {
+        return;
+    }
+    for (const n of names) {
+        const p = path.join(dir, n);
+        const seen = see(p);
+        if (!seen)
+            continue;
+        if (/\.(tmp|gone)$/.test(n)) {
+            if (Date.now() - seen.mtimeMs > SWEEP_MS)
+                rmSync(p, { recursive: true, force: true });
+        }
+        else if (n.slice(base.length).startsWith("takeover-")) {
+            const text = read(p, seen.kind);
+            if (judge(seen, text, io))
+                takeOver(p, seen, text, io, 1);
+        }
+    }
+}
 /** Run `fn` holding the lock `lock` (a folder made beside what it guards, e.g. `<file>.lock`). */
 export function withFileLock(lock, fn, options = {}) {
+    const io = { rename: options.rename ?? renameSync, graceMs: options.graceMs ?? 10_000, releaseMs: options.releaseMs ?? 2_000 };
     const waitMs = options.waitMs ?? 30_000;
     const self = me();
     const text = JSON.stringify(self);
-    // The wait's own limit; never part of judging a holder.
+    // The wait's own limit; never part of judging a holder that names its process.
     const deadline = Date.now() + waitMs;
-    // Whether a holder is gone is asked once per lock seen, not on every sleep (it may start a process).
+    let last;
+    // The holder is read when the lock on disk is another one, and otherwise a few times a second,
+    // not on every sleep: on Windows an open read blocks the holder's release. (A folder's identity
+    // alone cannot say it is another one: a new folder can get a removed one's inode and times.)
     let judged;
-    while (!exclusiveCreate(lock, text, self.token)) {
-        const held = read(lock);
-        if (held !== undefined) {
-            if (judged?.held !== held) {
-                const h = parse(held);
-                judged = { held, gone: !!h && holderGone(h) };
-            }
-            if (judged.gone && takeOver(lock, held, parse(held)))
+    while (!exclusiveCreate(lock, text, self.token, io)) {
+        const seen = see(lock);
+        if (seen && (judged?.id !== seen.id || Date.now() - judged.at >= 250)) {
+            judged = { id: seen.id, at: Date.now() };
+            const held = read(lock, seen.kind);
+            last = held;
+            if (judge(seen, held, io) && takeOver(lock, seen, held, io))
                 continue;
         }
         if (Date.now() >= deadline)
-            throw new Error(`Orchid waited ${Math.round(waitMs / 1000)} s for ${lock}, which another Orchid process holds (${held ?? "unreadable"}).`);
-        sleep(judged?.gone ? 2 : 20);
+            throw new Error(`Orchid waited ${Math.round(waitMs / 1000)} s for ${lock}, which another Orchid process holds (${last ?? "unreadable"}).`);
+        sleep(20);
     }
+    sweep(lock, io);
+    let result;
     try {
-        return fn();
+        result = fn();
     }
-    finally {
-        remove(lock, text, self.token);
+    catch (err) {
+        try {
+            remove(lock, (_, t) => t === text, self.token, io);
+        }
+        catch (lockErr) {
+            // The work's own error is the one thrown; the lock's is still told, never dropped.
+            process.emitWarning(lockErr.message, { code: "ORCHID_LOCK" });
+        }
+        throw err;
     }
+    remove(lock, (_, t) => t === text, self.token, io);
+    return result;
 }
