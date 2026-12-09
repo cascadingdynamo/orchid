@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
+import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { scratchDir } from "../git/scratch.js";
 import path from "node:path";
 import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { Ledger, type LedgerEvent, type Question } from "../ledger/ledger.js";
@@ -87,7 +87,7 @@ function isIntervention(e: LedgerEvent): boolean {
 
 export function measureLedger(file: string): LedgerMeasure {
   if (!existsSync(file)) throw new Error(`No ledger at ${file}.`);
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "orchid-measure-"));
+  const tmp = scratchDir("orchid-measure-");
   const copy = path.join(tmp, "orchid.db");
   // The log first, then the database: a checkpoint between the two moves pages from the log into
   // the database, so the database copied after it still holds them. Copied the other way round,

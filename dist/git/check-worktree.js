@@ -13,7 +13,7 @@ export function checkWorktreePath(root, name) {
     return path.join(path.dirname(root), `${path.basename(root)}-checks`, placeName(name));
 }
 export function checkWorktree(root, name, rev) {
-    const sha = execGit(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${rev}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const sha = execGit(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${rev}^{commit}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     // Made afresh each time, as a clone of its own (src/git/daemon-git.ts): Orchid runs no git in a
     // place an agent already had.
     return makePlace(root, "checks", placeName(name), { from: sha, snapshot: snapshotBeforeRemaking(root) });

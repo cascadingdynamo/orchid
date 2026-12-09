@@ -104,10 +104,12 @@ describe("orchid adopt", () => {
   it("drafts only configs that loadConfig accepts, with or without a remote or a test command", () => {
     const remotes: ProjectSurvey["remote"][] = [undefined, { host: "github.com", repo: "a/b", url: "" }, { host: "gitlab.com", repo: "g/s/p", url: "" }, { host: "git.example.com", repo: "a/b", url: "" }];
     const tagSets = [[], ["v1.0.0"], ["release-2.0.0"], ["2026.11.3"], ["alpha"]];
+    // One repository, its config written afresh for each draft: 60 repositories made this test slow
+    // enough to time out on a loaded machine, and none of the drafts needs its own.
+    const repo = tempRepo();
     for (const remote of remotes) {
       for (const testCommand of [undefined, "npm test", "pytest"]) {
         for (const tags of tagSets) {
-          const repo = tempRepo();
           const draft = draftConfig({ ...base, remote, testCommand, tags });
           writeFileSync(path.join(repo, CONFIG_FILE), JSON.stringify(draft, null, 2) + "\n");
           const what = JSON.stringify({ remote: remote?.host, testCommand, tags });

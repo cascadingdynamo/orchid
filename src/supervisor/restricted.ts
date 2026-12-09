@@ -7,7 +7,7 @@ import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/w
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
-import { GIT_LINE } from "../text/lines.js";
+import { configFileKeys } from "../git/daemon-git.js";
 
 /**
  * Restricted mode: agents run without the OS sandbox (native Windows, or the owner set
@@ -68,9 +68,10 @@ export function allowEntryProblem(entry: string): string | undefined {
 /**
  * Programs the agent's repository makes git run: hooks (core.hooksPath, .git/hooks), fsmonitor,
  * filters, textconv and diff/merge drivers, pagers, editors and the like, from the place's own
- * config (which the agent can write). The owner's global config is the owner's own.
+ * config (which the agent can write). The owner's global config is the owner's own. `s`: a
+ * subsection may hold a CR, which git lists in the key (`credential.h\rx.helper`, #317 class 5).
  */
-const PROGRAM_KEYS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)|filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command)|diff\.external|merge\..+\.driver|gpg(\..+)?\.program|sequence\.editor|credential(\..+)?\.helper|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|include(if\..+)?\.path|alias\..+)=/i;
+const PROGRAM_KEYS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)|filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command)|diff\.external|merge\..+\.driver|gpg(\..+)?\.program|sequence\.editor|credential(\..+)?\.helper|pager\..+|interactive\.difffilter|uploadpack\.packobjectshook|gc\.recentobjectshook|include(if\..+)?\.path|alias\..+)=/is;
 
 export function gitRunsPrograms(place: string): string[] {
   const gitdir = path.join(place, ".git");
@@ -82,27 +83,14 @@ export function gitRunsPrograms(place: string): string[] {
     return [];
   }
   if (!isDir) return [`${gitdir} is not a folder, so Orchid cannot tell what git there runs`];
+  // Git reads its own config here (configFileKeys): a parser of Orchid's missed `[core] fsmonitor = x`
+  // on the header's line (#317, class 1). Includes are not followed: an include is itself reported.
   for (const f of ["config", "config.worktree"]) {
-    const text = read(path.join(gitdir, f)) ?? "";
-    // Split as git splits its config: at LF only (a CR before it dropped). A lone CR stays inside
-    // the line, so taking it for a break would put the keys after it in a section git never opened.
-    let section = "";
-    let continued = false;
-    for (const raw of text.split(GIT_LINE)) {
-      let line = raw.trim();
-      const head = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(.*)")?\s*\]/.exec(line);
-      // After a value ending in a backslash, git reads this line as more of that value; a section
-      // header here is one reading too many to be sure of, so the place is refused.
-      if (continued && line.startsWith("[")) found.push(`${path.join(gitdir, f)}: a value continues onto a section line, which Orchid cannot read with certainty`);
-      continued = /\\$/.test(line);
-      if (head) {
-        section = head[2] !== undefined ? `${head[1]}.${head[2]}` : head[1]!;
-        // git takes a key on the section line itself: `[core] fsmonitor = x`.
-        line = line.slice(head[0].length).trim();
-      }
-      const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(=|$)/.exec(line);
-      if (kv && PROGRAM_KEYS.test(`${section}.${kv[1]}=`)) found.push(`${section}.${kv[1]}`);
-    }
+    const file = path.join(gitdir, f);
+    if (read(file) === undefined) continue;
+    const keys = configFileKeys(file);
+    if (keys === undefined) found.push(`${file}, which git cannot read as config`);
+    else for (const k of keys) if (PROGRAM_KEYS.test(`${k}=`)) found.push(k);
   }
   try {
     for (const n of readdirSync(path.join(gitdir, "hooks"))) if (!n.endsWith(".sample")) found.push(`hook ${n}`);

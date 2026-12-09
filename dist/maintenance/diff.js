@@ -2,12 +2,12 @@ import { execGit } from "../git/daemon-git.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { mergeBase } from "../docs/docs.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 export const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|scala|sh)$/;
 export const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/;
 const git = (cwd, ...args) => {
     try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
+        return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
     }
     catch {
         return undefined;
@@ -23,7 +23,7 @@ export function branchChanges(cwd, base) {
     if (!b)
         return undefined;
     const status = new Map();
-    for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split(GIT_LINE)) {
+    for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split(GIT_OUTPUT)) {
         const [s, f] = line.split("\t");
         if (s && f && CODE_FILE.test(f))
             status.set(f, s);

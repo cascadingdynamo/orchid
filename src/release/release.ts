@@ -24,7 +24,7 @@ import {
   type Bump,
   type ParsedCommit,
 } from "./version.js";
-import { GIT_LINE, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 
 /**
  * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
@@ -33,7 +33,7 @@ import { GIT_LINE, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 
 function git(shell: Shell, root: string, args: string[]): string {
   const r = shell.run("git", args, root);
-  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}`);
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().split(GIT_OUTPUT)[0]}`);
   return r.stdout;
 }
 
@@ -150,7 +150,7 @@ export interface Tagged {
 /** Release tags reachable from HEAD that fit the scheme, oldest first. */
 export function releaseTags(shell: Shell, root: string, config: ReleaseConfig): Tagged[] {
   const out: Tagged[] = [];
-  const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split(GIT_LINE).map((t) => t.trim()).filter(Boolean);
+  const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split(GIT_OUTPUT).map((t) => t.trim()).filter(Boolean);
   for (const tag of list) {
     const version = tag.slice(config.tagPrefix.length);
     const split = splitVersion(config.scheme, version);
@@ -546,7 +546,7 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
       return { plan, released: false, steps };
     }
     if (pushed.code !== 0) {
-      step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split(GIT_LINE)[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
+      step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split(GIT_OUTPUT)[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
       return { plan, released: false, steps };
     }
     step(o.landsThroughPr ? `Pushed ${plan.tag} to ${config.remote}.` : `Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);

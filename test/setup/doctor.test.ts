@@ -17,7 +17,7 @@ function fakeShell(overrides: Partial<Record<string, { code: number; stdout: str
       const hit = Object.entries(overrides).find(([k]) => key.startsWith(k))?.[1];
       if (hit) return { stderr: "", ...hit };
       if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
-      if (key === "git --version") return { code: 0, stdout: "git version 2.45.0\n", stderr: "" };
+      if (key === "git --version") return { code: 0, stdout: "git version 2.47.1\n", stderr: "" };
       if (key === "claude --version") return { code: 0, stdout: "2.1.211 (Claude Code)\n", stderr: "" };
       if (key === "claude auth status") return { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }), stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
@@ -32,6 +32,15 @@ function repoWithConfig(config: object) {
 }
 
 const env = () => ({ ORCHID_ENV_FILE: path.join(tempDir(), ".env") });
+
+describe("orchid doctor and git's version", () => {
+  it("warns, never blocks, on a git older than 2.45.1, which fetches missing objects despite GIT_NO_LAZY_FETCH", () => {
+    const at = (v: string) => machineChecks({ root: repoWithConfig({}), env: env(), shell: fakeShell({ "git --version": { code: 0, stdout: `git version ${v}\n` } }) }).find((c) => c.name === "git");
+    for (const v of ["2.45.0", "2.39.5", "2.44.2.windows.1"]) expect(at(v), v).toMatchObject({ level: "warn", detail: expect.stringContaining("2.45.1"), fix: expect.any(String) });
+    for (const v of ["2.45.1", "2.46.0", "3.0.0", "2.55.0.windows.1"]) expect(at(v), v).toMatchObject({ level: "ok" });
+    expect(at("2.45.0")?.blocking).toBeFalsy();
+  });
+});
 
 describe("orchid doctor and the project config", () => {
   it("reports a bad config on its own line, once, and leaves the login check alone", () => {

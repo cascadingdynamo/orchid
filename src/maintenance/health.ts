@@ -8,7 +8,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
@@ -111,7 +111,7 @@ function listFiles(ctx: MeasureContext): string[] {
     return [];
   }
   const include = new RegExp(ctx.config.include);
-  return out.split(GIT_LINE).filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
+  return out.split(GIT_OUTPUT).filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
 }
 
 const defaultRun = (command: string, cwd: string): string => {

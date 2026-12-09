@@ -3,7 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-import { GIT_LINE } from "../text/lines.js";
+import { fileLine, GIT_OUTPUT } from "../text/lines.js";
 export { DEFAULT_IDENTITY, identityConfig } from "./identity-config.js";
 /**
  * Keeping a project's look consistent (Marc: "the identity belongs to the project; Orchid
@@ -142,7 +142,7 @@ export function writePreview(orchidDir, root, catalog, query) {
 // The done gate
 function git(cwd, ...args) {
     try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
         return undefined;
@@ -168,7 +168,7 @@ export function identityFindings(ledger, config, cwd) {
     const listed = git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`);
     if (listed === undefined)
         return { ...out, problem: `git could not list the files this branch changes since ${base.slice(0, 7)}` };
-    const status = listed.split(GIT_LINE).filter(Boolean);
+    const status = listed.split(GIT_OUTPUT).filter(Boolean);
     const changed = status.map((l) => {
         const [s, f] = l.split("\t");
         return { status: s, file: f };
@@ -191,7 +191,7 @@ export function identityFindings(ledger, config, cwd) {
                 out.problem ??= `git could not show what this branch changes in ${c.file}`;
                 continue;
             }
-            const added = diff.split(GIT_LINE).filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+            const added = diff.split(GIT_OUTPUT).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map(fileLine);
             for (const l of added) {
                 for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
                     const key = `${c.file}#${m[1]}`;

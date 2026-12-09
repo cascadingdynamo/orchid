@@ -7,7 +7,7 @@ import { ownsPath } from "../streams/next.js";
 import { branchChanges, CODE_FILE, commentText, TEST_FILE, type FileChange } from "./diff.js";
 import { importSpecifiers, resolveImport } from "./imports.js";
 import { GENERATED_OUTPUT } from "./health-config.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 const generated = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
 
@@ -44,8 +44,8 @@ function meaningful(text: string[], file: string): { line: number; text: string 
 
 function trackedCode(cwd: string): string[] {
   try {
-    return execGit(["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-      .split(GIT_LINE)
+    return execGit(["-C", cwd, "ls-files"], { cwd: cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+      .split(GIT_OUTPUT)
       .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
       .slice(0, 5000);
   } catch {

@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
+import { fromGit } from "./reported-path.js";
 /**
  * `p` (from `base`) where it really leads, links followed as the OS walks them (src/authority/
  * real-path.ts), so /var and /private/var compare equal and what is stored is what was checked:
@@ -132,7 +133,7 @@ export function mainRepoRoot(cwd) {
         return normalizePath(place.root);
     let commonDir;
     try {
-        commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+        commonDir = fromGit(execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim());
     }
     catch (err) {
         const stderr = String(err.stderr ?? "").trim();

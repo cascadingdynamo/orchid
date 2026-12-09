@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } fr
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampPaths, stampRefs } from "../../src/backup/stamp-cache.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 /** Set a file's mtime `seconds` into the past, so the coarse-timestamp rule trusts its stamp. */
 function age(file: string, seconds = 60): void {
@@ -92,10 +92,10 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
 
   it("gives no folders, so no stamp, when a .git file names nothing usable", () => {
     const dir = tempDir();
-    writeFileSync(path.join(dir, ".git"), "gitdir: nowhere\n");
+    writeGitFile(path.join(dir, ".git"), "gitdir: nowhere\n");
     expect(resolveGitDirs(dir)).toBeUndefined();
     expect(stampRefs(resolveGitDirs(dir), ["refs/heads"])).toBeUndefined();
-    writeFileSync(path.join(dir, ".git"), "not a gitfile\n");
+    writeGitFile(path.join(dir, ".git"), "not a gitfile\n");
     expect(resolveGitDirs(dir)).toBeUndefined();
   });
 

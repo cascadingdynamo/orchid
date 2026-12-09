@@ -12,7 +12,7 @@ import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 import type { BoundaryRule, PatternRule } from "./rules.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { fileLine, GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 export { DEFAULT_CHECKS, PATTERN_PRESETS, type BoundaryRule, type ChecksConfig, type PatternRule } from "./rules.js";
 
@@ -48,7 +48,7 @@ export interface CheckResult {
 
 /** Added lines per file between the merge base and the working tree. */
 export function addedLines(cwd: string, base?: string): { base?: string; added: Map<string, { line: number; text: string }[]> } {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
   let mergeBase: string | undefined;
   for (const b of baseRefs(base)) {
     try {
@@ -63,7 +63,7 @@ export function addedLines(cwd: string, base?: string): { base?: string; added: 
   const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", mergeBase);
   let file: string | undefined;
   let lineNo = 0;
-  for (const l of diff.split(GIT_LINE)) {
+  for (const l of diff.split(GIT_OUTPUT)) {
     if (l.startsWith("+++ ")) {
       file = l.startsWith("+++ b/") ? l.slice(6) : undefined;
       continue;
@@ -76,7 +76,8 @@ export function addedLines(cwd: string, base?: string): { base?: string; added: 
     if (!file || l.startsWith("---")) continue;
     if (l.startsWith("+")) {
       const list = added.get(file) ?? [];
-      list.push({ line: lineNo, text: l.slice(1) });
+      // The `+` line is the file's text, which LINE_BREAK reads in the edit hook: no CRLF's CR (#165).
+      list.push({ line: lineNo, text: fileLine(l.slice(1)) });
       added.set(file, list);
       lineNo++;
     }

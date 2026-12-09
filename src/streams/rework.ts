@@ -1,7 +1,7 @@
-import { spawnGit } from "../git/daemon-git.js";
+import { agentPlaceOf, historyCopy, spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger } from "../ledger/ledger.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
  * Rework ratio: how much of a stream's history fixes its own earlier commits. It is context for
@@ -29,7 +29,7 @@ const SUBJECT = /^(fixup!|squash!|amend!)/i;
 const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 
 function git(cwd: string, args: string[]): string | undefined {
-  const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+  const r = spawnGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
   return r.status === 0 ? r.stdout : undefined;
 }
 
@@ -38,7 +38,7 @@ function touchedRanges(cwd: string, sha: string): Map<string, [number, number][]
   const out = new Map<string, [number, number][]>();
   const diff = git(cwd, ["diff", "-U0", "--no-color", "--no-renames", `${sha}^`, sha]) ?? "";
   let file: string | undefined;
-  for (const line of diff.split(GIT_LINE)) {
+  for (const line of diff.split(GIT_OUTPUT)) {
     const f = /^--- (?:a\/(.+)|\/dev\/null)$/.exec(line);
     if (f) {
       file = f[1];
@@ -59,7 +59,7 @@ function touchesEarlier(cwd: string, sha: string, earlier: Set<string>): boolean
   for (const [file, ranges] of touchedRanges(cwd, sha)) {
     const args = ["blame", "--porcelain", ...ranges.flatMap(([a, b]) => ["-L", `${a},${b}`]), `${sha}^`, "--", file];
     const blame = git(cwd, args) ?? "";
-    for (const line of blame.split(GIT_LINE)) {
+    for (const line of blame.split(GIT_OUTPUT)) {
       const m = /^([0-9a-f]{40}) \d+ \d+/.exec(line);
       if (m && earlier.has(m[1]!)) return true;
     }
@@ -67,12 +67,41 @@ function touchesEarlier(cwd: string, sha: string, earlier: Set<string>): boolean
   return false;
 }
 
-/** Measure the commits `from..to` in the checkout `cwd`. */
+/**
+ * Measure the commits `from..to` in the checkout `cwd`. An agent's place is read through its mirror
+ * (daemon-git.ts); any other repository (the measured arm's, which its agent could write) through a
+ * copy of its history, so git never reads its config: a promisor remote there would run its
+ * uploadpack when blame or diff met a missing object (PR #283 review).
+ */
 export function measureRework(cwd: string, from: string, to: string): Rework | undefined {
+  let place: boolean;
+  try {
+    place = agentPlaceOf(cwd) !== undefined;
+  } catch {
+    return undefined;
+  }
+  if (place) return measureIn(cwd, from, to);
+  let copy: ReturnType<typeof historyCopy>;
+  try {
+    copy = historyCopy(cwd, [
+      [from, "refs/rework/from"],
+      [to, "refs/rework/to"],
+    ]);
+  } catch {
+    return undefined;
+  }
+  try {
+    return measureIn(copy.dir, "refs/rework/from", "refs/rework/to");
+  } finally {
+    copy.drop();
+  }
+}
+
+function measureIn(cwd: string, from: string, to: string): Rework | undefined {
   const log = git(cwd, ["log", "--reverse", "--no-merges", "--format=%H%x09%s", `${from}..${to}`]);
   if (log === undefined) return undefined;
   const rows = log
-    .split(GIT_LINE)
+    .split(GIT_OUTPUT)
     .filter(Boolean)
     .map((l) => {
       const [sha, ...rest] = l.split("\t");

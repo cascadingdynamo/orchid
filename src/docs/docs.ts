@@ -8,7 +8,7 @@ import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import { checkWalk } from "./walk.js";
 import type { DocArea, DocsConfig } from "./docs-config.js";
-import { GIT_LINE, LINE_BREAK, readText, rewriteText, toLf } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText, rewriteText, toLf } from "../text/lines.js";
 
 export { DEFAULT_DOCS, docsConfig, type DocArea, type DocHit, type DocsConfig } from "./docs-config.js";
 
@@ -74,14 +74,14 @@ const TRAILER = /^Docs: unaffected[ \t]*[—–-][ \t]*\S/m;
 /** Git's output, or undefined when git failed: never "", which a caller would read as "nothing" (#308). */
 function git(root: string, ...args: string[]): string | undefined {
   try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return undefined;
   }
 }
 
 /** Tracked files; none outside a git repo, where callers fall back to the disk. */
-const trackedFiles = (root: string, ...specs: string[]) => (git(root, "ls-files", ...specs) ?? "").split(GIT_LINE).filter(Boolean);
+const trackedFiles = (root: string, ...specs: string[]) => (git(root, "ls-files", ...specs) ?? "").split(GIT_OUTPUT).filter(Boolean);
 
 const lineCount = (text: string) => (text === "" ? 0 : toLf(text).replace(/\n$/, "").split(LINE_BREAK).length);
 
@@ -138,7 +138,7 @@ function unexcusedFiles(root: string, base: string): Set<string> | undefined {
   for (const entry of log.split("\x01").slice(1)) {
     const [message = "", files = ""] = entry.split("\x02");
     if (TRAILER.test(message)) continue;
-    for (const f of files.split(GIT_LINE).map((l) => l.trim()).filter(Boolean)) out.add(f);
+    for (const f of files.split(GIT_OUTPUT).map((l) => l.trim()).filter(Boolean)) out.add(f);
   }
   return out;
 }
@@ -151,7 +151,7 @@ export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string
   const cantTell = (why: string): DocFinding[] => [{ check: "touched", advice: true, file: areas[0]!.docs[0] ?? areas[0]!.name, message: `Orchid can't tell whether code changed without its docs: git could not ${why} since ${b.slice(0, 7)}.` }];
   const listed = git(root, "diff", "--name-only", `${b}...HEAD`);
   if (listed === undefined) return cantTell("list the files this branch changes");
-  const changed = listed.split(GIT_LINE).filter(Boolean);
+  const changed = listed.split(GIT_OUTPUT).filter(Boolean);
   const unexcused = unexcusedFiles(root, b);
   if (!unexcused) return cantTell("read the commits this branch made");
   const out: DocFinding[] = [];
@@ -187,7 +187,7 @@ export function staleDocs(root: string, areas: DocArea[], config: DocsConfig): (
       const verifiedAt = verified ? Date.parse(`${verified}T23:59:59Z`) / 1000 : 0;
       // Advice only: a log git can't read counts no commits rather than holding anything.
       const commits = (git(root, "log", "--format=%ct", last ? `${last}..HEAD` : "HEAD", "--", ...specs) ?? "")
-        .split(GIT_LINE)
+        .split(GIT_OUTPUT)
         .filter(Boolean)
         .filter((t) => Number(t) > verifiedAt).length;
       if (commits >= config.staleAfterCommits) {

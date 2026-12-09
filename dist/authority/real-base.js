@@ -1,13 +1,13 @@
 import { forgeNamingProblem } from "../forge/forge.js";
 import { execGit } from "../git/daemon-git.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 export const baseNames = (config) => ({ base: baseOf(config), remote: remoteOf(config) });
 const VERIFIED = "base.verified";
 const PROBLEM = "base.problem";
 function git(root, args, timeout) {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
     }
     catch {
         return undefined;
@@ -50,7 +50,7 @@ export function haveCommit(root, names, sha) {
 const refCommit = (root, ref) => git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
 /** One line per commit in `from..to`, newest first, at most `max`. */
 function commitsBetween(root, from, to, max = 5) {
-    const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_LINE).filter(Boolean);
+    const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_OUTPUT).filter(Boolean);
     return lines.length > max ? [...lines.slice(0, max), "..."] : lines;
 }
 /**

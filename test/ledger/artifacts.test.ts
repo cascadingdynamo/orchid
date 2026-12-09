@@ -98,6 +98,8 @@ describe("secrets in what is shared", () => {
 
   it("refuses credential paths by name and folder, and git's and Orchid's own state", () => {
     for (const p of [".env", "config/.env.local", "secrets/notes.txt", "keys/server.pem", "id_ed25519", ".npmrc", "api_token.txt", ".git/config", ".orchid/ledger.db"]) expect(secretFile(p), p).toBe(true);
+    // A CR in a name is part of it (#317, class 5).
+    for (const p of [".env.\rx", "a\rb.pem"]) expect(secretFile(p), JSON.stringify(p)).toBe(true);
     for (const p of ["proto/index.html", "docs/diagram.svg", "report.md", "data/rows.csv"]) expect(secretFile(p), p).toBe(false);
   });
 

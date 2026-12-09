@@ -7,6 +7,7 @@ import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
 import { DEFAULT_ATTRIBUTION, syncClaudeAttribution } from "../attribution/attribution.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
+import { oneUrl } from "../git/remote-url.js";
 import { RELEASE_PRESETS } from "../release/config.js";
 import { readFileVersion, versionFiles } from "../release/release.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
@@ -14,12 +15,21 @@ import { foundationSections, hotspots } from "./hotspots.js";
 import { lockfileConflict, lockfileIn, lockfileList, setupFromLockfile } from "./lockfile.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
-import { GIT_LINE, PARAGRAPH_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, PARAGRAPH_BREAK, readText } from "../text/lines.js";
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
+/** The origin's URL as git prints it, one line and judged (git/remote-url.ts); none when git has none or the judge refuses it. */
+function originUrl(root) {
+    try {
+        return oneUrl(execGit(["-C", root, "remote", "get-url", "origin"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) || undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 function git(root, ...args) {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     }
     catch {
         return undefined;
@@ -155,8 +165,8 @@ export function surveyProject(root, extra = {}) {
         ...subdirs(path.join(root, ".github")).includes("workflows") ? readdirSync(path.join(root, ".github", "workflows")).map((f) => `.github/workflows/${f}`) : [],
         ...[".gitlab-ci.yml", ".woodpecker.yml", "Jenkinsfile", ".circleci/config.yml"].filter((f) => existsSync(path.join(root, f))),
     ];
-    const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(GIT_LINE).filter(Boolean);
-    const remoteUrl = git(root, "remote", "get-url", "origin");
+    const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(GIT_OUTPUT).filter(Boolean);
+    const remoteUrl = originUrl(root);
     const issues = extra.issues ?? [];
     return {
         name: title ?? path.basename(root),

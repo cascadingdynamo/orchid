@@ -146,7 +146,7 @@ function fullCommit(places, asked) {
     if (!full && !/^refs\/(?:heads|remotes)\/[\w./-]+$/.test(asked))
         return undefined;
     for (const at of places) {
-        const r = spawnGit(["-C", at, "rev-parse", "--verify", "-q", `${asked}^{commit}`], { encoding: "utf8" });
+        const r = spawnGit(["-C", at, "rev-parse", "--verify", "-q", `${asked}^{commit}`], { cwd: at, encoding: "utf8" });
         if (r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.stdout.trim()))
             return r.stdout.trim();
     }
@@ -419,7 +419,7 @@ export async function runCli(argv, deps) {
             const cfg = loadConfig(p.paths.root);
             const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
             if (!opts.review)
-                spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { stdio: "ignore" });
+                spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { cwd: p.paths.root, stdio: "ignore" });
             const rev = opts.review ? (activeReview(p.ledger, opts.review)?.head ?? landed) : landed;
             const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
             opts.worktree = checkWorktree(p.paths.root, name, rev);

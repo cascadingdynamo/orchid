@@ -6,7 +6,7 @@ import { ownsPath } from "../streams/next.js";
 import { checkVersioning } from "../release/release.js";
 import { realShell } from "../update/update.js";
 import { blockingDocFindings, checkReferences } from "../docs/docs.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 /**
  * Common standard checks, as presets any project can turn on (`standards` in the config):
  * Conventional Commits, a docs check (links and named files resolve), and contract test kits
@@ -31,7 +31,7 @@ export function commitMessageProblem(message) {
 }
 function git(cwd, ...args) {
     try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
         return "";
@@ -52,7 +52,7 @@ export function docsCheck(root, config) {
 /** Every registry entry needs its kit's tests: `tests` with {name} replaced by the file's base name. */
 export function contractKits(root, contracts) {
     const out = [];
-    const files = git(root, "ls-files").split(GIT_LINE).filter(Boolean);
+    const files = git(root, "ls-files").split(GIT_OUTPUT).filter(Boolean);
     for (const c of contracts) {
         for (const f of files.filter((x) => ownsPath([c.registry], x) && !/\.(test|spec)\./.test(x))) {
             const name = path.basename(f).replace(/\.[^.]+$/, "");

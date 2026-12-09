@@ -33,3 +33,11 @@ sections, frontmatter, `.gitignore`) assumed LF. Orchid's own checkout is LF thr
   when there is no LF; `rewriteText` turns only the file's own breaks into LF, so a lone CR inside
   a line is never written back as a break. The protected-file check reads an Edit both on the raw
   file and in LF (the Edit tool matches either), and refuses an `old_string` found in neither.
+- 2026-12-08 (PR #283 review, #317 class 5): git's output splits with `GIT_OUTPUT`, exactly LF.
+  Git ends its lines with LF on every OS and prints some paths and values raw
+  (`rev-parse --show-toplevel`, `remote get-url`), so a CR there is data: read with `GIT_LINE`, a
+  folder "x\r" read as "x", and a link "x" out of the area let a refused `gc` run. Config values
+  are read with `--null`. `GIT_LINE` stays only for files in git's format that people edit
+  (`.gitignore`, `.git/info/exclude`), and a guard test allows it only in the files it lists.
+  Config-key regexes whose `.` spans a subsection carry the `s` flag, since git keeps a CR in a
+  subsection (`credential.h\rx.helper`).

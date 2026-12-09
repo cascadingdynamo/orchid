@@ -5,7 +5,7 @@ import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
 import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 import { sizeTier } from "../maintenance/file-size.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * The spots of a codebase Orchid adopts where a foundation task looks justified. Size is one
@@ -31,7 +31,7 @@ export interface Hotspot {
 
 const git = (root: string, ...args: string[]) => {
   try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
   } catch {
     return "";
   }
@@ -47,11 +47,11 @@ const forSize = (h: Hotspot) => sizeAlone(h.lines) || largeHotUntested(h.lines, 
 const norm = (l: string) => l.trim().replace(/\s+/g, " ");
 
 export function hotspots(root: string, max = 5): Hotspot[] {
-  const files = git(root, "ls-files").split(GIT_LINE).filter((f) => CODE_FILE.test(f));
+  const files = git(root, "ls-files").split(GIT_OUTPUT).filter((f) => CODE_FILE.test(f));
   const tests = files.filter((f) => TEST_FILE.test(f));
   const code = files.filter((f) => !TEST_FILE.test(f) && !/(^|\/)(vendor|third_party|generated|dist|build)\//.test(f)).slice(0, 5000);
   const churn = new Map<string, number>();
-  for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split(GIT_LINE)) if (f) churn.set(f, (churn.get(f) ?? 0) + 1);
+  for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split(GIT_OUTPUT)) if (f) churn.set(f, (churn.get(f) ?? 0) + 1);
 
   const texts = new Map<string, string[]>();
   const owners = new Map<string, Set<string>>();

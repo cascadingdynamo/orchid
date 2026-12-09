@@ -17,7 +17,7 @@ import { orchidEmptyDir } from "./user-paths.js";
  */
 
 /** Why `st` is not a folder this process can trust, or undefined. `ownerOnly`: no group or other bits at all. */
-function untrusted(st: Stats, ownerOnly: boolean): string | undefined {
+export function untrusted(st: Stats, ownerOnly: boolean): string | undefined {
   if (st.isSymbolicLink()) return "a link";
   if (!st.isDirectory()) return "not a folder";
   if (process.platform === "win32" || typeof process.getuid !== "function") return undefined;

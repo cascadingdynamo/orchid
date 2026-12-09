@@ -150,9 +150,10 @@ describe("the narrow GitHub token (#80)", () => {
     expect(token(["push", "-q", "hub", "refs/heads/main:refs/heads/main"])).toBe(FAKE);
     expect(token(["fetch", "-q", "hub", "main"])).toBe(FAKE);
     expect(token(["ls-remote", "--tags", "--refs", "https://github.com/o/r.git"])).toBe(FAKE);
-    // A remote that is not there, or no remote named: nothing.
+    // A remote that is not there: nothing. No remote named: git picks one of remotes both on this
+    // machine and elsewhere, which no one invocation can be hardened for, so it is refused (#317).
     expect(token(["fetch", "nowhere"])).toBeUndefined();
-    expect(token(["fetch"])).toBeUndefined();
+    expect(() => token(["fetch"])).toThrow(/both to this machine and another/);
     // A push URL elsewhere wins for a push.
     git(repo, "remote", "set-url", "--push", "hub", "git@github.com:o/r.git");
     expect(token(["push", "hub", "refs/heads/main:refs/heads/main"])).toBeUndefined();

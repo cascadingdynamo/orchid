@@ -81,7 +81,8 @@ those headings count as work.
 
 On a repository that already has issues, start with `"dryRun": true` in `github` (or
 `orchid issues sync --dry-run`): the sync prints every issue, milestone, label and comment
-it would write and changes nothing, and the daemon does not sync. Then `--apply` once, or
+it would write and changes nothing, and the daemon does not sync. It works on a copy of the
+ledger in Orchid's scratch folder, never the temp folder. Then `--apply` once, or
 set `dryRun` to false.
 
 It degrades step by step. Without write access only the intake runs, and without the

@@ -20,6 +20,7 @@ import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
 import { makeProcessGitSafe } from "./git/safe.js";
+import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch } from "./authority/watch.js";
 import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
@@ -107,7 +108,7 @@ export async function startDaemon(options) {
     const account = accountFor(options);
     const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
     // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
-    makeProcessGitSafe();
+    makeProcessGitSafe(ownerGlobalConfig());
     const checks = [];
     /** Resume advice for halts, on the surface the owner uses. */
     const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";

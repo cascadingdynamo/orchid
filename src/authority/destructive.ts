@@ -7,7 +7,7 @@ import { commandName } from "../shell/command-name.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -332,7 +332,7 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
 export function gitWorkState(root: string, input: { head?: string; branch?: string; changed: WorkState["changed"] }): WorkState {
   const git = (args: string[]) => {
     try {
-      return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       return "";
     }
@@ -341,8 +341,8 @@ export function gitWorkState(root: string, input: { head?: string; branch?: stri
   return {
     changed: input.changed,
     branch: input.branch,
-    tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_LINE).filter(Boolean) : []),
-    commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_LINE).filter(Boolean) : []),
+    tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_OUTPUT).filter(Boolean) : []),
+    commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_OUTPUT).filter(Boolean) : []),
     headPushed: () => (head ? git(["branch", "-r", "--contains", head]) !== "" : false),
     hasStash: () => git(["rev-parse", "-q", "--verify", "refs/stash"]) !== "",
   };

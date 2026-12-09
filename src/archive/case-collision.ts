@@ -53,7 +53,7 @@ const parts = (rel: string) => slash(rel).split("/").filter((s) => s && s !== ".
 /** Every path in git's index under `root`, project-relative; empty outside a repository. */
 export function gitIndex(root: string): string[] {
   try {
-    return execGit(["-C", root, "ls-files", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 })
+    return execGit(["-C", root, "ls-files", "-z"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 })
       .split("\0")
       .filter(Boolean);
   } catch {

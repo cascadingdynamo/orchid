@@ -3,7 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 export { DEFAULT_BUGS } from "./bugs-config.js";
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE = /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
@@ -200,7 +200,7 @@ function rootCauseTask(ledger, bug, seenIn, why) {
  * files (#293), which a gate reading them fails closed on.
  */
 export function branchFiles(cwd, base = "main") {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const git = (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     let mergeBase;
     for (const b of baseRefs(base === "main" ? undefined : base)) {
         try {
@@ -215,7 +215,7 @@ export function branchFiles(cwd, base = "main") {
         return {};
     try {
         const out = git("diff", "--name-only", mergeBase, "HEAD");
-        return { files: out ? out.split(GIT_LINE) : [] };
+        return { files: out ? out.split(GIT_OUTPUT) : [] };
     }
     catch {
         return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };

@@ -7,7 +7,7 @@ import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
  * A blind adversarial review of every stream that lands. A fresh agent (the orchid:blind-reviewer
@@ -206,7 +206,7 @@ export function requestBlindReview(ledger: Ledger, stream: string, root?: string
   const existing = blindReview(ledger, stream);
   if (existing) return existing;
   const branch = ledger.getStream(stream)?.branch;
-  const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+  const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root, encoding: "utf8" }).stdout?.trim() || undefined : undefined;
   const r: BlindReview = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
   save(ledger, r);
   ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });
@@ -226,8 +226,8 @@ export function reviewedFiles(ledger: Ledger, stream: string, root: string): str
   const r = activeReview(ledger, stream);
   const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
   if (!r?.start || !to) return [];
-  const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
-  return out.status === 0 ? (out.stdout ?? "").split(GIT_LINE).filter(Boolean) : [];
+  const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { cwd: root, encoding: "utf8" });
+  return out.status === 0 ? (out.stdout ?? "").split(GIT_OUTPUT).filter(Boolean) : [];
 }
 
 /**

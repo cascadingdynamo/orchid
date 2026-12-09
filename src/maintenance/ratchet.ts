@@ -29,7 +29,8 @@ import {
   type MetricName,
 } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
-import { GIT_LINE, readText } from "../text/lines.js";
+import { GIT_OUTPUT, readText } from "../text/lines.js";
+import { fromGit } from "../git/reported-path.js";
 
 /** What `orchid health` recorded for a task: the done gate reads it. */
 export interface HealthRecord {
@@ -68,7 +69,7 @@ interface Touched {
   deletedOnly: Set<string>;
 }
 
-const gitIn = (cwd: string) => (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+const gitIn = (cwd: string) => (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd: string, base?: string): string | undefined {
@@ -98,7 +99,7 @@ export function branchStart(cwd: string, base?: string): string | undefined {
       continue;
     }
     try {
-      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
+      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_OUTPUT).filter(Boolean);
       return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
     } catch {
       return undefined;
@@ -114,7 +115,7 @@ export function touchedScopes(cwd: string, areas: Record<string, string[]>, base
   if (!mergeBase) return undefined;
   const files = new Set<string>();
   const changed = new Map<string, boolean>(); // area → any change other than a deletion
-  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
+  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_OUTPUT)) {
     const [status, file] = line.split("\t");
     if (!status || !file) continue;
     const area = areaOf(file, areas);
@@ -319,7 +320,7 @@ export function branchBaseline(cwd: string, file: string, base?: string): Baseli
   if (!point) return own;
   let atPoint: Baseline | undefined;
   try {
-    const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
+    const rel = path.relative(fromGit(gitIn(cwd)("rev-parse", "--show-toplevel").trim()), file).split(path.sep).join("/");
     const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`)) as Partial<Baseline>;
     atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
   } catch {
@@ -357,7 +358,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   if (input.task) {
     let commit: string | null = null;
     try {
-      commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { cwd: input.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       commit = null;
     }
