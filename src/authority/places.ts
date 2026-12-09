@@ -40,8 +40,9 @@ export const worktreeLists = new StampCache<string[]>("worktree lists");
 /**
  * A stamp of what `git worktree list` reads its paths from: the root's `.git`, the common git
  * folder and its config files, the `worktrees/` folder and each worktree's `gitdir` file. None
- * when the git folders cannot be told, or when the config includes other files (the files an
- * include names are not stamped here, so the answer is not kept).
+ * when the git folders cannot be told, when the config includes other files (the files an include
+ * names are not stamped here), or when a gitdir is relative (git lists it by its real path, which a
+ * link can change): the answer is then not kept.
  */
 export function worktreeListStamp(root: string): Stamp | undefined {
   const dirs = resolveGitDirs(root);
@@ -58,6 +59,16 @@ export function worktreeListStamp(root: string): Stamp | undefined {
     names = readdirSync(admin).sort();
   } catch {
     // No linked worktrees: stamped as missing below.
+  }
+  // A relative gitdir (worktree.useRelativePaths) is listed by its real path, which a link along
+  // it can change with no file here changing: such a listing is not kept. An absolute one is listed
+  // as written, and insidePlaces resolves links at each check.
+  for (const n of names) {
+    try {
+      if (!path.isAbsolute(readFileSync(path.join(admin, n, "gitdir"), "utf8").trim())) return undefined;
+    } catch {
+      // No gitdir file: stamped as missing below.
+    }
   }
   return stampEntries([path.join(root, ".git"), dirs.gitdir, dirs.common, config, path.join(dirs.common, "config.worktree"), admin, ...names.flatMap((n) => [path.join(admin, n), path.join(admin, n, "gitdir")])]);
 }

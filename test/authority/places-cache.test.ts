@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { insidePlaces, projectPlaces, worktreeLists, worktreeListStamp } from "../../src/authority/places.js";
@@ -62,6 +62,30 @@ describe("the project's places are kept only while git's worktree records are un
     utimesSync(gitdirFile, mtime, mtime);
     expect(statSync(gitdirFile).size).toBe(Buffer.byteLength(before));
     expect(projectPlaces(repo)).not.toContain(a);
+  });
+
+  it.runIf(process.platform !== "win32")("keeps nothing when a gitdir is relative, so a link retargeted along it is seen", () => {
+    const repo = tempRepo();
+    const base = path.dirname(repo);
+    mkdirSync(path.join(base, "r1"));
+    symlinkSync("r1", path.join(base, "via"));
+    git(repo, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "rel", path.join(base, "via", "wt"));
+    const gitdir = readFileSync(path.join(repo, ".git", "worktrees", "wt", "gitdir"), "utf8").trim();
+    expect(path.isAbsolute(gitdir)).toBe(false);
+    // The record names r1 through a link of its own; retargeting that link moves the worktree.
+    renameSync(path.join(base, "r1"), path.join(base, "r0"));
+    symlinkSync("r0", path.join(base, "r1"));
+    clockAhead();
+    expect(worktreeListStamp(repo)).toBeUndefined();
+    expect(projectPlaces(repo)).toContain(path.join(base, "r0", "wt"));
+    expect(worktreeLists.size).toBe(0);
+    cpSync(path.join(base, "r0"), path.join(base, "r2"), { recursive: true });
+    nextTick();
+    renameSync(path.join(base, "r1"), path.join(base, "old-link"));
+    symlinkSync("r2", path.join(base, "r1"));
+    const after = projectPlaces(repo);
+    expect(after).toContain(path.join(base, "r2", "wt"));
+    expect(after).not.toContain(path.join(base, "r0", "wt"));
   });
 
   it("keeps nothing when the repository's config includes other files", () => {
