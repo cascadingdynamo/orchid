@@ -294,7 +294,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", "if ((name === \"timeout\" || name === \"nice\") && /^\\d/.test(words[i]?.text"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "walkCommandIn makes a wrapper or shell with any word bash may rewrite unknown before reading its options" })),
   ...([
-    ["supervisor/permissions.ts", "for (const word of words.slice(1)) check(word.includes(\"=\") && !/^[A-Za-"],
+    ["supervisor/permissions.ts", "for (const word of words.slice(1)) if (!remote.has(word)) check(word.includes(\"=\") && !/^[A-Za-"],
     ["supervisor/permissions.ts", "if (win && !/[\\\\/]/.test(w) && !/^\\.+$/.test(w)) w = w.replace(/:.*$/, \""],
   ] as const).map(([file, holds]) => ({ file, holds, why: "Windows paths: no file name there holds a colon, so no glob expands to a drive-relative path; such text is judged as written" })),
   ...([
