@@ -30,6 +30,11 @@ export interface ProjectClaim {
   priority: number;
   /** Its own maxStreams, for the default account total. */
   maxStreams: number;
+  /**
+   * Slots kept for its fix rounds under integration pressure (#319): no project's new work takes
+   * them. Absent in claims from before, which keep none.
+   */
+  finishing?: number;
   updated: string;
 }
 
@@ -170,8 +175,14 @@ export function fairShares(total: number, claims: ProjectClaim[]): Map<string, n
 export function accountAllows(me: ProjectClaim, claims: ProjectClaim[], total: number): { ok: boolean; reason?: string } {
   const all = [...claims.filter((c) => c.root !== me.root), { ...me, wanting: true }];
   const used = all.reduce((s, c) => s + c.open, 0);
-  const free = total - used;
+  // Every project's finishing floor stays out of reach of new work, its own included (#319).
+  const kept = all.reduce((s, c) => s + Math.max(0, c.finishing ?? 0), 0);
+  const free = total - used - kept;
   if (free <= 0) {
+    if (kept && total - used > 0) {
+      const finishing = all.filter((c) => (c.finishing ?? 0) > 0).map((c) => `${c.name} ${c.finishing}`);
+      return { ok: false, reason: `the account's free slots are kept for fix rounds of projects finishing first (${finishing.join(", ")})` };
+    }
     const others = all.filter((c) => c.root !== me.root && c.open > 0).map((c) => `${c.name} ${c.open}`);
     return { ok: false, reason: `the account's ${total} stream slots are all in use${others.length ? ` (${others.join(", ")}, ${me.name} ${me.open})` : ""}` };
   }
