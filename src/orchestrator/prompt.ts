@@ -1,5 +1,5 @@
 import { worktreesRoot } from "../authority/sandbox.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Project } from "../ledger/project.js";
@@ -16,6 +16,7 @@ import { listPieces } from "../direction/plan-pieces.js";
 import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -240,7 +241,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
   let roadmapText: string | undefined;
   try {
-    roadmapText = readFileSync(path.join(root, config.roadmap), "utf8");
+    roadmapText = readText(path.join(root, config.roadmap));
   } catch {
     roadmapText = undefined;
   }
@@ -257,7 +258,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   }
 
   // STATE.md's body without its own title line, reused so both views agree.
-  const state = renderStateMarkdown(snapshot).split("\n").slice(3).join("\n").replace(/^## /gm, "### ");
+  const state = renderStateMarkdown(snapshot).split(LINE_BREAK).slice(3).join("\n").replace(/^## /gm, "### ");
   parts.push("", `## Current state (\`${cmd} status\`)`, "", state.trim());
 
   return parts.join("\n") + "\n";

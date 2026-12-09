@@ -13,6 +13,7 @@ import { TEMPLATES, type TemplateName } from "../templates.js";
 import type { Shell } from "../update/update.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
 import { orchidEnvFile, readEnvFile, writeEnvFile } from "./env.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * `orchid setup`: from a fresh machine to a supervised project in a few answers. Checks the
@@ -113,7 +114,7 @@ export async function runWizard(o: WizardOptions): Promise<number> {
     for (const [what, args] of steps) {
       const r = o.shell.run(claude, args, o.root);
       if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
-        o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split("\n")[0]}). Run it yourself: claude ${args.join(" ")}`);
+        o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
         break;
       }
     }
@@ -197,7 +198,7 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
       for (const f of r.failed) o.out(`Could not set up ${f.name}: ${f.error}`);
       if (!r.failed.length) o.out("Discord is ready. Mute #activity and the tasks forum if you like.");
     } catch (err) {
-      o.out(`Could not reach the server yet (${(err as Error).message.split("\n")[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
+      o.out(`Could not reach the server yet (${(err as Error).message.split(LINE_BREAK)[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
     } finally {
       await client.disconnect().catch(() => undefined);
     }

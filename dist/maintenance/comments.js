@@ -1,4 +1,5 @@
 import { branchChanges, commentText, TEST_FILE } from "./diff.js";
+import { LINE_BREAK } from "../text/lines.js";
 const CHANGELOG = [
     /\b(updated|changed|modified|fixed|tweaked|refactored|rewrote|moved|renamed)\b.{0,40}\b(to|so|for|because|since|from)\b/i,
     /\bpreviously\b|\bused to\b|\bno longer\b|\bnow (uses|does|returns|calls|handles)\b/i,
@@ -31,7 +32,7 @@ export function commentProblem(text) {
 /** Comment problems in text about to be written (an Edit's new_string, a Write's content). */
 export function commentsInText(file, text, firstLine = 1) {
     const out = [];
-    text.split("\n").forEach((line, i) => {
+    text.split(LINE_BREAK).forEach((line, i) => {
         const c = commentText(line, file);
         const p = c !== undefined ? commentProblem(c) : undefined;
         if (p)

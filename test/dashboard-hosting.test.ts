@@ -12,7 +12,7 @@ import { DEFAULT_SETTINGS, HOSTS_NEED_KEY, listenAddress, NO_KEY_REFUSAL, readDa
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { dashboardCheck } from "../src/setup/doctor.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { tempDir, tempRepo } from "./helpers.js";
+import { expectMode, tempDir, tempRepo } from "./helpers.js";
 
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -401,7 +401,7 @@ describe("dashboard setting", () => {
     expect(listenAddress(keyed)).toEqual({ host: "0.0.0.0" });
     expect(whoCanSee(keyed)).toContain("shared on your network");
     expect(dashboardCheck({ XDG_CONFIG_HOME: path.dirname(path.dirname(f)) })).toMatchObject({ level: "ok", detail: whoCanSee(keyed) });
-    if (process.platform !== "win32") expect(statSync(f).mode & 0o777).toBe(0o600);
+    expectMode(f, 0o600);
   });
 
   it("a running Orchid follows it: on starts the page, off closes it", async () => {

@@ -7,7 +7,7 @@ import { startDashboard } from "../src/dashboard.js";
 import { runAsOwner, startDaemon, type Daemon } from "../src/daemon.js";
 import type { Supervision } from "../src/authority/index.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { tempDir, tempRepo } from "./helpers.js";
+import { expectMode, tempDir, tempRepo } from "./helpers.js";
 import { browserCommand, installLauncher, launcherEntry, openInBrowser } from "../src/dashboard-link.js";
 import { readdirSync, statSync } from "node:fs";
 import { OWNER_TERMINAL_COMMANDS } from "../src/daemon/agent-call.js";
@@ -185,7 +185,7 @@ describe("opening the browser without the link on a command line", () => {
       launch: (target) => {
         launched.push(target);
         seen = readFileSync(target, "utf8");
-        expect(statSync(target).mode & 0o777).toBe(process.platform === "win32" ? statSync(target).mode & 0o777 : 0o600);
+        expectMode(target, 0o600);
         setTimeout(() => (used = true), 30);
       },
       until: () => used,

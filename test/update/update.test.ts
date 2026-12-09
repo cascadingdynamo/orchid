@@ -175,6 +175,32 @@ describe("keeper", () => {
     expect(calls).toEqual([]);
   });
 
+  // A child ended by a closed output pipe (#271) is restarted, never taken for a clean stop (exit 0,
+  // which ends the keeper) nor for a broken update (which would be rolled back).
+  it("restarts a child that exits 141 for a closed pipe, and does not roll back an update for it", async () => {
+    const c = checkout();
+    const from = git(c.root, "rev-parse", "HEAD");
+    const to = c.commit("src/a.ts", "x\n", "feature");
+    writeUpdateState({ status: "applied", from, to, allowMigration: false, pluginOnly: false, requestedAt: new Date().toISOString(), appliedAt: new Date().toISOString(), projects: [] }, c.env);
+    const exits = [141, 0];
+    const logs: string[] = [];
+    let runs = 0;
+    const code = await runKeeper({
+      spawnChild: async () => {
+        runs++;
+        return exits.shift()!;
+      },
+      shell: shell().s,
+      root: c.root,
+      env: c.env,
+      log: (t) => logs.push(t),
+    });
+    expect(runs).toBe(2);
+    expect(code).toBe(0);
+    expect(readUpdateState(c.env)?.status).not.toBe("rolled-back");
+    expect(logs.join("\n")).toMatch(/output pipe closed; restarting/);
+  });
+
   it("restores a ledger backup taken after the update", () => {
     const root = tempDir();
     const dir = path.join(root, ".orchid", "backups");

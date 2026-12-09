@@ -2,7 +2,7 @@ import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { gateMode, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -12,6 +12,7 @@ import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 import type { BoundaryRule, PatternRule } from "./rules.js";
+import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 
 export { DEFAULT_CHECKS, PATTERN_PRESETS, type BoundaryRule, type ChecksConfig, type PatternRule } from "./rules.js";
 
@@ -62,7 +63,7 @@ export function addedLines(cwd: string, base?: string): { base?: string; added: 
   const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", mergeBase);
   let file: string | undefined;
   let lineNo = 0;
-  for (const l of diff.split("\n")) {
+  for (const l of diff.split(GIT_LINE)) {
     if (l.startsWith("+++ ")) {
       file = l.startsWith("+++ b/") ? l.slice(6) : undefined;
       continue;
@@ -183,12 +184,12 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
     if (/\.(svg)$/.test(file) || generated(file)) continue;
     let text: string;
     try {
-      text = readFileSync(path.join(root, file), "utf8");
+      text = readText(path.join(root, file));
     } catch {
       continue;
     }
     const mine = addedSet.get(file);
-    const lines = text.split("\n").map((t, i) => ({ line: i + 1, text: t })).filter((l) => !mine?.has(l.line));
+    const lines = text.split(LINE_BREAK).map((t, i) => ({ line: i + 1, text: t })).filter((l) => !mine?.has(l.line));
     for (const w of windows(lines, size)) if (!index.has(w.hash)) index.set(w.hash, { file, line: w.line });
   }
   const out: Finding[] = [];
@@ -237,7 +238,7 @@ export function runChecks(cwd: string, config: OrchidConfig, streams: { id: stri
       const lineText = key.slice(file!.length + 2);
       const stillThere = (() => {
         try {
-          return readFileSync(path.join(cwd, file!), "utf8").split("\n").some((l) => l.trim() === lineText);
+          return readText(path.join(cwd, file!)).split(LINE_BREAK).some((l) => l.trim() === lineText);
         } catch {
           return false;
         }
@@ -283,7 +284,7 @@ export function formatFindings(findings: Finding[]): string {
 
 /** The text a Write, Edit or MultiEdit call adds, as lines (line 0 when the position is unknown). */
 export function editedLines(tool: string, input: Record<string, unknown>): { line: number; text: string }[] {
-  const split = (t: unknown, numbered: boolean) => (typeof t === "string" ? t.split("\n").map((text, i) => ({ line: numbered ? i + 1 : 0, text })) : []);
+  const split = (t: unknown, numbered: boolean) => (typeof t === "string" ? t.split(LINE_BREAK).map((text, i) => ({ line: numbered ? i + 1 : 0, text })) : []);
   if (tool === "Write") return split(input.content, true);
   if (tool === "Edit") return split(input.new_string, false);
   if (tool === "MultiEdit" && Array.isArray(input.edits)) return input.edits.flatMap((e: { new_string?: unknown }) => split(e?.new_string, false));

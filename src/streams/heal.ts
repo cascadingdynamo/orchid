@@ -4,6 +4,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { latestFailureFlaky } from "../bugs/bugs.js";
 import type { Agent, Ledger, Run } from "../ledger/ledger.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Self-healing for stream agents (approved by Marc, 2026-12-04). A stream's state lives in
@@ -107,7 +108,7 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
  */
 export function failureSignature(log: string): string {
   const tail = log
-    .split(/\r?\n/)
+    .split(LINE_BREAK)
     .map((l) => l.trim())
     .filter(Boolean)
     .slice(-30)

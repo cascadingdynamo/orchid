@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { archiveBranch, type BranchPlace } from "../git/branches.js";
 import type { Actor } from "../authority/actor.js";
 import { ConfirmInDiscord, requireOwner } from "../authority/owner-only.js";
 import type { Ledger, Stream, Task } from "../ledger/ledger.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Spikes (#136): short exploration tasks whose code is thrown away. A stream holding a spike task
@@ -58,8 +59,8 @@ export function hasFinding(ledger: Ledger, task: Task, notesFile: string | undef
   const id = task.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const named = new RegExp(`\\bFinding\\s*(?:\\(${id}\\)|${id})\\s*:\\s*\\S`, "i");
   const plain = /\bFinding\s*:\s*\S/i;
-  return readFileSync(file, "utf8")
-    .split(/\r?\n/)
+  return readText(file)
+    .split(LINE_BREAK)
     .some((l) => named.test(l) || (alone && plain.test(l)));
 }
 

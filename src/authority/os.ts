@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Supervision } from "./supervised.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Whether the calling process is one of Orchid's agents, asked of the operating system rather
@@ -40,7 +41,7 @@ const read = (file: string) => {
 
 export function parseCgroup(text: string | undefined): string | undefined {
   if (!text) return undefined;
-  const lines = text.split("\n").filter(Boolean);
+  const lines = text.split(LINE_BREAK).filter(Boolean);
   const v2 = lines.find((l) => l.startsWith("0::"));
   if (v2) return v2.slice(3);
   const sd = lines.find((l) => l.split(":")[1] === "name=systemd");

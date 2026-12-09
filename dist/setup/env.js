@@ -7,6 +7,7 @@ import { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-
 import { SetupProblem } from "./setup-problem.js";
 /** The one writer and reader of Orchid's private files: src/setup/private-file.ts. */
 export { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
  * or %APPDATA%\orchid on Windows), mode 0600. `orchid setup` writes it; `orchid supervise`,
@@ -58,7 +59,7 @@ export function clearRunningUserDir(home = os.homedir()) {
 }
 export function parseEnv(text) {
     const out = {};
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
         if (!m || line.trim().startsWith("#"))
             continue;

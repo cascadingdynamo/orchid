@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { LINE_BREAK } from "../text/lines.js";
 const read = (file) => {
     try {
         return readFileSync(file, "utf8");
@@ -10,7 +11,7 @@ const read = (file) => {
 export function parseCgroup(text) {
     if (!text)
         return undefined;
-    const lines = text.split("\n").filter(Boolean);
+    const lines = text.split(LINE_BREAK).filter(Boolean);
     const v2 = lines.find((l) => l.startsWith("0::"));
     if (v2)
         return v2.slice(3);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { latestFailureFlaky } from "../bugs/bugs.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Self-healing for stream agents (approved by Marc, 2026-12-04). A stream's state lives in
  * Orchid (branch, worktree, tasks, notes, last runs), so its agent is disposable: when one
@@ -91,7 +92,7 @@ export function healAfterFailure(ledger, config, agent, why) {
  */
 export function failureSignature(log) {
     const tail = log
-        .split(/\r?\n/)
+        .split(LINE_BREAK)
         .map((l) => l.trim())
         .filter(Boolean)
         .slice(-30)

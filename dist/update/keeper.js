@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
+import { CLOSED_PIPE_EXIT } from "../cli/pipes.js";
 import { EXIT_CONFIG } from "../setup/setup-problem.js";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState } from "./update.js";
 /** Copy back the newest backup of each ledger taken after `since` (a migration the old version cannot read). */
@@ -41,7 +42,8 @@ export async function runKeeper(deps) {
             return EXIT_CONFIG;
         }
         // The update just applied failed early: roll back.
-        if (state?.status === "applied" && code !== 0 && code !== RESTART_CODE && now() - started < healthyMs) {
+        // A closed output pipe (141) says nothing about the version: it is restarted below, never rolled back.
+        if (state?.status === "applied" && code !== 0 && code !== RESTART_CODE && code !== CLOSED_PIPE_EXIT && now() - started < healthyMs) {
             deps.log(`Orchid ${state.to.slice(0, 7)} exited with ${code} right after the update; rolling back to ${state.from.slice(0, 7)}.`);
             const back = rollback(deps.shell, deps.root, state.from, state.pluginOnly);
             for (const l of back.log)
@@ -68,7 +70,7 @@ export async function runKeeper(deps) {
             deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);
             return code;
         }
-        deps.log(`Orchid exited with ${code}; restarting (${crashes}).`);
+        deps.log(code === CLOSED_PIPE_EXIT ? `Orchid exited with ${code}: its output pipe closed; restarting (${crashes}).` : `Orchid exited with ${code}; restarting (${crashes}).`);
     }
 }
 /** Apply a ready update and record the outcome for the next daemon to announce. */

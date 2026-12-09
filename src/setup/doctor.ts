@@ -4,6 +4,7 @@ import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
@@ -18,6 +19,8 @@ import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningU
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { ignoresOrchid } from "../init.js";
 
 /** Where to get git, by platform. */
 export const GIT_INSTALL =
@@ -119,7 +122,7 @@ export function plainEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 const which = (shell: Shell, cmd: string, env?: NodeJS.ProcessEnv) => {
   // `where` looks in its working folder first: Orchid's empty folder, not the temp folder agents write to (#184).
   const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], emptyDir(env), env && plainEnv(env));
-  return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
+  return r.code === 0 ? r.stdout.split(LINE_BREAK)[0]?.trim() : undefined;
 };
 
 /** The project's config as the checks see it: absent, loaded, or the reason it would not load. */
@@ -400,6 +403,19 @@ export function dashboardCheck(env: NodeJS.ProcessEnv, home?: string): Check {
     : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
 }
 
+/**
+ * Orchid's hooks: the plugin alone (init --hooks plugin), or every required group in the settings
+ * (src/hooks/hook-set.ts). Settings that run some of Orchid's hooks but lack a group fail, naming
+ * it: an install from before that group (the check after an edit, say) runs without it.
+ */
+export function hooksCheck(root: string, pluginOn: boolean): Check {
+  const inSettings = settingsRunOrchid(root);
+  if (!inSettings) return pluginOn ? { name: "Hooks", level: "ok", detail: "Orchid's plugin carries its hooks" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" };
+  const missing = missingHookGroups(root);
+  if (!missing.length) return { name: "Hooks", level: "ok", detail: "every Orchid hook is in .claude/settings" };
+  return { name: "Hooks", level: "fail", detail: `.claude/settings lacks Orchid's ${missing.map((g) => `${groupLabel(g)} hook (${g.purpose})`).join(", ")}`, fix: "orchid init (it rewrites Orchid's hooks and keeps your own)" };
+}
+
 /** The project's checks, each a step (runSteps). Without a checkout and a valid config only the first says anything. */
 export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] {
   const root = o.root;
@@ -417,19 +433,15 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
       return config ? run(config) : undefined;
     },
   });
-  const settings = once(() => [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "")).join("\n"));
+  const settings = once(() => [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n"));
   return [
     { name: "Project", run: () => project().line ?? { name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` } },
     withConfig("Usage pacing", usagePacingCheck),
     withConfig(".gitignore", () => {
       const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
-      return /^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" };
+      return ignoresOrchid(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" };
     }),
-    withConfig("Hooks", () => {
-      const s = settings();
-      const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(s) || s.includes(`"${ORCHID_PLUGIN}": true`);
-      return hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" };
-    }),
+    withConfig("Hooks", () => hooksCheck(root, settings().includes(`"${ORCHID_PLUGIN}": true`))),
     withConfig("Attribution", (config) => {
       const credit = claudeAttributionProblem(root, config.attribution);
       return credit
@@ -487,7 +499,7 @@ export function githubLoginCheck(o: DoctorOptions, config: OrchidConfig): Check[
   }
   if (!token) return [{ name: "GitHub login", level: "warn", detail: `Orchid uses your gh login for ${repo}; a fine-grained token for this repo only is recommended, in ${file} as ${GITHUB_TOKEN_VAR} (docs/guide/github.md#a-narrow-github-token).` }];
   if (admin === false) return [{ name: "GitHub login", level: "ok", detail: `the token in ${file}, with no admin rights on ${repo}` }];
-  const why = (r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`;
+  const why = (r.stderr || r.stdout).trim().split(LINE_BREAK)[0] || `exit ${r.code}`;
   return [{ name: "GitHub login", level: "warn", detail: `could not read what the token in ${file} may do in ${repo} (${why})`, fix: `Check that the token is for ${repo}, has not expired, and has read access to metadata.` }];
 }
 

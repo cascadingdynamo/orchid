@@ -3,15 +3,24 @@ import type { ReleaseConfig } from "./release/config.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "./config.js";
-import { HOOK_EVENTS, type HookName } from "./hooks/handlers.js";
+import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution, type AttributionConfig } from "./attribution/attribution.js";
+import { GIT_LINE, rewriteText } from "./text/lines.js";
+
+/**
+ * Whether a .gitignore's text ignores Orchid's folder, read the way git reads it: lines split at LF
+ * (a CR right before it dropped, a lone CR kept inside the line) and trailing spaces trimmed.
+ */
+export function ignoresOrchid(gitignore: string): boolean {
+  return gitignore.split(GIT_LINE).some((l) => /^\/?\.orchid\/?$/.test(l.replace(/[ \t]+$/, "")));
+}
 
 export interface InitOptions {
   root: string;
@@ -51,28 +60,6 @@ export interface InitReport {
 export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
 export const ORCHID_REPO = "cascadingdynamo/orchid";
 
-const MATCHERS: Partial<Record<HookName, string>> = {
-  // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
-  "pre-tool-use": "*",
-  // Read only: it is how agents open pictures (look checks save files that agents then Read). The
-  // owner's replies ride on pre-tool-use, which already runs for every tool.
-  "post-tool-use": "Read",
-};
-
-/** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
-// Lower case only: Claude Code matches `if` rules without regard to case, so PNG matches too, and a second rule would start a second hook.
-const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"];
-
-/**
- * Claude Code's `if` rules (permission rule syntax, one rule per handler) that keep a hook's
- * process from starting at all when they do not match: Node would start for every file read
- * otherwise. `//**` anchors at the filesystem root, so worktrees beside the project match too,
- * and Claude Code matches Windows paths in the same POSIX form. Exported for the plugin's copy.
- */
-export const HOOK_CONDITIONS: Partial<Record<HookName, string[]>> = {
-  "post-tool-use": PICTURES.map((e) => `Read(//**/*.${e})`),
-};
-
 interface HookHandler {
   type: string;
   command?: string;
@@ -85,7 +72,7 @@ interface MatcherGroup {
 type HooksConfig = Record<string, MatcherGroup[]>;
 
 function isOrchidHandler(h: HookHandler): boolean {
-  return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);
+  return h.type === "command" && typeof h.command === "string" && new RegExp(` hook (${Object.keys(HOOK_EVENTS).join("|")})\\b`).test(h.command);
 }
 
 /**
@@ -101,13 +88,11 @@ export function mergeHooks(settings: Record<string, unknown>, command: string, a
     if (cleaned.length) hooks[event] = cleaned;
     else delete hooks[event];
   }
-  for (const [name, event] of Object.entries(HOOK_EVENTS) as [HookName, string][]) {
-    if (!add) break;
-    const handler = { type: "command", command: `${command} hook ${name}` };
-    const conditions = HOOK_CONDITIONS[name];
-    const group: MatcherGroup = { hooks: conditions ? conditions.map((c) => ({ ...handler, if: c })) : [handler] };
-    if (MATCHERS[name]) group.matcher = MATCHERS[name];
-    hooks[event] = [...(hooks[event] ?? []), group];
+  // Every required group (src/hooks/hook-set.ts), the one definition doctor and the plugin read too.
+  for (const g of add ? REQUIRED_HOOKS : []) {
+    const handler = { type: "command", command: `${command} hook ${g.name}` };
+    const group: MatcherGroup = { ...(g.matcher ? { matcher: g.matcher } : {}), hooks: g.conditions ? g.conditions.map((c) => ({ ...handler, if: c })) : [handler] };
+    hooks[g.event] = [...(hooks[g.event] ?? []), group];
   }
   const out: Record<string, unknown> = { ...settings, hooks };
   if (!Object.keys(hooks).length) delete out.hooks;
@@ -190,9 +175,12 @@ export function initProject(options: InitOptions): InitReport {
 
   // .gitignore: the ledger is local state, never committed.
   const gitignore = path.join(root, ".gitignore");
+  // Read as git reads it: a lone CR is inside a line, not a break, so a pattern after one is not seen by git either.
   const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
-  if (!existing.split("\n").some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
-    writeFileSync(gitignore, existing + (existing && !existing.endsWith("\n") ? "\n" : "") + ".orchid/\n");
+  if (!ignoresOrchid(existing)) {
+    rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
+    // A file with only lone CRs (an old Mac file) is one line to git: give the pattern a line of its own.
+    if (!ignoresOrchid(readFileSync(gitignore, "utf8"))) appendFileSync(gitignore, "\n.orchid/\n");
     (existing ? report.updated : report.created).push(".gitignore");
   } else {
     report.unchanged.push(".gitignore");

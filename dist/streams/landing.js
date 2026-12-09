@@ -5,6 +5,7 @@ import { parseShell } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
+import { GIT_LINE } from "../text/lines.js";
 function gitOut(g, args) {
     if (g.dir === UNKNOWN || g.unknown)
         return undefined;
@@ -80,7 +81,7 @@ function fetchHeadIsUpstream(g, base, remote) {
     catch {
         return false;
     }
-    const forMerge = text.split("\n").filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
+    const forMerge = text.split(GIT_LINE).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
     return (forMerge.length > 0 &&
         forMerge.every((l) => {
             const m = /\tbranch '(.+)' of (.+)$/.exec(l);
@@ -232,7 +233,7 @@ function pushLands(g, plain, has, current, base, remote) {
     if (head === base)
         return true;
     const to = plain[0] ?? (head ? gitOut(g, ["config", "--get", `branch.${head}.pushRemote`]) || gitOut(g, ["config", "--get", "remote.pushDefault"]) || gitOut(g, ["config", "--get", `branch.${head}.remote`]) : undefined) ?? remote;
-    const configured = (gitOut(g, ["config", "--get-all", `remote.${to}.push`]) ?? "").split("\n").filter(Boolean);
+    const configured = (gitOut(g, ["config", "--get-all", `remote.${to}.push`]) ?? "").split(GIT_LINE).filter(Boolean);
     if (configured.length)
         return configured.some((s) => s.replace(/^\+/, "") === ":" || isBase(destination(s, head), base));
     const mode = gitOut(g, ["config", "--get", "push.default"]) || "simple";
