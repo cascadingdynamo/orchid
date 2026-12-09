@@ -9,11 +9,14 @@ import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
 import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
+import { hookBudget, withinBudget } from "./time-budget.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(() => runCleanups(cleanups));
+// Timed against the test's own budget (hookBudget), not vitest's per-hook timeout, which cannot
+// follow a test's stated budget: a test that builds a large tree may take as long to remove it.
+afterEach((ctx) => withinBudget(() => runCleanups(cleanups), hookBudget(ctx.task.timeout), "The cleanup after this test"), 0);
 
 /**
  * Run and empty `list`, last registered first. Every cleanup runs even when one throws, so one
