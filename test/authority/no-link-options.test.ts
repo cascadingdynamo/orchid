@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { NO_LINK_OPTIONS, onlyNoLinkOptions } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { fileIdentity } from "../../src/fs/identity.js";
 import { optionTable } from "../../src/shell/options.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { tempDir } from "../helpers.js";
@@ -56,14 +57,14 @@ function scratch(): string {
   return root;
 }
 
-/** Every link in the tree: a symbolic link with where it leads, a file with more than one name with its inode. */
+/** Every link in the tree: a symbolic link with where it leads, a file with more than one name with its identity (src/fs/identity.ts). */
 function links(root: string): Set<string> {
   const out = new Set<string>();
   const visit = (rel: string) => {
     const st = lstatSync(path.join(root, rel));
     if (st.isSymbolicLink()) out.add(`${rel} -> ${readlinkSync(path.join(root, rel))}`);
     else if (st.isDirectory()) for (const name of readdirSync(path.join(root, rel))) visit(path.join(rel, name));
-    else if (st.nlink > 1) out.add(`${rel} #${st.ino}`);
+    else if (st.nlink > 1) out.add(`${rel} #${fileIdentity(path.join(root, rel), { lstat: true }) ?? "?"}`);
   };
   for (const name of readdirSync(root)) visit(name);
   return out;
