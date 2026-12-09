@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, hookBudget, suiteWorkers, withinBudget } from "../time-budget.js";
+import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, hardTimeout, hookBudget, nominalBudget, SLOWDOWN_MARGIN, suiteWorkers, timeoutMargin, withinBudget } from "../time-budget.js";
 import { bareTimeouts, type BareTimeout } from "../timeout-check.js";
 
 const testDir = path.join(import.meta.dirname, "..");
@@ -15,7 +15,7 @@ const FIXTURE_PREFIX = "test/env/timeout-forms-";
 const FIXTURES: Record<string, string> = {
   "test/env/timeout-forms-1.test.ts": [
     'import { beforeAll, describe, it, test, vi } from "vitest";',
-    'import { budget, DEFAULT_BUDGET_MS, defaultBudget } from "../time-budget.js";',
+    'import { budget, DEFAULT_BUDGET_MS, defaultBudget, hardTimeout } from "../time-budget.js";',
     "const fn = () => {};",
     "const SLOW = 30_000;",
     'const GOOD = budget(30_000, "a stated budget with its reason");',
@@ -35,6 +35,7 @@ const FIXTURES: Record<string, string> = {
     'it("product", fn, 30 * 1000); // bad: a product of numbers',
     'it("imported", fn, DEFAULT_BUDGET_MS); // bad: a constant imported from another file',
     'it("other call", fn, defaultBudget()); // bad: a call that is not budget()',
+    'it("hard timeout", fn, hardTimeout(30_000)); // bad: hardTimeout() is not budget(), it states no reason',
     'it("conditional", fn, process.env.X ? GOOD : 5_000); // bad: one branch of a conditional',
     'it("conditional ok", fn, process.env.X ? GOOD : budget(5_000, "a stated budget with its reason")); // ok: both branches',
     'it("options first", { timeout: 30_000 }, fn); // bad: an options object before the body',
@@ -111,8 +112,8 @@ describe("the suite's time budget (#218, #336)", () => {
   });
 
   it("scales a stated budget on Windows as the default is, and wants its reason", () => {
-    expect(budget(30_000, "starts a real sandbox", "linux")).toBe(30_000);
-    expect(budget(30_000, "starts a real sandbox", "win32")).toBe(120_000);
+    expect(budget(30_000, "starts a real sandbox", "linux", {})).toBe(30_000);
+    expect(budget(30_000, "starts a real sandbox", "win32", {})).toBe(120_000);
     expect(() => budget(30_000, "slow")).toThrow(/needs its reason/);
   });
 
@@ -139,6 +140,56 @@ describe("the suite's time budget (#218, #336)", () => {
     expect(found.find((b) => b.text === "SLOW")?.why).toBe("SLOW: 30_000 is a number written in place, not budget()");
   }, CHECK_BUDGET);
 
+  // #412: a Windows runner's short slowdowns made tests that do not hang pass the 60 s timeout. The
+  // hard timeout vitest stops a test at and the budget the 75% guard measures are two numbers.
+  const WIN_CI = { GITHUB_ACTIONS: "true" };
+  it("gives a test on Windows CI a hard timeout of at least its budget times the slowdown margin (#412)", () => {
+    expect(SLOWDOWN_MARGIN).toBeGreaterThanOrEqual(3);
+    expect(timeoutMargin("win32", WIN_CI)).toBe(SLOWDOWN_MARGIN);
+    expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBeGreaterThanOrEqual(defaultBudget("win32") * SLOWDOWN_MARGIN);
+    expect(budget(30_000, "starts a real sandbox", "win32", WIN_CI)).toBeGreaterThanOrEqual(120_000 * SLOWDOWN_MARGIN);
+    // Linux, macOS and every local run keep the budget as the hard timeout.
+    for (const [p, env] of [["linux", WIN_CI], ["darwin", WIN_CI], ["linux", {}], ["win32", {}]] as const) {
+      expect(timeoutMargin(p, env)).toBe(1);
+      expect(hardTimeout(defaultBudget(p), p, env)).toBe(defaultBudget(p));
+    }
+    // The budget comes back out of every hard timeout, on every platform.
+    for (const [p, env] of [["win32", WIN_CI], ["win32", {}], ["linux", WIN_CI], ["darwin", {}]] as const) {
+      expect(nominalBudget(hardTimeout(defaultBudget(p), p, env), p, env)).toBe(defaultBudget(p));
+      expect(nominalBudget(budget(30_000, "starts a real sandbox", p, env), p, env)).toBe(p === "win32" ? 120_000 : 30_000);
+    }
+    // The live setting: vitest.config.ts gives tests and hooks the hard timeout of the default budget.
+    const config = (globalThis as { __vitest_worker__?: { config?: { testTimeout?: number; hookTimeout?: number } } }).__vitest_worker__?.config;
+    expect(config?.testTimeout).toBe(hardTimeout(defaultBudget()));
+    expect(config?.hookTimeout).toBe(hardTimeout(defaultBudget()));
+    expect(config?.testTimeout).toBeGreaterThanOrEqual(defaultBudget() * timeoutMargin());
+    // The same, read from the file, so a runner off Windows CI (margin 1) still sees it is wired.
+    const vitestConfig = readFileSync(path.join(root, "vitest.config.ts"), "utf8");
+    expect(vitestConfig).toMatch(/^\s*testTimeout: hardTimeout\(defaultBudget\(\)\),$/m);
+    expect(vitestConfig).toMatch(/^\s*hookTimeout: hardTimeout\(defaultBudget\(\)\),$/m);
+  });
+
+  it("reaches vitest as the hard timeout, from the config or from budget(), and the budget comes back out (#412)", (ctx) => {
+    expect(ctx.task.timeout).toBe(hardTimeout(defaultBudget()));
+    expect(nominalBudget(ctx.task.timeout)).toBe(defaultBudget());
+  });
+  const STATED = budget(20_000, "a stated budget, to see what reaches vitest");
+  it("hands vitest the hard timeout of a stated budget (#412)", (ctx) => {
+    expect(ctx.task.timeout).toBe(STATED);
+    expect(nominalBudget(ctx.task.timeout)).toBe(process.platform === "win32" ? 80_000 : 20_000);
+  }, STATED);
+
+  it("measures drift against the budget, not the hard timeout (#412)", () => {
+    // On Windows CI a test with the default budget runs to 180 s, but 50 s is still past 75% of 60 s.
+    const hard = hardTimeout(defaultBudget("win32"), "win32", WIN_CI);
+    expect(budgetProblem(50_000, nominalBudget(hard, "win32", WIN_CI))).toMatch(/took 50\.0 s of its 60\.0 s budget/);
+    expect(budgetProblem(50_000, hard)).toBeUndefined(); // what reading the hard timeout would miss
+    // test/setup-env.ts gives the guard the budget behind ctx.task.timeout, in its one call.
+    const setup = readFileSync(path.join(testDir, "setup-env.ts"), "utf8");
+    const calls = setup.match(/budgetProblem\([^;]*\)(?=;)/g) ?? [];
+    expect(calls).toEqual(["budgetProblem(performance.now() - started, nominalBudget(ctx.task.timeout))"]);
+  });
+
   it("fails a slow test on a developer's machine and warns on CI", () => {
     expect(guardAction({})).toBe("fail");
     expect(guardAction({ CI: "true" })).toBe("warn");
@@ -150,11 +201,14 @@ describe("the suite's time budget (#218, #336)", () => {
   });
 
   it("never gives a hook less time than the default test budget on this platform (#317 class 4)", () => {
-    for (const p of ["linux", "darwin", "win32"] as const) {
-      expect(hookBudget(undefined, p)).toBe(defaultBudget(p));
-      expect(hookBudget(1000, p)).toBe(defaultBudget(p));
-      expect(hookBudget(budget(300_000, "a test that states a large budget", p), p)).toBe(budget(300_000, "a test that states a large budget", p));
+    for (const env of [{}, { CI: "true" }]) {
+      for (const p of ["linux", "darwin", "win32"] as const) {
+        expect(hookBudget(undefined, p, env)).toBe(hardTimeout(defaultBudget(p), p, env));
+        expect(hookBudget(1000, p, env)).toBe(hardTimeout(defaultBudget(p), p, env));
+        expect(hookBudget(budget(300_000, "a test that states a large budget", p, env), p, env)).toBe(budget(300_000, "a test that states a large budget", p, env));
+      }
     }
+    expect(hookBudget(undefined, "win32", {})).toBe(defaultBudget("win32"));
     // The live setting: every hook's timeout is at least this platform's default budget, not vitest's 10 s.
     const config = (globalThis as { __vitest_worker__?: { config?: { hookTimeout?: number } } }).__vitest_worker__?.config;
     expect(config?.hookTimeout).toBeGreaterThanOrEqual(defaultBudget());
@@ -175,6 +229,6 @@ describe("the suite's time budget (#218, #336)", () => {
   // The guard itself, live, where it fails a test: this test states a budget and uses 80% of it.
   const LIVE = budget(2000, "the live check of the guard sleeps 80% of this on purpose");
   (guardAction() === "fail" ? it.fails : it.skip)("is enforced on every test: one past 75% of the budget it states fails", async () => {
-    await new Promise((r) => setTimeout(r, LIVE * 0.8));
+    await new Promise((r) => setTimeout(r, nominalBudget(LIVE) * 0.8));
   }, LIVE);
 });

@@ -1,5 +1,5 @@
 ---
-description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in two parts.
+description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in two parts. On Windows CI the hard timeout is 3x the budget (#412).
 topic: test time budget timeouts flaky load ci windows shards
 areas: test, vitest.config.ts, .github/workflows
 status: active
@@ -56,3 +56,17 @@ TypeScript 7; if it changes, the self-test fails rather than passing vacuously. 
 when `CI` is `true` or `1`, or GitHub Actions runs the job, so a leftover `CI=false` fails a slow test
 locally. merge.test.ts was split by area into seven files (shared fixtures in
 test/streams/merge-world.ts), so its time spreads across workers.
+
+**Later again: the hard timeout and the budget are two numbers (#412).** On Windows CI, tests that
+do not hang kept passing the 60 s timeout. GitHub's Windows runners have short slowdowns: for a
+minute or two, every test running at that moment, in every worker, runs 4 to 15 times slower than
+usual (tests that usually take 3 to 12 s took 65 to 74 s; the worst seen, an 8 s test, took 104 s).
+Linux and macOS runners showed none. The one 60 s number did two jobs: it was the hard timeout that
+catches a real hang, and the budget the 75% guard measures drift against. They are now split. On
+Windows CI the hard timeout vitest gets (`testTimeout`, `hookTimeout`, and what `budget()` returns)
+is the budget times `SLOWDOWN_MARGIN` (3, so 180 s for a test that states no budget), which rides out
+every slowdown seen and still stops a real hang within minutes. The 75% guard keeps measuring
+against the budget: test/setup-env.ts reads it back with `nominalBudget(ctx.task.timeout)`, so a
+45 s test still warns there. Linux, macOS and local runs keep a margin of 1. A guard test pins the
+margin, the config, and the guard's reading of the budget. Making the heaviest Windows tests cheaper
+is a separate task.
