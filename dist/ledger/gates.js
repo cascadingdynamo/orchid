@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
-import { gitState } from "../git/worktrees.js";
+import { gitState } from "../git/git-state.js";
 import { UNREADABLE_DEPENDENCY } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
@@ -238,6 +238,9 @@ export function checkMove(ctx, task, to, options = {}) {
             }
             if (state.clean === false)
                 return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.`, gate: "evidence" };
+            // A tree git can't read is not a clean one (#322 review): a damaged index hides uncommitted changes.
+            if (state.clean !== true)
+                return { ok: false, reason: `Orchid can't tell whether ${cwd} has uncommitted changes${state.problem ? `: ${state.problem}` : ""}. Fix the checkout (\`git status\` shows what git says), then try again.`, gate: "evidence" };
             const kinds = ctx.config?.checks?.requiredKinds ?? [];
             const lacking = kinds.filter((k) => !ctx.ledger.passingRun(task.id, state.commit, k));
             if (lacking.length) {

@@ -2,7 +2,7 @@ import { wrapCommand } from "../sandbox/sandbox.js";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { isFlaky, recordBug } from "../bugs/bugs.js";
-import { gitState } from "../git/worktrees.js";
+import { gitState } from "../git/git-state.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";
 import { projectExec } from "./exec.js";

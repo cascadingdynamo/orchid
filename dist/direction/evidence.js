@@ -1,5 +1,5 @@
 import { bugHits, isFlaky } from "../bugs/bugs.js";
-import { spawnGit } from "../git/daemon-git.js";
+import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import { baseHead, remoteOf } from "../streams/landed.js";
 /** `ctx` with a fresh store of git's answers (GitAnswers). */
 export function rememberGit(ctx) {
@@ -43,8 +43,9 @@ export function isForgeRun(ledger, r) {
 }
 function isAncestor(ctx, cwd, sha, ref) {
     return askGit(ctx, `ancestor\0${cwd}\0${sha}\0${ref}`, () => {
-        const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { cwd, stdio: "ignore" });
-        return r.status === 0 ? true : r.status === 1 ? false : undefined;
+        // Through gate-read: "not on it" only where git proved it, never from a failed read (#322 review).
+        const r = gateIsAncestor(cwd, sha, ref);
+        return r.ok ? r.out : undefined;
     }, undefined);
 }
 /**

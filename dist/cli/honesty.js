@@ -3,7 +3,7 @@ import { checkWorktreePath } from "../git/check-worktree.js";
 import { agentPath, callerOf } from "../authority/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
-import { gitState } from "../git/worktrees.js";
+import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";

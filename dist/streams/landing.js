@@ -1,4 +1,4 @@
-import { agentConfig, agentConfigValues, agentGitOut, agentGitWhere, agentGitWords } from "../git/agent-git.js";
+import { agentConfig as readConfig, agentConfigValues as readConfigValues, agentGitOut, agentGitWhere, agentGitWords } from "../git/agent-git.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell } from "../shell/shell.js";
@@ -60,6 +60,23 @@ function remoteKey(url) {
         return key("ssh", scp[1], undefined, scp[2]);
     return u;
 }
+/** A git setting the landing check needs but can't read: the command is refused with why (#322 review). */
+class ConfigUnreadable extends Error {
+}
+/** The setting `key` as the command's git reads it, undefined when not set; throws ConfigUnreadable when the read fails. */
+function agentConfig(g, key) {
+    const r = readConfig(g, key);
+    if (!r.ok)
+        throw new ConfigUnreadable(r.why);
+    return r.out;
+}
+/** Every value of `key` as the command's git reads them; throws ConfigUnreadable when the read fails. */
+function agentConfigValues(g, key) {
+    const r = readConfigValues(g, key);
+    if (!r.ok)
+        throw new ConfigUnreadable(r.why);
+    return r.out;
+}
 /** FETCH_HEAD holds only main's branch from the remote, so merging it brings main up to date. */
 function fetchHeadIsUpstream(g, base, remote) {
     const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
@@ -82,6 +99,17 @@ function fetchHeadIsUpstream(g, base, remote) {
 }
 /** Whether one git call (the words after `git`) would land work on `base`; a string is the reason when it can't tell. */
 function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
+    try {
+        return gitLandingRead(words, where, base, remote, depth, walk, dynamic);
+    }
+    catch (err) {
+        // A setting git can't read is never "not set": the command can't be judged, so it is refused.
+        if (err instanceof ConfigUnreadable)
+            return `git ${words.join(" ").slice(0, 120)} (${err.message})`;
+        throw err;
+    }
+}
+function gitLandingRead(words, where, base, remote, depth, walk, dynamic) {
     if (depth >= LIMIT)
         return tooDeep(`git ${words.join(" ")}`);
     const gitEnv = Object.fromEntries(Object.entries(where.env).filter(([k]) => /^GIT_/i.test(k)));
@@ -107,8 +135,12 @@ function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
         return false;
     const resolved = g.dir !== undefined && !g.unknown;
     // Only the project's own repository and its worktrees are checked; a scratch repo is not.
-    if (walk.repo && resolved && commonDir(g) !== walk.repo)
-        return false;
+    // A repository git can't name is judged as the project's own (#322 review): never "another repository".
+    if (walk.repo && resolved) {
+        const common = commonDir(g);
+        if (common !== undefined && common !== walk.repo)
+            return false;
+    }
     const args = words.slice(end + 1);
     const argsDynamic = dynamic.slice(end + 1);
     const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;

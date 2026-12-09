@@ -147,24 +147,6 @@ export function mainRepoRoot(cwd) {
     }
     return normalizePath(path.dirname(commonDir));
 }
-/** Branch, head commit and cleanliness of the tree at `cwd`. Fields are missing outside a repository. */
-export function gitState(cwd) {
-    const git = (args) => {
-        try {
-            return execGit(args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-        }
-        catch {
-            return undefined;
-        }
-    };
-    const commit = git(["rev-parse", "HEAD"]);
-    if (commit === undefined)
-        return {};
-    const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
-    // Orchid's own folder never makes a tree dirty, even where it is not gitignored.
-    const status = git(["status", "--porcelain", "--", ":(top)", ":(top,exclude).orchid"]);
-    return { commit, branch: branch === "HEAD" ? undefined : branch, clean: status === undefined ? undefined : status === "" };
-}
 /**
  * `file` relative to `root`, with `/` on every OS: how a repository names its files (git
  * pathspecs, globs, doc-map entries, PR bodies, the ledger). Never the OS separator, which on
