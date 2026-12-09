@@ -1,0 +1,53 @@
+---
+description: Read before changing what slows new streams for unmerged work (src/streams/pressure.ts), canOpen, orchid next's order, the account claim's finishing floor, or the wait kinds the land pass records. Integration pressure counts only Orchid's own actionable waits, is relative to the project's own landings, holds back only overlapping or dependent work, and is never fix-only mode.
+topic: finish before starting integration pressure backlog unmerged PRs wait reasons CI capacity overlap finishing floor
+areas: src/streams/pressure.ts, src/streams/next.ts, src/streams/account.ts, src/streams/land.ts, src/streams/merge.ts
+status: active
+---
+# 2026-12-09: Finish before starting: integration pressure slows only the new work that worsens it
+
+Issue #319, with the owner's approval and clarifications 1–7 on it. Orchid could open new streams
+at full speed while its own finished PRs sat waiting for fixes: a finished stream holds no slot,
+so nothing tied new starts to how much unmerged work was piling up.
+
+**Decision.**
+
+- **Wait reasons are one structured type.** `mergeStreamPr` writes every reason once, as a
+  `Wait { kind, text }`; `problems` stays as the texts. CI waits are split: failed, running, and
+  waiting for a runner (queued or not reported yet), in one function (`ciWait`). The land pass
+  records each PR's kinds, since when, and the files it changes (once per head) in
+  `land.wait:<stream>`; a merge clears it. Only `src/streams/pressure.ts` reads that record.
+  Bug class ended: a wait reason that exists only as free text, which no consumer can tell apart.
+- **Only actionable internal waits count** (clarification 1). Changes requested, open findings,
+  failed CI, a PR behind its branch, and fix rounds under way are stuck. Waits on CI capacity, a
+  running check, the blind review or the owner are shown but never slow new starts by themselves.
+  One longer than the project's own 90th-percentile time to land counts as risk. Other people's
+  PRs are never read (scenario 2). Guard: a test fails if anything but pressure.ts reads the record.
+- **Relative to the project's own history** (clarification 5). The norm is landing rate times
+  median time to land over the last 20 landings (Little's law), from `stream.pr_opened` and
+  `stream.pr_merged`. With fewer than 3 landings it is half `maxStreams`, at least 1 (the owner's
+  calibration on #319), and no external wait counts as prolonged.
+- **A separate input, not fix-only** (clarification 3). `canOpen` and `orchid next` take the
+  pressure reading. `blockedBy` holds a task, in any lane, that changes files a stuck PR changes
+  or works in, or depends on a task in one; independent work stays eligible (clarification 4), and
+  critical work keeps its exception. Pressure never reads or sets `fixOnly`. Bug class ended: a
+  new stream that piles onto stuck work because its lane exempts it.
+- **Proportionate response.** The overlap check applies while any PR is stuck, which holds only
+  overlapping work. When more are stuck than the norm, a slot is kept for each fix round they
+  need, and `orchid next` continues streams with an open PR first (without pressure its order is
+  taskOrder's alone). Critical work skips the floor, locally and on the account.
+- **Cross-project** (clarification 2). The claim gains `finishing` (the fix-round floor). Its
+  `wanting` counts only work that `blockedBy` lets through, and its share is scaled by
+  norm / stuck. `accountAllows` subtracts every project's floor from the free slots, so freed
+  slots flow to other projects through the existing line, and come back as the project lands. The
+  floor is bounded twice: the claim keeps at most `maxStreams − open`, and `accountAllows` keeps
+  at most the project's fair share less what it runs, so one backlog can't starve the account.
+- **Records age out.** The land pass rewrites each record every pass (`LAND_PASS_MS`, which the
+  daemon's landing timer uses too). One not refreshed for 3 passes is ignored, and a closed PR's
+  record is cleared, so a wait no pass watches never holds work.
+- **Review and verification unchanged** (clarification 5). Nothing here touches a gate.
+
+**Left for later** (follow-up issues): `orchid next` naming a finishing action for a stuck PR with
+no fix round under way, since finished streams have no path for a fix task yet; detecting real
+merge conflicts between Orchid's PRs (`git merge-tree`) rather than file overlap; the dashboard
+badge; and cancelling Orchid's own queued CI runs when a PR goes back for fixes, which #339 owns.

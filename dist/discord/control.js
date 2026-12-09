@@ -18,6 +18,7 @@ import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questio
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import { DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
@@ -1237,12 +1238,12 @@ export class ControlBot {
         const budget = usageBudget(this.ledger, config);
         const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
         // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
-        const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand)];
+        const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
         for (const x of streams) {
             const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
             const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
             const state = awaitingMerge(this.ledger, x)
-                ? "built, waiting to merge"
+                ? `built, ${waitLabel(this.ledger, x)}`
                 : current
                     ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
                     : activeEditor(this.ledger, x.id)
@@ -2105,7 +2106,7 @@ export class ControlBot {
         for (const x of streams) {
             const editor = activeEditor(this.ledger, x.id);
             const tasks = this.ledger.streamTasks(x.id);
-            lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? "built, waiting to merge" : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+            lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
             const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)]).filter(([, m]) => m === "strict" || m === "block");
             if (tight.length)
                 lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);

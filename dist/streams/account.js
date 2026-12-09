@@ -125,7 +125,7 @@ export function accountFor(options = {}) {
 }
 /** Each active project's fair share of `total` slots, by weight. Active: it holds a slot or wants one. */
 export function fairShares(total, claims) {
-    const active = claims.filter((c) => c.open > 0 || c.wanting);
+    const active = claims.filter((c) => c.open > 0 || c.wanting || (c.finishing ?? 0) > 0);
     const weight = active.reduce((s, c) => s + Math.max(0, c.share), 0) || 1;
     return new Map(active.map((c) => [c.root, (total * Math.max(0, c.share)) / weight]));
 }
@@ -136,11 +136,20 @@ export function fairShares(total, claims) {
  * it than there are free slots. A project alone takes what is free (borrowing); nothing is taken
  * back from a borrower, and slots return to the line as streams end.
  */
-export function accountAllows(me, claims, total) {
+export function accountAllows(me, claims, total, o = {}) {
     const all = [...claims.filter((c) => c.root !== me.root), { ...me, wanting: true }];
     const used = all.reduce((s, c) => s + c.open, 0);
-    const free = total - used;
+    // Every project's finishing floor stays out of reach of new work, its own included (#319), but
+    // never more than its fair share of the account leaves after what it runs, so a backlogged
+    // project can't starve the others. Critical work is never held by it.
+    const floorShares = fairShares(total, all);
+    const kept = o.critical ? 0 : all.reduce((s, c) => s + Math.min(Math.max(0, c.finishing ?? 0), Math.max(0, Math.floor((floorShares.get(c.root) ?? 0) - c.open))), 0);
+    const free = total - used - kept;
     if (free <= 0) {
+        if (kept && total - used > 0) {
+            const finishing = all.filter((c) => (c.finishing ?? 0) > 0).map((c) => c.name);
+            return { ok: false, reason: `the account's ${total - used} free slot${total - used === 1 ? " is" : "s are"} kept for fix rounds of ${finishing.join(", ")}, which ${finishing.length === 1 ? "is" : "are"} finishing first` };
+        }
         const others = all.filter((c) => c.root !== me.root && c.open > 0).map((c) => `${c.name} ${c.open}`);
         return { ok: false, reason: `the account's ${total} stream slots are all in use${others.length ? ` (${others.join(", ")}, ${me.name} ${me.open})` : ""}` };
     }
