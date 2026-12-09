@@ -5,7 +5,7 @@ import os from "node:os";
  *
  * Every test has a budget: the one it states with budget(ms, reason) below, or, when it states
  * none, the suite's default. Vitest stops a test at its hard timeout: the budget itself, except on
- * Windows CI, where it is the budget times SLOWDOWN_MARGIN (#412). The guard in test/setup-env.ts
+ * Windows CI, where it adds room for runner slowdowns (hardTimeout, #412). The guard in test/setup-env.ts
  * fails it earlier, once it has used GUARD_SHARE of the budget (never of the hard timeout), and says
  * so: a test that creeps toward its limit fails on the machine of whoever made it slower, with its
  * numbers, rather than as an intermittent timeout on CI later.
@@ -42,43 +42,67 @@ export function defaultBudget(platform: NodeJS.Platform = process.platform): num
  * (test/env/time-budget.test.ts) refuses a bare number as a test's timeout: a budget above the
  * default must say why the cost is inherent, or the test should be made cheaper.
  */
-export function budget(ms: number, reason: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): number {
+export function budget(ms: number, reason: string, platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv): number {
   if (reason.trim().length < 10) throw new Error(`A stated test budget needs its reason, not "${reason}" (test/time-budget.ts).`);
   return hardTimeout(platform === "win32" ? ms * WINDOWS_FACTOR : ms, platform, env);
 }
 
 /**
- * How many times its budget a test may run before vitest stops it, on Windows CI (#412). The hard
+ * The most extra time a test gets on Windows CI to ride out a runner slowdown (#412). The hard
  * timeout is there to catch a real hang; the budget is what the 75% guard measures drift against.
  * With one number doing both jobs, a GitHub Windows runner's short slowdowns failed tests that do
- * not hang: for a minute or two every test running at the same moment, in every worker, runs 4 to
- * 15 times slower than usual (job logs of 2026-12-09: tests that usually take 3 to 12 s took 65 to
- * 74 s and hit the 60 s Windows timeout; the worst seen, an 8 s test, took 104 s). 3 times the
- * budget (180 s for a test that states none) rides out all of these with room to spare, and still
- * stops a real hang within a few minutes, well inside the job's own timeout. Linux and macOS runners
- * showed no such slowdowns in the same runs (24 green Windows jobs had 1 to 6 tests at more than 4x
- * their median; Linux and macOS none), so they keep a margin of 1, as do local runs.
+ * not hang: for a minute or two, every test running at that moment, in every worker, runs 4 to 15
+ * times slower than usual (job logs of 2026-12-09). Seen in absolute time: tests that usually take 3
+ * to 12 s took 65 to 74 s; sandbox.test.ts:245, with a 21 to 23 s median, took 64 s; the worst, an
+ * 8 s test, took 104 s, about 96 s more than usual. A slowdown lasts a fixed stretch of time, not a
+ * share of the test, so the room it needs is a fixed amount: 120 s covers every slowdown seen, the
+ * 96 s one included. A test with a small budget gets at most twice its budget on top
+ * (SLOWDOWN_FACTOR), so a hang in a short test is still reported soon. Linux and macOS runners showed
+ * no such slowdowns in the same runs (24 green Windows jobs had 1 to 6 tests at more than 4 times
+ * their median; Linux and macOS none), so they get no extra time, and neither do local runs.
  */
-export const SLOWDOWN_MARGIN = 3;
+export const SLOWDOWN_ROOM_MS = 120_000;
 
-/** The margin between a test's budget and its hard timeout on `platform`: SLOWDOWN_MARGIN on Windows CI, else 1. */
-export function timeoutMargin(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): number {
-  return platform === "win32" && onCI(env) ? SLOWDOWN_MARGIN : 1;
+/** A test's extra time on Windows CI is at most this many times its budget, and at most SLOWDOWN_ROOM_MS. */
+export const SLOWDOWN_FACTOR = 2;
+
+/**
+ * Whether this run was CI when this file loaded. Read once, so a test that stubs `CI` or
+ * `GITHUB_ACTIONS` cannot change its own timeout or loosen the guard (#412).
+ */
+const CI_AT_LOAD = onCI(process.env);
+
+/** Whether `env` is CI; with no `env`, what CI_AT_LOAD read when this file loaded. */
+function isCI(env?: NodeJS.ProcessEnv): boolean {
+  return env ? onCI(env) : CI_AT_LOAD;
 }
 
-/** The hard timeout vitest gets for a test whose budget is `nominal` (vitest.config.ts, budget()). */
-export function hardTimeout(nominal: number, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): number {
-  return nominal * timeoutMargin(platform, env);
+/** Whether a test gets extra time for runner slowdowns: on Windows CI only. */
+export function slowdownRoom(platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv): boolean {
+  return platform === "win32" && isCI(env);
 }
 
 /**
- * The budget behind a hard timeout: the inverse of hardTimeout(), the one place the 75% guard
+ * The hard timeout vitest gets for a test whose budget is `nominal` (vitest.config.ts, budget()): the
+ * budget itself, or on Windows CI the budget plus min(SLOWDOWN_FACTOR times it, SLOWDOWN_ROOM_MS).
+ * 180 s for a Windows test that states no budget (60 s).
+ */
+export function hardTimeout(nominal: number, platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv): number {
+  return slowdownRoom(platform, env) ? nominal + Math.min(SLOWDOWN_FACTOR * nominal, SLOWDOWN_ROOM_MS) : nominal;
+}
+
+/**
+ * The budget behind a hard timeout: the exact inverse of hardTimeout(), the one place the 75% guard
  * (test/setup-env.ts) reads a test's budget from. Vitest only knows the hard timeout
  * (`ctx.task.timeout`: vitest.config.ts's testTimeout, or the value budget() returned where the test
  * states one), and the guard must measure against the budget, so 75% of 60 s still warns on Windows CI.
+ * hardTimeout() is three times the budget up to the budget where the room reaches SLOWDOWN_ROOM_MS,
+ * and the budget plus SLOWDOWN_ROOM_MS past it, so each hard timeout has one budget.
  */
-export function nominalBudget(hard: number, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): number {
-  return hard / timeoutMargin(platform, env);
+export function nominalBudget(hard: number, platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv): number {
+  if (!slowdownRoom(platform, env)) return hard;
+  const knee = SLOWDOWN_ROOM_MS / SLOWDOWN_FACTOR;
+  return hard <= knee * (1 + SLOWDOWN_FACTOR) ? hard / (1 + SLOWDOWN_FACTOR) : hard - SLOWDOWN_ROOM_MS;
 }
 
 /**
@@ -89,7 +113,7 @@ export function nominalBudget(hard: number, platform: NodeJS.Platform = process.
  * sets every hook's timeout to hardTimeout(defaultBudget()); test/helpers.ts's cleanup hook times
  * itself against this, since vitest has no per-test hook timeout.
  */
-export function hookBudget(testTimeout: number | undefined, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): number {
+export function hookBudget(testTimeout: number | undefined, platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv): number {
   return Math.max(hardTimeout(defaultBudget(platform), platform, env), testTimeout ?? 0);
 }
 
@@ -121,10 +145,11 @@ export async function withinBudget<T>(fn: () => T | Promise<T>, limit: number, w
  * tail: over 39 Windows jobs (main and PRs, 2026-12-09) single tests took 2.6 to 3.6 times their
  * 95th-percentile time once each, in different runs (gates.test.ts's walk: p95 20.8 s, once 54.4 s).
  * Failing on CI would fail on that host variance, not on drift; the job guard (75% of timeout-minutes)
- * and the timeout itself still fail there.
+ * and the timeout itself still fail there. Like the timeouts, it uses whether the run was CI when
+ * this file loaded, so a test that stubs `CI` cannot turn its own failure into a warning.
  */
-export function guardAction(env: NodeJS.ProcessEnv = process.env): "fail" | "warn" {
-  return onCI(env) ? "warn" : "fail";
+export function guardAction(env?: NodeJS.ProcessEnv): "fail" | "warn" {
+  return isCI(env) ? "warn" : "fail";
 }
 
 /**

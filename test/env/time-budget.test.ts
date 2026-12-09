@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, hardTimeout, hookBudget, nominalBudget, SLOWDOWN_MARGIN, suiteWorkers, timeoutMargin, withinBudget } from "../time-budget.js";
-import { bareTimeouts, type BareTimeout } from "../timeout-check.js";
+import { describe, expect, it, vi } from "vitest";
+import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, hardTimeout, hookBudget, nominalBudget, onCI, SLOWDOWN_FACTOR, SLOWDOWN_ROOM_MS, slowdownRoom, suiteWorkers, WINDOWS_FACTOR, withinBudget } from "../time-budget.js";
+import { checkTimeouts, type BareTimeout, type StatedBudget } from "../timeout-check.js";
 
 const testDir = path.join(import.meta.dirname, "..");
 const root = path.join(testDir, "..");
@@ -78,11 +78,14 @@ const FIXTURES: Record<string, string> = {
   ].join("\n"),
 };
 
-let found: BareTimeout[] | undefined;
+let found: { bare: BareTimeout[]; stated: StatedBudget[] } | undefined;
 /** The check's findings over the real test files and the fixtures, read once. */
-function checked(): BareTimeout[] {
-  found ??= bareTimeouts(root, Object.fromEntries(Object.entries(FIXTURES).map(([f, text]) => [path.join(root, f), text])));
+function checkedAll(): { bare: BareTimeout[]; stated: StatedBudget[] } {
+  found ??= checkTimeouts(root, Object.fromEntries(Object.entries(FIXTURES).map(([f, text]) => [path.join(root, f), text])));
   return found;
+}
+function checked(): BareTimeout[] {
+  return checkedAll().bare;
 }
 
 describe("the suite's time budget (#218, #336)", () => {
@@ -143,30 +146,90 @@ describe("the suite's time budget (#218, #336)", () => {
   // #412: a Windows runner's short slowdowns made tests that do not hang pass the 60 s timeout. The
   // hard timeout vitest stops a test at and the budget the 75% guard measures are two numbers.
   const WIN_CI = { GITHUB_ACTIONS: "true" };
-  it("gives a test on Windows CI a hard timeout of at least its budget times the slowdown margin (#412)", () => {
-    expect(SLOWDOWN_MARGIN).toBeGreaterThanOrEqual(3);
-    expect(timeoutMargin("win32", WIN_CI)).toBe(SLOWDOWN_MARGIN);
-    expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBeGreaterThanOrEqual(defaultBudget("win32") * SLOWDOWN_MARGIN);
-    expect(budget(30_000, "starts a real sandbox", "win32", WIN_CI)).toBeGreaterThanOrEqual(120_000 * SLOWDOWN_MARGIN);
-    // Linux, macOS and every local run keep the budget as the hard timeout.
-    for (const [p, env] of [["linux", WIN_CI], ["darwin", WIN_CI], ["linux", {}], ["win32", {}]] as const) {
-      expect(timeoutMargin(p, env)).toBe(1);
-      expect(hardTimeout(defaultBudget(p), p, env)).toBe(defaultBudget(p));
+  it("gives a test on Windows CI its budget plus room for a runner slowdown, at most SLOWDOWN_ROOM_MS (#412)", () => {
+    // The worst slowdown seen added about 96 s to a test (104 s for an 8 s test).
+    expect(SLOWDOWN_ROOM_MS).toBeGreaterThanOrEqual(100_000);
+    expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBe(180_000);
+    expect(hardTimeout(20_000, "win32", WIN_CI)).toBe(60_000);
+    expect(budget(300_000, "builds the prompt from large ledgers", "win32", WIN_CI)).toBe(1_200_000 + SLOWDOWN_ROOM_MS);
+    for (const n of [1, 1000, 59_999, 60_000, 60_001, 240_000, 2_400_000]) {
+      const room = hardTimeout(n, "win32", WIN_CI) - n;
+      expect(room).toBe(Math.min(SLOWDOWN_FACTOR * n, SLOWDOWN_ROOM_MS));
+      expect(room).toBeLessThanOrEqual(SLOWDOWN_ROOM_MS);
     }
-    // The budget comes back out of every hard timeout, on every platform.
-    for (const [p, env] of [["win32", WIN_CI], ["win32", {}], ["linux", WIN_CI], ["darwin", {}]] as const) {
-      expect(nominalBudget(hardTimeout(defaultBudget(p), p, env), p, env)).toBe(defaultBudget(p));
-      expect(nominalBudget(budget(30_000, "starts a real sandbox", p, env), p, env)).toBe(p === "win32" ? 120_000 : 30_000);
+    // Linux, macOS and every local run get no room: the budget is the hard timeout.
+    for (const [p, env] of [["linux", WIN_CI], ["darwin", WIN_CI], ["linux", {}], ["win32", {}]] as const) {
+      expect(slowdownRoom(p, env)).toBe(false);
+      expect(hardTimeout(defaultBudget(p), p, env)).toBe(defaultBudget(p));
     }
     // The live setting: vitest.config.ts gives tests and hooks the hard timeout of the default budget.
     const config = (globalThis as { __vitest_worker__?: { config?: { testTimeout?: number; hookTimeout?: number } } }).__vitest_worker__?.config;
     expect(config?.testTimeout).toBe(hardTimeout(defaultBudget()));
     expect(config?.hookTimeout).toBe(hardTimeout(defaultBudget()));
-    expect(config?.testTimeout).toBeGreaterThanOrEqual(defaultBudget() * timeoutMargin());
-    // The same, read from the file, so a runner off Windows CI (margin 1) still sees it is wired.
+    // The same, read from the file, so a run off Windows CI (no room) still sees it is wired.
     const vitestConfig = readFileSync(path.join(root, "vitest.config.ts"), "utf8");
     expect(vitestConfig).toMatch(/^\s*testTimeout: hardTimeout\(defaultBudget\(\)\),$/m);
     expect(vitestConfig).toMatch(/^\s*hookTimeout: hardTimeout\(defaultBudget\(\)\),$/m);
+  });
+
+  it("gets every budget back out of its hard timeout, exactly (#412)", () => {
+    const budgets = new Set<number>();
+    for (let n = 0; n <= 200_000; n++) budgets.add(n);
+    for (let n = 200_000; n <= 3_600_000 * WINDOWS_FACTOR; n += 997) budgets.add(n);
+    for (const b of checkedAll().stated) budgets.add(b.ms * WINDOWS_FACTOR).add(b.ms);
+    for (const [p, env] of [["win32", WIN_CI], ["win32", {}], ["linux", WIN_CI], ["darwin", {}]] as const) {
+      const wrong = [...budgets].filter((n) => nominalBudget(hardTimeout(n, p, env), p, env) !== n);
+      expect(wrong.slice(0, 5), `${p} ${JSON.stringify(env)}`).toEqual([]);
+    }
+  });
+
+  /** The share of the Windows test job's timeout-minutes any one test's hard timeout may take. */
+  const JOB_SHARE = 0.25;
+  /**
+   * Tests whose Windows budget alone (4 times the Linux one) is already past JOB_SHARE of the job's
+   * timeout, before any room for slowdowns: the room did not put them there, and it adds at most
+   * SLOWDOWN_ROOM_MS to them. Pinned so the list only shrinks: each needs a smaller budget or a
+   * cheaper test (follow-up of #412).
+   */
+  const OVER_BEFORE_ROOM = [
+    "test/cli/parallel-writes.test.ts 120000",
+    "test/env/isolation.test.ts 120000",
+    "test/git/nested-repos.test.ts 120000",
+    "test/git/nested-repos.test.ts 300000",
+    "test/ledger/history-scale.test.ts 120000",
+    "test/ledger/history-scale.test.ts 600000",
+    "test/module-load.test.ts 120000",
+    "test/orchestrator/prompt-size.test.ts 300000",
+    "test/orchestrator/prompt-size.test.ts 3600000",
+  ];
+  it("keeps every hard timeout on Windows CI within a quarter of the Windows job's timeout, so a hang fails as a named test (#412)", () => {
+    const ci = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+    const minutes = ci.match(/- os: windows-latest\r?\n(?:[ \t]+\w+: .*\r?\n)*?[ \t]+timeout: (\d+)/)?.[1];
+    expect(minutes, "the Windows test job's timeout in .github/workflows/ci.yml").toMatch(/^\d+$/);
+    const limit = Number(minutes) * 60_000 * JOB_SHARE;
+    expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBeLessThanOrEqual(limit);
+    const stated = checkedAll().stated.filter((b) => !b.file.startsWith(FIXTURE_PREFIX));
+    expect(stated.length).toBeGreaterThan(20);
+    expect(stated.filter((b) => !Number.isFinite(b.ms))).toEqual([]);
+    const over = stated.filter((b) => budget(b.ms, "a stated budget, checked here", "win32", WIN_CI) > limit);
+    expect([...new Set(over.map((b) => `${b.file} ${b.ms}`))].sort()).toEqual(OVER_BEFORE_ROOM);
+    for (const b of over) expect(b.ms * WINDOWS_FACTOR, `${b.file}:${b.line}`).toBeGreaterThan(limit);
+  }, CHECK_BUDGET);
+
+  it("reads CI once, when the budget file loads: a test that stubs CI changes neither its timeout nor the guard (#412)", () => {
+    const before = { hard: hardTimeout(60_000, "win32"), action: guardAction() };
+    const wasCI = onCI();
+    if (wasCI) {
+      vi.stubEnv("CI", "");
+      vi.stubEnv("GITHUB_ACTIONS", "");
+    } else vi.stubEnv("GITHUB_ACTIONS", "true");
+    try {
+      expect(onCI()).toBe(!wasCI);
+      expect(hardTimeout(60_000, "win32")).toBe(before.hard);
+      expect(guardAction()).toBe(before.action);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reaches vitest as the hard timeout, from the config or from budget(), and the budget comes back out (#412)", (ctx) => {

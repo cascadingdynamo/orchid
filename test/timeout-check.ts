@@ -49,6 +49,16 @@ export interface BareTimeout {
   why: string;
 }
 
+/** A budget() call a test's timeout comes from, with the budget it states. */
+export interface StatedBudget {
+  /** The file, relative to the project root, with forward slashes. */
+  file: string;
+  /** 1-based, where budget() is called. */
+  line: number;
+  /** Its first argument, the budget in Linux milliseconds; NaN when that is not a number written in place. */
+  ms: number;
+}
+
 const TEST_CALLS = new Set(["it", "test", "describe", "suite", "bench"]);
 const HOOKS = new Set(["beforeEach", "afterEach", "beforeAll", "afterAll"]);
 const BUDGET_FILE = "test/time-budget.ts";
@@ -59,6 +69,14 @@ const BUDGET_FILE = "test/time-budget.ts";
  * gives it test files with each form a timeout can take.
  */
 export function bareTimeouts(root: string, extra: Record<string, string> = {}): BareTimeout[] {
+  return checkTimeouts(root, extra).bare;
+}
+
+/**
+ * Every bare timeout, as bareTimeouts(), and every budget() call a timeout comes from, once each
+ * (test/env/time-budget.test.ts holds every hard timeout within a share of the CI job's, #412).
+ */
+export function checkTimeouts(root: string, extra: Record<string, string> = {}): { bare: BareTimeout[]; stated: StatedBudget[] } {
   const api = new API({ cwd: root, fs: overlay(extra) });
   try {
     const snapshot = api.updateSnapshot({ openProject: path.join(root, "tsconfig.json") });
@@ -66,13 +84,16 @@ export function bareTimeouts(root: string, extra: Record<string, string> = {}): 
     if (!project) throw new Error(`TypeScript opened no project at ${root}/tsconfig.json`);
     const files = project.program.getSourceFileNames().filter((f) => slash(path.relative(root, f)).startsWith("test/") && f.endsWith(".test.ts"));
     if (!files.length) throw new Error(`TypeScript found no test files under ${root}/test`);
-    const found: BareTimeout[] = [];
+    const bare: BareTimeout[] = [];
+    const stated = new Map<string, StatedBudget>();
     for (const file of files) {
       const sf = project.program.getSourceFile(file);
       if (!sf) throw new Error(`TypeScript could not read ${file}`);
-      found.push(...new FileCheck(root, project, sf).run());
+      const check = new FileCheck(root, project, sf);
+      bare.push(...check.run());
+      for (const b of check.stated) stated.set(`${b.file}:${b.line}`, b);
     }
-    return found;
+    return { bare, stated: [...stated.values()] };
   } finally {
     api.close();
   }
@@ -81,6 +102,8 @@ export function bareTimeouts(root: string, extra: Record<string, string> = {}): 
 class FileCheck {
   private readonly checker: Checker;
   private readonly found: BareTimeout[] = [];
+  /** The budget() calls this file's timeouts come from (a constant used twice is listed twice). */
+  readonly stated: StatedBudget[] = [];
   /** Arguments that may be a timeout, each checked once its type is known (one batched request). */
   private readonly candidates: Expression[] = [];
 
@@ -158,7 +181,12 @@ class FileCheck {
     if (depth > 20) return "its value could not be followed to budget()";
     const e = unwrap(expr);
     if (isCallExpression(e)) {
-      return this.isBudget(e.expression) ? undefined : `a call to ${text(e.expression, this.sf)}, not budget()`;
+      if (!this.isBudget(e.expression)) return `a call to ${text(e.expression, this.sf)}, not budget()`;
+      const sf = e.getSourceFile();
+      const first = e.arguments[0];
+      const written = first ? unwrap(first).getText(sf).replace(/_/g, "") : "";
+      this.stated.push({ file: slash(path.relative(this.root, sf.fileName)), line: sf.getLineAndCharacterOfPosition(e.getStart(sf)).line + 1, ms: /^\d+$/.test(written) ? Number(written) : NaN });
+      return undefined;
     }
     if (isConditionalExpression(e)) return this.why(e.whenTrue, depth + 1) ?? this.why(e.whenFalse, depth + 1);
     if (isIdentifier(e)) return this.traced(this.symbol(e), depth + 1);
