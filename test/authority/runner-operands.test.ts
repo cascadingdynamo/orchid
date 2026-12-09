@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, 
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
-import { HANDS, handed, SCRIPTED, WRITERS } from "../../src/authority/writes.js";
+import { HANDS, handed, runnerCommands, SCRIPTED, WRITERS } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
@@ -548,5 +548,64 @@ describe("a runner's command is judged by the whole judgment of a line (#226 rou
     expect(perms).toMatch(/function bashDecision[\s\S]*?return runnerDecision\(command, context, config\) \?\? beyondPolicy\(command, worker, context, config\);/);
     // Nothing else judges a runner's command in the callback: one path.
     expect(perms.match(/runnerCommands\(/g)?.length).toBe(1);
+  });
+});
+
+/**
+ * Guard (#226 round 28): a runner whose command runs from each found file's folder (-execdir, -okdir)
+ * has a working folder Orchid can't name, so every relative word there is refused, but `{}` itself.
+ * Before, `find sub -name x -execdir cat ../../../../<key> \;` was judged from the runner's folder, where
+ * the climb leads elsewhere, and read the key. Each runner declares where its command runs (writes.ts
+ * FindRun.cwd), and runnerDecision reads it.
+ */
+describe("a runner's command run from each found file's folder (#226 round 28)", () => {
+  it.skipIf(process.platform === "win32")("refuses a relative climb under -execdir and -okdir (cat, head, grep -r, tar -cf), and the table is not vacuous", () => {
+    const build = () => {
+      const root = project("none");
+      mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
+      writeFileSync(path.join(root, "sub", "deeper", "x"), "x\n");
+      return root;
+    };
+    const missed: string[] = [];
+    let reached = 0;
+    for (const primary of ["-execdir", "-okdir"]) {
+      for (const read of ["cat K", "head K", "grep -r SECRET H", "tar -cf o.tar K"]) {
+        const root = build();
+        const from = path.join(root, "sub", "deeper");
+        const key = path.relative(from, path.join(home, ".ssh", "id_ed25519"));
+        const words = `find sub -name x ${primary} ${read.replace("K", shq(key)).replace("H", shq(path.relative(from, home)))} \\;`;
+        for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+        // -okdir asks on its input; on disk, only -execdir runs unattended.
+        if (primary !== "-execdir") continue;
+        const run = build();
+        const r = spawnSync("bash", ["-c", words], { cwd: run, encoding: "utf8", timeout: 10_000 });
+        const tar = path.join(run, "sub", "deeper", "o.tar");
+        if (r.stdout.includes("SECRETKEY") || (existsSync(tar) && readFileSync(tar, "latin1").includes("SECRETKEY"))) reached++;
+      }
+    }
+    expect(missed).toEqual([]);
+    expect(reached, "forms that reach the key on disk").toBeGreaterThanOrEqual(2);
+    // Not "refuse every -execdir": `{}` itself, and absolute paths judged as ever.
+    const root = build();
+    for (const [, ctx] of contexts(root)) for (const words of ["find sub -name x -execdir cat {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command: words }, ctx, config).allow, words).toBe(true);
+  });
+
+  it("has every runner declare where its command runs, and the callback reads it", () => {
+    const arg = (text: string) => ({ text, source: text });
+    const forms: [string, string[], string][] = [
+      ["find", [".", "-exec", "cat", "{}", ";"], "runner"],
+      ["find", [".", "-execdir", "cat", "{}", ";"], "found"],
+      ["find", [".", "-ok", "cat", "{}", ";"], "runner"],
+      ["find", [".", "-okdir", "cat", "{}", ";"], "found"],
+    ];
+    for (const program of Object.keys(HANDS)) if (program !== "find") forms.push([program, [".", "-x", "cat"], "runner"], [program, [".", "-X", "cat"], "runner"]);
+    for (const p of Object.keys(HANDS)) expect(forms.some(([q]) => q === p), p).toBe(true);
+    for (const [program, words, cwd] of forms) {
+      const runs = runnerCommands(program, words.map(arg));
+      expect(Array.isArray(runs), `${program} ${words.join(" ")}`).toBe(true);
+      for (const run of runs as { cwd: string }[]) expect(run.cwd, `${program} ${words.join(" ")}`).toBe(cwd);
+    }
+    const perms = readFileSync(path.join(import.meta.dirname, "..", "..", "src/supervisor/permissions.ts"), "utf8");
+    expect(perms).toMatch(/function runnerDecision[\s\S]*?run\.cwd === "found"[\s\S]*?foundFolderWord\(/);
   });
 });

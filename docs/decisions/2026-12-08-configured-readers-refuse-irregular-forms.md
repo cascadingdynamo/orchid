@@ -699,3 +699,13 @@ about each. The reason says so and points the agent to run the command on its ow
 be asked. A test samples every program in the callback's option tables (options.ts OPTION_PROGRAMS), with
 its unjudged, list and link options and tar's modes, plus the destructive asks and restricted mode. Under
 find -exec, `+`, fd -x and fd -X, each is at least as strict as alone.
+
+**Where a runner's command runs (round 28).** Round 27 judged a runner's command from the folder the
+runner runs in. -execdir and -okdir run it from each found file's folder instead.
+`find sub -name x -execdir cat ../../../../<key> \;` climbed from sub/deeper and read the key, while
+the same climb judged from the project led elsewhere. Each runner now declares where its command runs
+(writes.ts FindRun.cwd): `runner` (find -exec, -ok, fd -x, -X) or `found` (-execdir, -okdir).
+runnerDecision reads it. Under `found`, every relative word is refused, as is an option holding a `/` or
+a relative value: Orchid can't name that folder before the command runs. `{}` itself is allowed, which
+-execdir makes `./name`. Absolute paths are judged as ever. The hook already read -execdir writes this
+way (Written.unplaced).

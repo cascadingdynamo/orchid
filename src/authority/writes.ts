@@ -361,7 +361,7 @@ function runnerWrites(program: string, args: Arg[]): Writes {
     for (const w of writes) {
       if (holdsEach(w) || (w.lands !== undefined && holdsEach(w.lands.source))) return `\`${program} ${run.primary} ${run.words}\` writes {}, each file ${program} finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
       // The inner command's own marks (a link, round 20) come with its names.
-      out.push(run.unplaced ? { ...w, unplaced: true } : w);
+      out.push(run.cwd === "found" ? { ...w, unplaced: true } : w);
     }
   }
   return out;
@@ -382,11 +382,25 @@ function innerWrites(runner: string, run: FindRun): Writes {
 }
 
 /** The commands a runner runs (find -exec, fd -x), each as its program and words: for the callback's allowlist, as if each stood alone. Undefined for no runner. */
-export function runnerCommands(program: string, args: Arg[]): { program: string; args: Arg[] }[] | string | undefined {
+export function runnerCommands(program: string, args: Arg[]): { program: string; args: Arg[]; cwd: FindRun["cwd"] }[] | string | undefined {
   const name = commandName(program);
   if (!Object.hasOwn(RUN_READERS, name)) return undefined;
   const read = RUN_READERS[name]!(args);
-  return typeof read === "string" ? read : read.runs.map((run) => ({ program: run.program, args: run.args }));
+  return typeof read === "string" ? read : read.runs.map((run) => ({ program: run.program, args: run.args, cwd: run.cwd }));
+}
+
+/**
+ * Whether a word of a command run from each found file's folder (round 28: -execdir, -okdir; FindRun.cwd
+ * "found") may name a place relative to that folder, which Orchid can't name before it runs: any word but
+ * `{}` itself (which -execdir makes `./name`), an absolute path, the program's bare name (k 0), and an
+ * option that holds no path (no `/`, and no relative value after `=`).
+ */
+export function foundFolderWord(word: Arg, k: number): boolean {
+  if (word.text === "{}" && !word.made) return false;
+  if (path.isAbsolute(word.text)) return false;
+  if (k === 0) return word.text.includes("/");
+  if (word.text.startsWith("-")) return word.text.includes("/") || (word.text.includes("=") && !path.isAbsolute(word.text.slice(word.text.indexOf("=") + 1)));
+  return true;
 }
 
 /**
@@ -468,7 +482,7 @@ function fdRead(args: Arg[]): { prints: Arg[]; runs: FindRun[] } | string {
   if (inner.some((a) => /\{(\/|\/\/|\.|\/\.)\}/.test(a.text))) return `\`fd ${word.text} ${inner.map((a) => a.text).join(" ")}\` names each file by a part of its path, which Orchid can't place. Use {} or name the files.`;
   const rest = inner.slice(1);
   const each = rest.some((a) => holdsEach(a)) ? rest : [...rest, { text: "{}", source: "{}" }];
-  return { prints: [], runs: [{ primary: word.text, program, args: each, words: [inner[0]!.text, ...each.map((a) => a.text)].join(" "), unplaced: false }] };
+  return { prints: [], runs: [{ primary: word.text, program, args: each, words: [inner[0]!.text, ...each.map((a) => a.text)].join(" "), cwd: "runner" }] };
 }
 
 /**
@@ -507,8 +521,12 @@ interface FindRun {
   program: string;
   args: Arg[];
   words: string;
-  /** -execdir and -okdir: run from each found file's folder. */
-  unplaced: boolean;
+  /**
+   * Where the command runs (round 28), which every runner declares: `runner`, the folder the runner runs
+   * in (find -exec, fd -x); `found`, each found file's folder (-execdir, -okdir), which Orchid can't name
+   * before it runs, so a relative word there names a place Orchid can't judge.
+   */
+  cwd: "runner" | "found";
 }
 
 /**
@@ -534,7 +552,7 @@ function findRead(args: Arg[]): { prints: Arg[]; runs: FindRun[] } | string {
     if (!inner.length) continue;
     const program = commandName(inner[0]!.text);
     if (RUNNERS.has(program) || mayExpand(inner[0]!.source)) return `\`find ${t} ${inner[0]!.text}\` runs a command Orchid can't read from find's words, and it may write any file. Run the command on the files by name.`;
-    runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(" "), unplaced: t === "-execdir" || t === "-okdir" });
+    runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(" "), cwd: t === "-execdir" || t === "-okdir" ? "found" : "runner" });
   }
   return { prints, runs };
 }
@@ -785,7 +803,7 @@ export function programHardLinks(name: string, args: Arg[]): HardLink[] | string
     for (const run of read.runs) {
       const inner = programHardLinks(run.program, run.args);
       if (typeof inner === "string") return inner;
-      out.push(...(run.unplaced ? inner.map((h) => ({ ...h, unplaced: true })) : inner));
+      out.push(...(run.cwd === "found" ? inner.map((h) => ({ ...h, unplaced: true })) : inner));
     }
     return out;
   }
