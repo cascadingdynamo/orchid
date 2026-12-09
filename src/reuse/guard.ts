@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import type { GateEventPayload } from "../ledger/gate-names.js";
 import path from "node:path";
 import { gateMode, type OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -77,7 +78,7 @@ export function searchBeforeCreate(
   const message =
     `Orchid: ${rel} would be a new file in a shared area (${area}). Reuse what exists before writing your own. Similar:\n${list}\n` +
     `If none fits, record what you checked, then write the file again: ${how}`;
-  const event = { rule: "search_before_create", gate: "reuse", file: rel, agent: agent ?? null, similar: like.map((e) => e.name) };
+  const event = { rule: "search_before_create", gate: "reuse", file: rel, agent: agent ?? null, similar: like.map((e) => e.name) } satisfies GateEventPayload;
   if (mode === "block") {
     ledger.logEvent("gate.blocked", event, "hook");
     return { deny: message };

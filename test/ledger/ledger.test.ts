@@ -25,7 +25,7 @@ describe("Ledger schema", () => {
 
   it("upgrades a version 2 ledger: todo tasks become ready and keep their order", () => {
     const file = path.join(tempDir(), "old.db");
-    const old = new Database(file);
+    const old = new Database(file, { busyTimeoutMs: 5000 });
     migrate(old, 2);
     const ins = old.prepare("INSERT INTO tasks (id, title, status, created_at, updated_at) VALUES (?, ?, ?, 't', 't')");
     ins.run("T1", "first", "todo");
@@ -53,7 +53,7 @@ describe("Ledger schema", () => {
 
   it("refuses a ledger written by a newer Orchid", () => {
     const file = path.join(tempDir(), "orchid.db");
-    const raw = new Database(file);
+    const raw = new Database(file, { busyTimeoutMs: 5000 });
     raw.pragma("user_version = 999");
     raw.close();
     expect(() => testLedger(file)).toThrow(/newer/);
@@ -139,5 +139,16 @@ describe("transactions", () => {
     ).toThrow("boom");
     expect(ledger.listAgents()).toHaveLength(0);
     expect(ledger.listEvents()).toHaveLength(0);
+  });
+});
+
+describe("listEvents filters", () => {
+  it("an empty kind means no filter, as before #248", () => {
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    ledger.logEvent("note.a", { task: "T1" });
+    ledger.logEvent("note.b", { task: "T2" });
+    expect(ledger.listEvents({ kind: "" }).map((e) => e.kind)).toEqual(["note.a", "note.b"]);
+    expect(ledger.listEvents({ kind: "note.b" }).map((e) => e.kind)).toEqual(["note.b"]);
+    expect(ledger.listEvents({ kind: "", task: "T1" }).map((e) => e.kind)).toEqual(["note.a"]);
   });
 });

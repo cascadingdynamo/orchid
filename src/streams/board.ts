@@ -51,16 +51,16 @@ export interface Board {
 /** One row per stream and a column per task stage (design doc, "Names in the feed and board"). */
 export function buildBoard(ledger: Ledger, config: OrchidConfig): Board {
   const card = (t: Task): BoardCard => ({ id: t.id, title: t.title, status: t.status, severity: t.severity, mode: effectiveMode(ledger, config, undefined, t) });
-  const tasks = ledger.listTasks();
   const streams = ledger.listStreams().filter((s) => s.status !== "dropped");
   const rows: BoardRow[] = streams.map((s) => {
-    const mine = tasks.filter((t) => t.stream_id === s.id && t.status !== "dropped");
+    // Each stream's own tasks through the tasks_stream index: no per-stream pass over every task (#248).
+    const mine = ledger.streamTasks(s.id).filter((t) => t.status !== "dropped");
     const stage = (t: Task): (typeof BOARD_STAGES)[number] => (t.status === "done" ? workState(ledger, t)! : t.status === "running" || t.status === "verifying" ? t.status : "ready");
     const stages = Object.fromEntries(BOARD_STAGES.map((st) => [st, mine.filter((t) => stage(t) === st).map(card)])) as BoardRow["stages"];
     const editor = activeEditor(ledger, s.id);
     return { stream: s.id, display: s.display_name, lane: s.lane, status: s.status, editor: editor ? { id: editor.id, task: editor.task_id } : null, gates: describeStreamModes(ledger, config, s.id), stages };
   });
-  const loose = tasks.filter((t) => !t.stream_id);
+  const loose = ledger.tasksWithStatus(["inbox", "planned", "ready", "paused"]).filter((t) => !t.stream_id);
   return {
     slots: streams.filter((s) => holdsSlot(ledger, s)).length,
     budget: usageBudget(ledger, config),

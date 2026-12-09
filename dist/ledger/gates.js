@@ -18,6 +18,7 @@ import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import { gitState } from "../git/worktrees.js";
+import { UNREADABLE_DEPENDENCY } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Task gates (design doc, "Task states and gates"). A task moves forward only when the
@@ -95,8 +96,8 @@ export function taskWorktree(ctx, task) {
 /** The latest adversarial review recorded for a task (`orchid task review --adversarial`). */
 export function adversarialReview(ledger, taskId) {
     const e = ledger
-        .listEvents({ kind: "task.reviewed", limit: 100_000 })
-        .filter((x) => x.payload.task === taskId && x.payload.adversarial)
+        .listEvents({ kind: "task.reviewed", task: taskId, limit: 100_000 })
+        .filter((x) => x.payload.adversarial)
         .at(-1);
     return e ? { verdict: String(e.payload.verdict), commit: e.payload.commit ?? null } : undefined;
 }
@@ -185,6 +186,9 @@ export function checkMove(ctx, task, to, options = {}) {
             }
             if (fromRank !== undefined && fromRank < ORDER.ready) {
                 return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
+            }
+            if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
+                return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps", fix: `set depends_on again (orchid task update ${task.id} --depends <ids>), then move it.` };
             }
             const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
             if (waiting.length)
@@ -296,7 +300,7 @@ const stableSpot = (reason) => reason.replace(/\b[0-9a-f]{7,40}\b/g, "<commit>")
  */
 export function enforce(ledger, mode, task, to, result, options = {}) {
     const rule = result.gate ?? "gate";
-    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: result.fix ?? GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
     settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
     if (result.ok || mode === "off" || !input)
         return { ...result, applied: true };

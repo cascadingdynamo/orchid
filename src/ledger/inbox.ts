@@ -1,5 +1,4 @@
 import type { Ledger, Task, TaskRow } from "./ledger.js";
-import { taskFromRow } from "./ledger.js";
 import { TASK_STATUSES } from "./schema.js";
 
 const STOP = new Set(["the", "a", "an", "to", "of", "and", "for", "in", "on", "with", "is", "it", "fix", "add"]);
@@ -29,7 +28,7 @@ function bestMatch(ledger: Ledger, title: string, statuses: readonly string[]): 
     .prepare(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => "?").join(", ")}) AND (${list.map(() => "title LIKE ?").join(" OR ")}) ORDER BY created_at, id`)
     .all(...statuses, ...list.map((w) => `%${w}%`)) as TaskRow[];
   let best: { task: Task; score: number } | undefined;
-  for (const t of rows.map(taskFromRow)) {
+  for (const t of rows.map((r) => ledger.taskFromRow(r))) {
     const theirs = words(t.title);
     if (!theirs.size) continue;
     const common = list.filter((w) => theirs.has(w)).length;

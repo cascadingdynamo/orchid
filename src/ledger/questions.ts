@@ -344,6 +344,43 @@ export type AskPlan =
   /** Already asked in these words: keep it as it is. */
   | { do: "same"; id: number };
 
+/** The question lookups planAskInput uses; the ledger answers each through an index. */
+export interface AskSource {
+  /** Every open question. */
+  openQuestions(): AskedQuestion[];
+  /** One question by id, whatever its status. */
+  question(id: number): AskedQuestion | undefined;
+  /** Every answered question with this subject. */
+  answeredWithSubject(subject: string): AskedQuestion[];
+}
+
+/**
+ * planAsk's input: exactly the questions planAsk reads, so a new question never reads the whole
+ * questions table (#248). The one place that chooses them; a caller passes this, never its own
+ * selection (#317 class 5: a caller restating what a function reads).
+ *
+ * planAsk reads:
+ * - the questions `rawText` names by number ("Question #7: ..."), whatever their status (rule 1
+ *   updates an open one, rule 2 refuses an answered one);
+ * - the open questions (the same subject, a finding on a shared card, much the same words);
+ * - the answered questions with the new question's own subject (answeredRepeat).
+ *
+ * A planAsk rule that reads any other question (an answered one with the same subject, say) must
+ * widen this function in the same change, with a lookup added to AskSource; otherwise the rule
+ * silently never sees its rows.
+ */
+export function planAskInput(rawText: string, subject: string | null | undefined, source: AskSource): AskedQuestion[] {
+  const open = source.openQuestions();
+  const seen = new Set(open.map((x) => x.id));
+  const named = referencedQuestions(rawText)
+    .filter((id) => !seen.has(id))
+    .map((id) => source.question(id))
+    .filter((x): x is AskedQuestion => !!x);
+  const have = new Set([...seen, ...named.map((x) => x.id)]);
+  const settled = subject ? source.answeredWithSubject(subject).filter((x) => !have.has(x.id)) : [];
+  return [...open, ...named, ...settled].sort((a, b) => a.id - b.id);
+}
+
 /**
  * A question refused because the owner already answered it: it restates the answered question by
  * number, or it asks the same decision (same subject, kind, options and much the same words) again.
@@ -475,6 +512,7 @@ function isTagged(agentId: string | null | undefined): boolean {
  * 3. An open question with the same subject is the same decision: it is updated.
  * 4. An answered question it repeats (answeredRepeat) is refused with the earlier answer.
  * 5. An open question from the same asker in much the same words is kept, and no new one is made.
+ * The ledger passes `existing` from planAskInput, which picks exactly what these rules read.
  */
 export function planAsk(
   q: Pick<NormalizedQuestion, "text" | "agent_id" | "subject"> & Partial<Pick<NormalizedQuestion, "kind" | "options" | "action">>,
