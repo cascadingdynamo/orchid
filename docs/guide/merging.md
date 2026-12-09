@@ -177,11 +177,9 @@ Only Orchid's own PRs are touched: the streams in this project's ledger, each on
 never the base branch, another branch or a fork. Each change is logged as `stream.verify_stage`.
 Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.json) and
 `scripts/ci-plan.ts`: Linux runs on every push; Windows and macOS run on the candidate, or early
-when the change touches their platform's code (named paths, on either side of a rename, or a
-changed file that names the platform anywhere) or when CI has nothing else queued. A diff that
-can't be read, or more than 16 MB of changed text, counts as touching every platform. A changed
-path is read only as a regular file inside the checkout: never a symlink, and never through a
-folder that leads outside. A job that waits is left out of its run, so its
+when the change touches a folder or file where that platform's code lives (on either side of a
+rename) or a changed line names the platform, or when CI has nothing else queued. A diff that
+can't be read counts as touching every platform. A job that waits is left out of its run, so its
 check never reports and the merge waits for it.
 
 ## Turning it off

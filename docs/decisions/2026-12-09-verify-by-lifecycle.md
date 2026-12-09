@@ -73,8 +73,8 @@ had started (a full Windows and macOS run about every 20 minutes); now the stage
 whatever the forge says, each id is tried once, and a refused one is named in the log. Relevance
 read markers only on changed lines and paths only for two folders, so an edit to `DEVICE_NAME` in
 src/authority/paths.ts, glob.ts's separator, a Windows-only test, or a move out of src/fs deferred
-Windows; now a marker anywhere in a changed file counts, and both sides of a rename
-(`--name-status -M`). A land pass between a fixer's push and the task being marked done cancelled
+Windows; the path list now names the folders and files where platform code lives (from a grep
+for `win32` and `darwin`), and both sides of a rename count (`--name-status -z -M`). A land pass between a fixer's push and the task being marked done cancelled
 the fix head's runs and later reran them while the label removal started another; now only the
 head the PR was a candidate at (or the head the findings name) is cancelled, and cancelled runs
 start again only where no label came off. A refused label was logged every pass; now once per
@@ -85,11 +85,10 @@ which only a CI that listens for `unlabeled` does; elsewhere a withdrawn finding
 whose checks Orchid had cancelled, reading "failed" forever. The candidate record now keeps the
 cancelled ids, and a later pass starts them again, once, when no run of that head is going and
 some check has only cancelled runs; a run the label's removal started settles it without a
-rerun. Until then the wait says Orchid cancelled the run and to rerun or push. The plan job read
-changed paths with `stat`, so a changed symlink, or a path under a folder the PR replaced with a
-symlink, read files outside the checkout; it now skips symlinks (`lstat`), requires the real path
-to stay inside the checkout, caps the text read at 16 MB in all (past it every platform runs, with
-the reason in the summary), and reads paths with `--name-status -z`.
+rerun. Until then the wait says Orchid cancelled the run and to rerun or push. The candidate head
+is the guarantee, and relevance is a path list: early platform runs are only an optimisation, so
+the plan job reads no changed file's text (a whole-file scan was tried and dropped: its symlink,
+size and binary cases cost more than an earlier run is worth).
 
 **Not done here.** Measuring each check's cost from CI's own timings rather than the file's
 reasons; P6's scoped re-reviews.
