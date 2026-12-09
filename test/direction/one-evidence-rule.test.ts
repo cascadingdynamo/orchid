@@ -125,6 +125,32 @@ function updateTaskCalls(source: string): string[] {
   return calls;
 }
 
+/**
+ * Whether an updateTask call's patch is built elsewhere: anything but an object literal, or a literal
+ * that spreads another object (`{ ...patch }`, `{ status, ...rest }`), whose fields the call's own
+ * text does not show (#332 item 5).
+ */
+function builtElsewhere(call: string): boolean {
+  const args = call.slice("updateTask(".length, -1);
+  let depth = 0;
+  let comma = -1;
+  for (let i = 0; i < args.length && comma < 0; i++) {
+    if ("([{".includes(args[i]!)) depth++;
+    else if (")]}".includes(args[i]!)) depth--;
+    else if (args[i] === "," && depth === 0) comma = i;
+  }
+  const patch = args.slice(comma + 1).trim();
+  if (!patch.startsWith("{")) return true;
+  // A spread at the literal's own level (depth 1): inside nested brackets it builds a field's value.
+  depth = 0;
+  for (let i = 0; i < patch.length; i++) {
+    if ("([{".includes(patch[i]!)) depth++;
+    else if (")]}".includes(patch[i]!)) depth--;
+    else if (depth === 1 && patch.startsWith("...", i)) return true;
+  }
+  return false;
+}
+
 describe("a task's stream is set in one place (#286 D2, #317 class 5)", () => {
   /**
    * Orchid's own bookkeeping, which takes a task out of its stream (to none), never into another:
@@ -172,16 +198,7 @@ describe("a task's stream is set in one place (#286 D2, #317 class 5)", () => {
     for (const f of files(SRC)) {
       if (rel(f) === "ledger/ledger.ts") continue;
       for (const call of updateTaskCalls(readFileSync(f, "utf8"))) {
-        const args = call.slice("updateTask(".length, -1);
-        let depth = 0;
-        let comma = -1;
-        for (let i = 0; i < args.length && comma < 0; i++) {
-          if ("([{".includes(args[i]!)) depth++;
-          else if (")]}".includes(args[i]!)) depth--;
-          else if (args[i] === "," && depth === 0) comma = i;
-        }
-        const patch = args.slice(comma + 1).trim();
-        if (patch.startsWith("{")) continue;
+        if (!builtElsewhere(call)) continue;
         built.push(rel(f));
         expect(BUILT_PATCHES[rel(f)], `${rel(f)} passes a patch built elsewhere: ${call}`).toBeDefined();
       }
@@ -193,5 +210,15 @@ describe("a task's stream is set in one place (#286 D2, #317 class 5)", () => {
     expect(type, "GithubTaskPatch is a Pick of TaskPatch").not.toBeNull();
     expect(type![1]).not.toMatch(/stream_id/);
     expect(issues).toMatch(/const patch: GithubTaskPatch = \{\}/);
+  });
+
+  it("the patch check catches a spread literal, and passes literals that name their fields (mutations, #332)", () => {
+    const caught = ["updateTask(id, { ...patch })", "updateTask(id, { status: to, ...(extra ?? {}) })", "updateTask(id, {...rest, priority: 1})", "updateTask(id, patch)", "updateTask(id, makePatch())"];
+    for (const call of caught) expect(builtElsewhere(call), call).toBe(true);
+    const named = ["updateTask(id, { status: \"done\" })", "updateTask(id, { depends_on: [...a, ...b] })", "updateTask(id, { title: f({ ...o }) })", "updateTask(id, { plan_path: result.patch?.plan_path })"];
+    for (const call of named) expect(builtElsewhere(call), call).toBe(false);
+    // Each caught form, put into a copy of a real caller, fails the guard's scan the same way.
+    const source = text("cli/app.ts").replace(/updateTask\(id, \{ status: to, plan_path: result\.patch\?\.plan_path, risk: result\.patch\?\.risk \}\)/, "updateTask(id, { status: to, ...(result.patch ?? {}) })");
+    expect(updateTaskCalls(source).filter(builtElsewhere)).toHaveLength(1);
   });
 });

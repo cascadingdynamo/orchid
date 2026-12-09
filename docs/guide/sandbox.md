@@ -144,7 +144,13 @@ Orchid makes every clone:
   `<project>-worktrees/<name>`. Agents give only the name; the full path is accepted too.
   A name may not start with `-`. `stream open` and `stream update --worktree` refuse a worktree
   that is, or lies inside, the main checkout, the orchestrator's place or another live stream's
-  place, naming whose it is. A merged or dropped stream's place can be used again.
+  place, naming whose it is. A merged or dropped stream's place can be used again. Both, and
+  any other write of a stream's branch or place, also refuse a place that has another branch
+  checked out than the stream records, or one whose branch git can't read; one rule in
+  `src/ledger/stream-place.ts` judges them all. Git is asked before the ledger's write lock is
+  taken, never under it, so a place that hangs git holds up only the command that asked.
+  While `stream open` makes a place, it holds the place and branch, so a second open of the same
+  place is refused and never removes the first one's clone.
 - Before Orchid makes a place again (a check's clone, the orchestrator's place each session), it
   snapshots the old one. If the snapshot fails, the old place stays as it is.
 - A check's clone is made afresh each time.

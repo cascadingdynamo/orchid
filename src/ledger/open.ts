@@ -1,6 +1,9 @@
 import Database from "../db/sqlite.js";
 import { SCHEMA_VERSION, schemaVersionOf } from "./schema.js";
 
+/** Whether this process holds a ledger write transaction now (src/db/sqlite.ts): git never runs under one. */
+export { inWriteTransaction } from "../db/sqlite.js";
+
 /** How long a ledger write or read waits for another process's lock before failing. */
 export const LEDGER_BUSY_MS = 5000;
 
@@ -11,8 +14,8 @@ export const LEDGER_BUSY_MS = 5000;
  * Ledger's job, not the opener's: a side reader never changes the schema. On a refusal no handle is
  * left open (#178).
  */
-export function openLedgerDb(file: string): Database {
-  const db = new Database(file, { busyTimeoutMs: LEDGER_BUSY_MS });
+export function openLedgerDb(file: string, options: { readOnly?: boolean } = {}): Database {
+  const db = new Database(file, { busyTimeoutMs: LEDGER_BUSY_MS, readOnly: options.readOnly });
   try {
     db.pragma("foreign_keys = ON");
     assertNotNewer(db);
