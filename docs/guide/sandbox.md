@@ -164,7 +164,12 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
     remote.<n>.url`, insteadOf, the remote git picks when none is named), leads into an agents'
     area is refused unless it goes through the hardened entry below, and every transport to a
     repository on this machine runs its other side hardened. A push with any `pushInsteadOf`
-    that leads to this machine is refused: git applies it where Orchid cannot ask git for the URL;
+    that leads to this machine is refused: git applies it where Orchid cannot ask git for the URL.
+    One judge reads every remote URL (src/git/remote-url.ts): a URL with a control character
+    (CR, LF, tab, NUL, DEL) is refused, since git prints a rewritten URL raw and an LF would split
+    it into two harmless-looking lines; only an ssh, https, http, git or ftp URL counts as another
+    machine, and anything else is treated as this machine and hardened. A transport whose URLs lead
+    both to this machine and to another is refused, as no one invocation can harden both;
   - git uses only the https, http, ssh, git and file transports (`protocol.allow=never`); a remote
     helper for another scheme is a program. Allow one you use with `protocol.<scheme>.allow=always`
     in your global config.

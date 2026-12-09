@@ -7,6 +7,7 @@ import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { urlAccepted } from "../git/remote-url.js";
 
 /**
  * Reads a shell command for git calls that would land work on main without a PR: merging,
@@ -100,7 +101,7 @@ function remoteKey(url: string): string {
 function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
   const url = agentConfig(g, `remote.${remote}.url`);
-  if (!file || !url || g.dir === undefined) return false;
+  if (!file || !url || !urlAccepted(url) || g.dir === undefined) return false;
   let text: string;
   try {
     text = readFileSync(path.resolve(g.dir, file), "utf8");

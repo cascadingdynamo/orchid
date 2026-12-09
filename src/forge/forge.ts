@@ -3,6 +3,7 @@ import { GhCiSource, type CiSource } from "../github/ci.js";
 import { GhIssueSource, type IssueSource } from "../github/issues.js";
 import { GhReleasePublisher, type ReleasePublisher } from "../release/publisher.js";
 import { kindOfHost, parseRemote } from "./remote.js";
+import { oneUrl } from "../git/remote-url.js";
 import { execRunner, type CliRunner } from "./cli.js";
 import { GlabCiSource, GlabIssueSource, GlabPullRequests, GlabReleasePublisher } from "./gitlab.js";
 import { TeaCiSource, TeaIssueSource, TeaPullRequests, TeaReleasePublisher } from "./gitea.js";
@@ -141,7 +142,8 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
 
 function originUrl(root: string): string | undefined {
   try {
-    return execGit(["-C", root, "remote", "get-url", "origin"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    // One line, judged, never trimmed: a URL with a CR or LF in it is no origin (#317).
+    return oneUrl(execGit(["-C", root, "remote", "get-url", "origin"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) || undefined;
   } catch {
     return undefined;
   }

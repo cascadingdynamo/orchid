@@ -8,6 +8,7 @@ import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, urlLines } from "./remote-url.js";
 
 /**
  * Every git Orchid runs goes through here (a test refuses any other way to start git).
@@ -713,15 +714,6 @@ export function gitInvocation(args: string[], cwd: string, env: NodeJS.ProcessEn
  */
 const REACHES = new Set(["fetch", "pull", "push", "clone", "ls-remote", "fetch-pack", "send-pack", "archive", "remote", "submodule"]);
 
-/** `u` names a repository on this machine: a path or a `file://` URL, not `scheme://` or ssh's `host:path`. */
-function isLocalUrl(u: string): boolean {
-  if (/^file:/i.test(u)) return true;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return false;
-  // `host:path` is ssh where the colon comes before any slash; a Windows drive is a path.
-  if (/^[^/\\]*:/.test(u) && !/^[A-Za-z]:([\\/]|$)/.test(u)) return false;
-  return true;
-}
-
 /** The path a local URL names, from `dir`; undefined when it does not decode. */
 function localPath(u: string, dir: string): string | undefined {
   let p = u;
@@ -772,13 +764,25 @@ function agentRemote(args: string[], cwd: string): string | undefined {
  * `remote`, `remote get-url` and `ls-remote --get-url` start no transport.
  */
 function reachedUrls(global: string[], sub: string, rest: string[], cwd: string, env: NodeJS.ProcessEnv): string[] {
-  // Git prints names and URLs raw, so only its LF ends one: a CR is part of the URL (#317, class 5).
-  // Config values come with --null, which keeps an LF in a value too.
-  const ask = (args: string[]): string[] => {
+  // Every URL, raw or as git printed it, is judged by judgeUrl (remote-url.ts): one with a control
+  // character is refused, so git's LF can end a printed URL (#317, classes 1 and 5). Config values
+  // come with --null, which keeps an LF in a value for the judge to see.
+  const run = (args: string[]): string | undefined => {
     const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return r.status === 0 ? r.stdout.split(args[0] === "config" ? "\0" : GIT_OUTPUT).filter(Boolean) : [];
+    return r.status === 0 ? r.stdout : undefined;
   };
-  const remotes = new Set(ask(["remote"]));
+  const values = (args: string[]): string[] => (run(["config", "--null", ...args]) ?? "").split("\0").filter(Boolean);
+  const one = (args: string[]): string[] => {
+    const out = run(args);
+    return out ? [oneUrl(out)] : [];
+  };
+  // The rewrite rules git splices into a URL: with none holding a control character, and each raw URL judged, no printed URL can hold one either.
+  for (const entry of values(["--get-regexp", "^url\\..*\\.(insteadof|pushinsteadof)$"])) {
+    const nl = entry.indexOf(GIT_OUTPUT);
+    judgeRewrite(nl < 0 ? entry : entry.slice(0, nl));
+    if (nl >= 0) judgeRewrite(entry.slice(nl + 1));
+  }
+  const remotes = new Set((run(["remote"]) ?? "").split(GIT_OUTPUT).filter(Boolean).map(judgeRemoteName));
   // The repository word as git reads the subcommand's options (git-args.ts): `--repo=`, else the first plain word.
   const read = parseGitArgs(rest, sub);
   const option = (name: string) => read.options.find((o) => o.name === name)?.value;
@@ -794,11 +798,15 @@ function reachedUrls(global: string[], sub: string, rest: string[], cwd: string,
   const urls: string[] = [];
   for (const name of every ? [...remotes] : targets.filter((t) => remotes.has(t))) {
     // `remote get-url` knows no remote set only by `-c`: its raw values count too, as written and rewritten.
-    const raw = [...ask(["config", "--null", "--get-all", `remote.${name}.url`]), ...ask(["config", "--null", "--get-all", `remote.${name}.pushurl`])];
-    urls.push(...ask(["remote", "get-url", "--all", "--", name]), ...ask(["remote", "get-url", "--push", "--all", "--", name]), ...ask(["ls-remote", "--get-url", "--", name]), ...raw);
-    for (const r of raw) urls.push(...ask(["ls-remote", "--get-url", "--", r]));
+    const raw = [...values(["--get-all", `remote.${name}.url`]), ...values(["--get-all", `remote.${name}.pushurl`])];
+    for (const r of raw) judgeUrl(r);
+    urls.push(...urlLines(run(["remote", "get-url", "--all", "--", name]) ?? ""), ...urlLines(run(["remote", "get-url", "--push", "--all", "--", name]) ?? ""), ...one(["ls-remote", "--get-url", "--", name]), ...raw);
+    for (const r of raw) urls.push(...one(["ls-remote", "--get-url", "--", r]));
   }
-  for (const w of every ? [] : targets.filter((t) => !remotes.has(t))) urls.push(...ask(["ls-remote", "--get-url", "--", w]));
+  for (const w of every ? [] : targets.filter((t) => !remotes.has(t))) {
+    judgeUrl(w);
+    urls.push(...one(["ls-remote", "--get-url", "--", w]));
+  }
   return urls;
 }
 
@@ -821,16 +829,17 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
   if (sub === "push") {
     // `ls-remote --get-url` and `remote get-url` apply insteadOf but not pushInsteadOf, so a push's
     // rewritten URL is not among those asked (PR #283 round 4). Rather than model git's rewrite, a
-    // push with any pushInsteadOf that leads to this machine is refused.
+    // push with any pushInsteadOf that does not provably lead to another machine is refused
+    // (reachedUrls has judged every rewrite rule's characters already).
     const r = spawnSync("git", [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     for (const entry of (r.stdout ?? "").split("\0").filter(Boolean)) {
       const key = entry.split(GIT_OUTPUT, 1)[0]!;
       const base = key.slice("url.".length, -".pushinsteadof".length);
-      if (isLocalUrl(base)) throw new Error(`Orchid pushes with no url.<base>.pushInsteadOf that leads to this machine (${base}): git would push there, and Orchid could not judge it (#317).`);
+      if (judgeUrl(base) === "local") throw new Error(`Orchid pushes with no url.<base>.pushInsteadOf that leads to this machine (${base}): git would push there, and Orchid could not judge it (#317).`);
     }
   }
-  for (const u of urls) {
-    if (!isLocalUrl(u)) continue;
+  const local = urls.filter((u) => judgeUrl(u) === "local");
+  for (const u of local) {
     const p = localPath(u, dir);
     // Nothing there (a clone's new folder): no git runs in it.
     if (p !== undefined && !existsSync(p)) continue;
@@ -843,7 +852,11 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
     if (reached) throw new Error(`Orchid runs git into the agent's repository ${u} only through agentRepoGit (#317).`);
   }
   const pack = PLAIN_TRANSPORT[sub];
-  if (!pack || !urls.length || !urls.every(isLocalUrl)) return inv;
+  // Only a transport whose every URL is provably on another machine runs plain: one with no URL git
+  // could name, or one Orchid cannot place (`x::y`, an unknown scheme), is hardened like a path.
+  if (!pack || (urls.length && !local.length)) return inv;
+  // The hardened other side is a program on this machine, which an ssh or https remote cannot run.
+  if (local.length < urls.length) throw new Error(`Orchid runs no git ${sub} whose URLs lead both to this machine and another (${[...new Set(urls)].join(", ")}): one invocation cannot be hardened for both (#317).`);
   return { args: [...inv.args.slice(0, at + 1), pack(), ...inv.args.slice(at + 1)], env: inv.env };
 }
 
@@ -993,12 +1006,13 @@ function subcommandAt(args: string[]): number {
 /**
  * The URL git would use for `remote` (a remote's name or a URL), asked of git itself so url.insteadOf
  * and, for a push, the push URL and pushInsteadOf apply. No network: `remote get-url` and
- * `ls-remote --get-url` only read config. Undefined when git cannot say.
+ * `ls-remote --get-url` only read config. Undefined when git cannot say; throws for a URL judgeUrl refuses.
  */
 function remoteUrl(global: string[], remote: string, push: boolean, cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  // One URL, one line, judged (remote-url.ts): never trimmed, so a CR or LF in it is refused, not dropped.
   const ask = (args: string[]) => {
     const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return r.status === 0 ? r.stdout.trim() || undefined : undefined;
+    return r.status === 0 && r.stdout ? oneUrl(r.stdout) || undefined : undefined;
   };
   return (push ? ask(["remote", "get-url", "--push", "--", remote]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
 }

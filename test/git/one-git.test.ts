@@ -249,7 +249,7 @@ describe("one hardened way into an agent's repository (#317)", () => {
       ["-C", root, "push", "-q", "cr", "HEAD:refs/heads/x"],
       ["-C", root, "-c", `remote.zz.url=${repo}`, "push", "-q", "zz", "HEAD:refs/heads/x"],
     ]) {
-      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), JSON.stringify(args)).toThrow(/only through agentRepoGit/);
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), JSON.stringify(args)).toThrow(/only through agentRepoGit|control character/);
     }
   });
 
