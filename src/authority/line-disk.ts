@@ -5,7 +5,7 @@ import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js"
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { linkText, pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
-import { programWrites, WRITERS, type Arg, type LinkMade, type Written } from "./writes.js";
+import { programWrites, SCRIPTED, WRITERS, type Arg, type LinkMade, type Written } from "./writes.js";
 
 /**
  * THE RULE for a line that changes the disk it is judged by (#226 round 15, #317 class 1). The
@@ -175,8 +175,8 @@ const WRAPPERS = new Set(["env", "xargs", "flock", "watch", "command", "builtin"
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 /** Builtins and words that write no file. cd is not one: where it leads is read from the disk (the brief of round 15). */
 const QUIET = new Set(["test", "[", "[[", ":", "((", "true", "false", "exit", "return", "break", "continue", "shift", "wait", "sleep", "read", "export", "unset", "declare", "typeset", "local", "readonly", "set", "shopt", "let", "printf", "echo", "pwd", "type", "hash", "date", "whoami", "id", "uname"]);
-/** Programs whose written names the table gives, but which may extract or make other names too. */
-const NAMES_UNKNOWN = new Set(["tar", "gtar", "bsdtar", "patch"]);
+/** Programs whose written names the table gives, but which may extract or make other names too (a script's, writes.ts SCRIPTED). */
+const NAMES_UNKNOWN = new Set(["tar", "gtar", "bsdtar", "patch", ...SCRIPTED]);
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
 const DEVICES = /^\/dev\/(null|stdout|stderr)$/;
 

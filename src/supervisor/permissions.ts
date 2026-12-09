@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
-import { handed, type Written } from "../authority/writes.js";
+import { handed, runnerCommands, type Written } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
@@ -146,6 +146,21 @@ function commandProblem(words: string[], piped: boolean, scope: BashScope, sourc
 }
 
 /**
+ * The commands a runner runs (find -exec, fd -x; writes.ts runnerCommands), judged by the allowlist as
+ * if each stood alone (round 26): a program the human didn't allow is not allowed under find either.
+ */
+function innerProblem(words: string[], scope: BashScope, sources?: string[]): string | undefined {
+  const runs = runnerCommands(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? text })));
+  if (runs === undefined) return undefined;
+  if (typeof runs === "string") return runs;
+  for (const run of runs) {
+    const problem = commandProblem([run.program, ...run.args.map((a) => a.text)], false, scope, [run.program, ...run.args.map((a) => a.source)]);
+    if (problem) return `\`${words[0]}\` runs ${run.program}: ${problem}`;
+  }
+  return undefined;
+}
+
+/**
  * Whether a Bash command may run: every command in it is an allowed program (any arguments)
  * or a read-only one (safe arguments), joined by &&, || or ;. A pipeline may start with any
  * allowed program but feeds only read-only ones, so no program acts on another's output.
@@ -184,7 +199,7 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
     }
     for (const [k, c] of commands.entries()) {
       if (c.words[0]?.text === "cd") return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-      const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
+      const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? innerProblem(words(c), scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
       if (problem) return { ok: false, problem };
     }
     const placed = places.leave(pipeline, before, before);

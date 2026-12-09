@@ -668,3 +668,20 @@ compared with all of it, and any write at, under or above one is refused. A dang
 start folder is refused outright. within() compares by pathKey, which folds letter case where this
 file system ignores it (macOS, Windows), so `OUT/z` meets out. A test runs that case where the temp
 folder ignores case.
+
+**A runner's command is judged as it would be alone (round 26).** Before this round, a program that the
+table of writes doesn't read counted as writing nothing when find or fd ran it. With find allowed and
+rename not, `find . -maxdepth 0 -exec rename settings.json x .claude/settings.json \;` renamed the
+settings away. A pair of `-exec rename` commands swapped a folder under a start folder's link for one
+that held a link to the key, and `-exec python3 -c` did the same. At the top of a line, line-disk.ts
+already reads such a program as writing anywhere. Now a runner's command uses the same lookup
+(writes.ts innerWrites). A program in the table of writes gets the table's answer. A read-only program
+used read-only writes nothing. Any other program may write anything, so the command is refused.
+
+perl was in the table as writing nothing without -i, but a script may write any file. perl, ed and ex
+(SCRIPTED) now count as writing anywhere, in line-disk.ts and under a runner. The callback's allowlist
+also judges each runner's command as if it stood alone (permissions.ts innerProblem, through
+commandProblem). A program the human didn't allow is not allowed under find either.
+
+A program the human did allow still runs with any arguments at the top of a line, as before. That
+includes `rename … .claude/settings.json` with rename in the config.

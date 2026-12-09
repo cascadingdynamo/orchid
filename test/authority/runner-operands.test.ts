@@ -3,9 +3,10 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, 
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
-import { HANDS, handed } from "../../src/authority/writes.js";
+import { HANDS, handed, SCRIPTED, WRITERS } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
+import { READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
 import { removeDir, shq, tempDir } from "../helpers.js";
 
 /**
@@ -337,5 +338,108 @@ describe("every runner that substitutes an operand goes through the one model (#
     // Round 23: the walk is stale once the runner's own commands write under a start folder, so the check consumes them.
     expect(readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8")).toMatch(/const stale = hands\.writes\.find\(/);
     expect(readFileSync(path.join(root, "src/authority/writes.ts"), "utf8")).toMatch(/const writes = runnerWrites\(name, args\);/);
+  });
+});
+
+
+/**
+ * Guard (#226 round 26): a runner's command is judged as the same command at the top of a line would be.
+ * A program the table of writes doesn't read (writes.ts WRITERS, less SCRIPTED) and that isn't read-only
+ * used read-only may write anything, under find -exec and fd -x too (writes.ts innerWrites); and the
+ * allowlist judges each runner's command as if it stood alone (permissions.ts innerProblem). Before,
+ * `find . -exec rename settings.json x .claude/settings.json \;` renamed it away, with find allowed and
+ * rename not.
+ */
+const UNKNOWN = "orchid-made-up-program";
+/** A command per unknown inner program: one that renames a protected file, and one that swaps folder d for d2. */
+const INNER: { program: string; moves: (file: string) => string; swap: string }[] = [
+  { program: "rename", moves: (f) => `rename ${shq(path.basename(f))} x ${shq(f)}`, swap: "-exec rename d d.old d \\; -exec rename d2 d d2 \\;" },
+  { program: "python3", moves: (f) => `python3 -c ${shq(`import os; os.replace("${f}", "x")`)}`, swap: `-exec python3 -c ${shq('import os; os.rename("d", "d.old"); os.rename("d2", "d")')} \\;` },
+  { program: "perl", moves: (f) => `perl -e ${shq(`rename("${f}", "x")`)}`, swap: `-exec perl -e ${shq('rename("d", "d.old"); rename("d2", "d")')} \\;` },
+  { program: "node", moves: (f) => `node -e ${shq(`require("fs").renameSync("${f}", "x")`)}`, swap: `-exec node -e ${shq('const f = require("fs"); f.renameSync("d", "d.old"); f.renameSync("d2", "d")')} \\;` },
+  { program: UNKNOWN, moves: (f) => `${UNKNOWN} ${shq(f)}`, swap: `-exec ${UNKNOWN} d d2 \\;` },
+];
+const PROTECTED = [".claude/settings.json", "ROADMAP.md"];
+/** The same config with every inner program allowed too, so only the reading of what they write refuses them. */
+const trusting: OrchidConfig = { ...config, orchestratorBash: [...config.orchestratorBash, ...INNER.map((i) => i.program)], workerBash: [...config.workerBash, ...INNER.map((i) => i.program)] };
+
+/** A project with the protected files, and d/k a plain file, out/l -> ../d/k, d2/k -> the key. */
+function swapProject(): string {
+  const root = project("none");
+  mkdirSync(path.join(root, ".claude"));
+  writeFileSync(path.join(root, ".claude", "settings.json"), "{}\n");
+  writeFileSync(path.join(root, "ROADMAP.md"), "r\n");
+  mkdirSync(path.join(root, "d"));
+  mkdirSync(path.join(root, "d2"));
+  writeFileSync(path.join(root, "d", "k"), "x\n");
+  symlinkSync("../d/k", path.join(root, "out", "l"));
+  symlinkSync(path.relative(path.join(root, "d2"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "d2", "k"));
+  return root;
+}
+
+/** The checkers that allow `words` in root: the callback in each role, and the hook in each. */
+function allowedBy(words: string, root: string, cfg: OrchidConfig): string[] {
+  const missed: string[] = [];
+  for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, cfg).allow) missed.push(`callback ${role}: ${words}`);
+  for (const kind of ["orchestrator", "worker"] as const) if (!shellAuthorityProblem(words, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root })) missed.push(`hook ${kind}: ${words}`);
+  return missed;
+}
+
+describe("a runner's command is judged as the same command alone would be (#226 round 26)", () => {
+  it.skipIf(process.platform === "win32")("refuses unknown inner programs (rename, python3 -c, perl -e, node -e, a made-up name) on a protected file and a folder swap, in both checkers, and the table is not vacuous", () => {
+    const missed: string[] = [];
+    let changed = 0;
+    for (const inner of INNER) {
+      for (const file of PROTECTED) {
+        for (const words of [`find . -maxdepth 0 -exec ${inner.moves(file)} \\;`, `fd -u --max-depth 1 a.md -x ${inner.moves(file)}`]) {
+          const root = swapProject();
+          missed.push(...allowedBy(words, root, trusting));
+          if (!has(words.split(" ")[0]!) || inner.program === UNKNOWN) continue;
+          spawnSync("bash", ["-c", words], { cwd: root, timeout: 10_000 });
+          if (!existsSync(path.join(root, file))) changed++;
+        }
+      }
+      const swap = `find out \\( -name out ${inner.swap} -o -true \\) -exec cat {} +`;
+      missed.push(...allowedBy(swap, swapProject(), trusting));
+      if (inner.program !== UNKNOWN && reaches(swap, swapProject())) changed++;
+    }
+    expect(missed).toEqual([]);
+    expect(changed, "forms that moved a protected file or read the key on disk").toBeGreaterThan(8);
+  });
+
+  it("refuses under find -exec and fd -x every command the allowlist refuses alone", () => {
+    const root = project("none");
+    const alone = ["rm -f a.md", "perl -e 1", "sed -i s/a/b/ a.md", "sort -o z a.md", "chmod 600 a.md", "rename a b a.md", `${UNKNOWN} a.md`, "tee z", "curl -o z http://example.invalid/"];
+    const missed: string[] = [];
+    for (const c of alone) {
+      for (const [role, ctx] of contexts(root)) {
+        expect(decidePermission("Bash", { command: c }, ctx, config).allow, `alone, ${role}: ${c}`).toBe(false);
+        for (const words of [`find . -maxdepth 0 -exec ${c} \\;`, `find . -exec ${c} +`, `fd -u . out -x ${c}`, `fd -u . out -X ${c}`]) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+      }
+    }
+    expect(missed).toEqual([]);
+    // Not "refuse every runner": what the allowlist allows alone, it allows under find.
+    for (const [, ctx] of contexts(root)) for (const words of ["find . -maxdepth 0 -exec wc -l a.md \\;", "fd -u . out -x wc -l"]) expect(decidePermission("Bash", { command: words }, ctx, config).allow, words).toBe(true);
+  });
+
+  it("reads every inner program through the one lookup the top level uses: WRITERS, then read-only, else anything", () => {
+    const root = project("none");
+    const hook = (words: string) => shellAuthorityProblem(words, { kind: "worker", root, worktree: root, cwd: root });
+    const names = [...new Set([...Object.keys(WRITERS), ...READ_ONLY_NAMES, ...INNER.map((i) => i.program), "awk", "make", "npm", "git"])];
+    const gaps: string[] = [];
+    for (const name of names) {
+      const alone = `${name} a.md .claude/settings.json`;
+      const under = `find . -maxdepth 0 -exec ${alone} \\;`;
+      // What the top level refuses as a write, the runner refuses; a program read neither as a writer nor as read-only here is refused.
+      if (hook(alone) && !hook(under)) gaps.push(`top refuses, runner allows: ${name}`);
+      const readOnly = readOnlyProblem([name, "a.md", ".claude/settings.json"]) === undefined;
+      if ((!Object.hasOwn(WRITERS, name) || SCRIPTED.has(name)) && !readOnly && !hook(under)) gaps.push(`unknown, runner allows: ${name}`);
+    }
+    expect(gaps).toEqual([]);
+    const src = (f: string) => readFileSync(path.join(import.meta.dirname, "..", "..", f), "utf8");
+    expect(src("src/authority/writes.ts")).toMatch(/const writes = innerWrites\(program, run\);/);
+    expect(src("src/authority/writes.ts")).toMatch(/function innerWrites[\s\S]*?programWrites\(run\.program, run\.args\)[\s\S]*?readOnlyProblem\(/);
+    expect(src("src/supervisor/permissions.ts")).toMatch(/innerProblem\(words\(c\), scope, c\.words\.map\(\(w\) => w\.source\)\)/);
+    expect(src("src/supervisor/permissions.ts")).toMatch(/function innerProblem[\s\S]*?runnerCommands\([\s\S]*?commandProblem\(/);
   });
 });

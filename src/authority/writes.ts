@@ -2,7 +2,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
-import { sedOnlyPrints } from "../supervisor/readonly.js";
+import { readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 
 /**
  * THE ONE TABLE of what a program writes (#226 round 14, #317 class 5): for each program, which words
@@ -192,6 +192,13 @@ function plainOperands(args: Arg[]): Arg[] {
   return [...before.filter((a) => a.made || a.text === "-" || !a.text.startsWith("-")), ...(end < 0 ? [] : args.slice(end + 1))];
 }
 
+/**
+ * Programs that run a script Orchid doesn't read (perl -e, ed's and ex's commands, which may run a shell
+ * with `!`): the table gives the files they edit in place, but the script may write any file (round 26).
+ * line-disk.ts reads them as writing anywhere, and a runner's command (innerWrites) is refused for them.
+ */
+export const SCRIPTED: ReadonlySet<string> = new Set(["perl", "ed", "ex"]);
+
 /** Every program whose writes Orchid reads, and how (round 14: one table for the hook and the callback). */
 export const WRITERS: Record<string, (args: Arg[]) => Writes> = {
   cp: (a) => copyWrites("cp", a),
@@ -349,7 +356,7 @@ function runnerWrites(program: string, args: Arg[]): Writes {
   if (typeof read === "string") return read;
   const out: Written[] = [...read.prints];
   for (const run of read.runs) {
-    const writes = programWrites(run.program, run.args);
+    const writes = innerWrites(program, run);
     if (typeof writes === "string") return writes;
     for (const w of writes) {
       if (holdsEach(w) || (w.lands !== undefined && holdsEach(w.lands.source))) return `\`${program} ${run.primary} ${run.words}\` writes {}, each file ${program} finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
@@ -358,6 +365,28 @@ function runnerWrites(program: string, args: Arg[]): Writes {
     }
   }
   return out;
+}
+
+/**
+ * What a runner's command writes (round 26): the table's answer for a program it reads (WRITERS, but
+ * not one that runs a script it doesn't read, SCRIPTED); none
+ * for a read-only program used read-only (supervisor/readonly.ts, the callback's own list); and for any
+ * other, "it may write anything", as line-disk.ts reads such a program at the top of a line. Before,
+ * a program the table doesn't read counted as writing nothing here: `find . -exec rename settings.json x
+ * .claude/settings.json \;` renamed it away.
+ */
+function innerWrites(runner: string, run: FindRun): Writes {
+  if (Object.hasOwn(WRITERS, run.program) && !SCRIPTED.has(run.program)) return programWrites(run.program, run.args);
+  if (readOnlyProblem([run.program, ...run.args.map((a) => a.text)], [run.program, ...run.args.map((a) => a.source)]) === undefined) return [];
+  return `\`${runner} ${run.primary} ${run.program}\` runs ${run.program}, which Orchid doesn't read as a writer or a read-only program, so it may change any file. Run it on the files by name, on a line of its own.`;
+}
+
+/** The commands a runner runs (find -exec, fd -x), each as its program and words: for the callback's allowlist, as if each stood alone. Undefined for no runner. */
+export function runnerCommands(program: string, args: Arg[]): { program: string; args: Arg[] }[] | string | undefined {
+  const name = commandName(program);
+  if (!Object.hasOwn(RUN_READERS, name)) return undefined;
+  const read = RUN_READERS[name]!(args);
+  return typeof read === "string" ? read : read.runs.map((run) => ({ program: run.program, args: run.args }));
 }
 
 /**
