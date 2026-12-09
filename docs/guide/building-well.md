@@ -19,6 +19,14 @@ a spec in its plan file. `orchid spec template` prints the sections:
   when another reading would change the design.
 - **Easier next time**: what would make this kind of change easier. A foundation worth doing
   first becomes its own task.
+- **Class and foundation**, for a high-risk plan and for a plan whose Files fall in a
+  `"review": "before-merge"` area of `docs/doc-map.json` (#339). Four short answers: the
+  recurring bug class the change belongs to (or "new class: <name>"); the one function that will
+  own the rule, and every other place that makes the same judgment today, found by search; what
+  actually enforces the boundary (the OS sandbox, the real program, a ref permission), with any
+  parsing allowed only to over-refuse; and where the reproduced cases will live as tests. A
+  small plan in a before-merge area needs only this section, not a whole spec. The blind
+  reviewer checks the same thing from the code without reading the answer.
 
 A high-risk plan is approved once, with its spec: where the spec gate holds the task (block or
 strict), the spec is written before you are asked, and your Approve covers the plan and the spec

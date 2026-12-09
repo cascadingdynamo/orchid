@@ -1159,7 +1159,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   task
     .command("show <id>")
-    .description("A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.")
+    .description("A task: status, stream, plan, risk, its effective gate mode, its last runs and reviews, and a finding's evidence (with the class round from pre-merge review round 3).")
     .option("--json", "print JSON")
     .action((id: string, opts: { json?: boolean }) => {
       const p = open();

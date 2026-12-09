@@ -136,7 +136,8 @@ pinned when the stream merged. It never sees the stream's notes, plans or handof
 a worktree of its own, which Orchid makes detached at the landed commit when the orchestrator
 registers it (`orchid agent register --role worker --kind reviewer --review <stream>`; a verifier
 gets one on the default branch with `--verify <task>`, or `--reproduce <task>` to reproduce an issue), beside the project in `<project>-checks/`.
-It tries to break the change by running it, and reports only what it reproduced:
+It tries to break the change by running it, and asks whether the rule the diff changes is made
+in one place. It reports only what it reproduced:
 `orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
 an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.
 A reviewer that noticed something it did not report as a finding says so with
@@ -179,6 +180,12 @@ go unheld (#340).
 - Each finding becomes a fix task in the stream itself (`PRE-<stream>-<n>`, with the scenario and
   evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
   head goes up with `orchid stream pr`, and that head gets a fresh review.
+- A fix task is done only when a test its branch adds or changes names it (`PRE-parser-2` in the
+  test's name or a comment), a test that fails on the head the finding was made on (gate
+  `regression`, #339). One guard or table row for the whole class is better than a pile of
+  narrow tests. A finding that can't be tested deterministically, such as a race, passes only
+  on your yes for that exact commit: the worker's `--reason` asks you, and never passes the
+  gate itself.
 - A review with no findings passes the PR; the rest of the landing check goes on as before.
 - Only the reviewer registered for that stream records the review (`review finding` and
   `review done`), and only for the head it was registered for: a push while the review is
@@ -196,8 +203,13 @@ go unheld (#340).
   the PR waits and the reason is said once, with what to do (run `git fsck` or fetch again, fetch
   the base, or fix the map); Orchid tries again on its own. Only a base with no
   doc map at all means no critical areas.
-- After three review rounds on one stream, the owner is told once in the stream's landing line;
-  the reviews go on.
+- From review round three on a stream, each finding's fix is a class round (#339): its
+  `orchid task show` asks the fixer to write the plan's Class and foundation section if it has
+  none, or correct it if the finding proves it wrong, and to name the structural option (stop
+  patching, change the structure so the rule is made in one place). It asks for an analysis, not
+  a rewrite: a point fix can still be right, with the reason in the stream's notes.
+- After three review rounds on one stream, the owner is told once in the stream's landing line,
+  with the class the stream's plan names (or that it names none yet); the reviews go on.
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.
 
