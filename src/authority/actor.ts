@@ -65,6 +65,35 @@ export interface Where {
   cwd?: string;
 }
 
+/**
+ * Identities that carry authority are Orchid's own: its question askers ("heal:T7", "approval:3",
+ * "supervisor") that gates look up to find the owner's yes. They come only from Orchid's own call
+ * sites, never from a caller's input (#317): actor() never gives a non-owner one, the ledger
+ * registers no agent under one, and askerTag refuses one as a second layer (tags.ts).
+ */
+/** The prefixes of Orchid's own tags, for the docs and the refusals. Any id with a `:` is reserved. */
+export const RESERVED_TAG_PREFIXES = [
+  "selfcheck:", "closecheck:", "close_verify:", "plan:", "landing:", "land:", "spec:", "regression:", "maintenance-poll:",
+  "goal:", "purpose:", "followups:", "repro:", "heal:", "release:", "schedule:", "archive:", "skill-proposal:",
+  "decision-merge:", "orchid-update:", "ratchet:", "gates:", "approval:", "owner-action:", "intent:", "piece:",
+] as const;
+
+/** Names that are not an agent's to use. */
+export const RESERVED_NAMES: readonly string[] = Object.freeze(["supervisor", "owner", "orchid", "hook", "github", "daemon"]);
+
+/** Whether an id is Orchid's own: it has a `:` (every Orchid tag does), is a reserved name, or starts with "owner". */
+export function isReservedTag(tag: string): boolean {
+  const t = tag.trim().toLowerCase();
+  return t.includes(":") || RESERVED_NAMES.includes(t) || t.startsWith("owner");
+}
+
+/**
+ * A non-owner's label: the one asked for unless it is reserved, else the role's plain default. A
+ * fallback, not a refusal: a running agent whose every command failed would stop mid-task, and the
+ * plain default carries no authority.
+ */
+const plainId = (label: string | undefined, role: "orchestrator" | "worker") => (label && !isReservedTag(label) ? label : role);
+
 export function isAgentEnv(env: NodeJS.ProcessEnv): boolean {
   return AGENT_MARKERS.some((k) => !!env[k]);
 }
@@ -89,7 +118,8 @@ export function runsIn(cwd: string | undefined, worktree: string | null | undefi
 export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
   if (!isAgentEnv(env)) return env[UNCONFIRMED_VAR] ? { kind: "unconfirmed", id: "terminal" } : { kind: "owner", id: env.ORCHID_ACTOR || "owner" };
   const session = env.ORCHID_SESSION_ID || undefined;
-  const agents = where.agents?.() ?? [];
+  // An agent under a reserved id (registered before the ledger refused one) names no one.
+  const agents = (where.agents?.() ?? []).filter((a) => !isReservedTag(a.id));
   const bySession = session ? agents.find((a) => a.role === "worker" && (a.session_id === session || a.id === session)) : undefined;
   const top = where.cwd && where.root ? toplevel(where.cwd) : undefined;
   // The orchestrator's own place counts as the main checkout (src/git/admin.ts).
@@ -99,9 +129,9 @@ export function actor(env: NodeJS.ProcessEnv, where: Where = {}): Actor {
   if (env.ORCHID_ROLE !== "orchestrator" || bySession || elsewhere) {
     const agent = bySession ?? byPlace;
     const placed = !!bySession && !!top && bySession.session_id === session && !!bySession.worktree_path && same(bySession.worktree_path, top);
-    return { kind: "worker", id: agent?.id ?? (env.ORCHID_ACTOR || "worker"), session, agent: agent?.id, ...(placed ? { placed } : {}) };
+    return { kind: "worker", id: agent?.id ?? plainId(env.ORCHID_ACTOR, "worker"), session, agent: agent?.id, ...(placed ? { placed } : {}) };
   }
-  return { kind: "orchestrator", id: env.ORCHID_ACTOR || "orchestrator", session };
+  return { kind: "orchestrator", id: plainId(env.ORCHID_ACTOR, "orchestrator"), session };
 }
 
 export const isOwner = (a: Actor) => a.kind === "owner";

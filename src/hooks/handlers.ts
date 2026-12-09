@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
-import { idleHolds, idleRefusal } from "../actors/index.js";
+import { workerStartRefusal } from "../actors/index.js";
 import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
@@ -28,7 +28,7 @@ import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
-import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 import { hookAgent } from "./hook-agent.js";
 
@@ -691,11 +691,12 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     return OK;
   }
 
-  // Idle: no new workers. canUseTool refuses this too; the hook holds it where that is not in the path.
-  // When the roadmap is done, workers still run: only fix tasks can start then.
-  if (SPAWN_TOOLS.has(tool) && idleHolds(ctx.project.ledger, true)) {
+  // Idle: no new workers, even with no ledger entry required (spawnProblem holds a tagged one too).
+  // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
+  const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config.hookCommand) : undefined;
+  if (idle) {
     ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
-    return deny(idleRefusal("starting a worker", ctx.config.hookCommand));
+    return deny(idle);
   }
 
   if (SPAWN_TOOLS.has(tool) && ctx.config.requireLedgerEntryForAgents) {

@@ -1,6 +1,6 @@
 import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk, tookRecommendation, type QuestionInput, type QuestionKind } from "./questions.js";
-import { requireOwner, type Actor } from "../authority/index.js";
+import { changeable, normalizeQuestion, noteable, planAsk, RepeatRefused, withFinding, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
+import { isReservedTag, RESERVED_NAMES, requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -49,8 +49,10 @@ export const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 /** Why `id` is not an agent id, or undefined. */
 export function agentIdProblem(id: string): string | undefined {
-  if (AGENT_ID_PATTERN.test(id) && !id.includes("..")) return undefined;
-  return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
+  // Orchid's own askers ("heal:T7", "supervisor") are never an agent's id, whoever registers it (#317).
+  if (isReservedTag(id)) return `Agent id ${JSON.stringify(id.slice(0, 80))} is reserved for Orchid's own askers (an id with ":", ${RESERVED_NAMES.join(", ")}, or a name starting with "owner"). Pick a plain id, or leave out --id.`;
+  if (!AGENT_ID_PATTERN.test(id) || id.includes("..")) return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
+  return undefined;
 }
 
 export interface Task {
@@ -364,6 +366,14 @@ export class Ledger {
     if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
   }
 
+  /**
+   * An owner decision made outside a question, such as an inbox card's Promote or Drop: recorded
+   * the way an answer is (authority.owner_applied, with the Discord interaction that asked for it).
+   */
+  ownerApplied(what: string): void {
+    this.ownerWrote(what);
+  }
+
   // ---- agents -------------------------------------------------------------
 
   registerAgent(input: RegisterAgentInput): Agent {
@@ -538,19 +548,33 @@ export class Ledger {
    */
   ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
-    return this.db.transaction(() => {
-      const plan = planAsk(q, this.listQuestions(), input.text);
+    let refused: RepeatRefused | undefined;
+    const planned = (): AskPlan | undefined => {
+      try {
+        return planAsk(q, this.listQuestions(), input.text, (a) => this.getAgent(a)?.task_id);
+      } catch (err) {
+        if (!(err instanceof RepeatRefused)) throw err;
+        refused = err;
+        return undefined;
+      }
+    };
+    const result = this.db.transaction(() => {
+      const plan = planned();
+      if (!plan) return undefined;
       if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
         const before = this.getQuestion(plan.id)!;
+        // A finding on Orchid's shared card keeps Orchid's lead line and options, quotes the finding
+        // and says whose it is (#285 F3).
+        const text = plan.finding ? withFinding(before.text, plan.finding, q.text) : q.text;
         this.db
           .prepare(
             "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?",
           )
-          .run(q.text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
+          .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
         const question = this.getQuestion(plan.id)!;
-        this.event("question.updated", { id: plan.id, from: before.text, why: plan.why });
+        this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
         return { question, outcome: "updated" as const, why: plan.why };
       }
       const info = this.db
@@ -562,6 +586,11 @@ export class Ledger {
       this.event("question.asked", { question });
       return { question, outcome: "new" as const };
     })();
+    if (result) return result;
+    // A refused repeat is counted for the owner-load measure (#285 F7), then refused.
+    const r = refused!;
+    this.event("question.repeat_refused", { id: r.id, how: r.how, subject: r.subject, asker: q.agent_id ?? null });
+    throw r;
   }
 
   /** The owner answers (src/authority): anyone else is refused here, whatever path they came by. */
@@ -956,12 +985,14 @@ export class Ledger {
     this.event(kind, payload, actor);
   }
 
-  listEvents(options: { kind?: string; limit?: number } = {}): LedgerEvent[] {
+  listEvents(options: { kind?: string; limit?: number; exclude?: readonly string[] } = {}): LedgerEvent[] {
     const limit = options.limit ?? 100;
+    const exclude = options.exclude ?? [];
+    const not = exclude.length ? ` WHERE kind NOT IN (${exclude.map(() => "?").join(", ")})` : "";
     const rows = (
       options.kind
         ? this.db.prepare("SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?").all(options.kind, limit)
-        : this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit)
+        : this.db.prepare(`SELECT * FROM events${not} ORDER BY id DESC LIMIT ?`).all(...exclude, limit)
     ) as (Omit<LedgerEvent, "payload"> & { payload: string })[];
     return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) })).reverse();
   }
@@ -995,7 +1026,13 @@ export function taskFromRow(row: TaskRow): Task {
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
 
-type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes" | "recommend_taken"> & { options: string; multi: number; action: string | null; notes: string; recommend_taken: number | null };
+type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes" | "recommend_taken"> & {
+  options: string;
+  multi: number;
+  action: string | null;
+  notes: string;
+  recommend_taken: number | null;
+};
 
 function parseQuestion(row: RawQuestion): Question {
   return {

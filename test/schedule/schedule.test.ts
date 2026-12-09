@@ -74,6 +74,17 @@ describe("scheduled jobs", () => {
     p.close();
   });
 
+  it("the summary's window is not crowded out by one row per Discord post (#295 review)", () => {
+    const p = project();
+    p.ledger.addTask({ id: "T1", title: "Parse" });
+    p.ledger.transaction(() => {
+      for (let i = 0; i < 20_001; i++) p.ledger.logEvent("discord.posted", { via: "send" }, "discord");
+    });
+    const now = Date.now() + 60_000;
+    expect(workSummary(p.ledger, now - 86_400_000, now)).toMatch(/New tasks: 1\./);
+    p.close();
+  });
+
   it("weighs priority and size against usage", () => {
     const job = (priority?: Schedule["priority"], size?: Schedule["size"]): Schedule => ({ id: "j", when: "hourly", what: "x", created_at: "", by: "o", priority, size });
     expect(usageConcern(job("high"), { level: "soft" })).toBeUndefined();

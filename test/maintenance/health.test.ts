@@ -7,7 +7,7 @@ import { runCli } from "../../src/cli/app.js";
 import { GENERATED_OUTPUT } from "../../src/maintenance/health-config.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { formatFinding, healthConfig, initialBaseline, judge, measure, plannedRegressions, readBaseline, updateBaseline, emptyBaseline, type Measurement } from "../../src/maintenance/health.js";
-import { healthRecord, metricBlocks, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
+import { escalateRatchet, healthRecord, metricBlocks, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { FakeSessionProbe, addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -341,5 +341,78 @@ describe("fileLines names the size tier as a hint (#139)", () => {
       "fileLines src/a.ts: 3200 lines (over 3,000: assess whether a dedicated foundation task is justified), a hint, not a limit (grew from 3100)",
     );
     expect(formatFinding({ metric: "coverage", scope: "core", value: 60, bar: 80, kind: "over-budget" } as never)).toBe("coverage core: 60%, below its budget of 80%");
+  });
+});
+
+describe("an answered ratchet escalation covers the exception it named (#285 F3)", () => {
+  /** T1 makes src/old.ts 40 lines against a bar of 30, with file size blocking: an open, blocking finding. */
+  function worse() {
+    const t = project({ health: { blockVanity: true, metrics: { fileLines: { on: true, budget: 10 } } } as never });
+    const task = t.ledger.addTask({ id: "T1", title: "x" });
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true });
+    commitAll(t.repo, "chore: baseline");
+    write(t.repo, "src/old.ts", lines(40));
+    commitAll(t.repo);
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task, all: true });
+    return { ...t, task };
+  }
+  const allow = (t: ReturnType<typeof worse>, scope = "src/old.ts") =>
+    requestException(t.ledger, { metric: "fileLines", scope, task: "T1", reason: "generated table", strict: false, blocks: true }, { owner: false, actor: "worker-2" });
+
+  it("the escalation names what Grant an exception authorizes, and a Grant answer covers that exception without a second question", () => {
+    const t = worse();
+    const q = escalateRatchet(t.ledger, t.task, 2, "T1 makes code health worse.");
+    expect(q.text).toContain('"Grant an exception" records an exception, with the worker\'s reason, for: fileLines src/old.ts');
+    expect(q.text).toContain("at no worse than these values");
+    t.ledger.answerQuestion(q.id, "Grant an exception", OWNER);
+    const r = allow(t);
+    expect(r).toMatchObject({ granted: true });
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+    const after = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task: t.task, all: true, write: true });
+    expect(after.open).toHaveLength(0);
+    expect(readBaseline(after.baselineFile)!.notes[0]).toMatchObject({ scope: "src/old.ts", approved: `owner, question #${q.id} (Grant an exception)` });
+    t.p.close();
+  });
+
+  it("records the question behind the exception, and withdraws it when the owner changes the Grant answer in the change window", () => {
+    const t = worse();
+    const q = escalateRatchet(t.ledger, t.task, 2, "T1 makes code health worse.");
+    t.ledger.answerQuestion(q.id, "Grant an exception", OWNER);
+    expect(allow(t)).toMatchObject({ granted: true });
+    expect(t.ledger.listEvents({ kind: "ratchet.exception" }).at(-1)!.payload).toMatchObject({ scope: "src/old.ts", grant: q.id, granted: true });
+    t.ledger.changeAnswer(q.id, "Re-plan the task", 60 * 60_000, OWNER);
+    const after = runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task: t.task, all: true, write: true });
+    expect(after.open).toHaveLength(1);
+    expect(readBaseline(after.baselineFile)!.notes).toEqual([]);
+    t.p.close();
+  });
+
+  it("asks as today for anything the question did not name: another answer, another scope, or a worse value", () => {
+    const t = worse();
+    const q = escalateRatchet(t.ledger, t.task, 2, "T1 makes code health worse.");
+    t.ledger.answerQuestion(q.id, "Re-plan the task", OWNER);
+    expect(allow(t)).toMatchObject({ granted: false, question: expect.any(Number) });
+
+    const u = worse();
+    const q2 = escalateRatchet(u.ledger, u.task, 2, "T1 makes code health worse.");
+    u.ledger.answerQuestion(q2.id, "Grant an exception", OWNER);
+    // The file grew past what the owner saw: the answer does not cover it.
+    write(u.repo, "src/old.ts", lines(45));
+    commitAll(u.repo);
+    runHealthCheck({ ledger: u.ledger, config: u.config, root: u.repo, cwd: u.repo, task: u.task, all: true });
+    expect(allow(u)).toMatchObject({ granted: false, question: expect.any(Number) });
+    t.p.close();
+    u.p.close();
+  });
+
+  it("an escalation that names no finding authorizes nothing: the exception asks as today", () => {
+    const t = worse();
+    t.ledger.setSetting("health:T1", undefined);
+    const q = escalateRatchet(t.ledger, t.task, 2, "T1 gamed a metric.");
+    expect(q.text).not.toContain("Grant an exception\" records");
+    t.ledger.answerQuestion(q.id, "Grant an exception", OWNER);
+    runHealthCheck({ ledger: t.ledger, config: t.config, root: t.repo, cwd: t.repo, task: t.task, all: true });
+    expect(allow(t)).toMatchObject({ granted: false, question: expect.any(Number) });
+    t.p.close();
   });
 });

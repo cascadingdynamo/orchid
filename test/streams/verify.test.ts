@@ -64,6 +64,9 @@ describe("intake: reproduce before planning", () => {
     expect(asked.dropped).toBe(false);
     expect(ledger.getTask("GH-9")!.status).toBe("blocked");
     expect(ledger.getQuestion(asked.question!)!.text).toMatch(/could not reproduce issue #9/);
+    // An outcome Orchid carries out is recommended, not more work for the owner (#285 F4).
+    expect(ledger.getQuestion(asked.question!)!.recommended).toBe("Re-plan from the finding");
+    expect(ledger.getQuestion(asked.question!)!.options).toContain("I'll add detail to the issue");
 
     const gh = new FakeIssueSource();
     gh.add({ number: 8, title: "Slow", labels: ["orchid"], state: "open" });

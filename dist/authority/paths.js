@@ -265,7 +265,7 @@ function editProblemIn(req) {
         return undefined;
     if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
         if (mainCheckout)
-            return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
+            return "orchid.config.json in the main checkout is the owner's. If your work needs a change, ask with `orchid question ask`.";
         const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
         const after = contentAfter(req.tool, req.input, current);
         if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current))

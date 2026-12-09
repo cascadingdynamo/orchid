@@ -83,12 +83,13 @@ npx tsx scripts/measure.ts report > results.md
 | Hidden tests passed | The task's hidden tests on a copy of the finished tree. A run counts as verified when all pass. |
 | Regression tests failed | The task's regression tests on the same copy. |
 | Rework commits | Commits since the starter that change lines an earlier commit of the run added (the [rework ratio](../guide/honesty.md)'s rule). |
-| Interventions | With a ledger: owner answers, owner actions, forced gates, pauses and resumes, and settings applied from Discord. Without one: messages typed in each session after its first (Claude Code's own lines, such as slash-command records, task notifications and interruption markers, are not counted). |
+| Interventions | With a ledger: owner answers, owner actions, forced gates, pauses and resumes, inbox card clicks, and settings applied from Discord. Without one: messages typed in each session after its first (Claude Code's own lines, such as slash-command records, task notifications and interruption markers, are not counted). |
 | Wall time | First to last transcript line. |
 | Limit wait | From each `usage.limited` to its `usage.resumed`, where a ledger recorded them. |
 | Tokens | Input, output, cache write and cache read from the transcripts' usage, for every session and subagent, each message once (by message and request id, even when a resumed session repeats it in another file). The same source for both arms. |
 | Hidden tests named in a transcript | Whether any transcript names the hidden tests' folder or file names: a sign the agent read them. |
 | Harness events | From the ledger: compactions, resets (sessions cleared), crashes, blind reviews, their findings, clean reviews that flagged something anyway, regressions caught, recommendations taken. |
+| Owner load | From the ledger: questions asked by kind, questions refused because you had already answered them, inbox card clicks (Promote, Drop, Merge), @owner reminders, Discord posts and push notifications sent, the median time from a question to your answer, and the tasks that waited on a question about them, beside the recommendation take rate. The take rate is context only: a taken recommendation never shows on its own that a question was unneeded. |
 
 Transcript parsing copies no prompt, message, tool input or output: only counts, timestamps and
 token numbers. A malformed line is counted and skipped.
