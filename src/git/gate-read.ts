@@ -1,4 +1,5 @@
 import { execGit } from "./daemon-git.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
  * The one reader for git questions a gate or hold asks (#322, part of #317): what a branch
@@ -47,6 +48,19 @@ export function changedFiles(root: string, from: string, to: string): GateRead<s
   const out = run(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to, "--"]);
   if (out === undefined) return failed(`git could not list the files ${short(to)} changes since ${short(from)}`, REFETCH);
   return ok(out.split("\0").filter(Boolean));
+}
+
+/**
+ * Whether `a` and `b` hold the same tree, by the tree objects' ids: every entry, a submodule link
+ * included. The one way a decision asks "same files?" (a release takeover, a hold): Orchid's
+ * `git diff` runs with `--ignore-submodules=all`, so `git diff --quiet` calls a tree plus a
+ * gitlink at `.claude` equal (#317; guard in test/git/gate-read-guard.test.ts).
+ */
+export function sameTree(root: string, a: string, b: string): GateRead<boolean> {
+  const tree = (rev: string) => run(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}^{tree}`])?.split(GIT_OUTPUT)[0];
+  const [ta, tb] = [tree(a), tree(b)];
+  if (!ta || !tb) return failed(`git could not read the trees of ${short(a)} and ${short(b)}`, REFETCH);
+  return ok(ta === tb);
 }
 
 /** What a path is at a commit: no entry, a regular file (with its text), or another kind of entry. */

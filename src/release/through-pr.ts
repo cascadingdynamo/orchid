@@ -3,6 +3,7 @@ import type { OrchidConfig } from "../config.js";
 import type { PullRequestInfo, PullRequests } from "../forge/pulls.js";
 import type { ForgeSetting } from "../forge/forge.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
+import { sameTree } from "../git/gate-read.js";
 import type { CiSource } from "../github/ci.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
@@ -204,7 +205,11 @@ function releaseDifference(o: OpenReleasePr, branch: string, built: string, cand
     if (run(shell, root, ["merge-base", "--is-ancestor", parent, from]).ok) return `is built on an older ${base} (${short(parent)}); ${base} has moved on to ${short(from)} since`;
     return `is built on ${short(parent)}, which is not on ${base} (${short(from)})`;
   }
-  if (!run(shell, root, ["diff", "--quiet", built, candidate]).ok) return `has different files from the release commit Orchid would make now on ${base} (${short(from)})`;
+  // By tree ids, never `git diff --quiet`: Orchid's diff skips submodule links, so a branch adding
+  // one at .claude would compare equal and be merged unheld (#317).
+  const same = sameTree(root, built, candidate);
+  if (!same.ok) return UNREAD;
+  if (!same.out) return `has different files from the release commit Orchid would make now on ${base} (${short(from)})`;
   return undefined;
 }
 
