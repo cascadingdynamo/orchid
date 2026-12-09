@@ -237,13 +237,15 @@ export class OwnerWatch {
     for (const st of now.streams) {
       const was = base.streams.get(st.id);
       if (!named.has(st.id) || was === undefined || was === st.status) continue;
-      // Judged by the place-and-branch rule (#374): a stream that took this one's branch or place
-      // while it was merged or dropped keeps them, and this one stays as it is. The owner hears it
-      // once, in this forgery's alert; the baseline keeps the status as it stands.
-      const r = this.ledger.restoreStreamStatus(st.id, was);
-      if (r.refused) {
-        const took = r.holder ? `stream ${r.holder.id} took its ${r.holder.branch ? `branch ${r.holder.branch}` : `place ${r.holder.place}`} while it was ${st.status}, and ${r.holder.branch ? "a branch" : "a place"} belongs to one live stream` : r.refused;
-        kept.push(`stream ${st.id} stays ${st.status}, not back to ${was}: ${took}`);
+      // Judged by the holder half of the place-and-branch rule (#374): a stream that took this one's
+      // branch or place while it was merged or dropped keeps them, and this one stays as it is. The
+      // owner hears it once, in this forgery's alert, with what to do (that stream may be the
+      // forger's own); the baseline keeps the status as it stands.
+      const { held } = this.ledger.restoreStreamStatus(st.id, was);
+      if (held) {
+        const where = held.branch ? `on branch ${held.branch}` : `in place ${held.place}`;
+        const works = held.making ? `is being opened ${where}` : `now works ${where}`;
+        kept.push(`${st.id} stays ${st.status} because ${held.by} ${works}. To bring ${st.id} back, finish or drop ${held.by}, then run \`orchid stream update ${st.id} --status ${was}\`.`);
         continue;
       }
       next.streams.set(st.id, was);
@@ -319,7 +321,7 @@ export class OwnerWatch {
         const argv = Array.isArray(payload.argv) ? payload.argv.map(String) : [];
         const { done: reverted, kept } = this.revertStatuses(action, argv, base, now, next);
         const undo = UNDO[action as OwnerOnlyAction];
-        found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${kept.length ? `; ${kept.join("; ")}` : ""}${undo ? `. ${undo}` : ""}`, at: e.ts });
+        found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${kept.length ? `; ${kept.join(" ")}` : ""}${undo ? `${kept.length ? "" : "."} ${undo}` : ""}`, at: e.ts });
       } else {
         found.push({ what: `event ${e.kind} by "${e.actor}"`, at: e.ts });
       }

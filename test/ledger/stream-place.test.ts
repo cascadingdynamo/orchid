@@ -214,34 +214,83 @@ function files(dir: string): string[] {
 }
 const rel = (p: string) => path.relative(SRC, p).split(path.sep).join("/");
 
-/** SQL that writes the streams table: an insert, or an update of it (or of a table named at run time). */
-const STREAM_WRITE = /\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE)\s+(?:streams\b|\$\{)/g;
+/**
+ * SQL that writes the streams table: an insert, a replace or an update of it, in any case, with the
+ * table name quoted or not and with or without the `main.` schema; or, in capitals (prose such as
+ * "stream update ${id}" is not SQL), of a table named at run time. Scanned on joined() source, so
+ * SQL split across concatenated strings is seen whole.
+ */
+const WRITE_VERB = String.raw`\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+`;
+const STREAM_WRITE = new RegExp(WRITE_VERB + String.raw`(?:\\?["'\x60[]?main\\?["'\x60\]]?\s*\.\s*)?\\?["'\x60[]?streams\b`, "gi");
+const DYNAMIC_WRITE = new RegExp(WRITE_VERB + String.raw`\$\{`, "g");
+/** Every write of the streams table (or of a table named at run time) in already-joined `source`, in order. */
+const streamWrites = (source: string) => [...source.matchAll(STREAM_WRITE), ...source.matchAll(DYNAMIC_WRITE)].sort((x, y) => x.index! - y.index!);
+
+/** `source` with adjacent string literals joined (`"UPDATE " + "streams"` reads as `"UPDATE streams"`). */
+const joined = (source: string) => source.replace(/(["'`])\s*\+\s*\1/g, "");
+
+/** Where each method or function starts, and its name: any modifiers, async, generators, arrow properties. */
+const METHOD_START =
+  /^(?: {2}(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*\*?(?!(?:if|for|while|switch|catch|return|do|else|try)\b)(\w+)\s*(?:<[^>\n]*>)?\s*(?:=\s*(?:async\s*)?)?\(|(?:export\s+)?(?:async\s+)?function\s*\*?\s*(\w+)\s*(?:<[^>\n]*>)?\()/gm;
+
+/** The rule's entries a stream write may ask: requireClaim throws its answer; the others return it. */
+const RULE_CALL = /this\.(requireClaim|claimProblem|claimHolder)\(/g;
+
+/**
+ * Whether `body` asks the rule before `writeAt` and acts on the answer: requireClaim called (its
+ * throw is the answer), or claimProblem/claimHolder whose result is tested, returned, or bound to a
+ * name used again before the write. A call whose result is dropped, or that comes after the write, does not count.
+ */
+function asksRuleFirst(body: string, writeAt: number): boolean {
+  const head = body.slice(0, writeAt);
+  for (const c of head.matchAll(RULE_CALL)) {
+    const prefix = head.slice(head.lastIndexOf("\n", c.index!) + 1, c.index!);
+    if (/\bvoid\s*$/.test(prefix)) continue;
+    if (c[1] === "requireClaim") return true;
+    const bound = /\b(?:const|let|var)\s+(\w+)\s*=[^;]*$/.exec(prefix);
+    if (bound) {
+      const after = head.slice(c.index! + c[0].length).replace(/^[^;]*;/, "");
+      if (new RegExp(`\\b${bound[1]}\\b`).test(after)) return true;
+      continue;
+    }
+    // A statement of its own (`this.claimProblem(...)`, `if (claim) this.claimProblem(...)`) drops the answer.
+    if (/^\s*(?:if\s*\([^()]*\)\s*)?$/.test(prefix)) continue;
+    return true;
+  }
+  return false;
+}
 
 /**
  * Each write of the streams table in `source` that is not judged by the rule: the method holding it
- * must ask it (this.requireClaim, or this.claimProblem where a refusal is reported, not thrown).
- * No write is exempt: a status alone revives a merged or dropped stream (#374).
+ * must ask it first and act on the answer (asksRuleFirst). No write is exempt: a status alone
+ * revives a merged or dropped stream (#374).
  */
-function unjudgedStreamWrites(source: string): string[] {
+function unjudgedStreamWrites(raw: string): string[] {
+  const source = joined(raw);
   const out: string[] = [];
-  for (const m of source.matchAll(STREAM_WRITE)) {
+  for (const m of streamWrites(source)) {
     const line = source.slice(source.lastIndexOf("\n", m.index!) + 1, source.indexOf("\n", m.index!));
-    const before = source.slice(0, m.index!);
-    const method = [...before.matchAll(/^ {2}(?:private |static )?(\w+)\(/gm)].at(-1);
-    const end = source.slice(m.index!).search(/^ {2}\}$/m);
-    const body = source.slice(method?.index ?? 0, m.index! + (end < 0 ? 0 : end));
-    if (!/this\.(?:requireClaim|claimProblem)\(/.test(body)) out.push(`${method?.[1] ?? "?"}: ${line.trim()}`);
+    const method = [...source.slice(0, m.index!).matchAll(METHOD_START)].at(-1);
+    const start = method?.index ?? 0;
+    if (!asksRuleFirst(source.slice(start, m.index!), m.index! - start)) out.push(`${method?.[1] ?? method?.[2] ?? "?"}: ${line.trim()}`);
   }
   return out;
 }
 
+/** `ledger` with `method` (source text) added just before the owner watch's put-backs end, after restoreStreamStatus. */
+const withMethod = (ledger: string, method: string) => {
+  const at = ledger.indexOf("  /** Put a question's answer fields back");
+  expect(at).toBeGreaterThan(ledger.indexOf("  restoreStreamStatus("));
+  return ledger.slice(0, at) + method + "\n\n" + ledger.slice(at);
+};
+
 describe("every write of a stream's branch or place goes through the rule (guards, #332)", () => {
-  it("only the ledger writes the streams table, and each write there asks requireClaim", () => {
-    const writers = files(SRC).filter((f) => new RegExp(STREAM_WRITE.source).test(readFileSync(f, "utf8"))).map(rel);
+  it("only the ledger writes the streams table, and each write there asks the rule first", () => {
+    const writers = files(SRC).filter((f) => streamWrites(joined(readFileSync(f, "utf8"))).length > 0).map(rel);
     expect(writers).toEqual(["ledger/ledger.ts"]);
     const ledger = readFileSync(path.join(SRC, "ledger/ledger.ts"), "utf8");
     expect(unjudgedStreamWrites(ledger)).toEqual([]);
-    expect([...ledger.matchAll(STREAM_WRITE)].length).toBe(3);
+    expect(streamWrites(joined(ledger))).toHaveLength(3);
     // updateStream asks it whenever the branch or the place changes, or a dead stream revives.
     expect(ledger).toMatch(/if \(dead\(status\) \|\| !\("branch" in changes \|\| "worktree" in changes \|\| dead\(before\.status\)\)\) return undefined;/);
     expect(ledger).toMatch(/const claim = streamClaimOf\(before, patch\);\s*if \(claim\) this\.requireClaim\(claim, place\);/);
@@ -249,14 +298,60 @@ describe("every write of a stream's branch or place goes through the rule (guard
     const cut = ledger.replace(/if \(claim\) this\.requireClaim\(claim, place\);/, "");
     expect(cut).not.toBe(ledger);
     expect(unjudgedStreamWrites(cut)).toHaveLength(1);
-    // The owner watch's put-back asks it too, in the same transaction as its write (#374).
-    expect(ledger).toMatch(/const refused = claim \? this\.claimProblem\(claim, place\) : undefined;\s*if \(refused\) \{[^]*?return[^]*?\}\s*this\.db\.prepare\("UPDATE streams SET status = \? WHERE id = \?"\)/);
+    // The owner watch's put-back asks the holder half, in the same transaction as its write (#374).
+    const ASK = "const held = claim ? this.claimHolder(claim) : undefined;";
+    expect(ledger).toMatch(/const held = claim \? this\.claimHolder\(claim\) : undefined;\s*if \(held\) return[^\n]*\n\s*this\.db\.prepare\("UPDATE streams SET status = \? WHERE id = \?"\)/);
+    const mutate = (from: string, to: string) => {
+      const out = ledger.replace(from, to);
+      expect(out).not.toBe(ledger);
+      return out;
+    };
+    const putBack = [expect.stringMatching(/^restoreStreamStatus: .*UPDATE streams SET status = \? WHERE id = \?/)];
     // Mutation: a raw status write that can revive a stream, with no ask, is caught (no exemption for status alone).
-    const raw = ledger.replace(/const refused = claim \? this\.claimProblem\(claim, place\) : undefined;/, "const refused = undefined as string | undefined;");
-    expect(raw).not.toBe(ledger);
-    expect(unjudgedStreamWrites(raw)).toEqual([expect.stringMatching(/^restoreStreamStatus: .*UPDATE streams SET status = \? WHERE id = \?/)]);
-    const added = ledger.replace(/^ {2}\/\/ ---- the owner watch/m, '  reviveStream(id: string): void {\n    this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run("open", id);\n  }\n\n  // ---- the owner watch');
-    expect(unjudgedStreamWrites(added)).toEqual([expect.stringMatching(/^reviveStream: /)]);
+    expect(unjudgedStreamWrites(mutate(ASK, "const held = undefined as HolderConflict | undefined;"))).toEqual(putBack);
+    // Mutation: the ask's answer dropped (a statement of its own) is caught.
+    expect(unjudgedStreamWrites(mutate(ASK, "if (claim) this.claimHolder(claim);\n      const held = undefined as HolderConflict | undefined;"))).toEqual(putBack);
+    expect(unjudgedStreamWrites(mutate(ASK, "void this.claimHolder(claim!);\n      const held = undefined as HolderConflict | undefined;"))).toEqual(putBack);
+    // Mutation: the answer bound but never looked at is caught.
+    expect(unjudgedStreamWrites(mutate(ASK, "const asked = claim ? this.claimHolder(claim) : undefined;\n      const held = undefined as HolderConflict | undefined;"))).toEqual(putBack);
+    // Mutation: the ask after the write is caught.
+    expect(
+      unjudgedStreamWrites(
+        mutate(
+          `${ASK}\n      if (held) return { held: { by: held.holder.id, making: held.holder.making === true, branch: held.branch, place: held.place } };\n      this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);`,
+          `this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);\n      ${ASK}\n      if (held) throw new Error("taken");`,
+        ),
+      ),
+    ).toEqual(putBack);
+    // Mutation: a new method that revives without asking is caught, however it is declared, after a
+    // method that does ask (a finder that missed the declaration would credit that one's ask).
+    const revive = (decl: string, sql = '"UPDATE streams SET status = ? WHERE id = ?"') => `  ${decl}(id: string) {\n    this.db.prepare(${sql}).run("open", id);\n  }`;
+    for (const decl of ["reviveStream", "async reviveStream", "public reviveStream", "protected reviveStream", "private static reviveStream", "private async reviveStream", "static async reviveStream", "override reviveStream"]) {
+      expect(unjudgedStreamWrites(withMethod(ledger, revive(decl))), decl).toEqual([expect.stringMatching(/^reviveStream: /)]);
+    }
+    expect(unjudgedStreamWrites(withMethod(ledger, "  private reviveStream = async (id: string) => {\n    this.db.prepare(\"UPDATE streams SET status = 'open' WHERE id = ?\").run(id);\n  };"))).toEqual([expect.stringMatching(/^reviveStream: /)]);
+    // Mutation: the SQL in another case, quoted, with the main schema, or split across concatenated strings is still seen.
+    for (const sql of [
+      '"update streams set status = ? where id = ?"',
+      '"Update Streams SET status = ? WHERE id = ?"',
+      "'UPDATE \"streams\" SET status = ? WHERE id = ?'",
+      '"UPDATE `streams` SET status = ? WHERE id = ?"',
+      '"UPDATE main.streams SET status = ? WHERE id = ?"',
+      "'UPDATE \"main\".\"streams\" SET status = ? WHERE id = ?'",
+      '"UPDATE [streams] SET status = ? WHERE id = ?"',
+      '"UPDATE OR REPLACE streams SET status = ? WHERE id = ?"',
+      '"insert or replace into streams (id, status) values (?, ?)"',
+      '"UPDATE " + "streams SET status = ? WHERE id = ?"',
+      '"UPDATE "\n      + "main." +\n      "streams SET status = ? WHERE id = ?"',
+    ]) {
+      expect(unjudgedStreamWrites(withMethod(ledger, revive("reviveStream", sql))), sql).toEqual([expect.stringMatching(/^reviveStream: /)]);
+    }
+    // ...and no such write outside the ledger goes unseen: a file of its own with one is a writer.
+    expect(streamWrites(joined('db.prepare("update " + "main.streams set status = 1")'))).toHaveLength(1);
+    expect(streamWrites(joined("db.prepare(`UPDATE ${table} SET status = ?`)"))).toHaveLength(1);
+    expect(streamWrites("`run orchid stream update ${id} --status open`")).toEqual([]);
+    // A call inside a method, deeper than a method's own indent, is not taken for a method's start.
+    expect([..."  ask(id: string) {\n    helper(id);\n    run(id);\n  }".matchAll(METHOD_START)].map((m) => m[1])).toEqual(["ask"]);
   });
 
   it("no command judges a place's checked-out branch on its own: only the rule reads it, through gate-read, outside any write transaction", () => {
