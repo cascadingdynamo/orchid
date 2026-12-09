@@ -1,11 +1,13 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
-import { canonical, isolateEnv, isProtected, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, SANDBOX_VAR } from "../global-setup.js";
+import { agentSocketPath } from "../../src/daemon/rpc.js";
+import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, tempSpaceProblem } from "../global-setup.js";
+import { tempDir, tempRepo } from "../helpers.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const temps: string[] = [];
@@ -30,6 +32,34 @@ describe("isolateEnv and protectedPaths", () => {
     expect(env.HOME).toBe(path.join(sandbox, "home"));
     expect(env.USERPROFILE).toBe(env.HOME);
     expect(existsSync(env.HOME!)).toBe(true);
+  });
+
+  it("gives the suite its own temp folder, removed with the sandbox (#196)", () => {
+    const sandbox = temp();
+    const env: NodeJS.ProcessEnv = { TMPDIR: "/real-tmp", TMP: "/real-tmp", TEMP: "/real-tmp", HOME: "/home/u" };
+    isolateEnv(env, sandbox);
+    for (const k of ["TMPDIR", "TMP", "TEMP"]) expect(env[k], k).toBe(path.join(sandbox, SANDBOX_TEMP));
+    expect(existsSync(env.TMPDIR!)).toBe(true);
+  });
+
+  it("turns off git's background maintenance in the suite's repositories (#218, #259)", () => {
+    const sandbox = temp();
+    const env: NodeJS.ProcessEnv = { HOME: "/home/u", GIT_CONFIG_GLOBAL: "/home/u/elsewhere.gitconfig" };
+    isolateEnv(env, sandbox);
+    expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
+    // Git sees the suite's global config through the sandbox home.
+    const read = (key: string) => execFileSync("git", ["config", "--global", "--get", key], { env: { ...env, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" }).trim();
+    expect(read("maintenance.auto")).toBe("false");
+    expect(read("gc.auto")).toBe("0");
+    expect(readFileSync(path.join(env.HOME!, ".gitconfig"), "utf8")).toBe(GIT_CONFIG);
+  });
+
+  it("stops the run with a plain reason when the temp folder is nearly full (#196)", () => {
+    const mb = 1024 * 1024;
+    expect(tempSpaceProblem("/t", 256, { bavail: 300, bsize: mb })).toBeUndefined();
+    expect(tempSpaceProblem("/t", 256, { bavail: 200, bsize: mb })).toBe(
+      `The temp folder /t has 200 MB free, and the test suite needs about 256 MB there. Free some space in it (tsx's cache, ${path.join("/t", "tsx-*")}, can go), or point TMPDIR at a folder with room whose path is at most ${longestTemp()} characters (a longer one is passed over for /tmp, to keep socket paths short).`,
+    );
   });
 
   it("guards the real home's state, the parent's ORCHID_* files and its project ledger", () => {
@@ -79,6 +109,62 @@ describe("isolateEnv and protectedPaths", () => {
   });
 });
 
+describe("where a run makes its sandbox", () => {
+  it("makes every fresh sandbox in the outermost run's temp folder, never inside a parent's", () => {
+    const real = temp();
+    const env: NodeJS.ProcessEnv = { HOME: "/real-home", [REAL_TMP_VAR]: real };
+    const sandbox = prepare(env, true);
+    temps.push(sandbox);
+    expect(path.dirname(sandbox)).toBe(realpathSync.native(real));
+    // Its TMPDIR points inside the sandbox, but the next fresh run still goes beside it.
+    expect(env.TMPDIR).toBe(path.join(sandbox, SANDBOX_TEMP));
+    expect(env[REAL_TMP_VAR]).toBe(real);
+    const next = prepare(env, true);
+    temps.push(next);
+    expect(path.dirname(next)).toBe(realpathSync.native(real));
+  });
+
+  it("records the temp folder the outermost run started with", () => {
+    const env: NodeJS.ProcessEnv = { HOME: "/real-home" };
+    const sandbox = prepare(env, true);
+    temps.push(sandbox);
+    expect(env[REAL_TMP_VAR]).toBe(suiteTemp(os.tmpdir()));
+  });
+});
+
+describe("socket paths under the suite's temp layout", () => {
+  // macOS's TMPDIR, 49 characters: /var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/. Its real
+  // path, which the sandbox takes, has /private in front: 56. /tmp is really /private/tmp there.
+  const macTmp = "/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T";
+
+  it("fits the deepest test socket in macOS's 103 bytes, passing a long TMPDIR over for /tmp", () => {
+    expect(socketPathMax("darwin")).toBe(103);
+    expect(suiteTemp(macTmp, "darwin")).toBe("/tmp");
+    expect(Buffer.byteLength(deepestSocket("/private/tmp"))).toBeLessThanOrEqual(103);
+    // The longest TMPDIR kept: its deepest socket fits with no byte to spare, one more does not.
+    const longest = "/" + "d".repeat(longestTemp("darwin") - 1);
+    expect(suiteTemp(longest, "darwin")).toBe(longest);
+    expect(Buffer.byteLength(deepestSocket(longest))).toBe(103);
+    expect(suiteTemp(longest + "d", "darwin")).toBe("/tmp");
+  });
+
+  it("keeps a Linux TMPDIR of up to 50 characters, and Windows's always (named pipes, not files)", () => {
+    expect(longestTemp("linux")).toBe(50);
+    expect(Buffer.byteLength(deepestSocket("/" + "d".repeat(49)))).toBe(107);
+    expect(suiteTemp("C:\\Users\\" + "d".repeat(200), "win32")).toBe("C:\\Users\\" + "d".repeat(200));
+  });
+
+  it.skipIf(process.platform === "win32")("leaves every socket a test makes within SOCKET_TAIL of its temp folder", () => {
+    // tempRepo()'s project socket, and sandbox-bwrap.test.ts's session sockets.
+    const repo = tempRepo();
+    const dir = path.dirname(repo);
+    const tails = [path.relative(dir, agentSocketPath(repo)), path.join("code", "proj", ".orchid", "run", "A.sock")];
+    for (const tail of tails) expect(Buffer.byteLength(tail) + 1, tail).toBeLessThanOrEqual(SOCKET_TAIL);
+    // And in this run, a test's folder leaves that room.
+    expect(Buffer.byteLength(tempDir()) + SOCKET_TAIL).toBeLessThanOrEqual(socketPathMax());
+  });
+});
+
 describe("a run started from a supervised session", () => {
   it("never touches the account database the parent's ORCHID_ACCOUNT_DB names, nor its home", () => {
     const dir = temp();
@@ -89,7 +175,8 @@ describe("a run started from a supervised session", () => {
     const marker = path.join(dir, "probe-ran");
     // The parent: a supervised session, as `orchid supervise` starts it. No VITEST_* from this run.
     const env: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("VITEST")) env[k] = v;
+    // The real temp folder is not Orchid state; it keeps the nested run's sandbox out of this one's.
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("VITEST") || k === REAL_TMP_VAR) env[k] = v;
     Object.assign(env, {
       ORCHID_ACCOUNT_DB: poison,
       ORCHID_ROOT: path.join(dir, "real-project"),
@@ -113,6 +200,11 @@ describe("a run started from a supervised session", () => {
     });
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(existsSync(marker)).toBe(true);
+    // The nested run's sandbox sits beside this run's, not inside its temp folder: Windows paths stay short.
+    const nested = canonical(readFileSync(marker, "utf8"));
+    const parent = canonical(process.env[SANDBOX_VAR]!);
+    expect(nested.startsWith(parent + path.sep), nested).toBe(false);
+    expect(path.dirname(nested)).toBe(canonical(process.env[REAL_TMP_VAR]!));
     expect(existsSync(poison)).toBe(false);
     expect(existsSync(path.dirname(poison))).toBe(false);
     expect(existsSync(path.join(realState, "orchid"))).toBe(false);
