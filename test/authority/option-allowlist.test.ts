@@ -151,7 +151,8 @@ describe("the programs a configured list may run are read by an allowlist of the
       ["rsync", ["-e", "sh -c x", "x:y", "out"], "-e"],
       ["rsync", ["--rsh=cat", "x:y", "out"], "--rsh"],
       ["rsync", ["--rsync-path=cat", "x:y", "out"], "--rsync-path"],
-      ["rsync", ["-av", "--cop", "in/", "out/"], "--cop"],
+      // Round 14: rsync's long options are read as getopt (openrsync) reads them, so `--cop` may be --copy-dest.
+      ["rsync", ["-av", "--cop", "in/", "out/"], "--copy-dest"],
       ["tar", ["-cf", "o.tar", "-I", "cat x", "a.md"], "-I"],
       ["tar", ["-cf", "o.tar", "--use-compress-program=cat", "a.md"], "--use-compress-program"],
       ["tar", ["-xf", "x.tar", "--to-command=cat"], "--to-command"],

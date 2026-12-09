@@ -1,5 +1,5 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, and a write into a folder is judged as the file that lands there (#226 rounds 9 to 13).
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers (#226 rounds 9 to 14).
 topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith mayExpand sed jq writers owner question
 status: active
 areas: src/shell, src/supervisor, src/authority
@@ -252,3 +252,51 @@ script writes with w, W and s///w are judged, and a script Orchid can't read (-f
 delimiter) that holds w, W or e is refused, unless it only prints or --sandbox is given. The glob
 names a written word is judged against come from paths.ts (PROTECTED_NAMES), the settings pattern
 from the settings rule itself (`settings*.json`), so `.claude/settings-*` is refused.
+
+## One table of writes, and the disk rule (round 14)
+
+Round 14 found the class of round 13 again (#317 class 5): readonly.ts knew of writes the hook did
+not (sort -o, uniq's second operand, find -fprint, tree -o), and the archivers' outputs were judged
+by neither as protected writes (`tar -cf ROADMAP.md src`, `zip ROADMAP.md a.ts`). Now one table,
+WRITERS in src/authority/writes.ts, says which words of a command each program writes and how each
+lands: cp, mv, ln, install, rsync, dd, sed, tee, truncate, shred, rm, perl -i, ed, ex, sort (-o and
+-T), uniq, find (-fprint, -fprint0, -fls, -fprintf, and -exec, -execdir, -ok and -okdir, whose
+command is judged by the same table; a shell or a write to {} is refused), tree -o, tar and bsdtar
+(-f in c, r, u and A modes, and -g), zip (the archive, `.zip` added when the name has none, and -O),
+xxd and patch (a patch that names its own files, -p with no file, is refused; --dry-run writes
+nothing). touch is listed with no writes: an empty file where a protected one is missing harms
+nothing, and an existing one keeps its contents. The hook judges each write (writtenProblem), and
+readOnlyProblem refuses any write the table names, so the two cannot drift apart again. The guard
+test now fails wherever the callback refuses a probe outright and the hook allows it, whatever the
+callback's reason; the probes exempt from it are marked with why (a credential read, a shell form
+the allowlist refuses, a policy such as rsync to another host).
+
+rsync -R (--relative, and --files-from, which implies it) lands each source's path after its last
+`/./`, or its whole relative path, under the target, as cp --parents does: `rsync --relative
+src/./.claude/settings.json .` writes .claude/settings.json. -R is relative, not recursive. rsync's
+long options are read as getopt_long reads them (`--rel` is --relative): rsync's own popt refuses an
+abbreviation, but openrsync on macOS takes one, and reading the wider grammar costs nothing.
+
+The disk rule. Round 13 judged every copy as if its target might be a folder, so `cp ROADMAP.md
+ROADMAP.md.bak` was refused as a write of ROADMAP.md.bak/ROADMAP.md. Now a target that is no folder
+now (links followed) is judged by its own name only, and one that is a folder by `<target>/<name>`
+for each source, a glob source by the names it matches now. `cp ROADMAP.md docs/roadmap-old.md`, `cp
+orchid.config.json orchid.config.json.bak` and `cp -R src/* dist/` run again, and copying a
+protected file out to a new name is no protected write. The residual race: a folder made at the
+target name between the check and the copy is the race every path check already has (a link swapped
+in after the check), not a new one; the OS sandbox's denyWrite on the protected paths closes it on
+the main checkout, where those files are. A target that doesn't exist yet, or a word bash makes, is
+still judged both ways.
+
+A glob is judged by the names bash may make of it. bash matches a leading dot only with dotglob,
+which the owner's shell settings may turn on (Claude Code replays them), so a dot name is still a
+candidate, but named last and said so: "may be src/.git/config once bash expands it with dotglob
+on", not "may be .git" for `docs/*`. ROADMAP.md and orchid.config.json are protected by name only
+inside the checkout or a place; `/tmp/x/ROADMAP.md` is no protected write.
+
+Not modelled, and why: programs that run code (awk -i inplace, perl -e, python, node) write what
+their code says, which no table reads; the OS sandbox bounds them. Extracting archives (tar -x,
+unzip) asks the owner. split and csplit write names they make from a prefix and a number, which
+no protected name is. git format-patch -o, git worktree add and mkdir -p make folders or git's
+files, judged by the git rules, not this table.
+

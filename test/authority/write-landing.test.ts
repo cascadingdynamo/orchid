@@ -1,11 +1,12 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { sedScriptWrites } from "../../src/authority/bash.js";
+import { programWrites, sedScriptWrites, WRITERS } from "../../src/authority/writes.js";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { PROTECTED_NAMES, SETTINGS_NAME } from "../../src/authority/paths.js";
 import { componentRegex, extglobAt, hasGlob, mayExpand, mayStartWith, meetName } from "../../src/shell/glob.js";
 import { readings } from "../../src/shell/options.js";
+import { readOnlyProblem } from "../../src/supervisor/readonly.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -39,7 +40,7 @@ describe("the target a copy, move or link writes into (#226 round 13)", () => {
 
   it("names the file that lands and says -T writes the target itself", () => {
     const root = project();
-    expect(judge("cp settings.json .claude/", root)[0]).toMatch(/writes \.claude\/settings\.json \(where it lands if \.claude\/ is a folder; `cp -T` writes \.claude\/ itself\)/);
+    expect(judge("cp settings.json .claude/", root)[0]).toMatch(/writes \.claude\/settings\.json \(where it lands in \.claude\/\)/);
     expect(judge("cp -T a.ts b.ts", root).every((p) => p === undefined)).toBe(true);
     expect(judge("cp -T ROADMAP.md b.md", root).every((p) => p === undefined)).toBe(true);
   });
@@ -121,5 +122,126 @@ describe("an extglob is a glob (#226 round 13)", () => {
   it("refuses a line Orchid cannot read in the hook, as the callback does", () => {
     const root = project();
     for (const command of ["echo x > @(R)OADMAP.md", "f(){ echo x > ROADMAP.md; }; f"]) for (const p of judge(command, root)) expect(p, command).toMatch(/could not read it \(\( inside a command\)/);
+  });
+});
+
+/** A word as the write table takes it: its text, and a glob source with nothing quoted. */
+const w = (text: string) => ({ text, source: text });
+const writes = (command: string) => {
+  const [name, ...args] = command.split(" ");
+  const out = programWrites(name!, args.map(w));
+  return typeof out === "string" ? out : out.map((x) => x.text);
+};
+
+describe("one table of what each program writes (#226 round 14, #317 class 5)", () => {
+  it("reads the outputs readonly.ts treated as writes, and the archivers', in one place", () => {
+    expect(writes("sort -o out a")).toEqual(["out"]);
+    expect(writes("sort a --out=out")).toEqual(["out"]);
+    expect(writes("sort -oout a")).toEqual(["out"]);
+    expect(writes("sort -T tmp a")).toEqual(["tmp/x"]);
+    expect(writes("uniq a b")).toEqual(["b"]);
+    expect(writes("uniq -f 1 a")).toEqual([]);
+    expect(programWrites("uniq", [{ text: "./*.txt", source: "./*.txt" }])).toEqual([{ text: "./*.txt", source: "./*.txt" }]);
+    expect(writes("find . -fprint a -fprint0 b -fls c -fprintf d %p")).toEqual(["a", "b", "c", "d"]);
+    expect(writes("find . -exec cp a.ts b.ts ;")).toEqual(expect.arrayContaining(["b.ts"]));
+    expect(writes("find . -exec cp {} b.ts ;")).toMatch(/writes \{\}/);
+    expect(writes("find . -exec sh -c x ;")).toMatch(/runs a command Orchid can't read/);
+    expect(programWrites("find", ["-execdir", "cp", "a", "b", ";"].map(w))).toEqual(expect.arrayContaining([expect.objectContaining({ text: "b", unplaced: true })]));
+    expect(writes("tree -o out src")).toEqual(["out"]);
+    expect(new Set(writes("tar -cf o.tar src"))).toEqual(new Set(["o.tar"]));
+    expect(writes("tar cf o.tar src")).toContain("o.tar");
+    expect(writes("tar --append --file=o.tar a")).toContain("o.tar");
+    expect(writes("tar -xf o.tar")).toEqual([]);
+    expect(writes("tar -cf - src")).toEqual([]);
+    expect(writes("gtar -g snap -cf - src")).toEqual(["snap"]);
+    expect(new Set(writes("bsdtar -cf o.tar src"))).toEqual(new Set(["o.tar"]));
+    expect(writes("zip out a.ts")).toEqual(["out", "out.zip"]);
+    expect(writes("zip -r o.zip src -x *.o")).toEqual(["o.zip"]);
+    expect(writes("zip -x *.o -r o.zip src")).toEqual(["o.zip"]);
+    expect(writes("zip -r o.zip src -O p.zip")).toEqual(["o.zip", "p.zip"]);
+    expect(writes("xxd a b")).toEqual(["b"]);
+    expect(writes("xxd -c 8 a b")).toEqual(["b"]);
+    expect(writes("xxd -cols 8 a b")).toEqual(["b"]);
+    expect(writes("patch a p.diff")).toEqual(["a"]);
+    expect(writes("patch -o out a p.diff")).toEqual(["out"]);
+    expect(writes("patch -p1 -i p.diff")).toMatch(/files a patch names/);
+    expect(writes("patch --dry-run -p1 -i p.diff")).toEqual([]);
+    expect(writes("tee -a a b")).toEqual(["a", "b"]);
+    expect(writes("truncate -s 0 a")).toEqual(["a"]);
+    expect(writes("touch a")).toEqual([]);
+    expect(writes("ed a")).toEqual(["a"]);
+  });
+
+  it("is the read-only checks' knowledge of writes too", () => {
+    expect(readOnlyProblem(["uniq", "a", "ROADMAP.md"])).toMatch(/would write ROADMAP\.md/);
+    expect(readOnlyProblem(["uniq", "./*.txt"])).toMatch(/several names/);
+    expect(readOnlyProblem(["uniq", "-c", "./a.txt"])).toBeUndefined();
+    expect(Object.keys(WRITERS)).toEqual(expect.arrayContaining(["cp", "mv", "ln", "install", "rsync", "dd", "sed", "tee", "truncate", "sort", "uniq", "find", "tree", "tar", "bsdtar", "zip"]));
+  });
+});
+
+describe("rsync -R and --files-from (#226 round 14, blocker 1)", () => {
+  it("lands each source's path after its last /./, or all of it, under the target", () => {
+    const root = project();
+    for (const command of [
+      "rsync --relative src/./.claude/settings.json .",
+      "rsync -R src/./.claude/settings.json ./",
+      "rsync -vR src/./.claude/settings.json .",
+      "rsync --rel src/./.claude/settings.json .",
+      "rsync -aR src/./.claude ./",
+      "rsync -R ./.claude/settings.json docs",
+      "rsync -R ./src/../.claude/settings.json docs",
+      "rsync --files-from=list src .",
+      "rsync --files-from list src .",
+    ]) {
+      for (const p of judge(command, root)) expect(p, command).toBeTruthy();
+    }
+    for (const command of ["rsync -R src/./a.ts out/", "rsync -t a.ts out/", "rsync --files-from=list src out/"]) for (const p of judge(command, root)) expect(p, command).toBeUndefined();
+  });
+
+  it("reads -R as --relative, not as recursive", () => {
+    const root = project();
+    // Not recursive: src/ is skipped as a folder, so nothing is written whole.
+    for (const p of judge("rsync -R a.ts out/", root)) expect(p).toBeUndefined();
+  });
+});
+
+describe("the disk rule: a copy to a name that is no folder writes that name alone (#226 round 14)", () => {
+  it("passes the everyday copies and a protected file copied out", () => {
+    const root = project();
+    mkdirSync(path.join(root, "dist"));
+    writeFileSync(path.join(root, "src", "s.ts"), "x\n");
+    for (const command of [
+      "cp ROADMAP.md ROADMAP.md.bak",
+      "cp ROADMAP.md docs/roadmap-old.md",
+      "cp orchid.config.json orchid.config.json.bak",
+      "cp -r src/* dist/",
+      "cp -R src/* dist/",
+      "cp .claude/settings.json settings-copy.json",
+      "mv a.ts b.ts",
+    ]) {
+      for (const p of judge(command, root)) expect(p, command).toBeUndefined();
+    }
+  });
+
+  it("judges a folder's landings by the names its glob matches now, and a link by where it leads", () => {
+    const root = project();
+    symlinkSync(".claude", path.join(root, "lc"));
+    symlinkSync(".", path.join(root, "dot"));
+    writeFileSync(path.join(root, "src", "ROADMAP.md"), "x\n");
+    for (const command of ["cp -R src/* docs/", "cp settings.json lc", "cp ROADMAP.md dot/", "cp ./R* docs/"]) for (const p of judge(command, root)) expect(p, command).toBeTruthy();
+  });
+
+  it("does not judge ROADMAP.md or orchid.config.json by name outside the project", () => {
+    const root = project();
+    const away = tempDir();
+    for (const command of [`cp a.ts ${away}/ROADMAP.md`, `echo x > ${away}/orchid.config.json`]) for (const p of judge(command, root)) expect(p, command).toBeUndefined();
+    for (const command of [`cp a.ts ${away}/.claude/settings.json`]) for (const p of judge(command, root)) expect(p, command).toBeTruthy();
+  });
+
+  it("names a candidate bash makes without dotglob first, and says when one needs dotglob", () => {
+    const root = project();
+    expect(judge("tee docs/*", root)[0]).toMatch(/may be docs\/orchid\.config\.json once bash expands it\./);
+    expect(judge("tee src/*/config", root)[0]).toMatch(/may be src\/\.git\/config once bash expands it with dotglob on/);
   });
 });

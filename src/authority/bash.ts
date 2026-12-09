@@ -1,17 +1,17 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
+import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
 import { mayHave, readings, surelyHas, type ReadOption } from "../shell/options.js";
 import { parseShell } from "../shell/shell.js";
-import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
-import { sedOnlyPrints } from "../supervisor/readonly.js";
+import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
+import { programWrites, WRITER_NAMES, type Arg, type Written } from "./writes.js";
 
 /**
  * What no agent's shell command may do, whatever programs its role may run: the shell side of
@@ -587,353 +587,24 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   return undefined;
 }
 
-/** A command word as the write checks read it: its text and its glob source (src/shell/glob.ts). */
-interface Arg {
-  text: string;
-  source: string;
-}
-
-/**
- * A path a command writes, as writtenProblem judges it (round 13): `tree` when a folder may be written
- * whole there (a recursive copy, a move), and `into` the folder a file was judged as landing in, for
- * the refusal.
- */
-interface Written extends Arg {
-  tree?: boolean;
-  into?: string;
-  /** A folder a source's contents land in (`cp -r src/. dst`, `rsync -a src/ dst/`): judged by what it holds (contentsProblem). */
-  contents?: boolean;
-}
-
-/** The words that are no option: an option word bash may rewrite was refused before (optionMayHide). */
-const operands = (args: Arg[]) => args.filter((a) => !a.text.startsWith("-"));
-
-/**
- * Programs that write the files named in their arguments, and which arguments those are, each with
- * its glob source, judged by writtenProblem (round 12); or why Orchid can't tell what they write
- * (round 13). The option words they read are as written: commandProblem refuses first a word bash
- * may turn into one of their options (optionMayHide).
- */
-const WRITERS: Record<string, (args: Arg[]) => Written[] | string> = {
-  tee: (a) => operands(a),
-  cp: (a) => copyWrites("cp", a),
-  install: (a) => copyWrites("install", a),
-  rsync: (a) => copyWrites("rsync", a),
-  ln: (a) => copyWrites("ln", a),
-  mv: (a) => copyWrites("mv", a),
-  rm: (a) => operands(a),
-  unlink: (a) => operands(a),
-  shred: (a) => operands(a),
-  truncate: (a) => operands(a),
-  touch: () => [],
-  dd: (a) => ddWrites(a),
-  sed: (a) => sedWrites(a),
-  perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? operands(a) : []),
-};
-
-/** An option's value as a word: its text and its glob source (src/shell/options.ts). */
-const valueArg = (o: ReadOption): Arg => ({ text: o.value ?? "", source: o.valueSource ?? o.value ?? "" });
-
-/** The options of one reading that may be any of `names`. */
-const given = (options: ReadOption[], names: string[]) => options.filter((o) => o.could.some((c) => names.includes(c)));
-
-/**
- * THE ONE READING of what cp, mv, ln, install and rsync write (round 13), by the shared option reader
- * (src/shell/options.ts readings: every way the program may read its options, `-t.claude`,
- * `-at.claude`, `--target=` and `--target-dir=` as getopt reads them; rsync's `-t` is --times and its
- * last operand the target). A write into a folder is a write under it: each source lands in the target
- * as `<target>/<its name>`, and that path is judged, so `cp settings.json .claude/` is judged as
- * `.claude/settings.json`. The target itself is judged too, since it may not be a folder (`cp a b`).
- * A source whose name a glob makes lands as that glob in the target (`cp ./R* docs/` may write
- * docs/ROADMAP.md); one whose contents land (`src/.`, rsync's `src/`) makes the target a folder
- * written whole, refused when it is or holds a protected place (contentsProblem). Also: mv's sources (it removes them), backups named with
- * -S/--suffix, cp --parents' whole path, ln's one operand (a link in `.`), install -d's folders, and
- * rsync's folders and files beside the target (-T, --backup-dir, --partial-dir, --log-file, batches).
- */
-function copyWrites(name: string, args: Arg[]): Written[] | string {
-  const out: Written[] = [];
-  const rsync = name === "rsync";
-  for (const read of readings(name, args)) {
-    const writes: Written[] = [];
-    const ops: Arg[] = read.operandWords;
-    const recursive = name === "mv" || given(read.options, ["-r", "-R", "-a", "--recursive", "--archive"]).length > 0;
-    const named = rsync ? [] : given(read.options, ["-t", "--target-directory"]).map(valueArg);
-    let targets: Arg[] = named;
-    let sources: Arg[] = ops;
-    if (!named.length) {
-      if (ops.length >= 2) {
-        targets = [ops.at(-1)!];
-        sources = ops.slice(0, -1);
-      } else if (name === "ln" && ops.length === 1) targets = [{ text: ".", source: "." }];
-      else {
-        // One operand and no target: cp and mv fail, install -d makes it. Judged as written either way.
-        writes.push(...ops);
-        sources = [];
-      }
-    }
-    if (name === "install" && given(read.options, ["-d", "--directory"]).length) {
-      out.push(...ops);
-      continue;
-    }
-    if (rsync) {
-      targets = [...targets, ...given(read.options, ["-T", "--temp-dir", "--backup-dir", "--partial-dir"]).map(valueArg)];
-      writes.push(...given(read.options, ["--log-file", "--write-batch", "--only-write-batch"]).map(valueArg));
-    }
-    // mv removes what it moves.
-    if (name === "mv") writes.push(...sources);
-    const noTarget = !rsync && given(read.options, ["-T", "--no-target-directory"]).length > 0;
-    const parents = name === "cp" && given(read.options, ["--parents"]).length > 0;
-    for (const t of targets) {
-      // The target itself: written whole with -T, or by a recursive copy when it is not there yet.
-      writes.push({ ...t, tree: recursive || noTarget });
-      if (noTarget) continue;
-      for (const s of sources) {
-        const landed = landing(t, s, parents, rsync);
-        if (typeof landed === "string") return landed;
-        writes.push(...landed.map((l) => (l === "contents" ? { ...t, contents: true } : { ...l, tree: recursive, into: t.text })));
-      }
-    }
-    // A backup is the written name with the suffix after it (`cp -b -S .md a.ts ROADMAP`).
-    for (const suffix of given(read.options, ["-S", "--suffix"]).map(valueArg)) {
-      for (const w of [...writes]) writes.push({ text: w.text + suffix.text, source: w.source + suffix.source, ...(w.into ? { into: w.into } : {}) });
-    }
-    out.push(...writes);
-  }
-  return out;
-}
-
-/**
- * Where source `s` lands in target `t`: `<t>/<its last name>`, for each word bash makes of its braces;
- * "contents" when its contents land there (`.`, `..`, `/`, or rsync's trailing `/`); `<t>/<s>` with
- * cp --parents. A glob in the name stays a glob, judged as every protected name it may be.
- */
-function landing(t: Arg, s: Arg, parents: boolean, rsync: boolean): (Arg | "contents")[] | string {
-  const alts = braceWords(s.source);
-  if (alts === undefined) return `\`${s.text}\` makes too many names once bash expands its braces, so Orchid can't tell what lands in ${t.text}. Name the files one by one.`;
-  const folder = t.source.replace(/\/+$/, "");
-  return alts.map((alt) => {
-    const names = alt.split("/").filter((p) => p !== "");
-    const last = names.at(-1) ?? "";
-    if (!parents && (last === "" || last === "." || last === ".." || (rsync && alt.endsWith("/")))) return "contents";
-    const source = `${folder}/${parents ? names.join("/") : last}`;
-    return { text: globUnescape(source), source };
-  });
-}
-
-/**
- * dd's writes (round 13): its `of=` operand. dd reads its operands as text (`of=x`), so a word bash
- * may rewrite (`o{f,f}=x`, `{of=x,if=y}`, `of?x`) may become any operand: refused whole.
- */
-function ddWrites(args: Arg[]): Written[] | string {
-  const expands = args.find((a) => mayExpand(a.source));
-  if (expands) return `\`${expands.text}\` may become another dd operand once bash expands it (\`o{f,f}=x\` is of=x), so Orchid can't tell what dd writes. Write dd's operands out, quoted.`;
-  return args.filter((x) => x.text.startsWith("of=")).map((x) => ({ text: x.text.slice(3), source: x.source.slice(x.source.indexOf("=") + 1) }));
-}
-
-/**
- * sed's writes (round 13), read both as GNU sed and as BSD sed (src/shell/options.ts): with -i, the
- * files it edits and their backups (`-i.bak`, `-i'bak/*'`); and the files its script writes with
- * `w`, `W` or the s///w flag (sedScriptWrites). A script Orchid can't read (-f, a word bash may
- * rewrite) or can't read reliably, holding w, W or e, is refused, unless the script only prints
- * (sedOnlyPrints) or --sandbox (GNU), which refuses w, r and e, is given.
- */
-function sedWrites(args: Arg[]): Written[] | string {
-  const out: Written[] = [];
-  for (const read of readings("sed", args)) {
-    const scripts = given(read.options, ["-e", "--expression"]).map(valueArg);
-    const files = given(read.options, ["-f", "--file"]);
-    let operands: Arg[] = read.operandWords;
-    if (!scripts.length && !files.length && operands.length) {
-      scripts.push(operands[0]!);
-      operands = operands.slice(1);
-    }
-    const sandbox = given(read.options, ["--sandbox"]).length > 0;
-    if (!sandbox) {
-      if (files.length) return `\`sed ${files[0]!.could[0]}\` reads its script from a file Orchid can't see, and a script may write files (w). Write the script out with -e.`;
-      const unseen = scripts.find((x) => mayExpand(x.source) && !sedRefusesStart(x.source));
-      if (unseen) return `\`${unseen.text}\` is where sed reads its script, and bash may rewrite it, so Orchid can't tell whether it writes files (w). Write the script out in quotes.`;
-      const script = scripts.map((x) => x.text).join("\n");
-      if (!sedOnlyPrints(script)) {
-        const named = sedScriptWrites(script);
-        if (named === undefined && /[wWe]/.test(script)) return "Orchid can't read this sed script reliably, and it may write a file (w, W, s///w) or run a command (e). Write the script plainly, or give the file to write after w on its own line.";
-        for (const file of named ?? []) out.push({ text: file, source: globEscape(file) });
-      }
-    }
-    const inPlace = given(read.options, ["-i", "-I", "--in-place"]);
-    if (!inPlace.length) continue;
-    for (const file of operands) {
-      out.push(file);
-      for (const o of inPlace) {
-        const suffix = valueArg(o);
-        if (mayExpand(suffix.source)) return `\`${suffix.text}\` is sed's backup suffix, and bash may rewrite it, so Orchid can't tell where sed writes the backup. Write the suffix out in quotes.`;
-        if (suffix.text === "") continue;
-        if (!suffix.text.includes("*")) {
-          out.push({ text: file.text + suffix.text, source: file.source + suffix.source });
-          continue;
-        }
-        // GNU sed puts the file's name for each `*`; with a `/` the backup goes to that folder, read from here and from the file's.
-        const base = path.posix.basename(file.text);
-        const named = suffix.text.split("*").join(base);
-        const dir = path.posix.dirname(file.text);
-        for (const text of [named, path.posix.join(dir, named)]) out.push({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text) });
-      }
-    }
-  }
-  return out;
-}
-
-/**
- * Whether sed refuses every script that starts as `source` does, before bash's first expansion in it
- * (`./*.ts`, which BSD sed reads as the script after `-i s/a/b/`): its first command starts with a
- * character no sed command or address starts with. sed reads the whole script before it runs any of
- * it, so such a script writes nothing.
- */
-function sedRefusesStart(source: string): boolean {
-  const at = [unmarked(source, "*?[{$`~"), extglobAt(source)].filter((i) => i >= 0);
-  const before = globUnescape(source.slice(0, at.length ? Math.min(...at) : source.length));
-  return /^[\s;]*[^\s;0-9$/\\{}!#a-zA-Z=:]/.test(before);
-}
-
-/**
- * The files a sed script writes with `w`, `W` and the s///w flag, read command by command as GNU sed
- * reads it (round 13); undefined when Orchid can't be sure of the reading (an unusual delimiter, a
- * bracket holding one, the e command or flag, a command it does not know). A file name runs to the end
- * of its line, `;` included, as in sed.
- */
-export function sedScriptWrites(script: string): string[] | undefined {
-  const files: string[] = [];
-  let i = 0;
-  const s = script;
-  const spaces = () => {
-    while (i < s.length && " \t".includes(s[i]!)) i++;
-  };
-  const toLineEnd = () => {
-    const end = s.indexOf("\n", i);
-    const text = s.slice(i, end < 0 ? s.length : end);
-    i = end < 0 ? s.length : end;
-    return text;
-  };
-  /** The end of a regex or replacement delimited by `d`, from `i`; -1 when unsure. */
-  const part = (d: string, regex: boolean): number => {
-    for (let j = i; j < s.length; j++) {
-      const c = s[j]!;
-      if (c === "\n" && !regex) return -1;
-      if (c === d) return j;
-      if (c === "\\") {
-        j++;
-        continue;
-      }
-      if (c === "[" && regex) {
-        let k = j + 1;
-        if (s[k] === "^") k++;
-        if (s[k] === "]") k++;
-        while (k < s.length && s[k] !== "]") {
-          if (s[k] === d || s[k] === "\n" || s[k] === "\\") return -1;
-          k++;
-        }
-        if (k >= s.length) return -1;
-        j = k;
-      }
-    }
-    return -1;
-  };
-  const address = (): boolean | undefined => {
-    const n = /^(\d+(~\d+)?|\$)/.exec(s.slice(i));
-    if (n) {
-      i += n[0].length;
-      return true;
-    }
-    if (s[i] === "/" || s[i] === "\\") {
-      const d = s[i] === "\\" ? s[i + 1] : "/";
-      if (d === undefined || d === "\n" || d === "\\") return undefined;
-      i += s[i] === "\\" ? 2 : 1;
-      const end = part(d, true);
-      if (end < 0) return undefined;
-      i = end + 1;
-      while ("IM".includes(s[i] ?? "-")) i++;
-      return true;
-    }
-    return false;
-  };
-  for (;;) {
-    while (i < s.length && " \t\n;".includes(s[i]!)) i++;
-    if (i >= s.length) return files;
-    if (s[i] === "#") {
-      toLineEnd();
-      continue;
-    }
-    const first = address();
-    if (first === undefined) return undefined;
-    spaces();
-    if (first && s[i] === ",") {
-      i++;
-      spaces();
-      const step = /^[+~]\d+/.exec(s.slice(i));
-      if (step) i += step[0].length;
-      else if (address() !== true) return undefined;
-    }
-    spaces();
-    while (s[i] === "!") {
-      i++;
-      spaces();
-    }
-    const c = s[i++];
-    if (c === undefined) return undefined;
-    if (c === "{" || c === "}") continue;
-    if ("=dDgGhHnNpPxzF".includes(c)) {
-      // No argument.
-    } else if ("lqQL".includes(c)) {
-      spaces();
-      while (/\d/.test(s[i] ?? "")) i++;
-    } else if (":btT".includes(c)) {
-      while (i < s.length && !"\n;".includes(s[i]!)) i++;
-    } else if ("aic".includes(c)) {
-      // Text to the end of the line, and on while a line ends with a backslash.
-      for (;;) {
-        const line = toLineEnd();
-        if (!/(^|[^\\])(\\\\)*\\$/.test(line) || i >= s.length) break;
-        i++;
-      }
-    } else if ("rR".includes(c)) {
-      toLineEnd();
-    } else if ("wW".includes(c)) {
-      spaces();
-      files.push(toLineEnd());
-    } else if (c === "s" || c === "y") {
-      const d = s[i];
-      if (d === undefined || d === "\n" || d === "\\") return undefined;
-      i++;
-      const pattern = part(d, c === "s");
-      if (pattern < 0) return undefined;
-      i = pattern + 1;
-      const replacement = part(d, false);
-      if (replacement < 0) return undefined;
-      i = replacement + 1;
-      while (c === "s" && i < s.length && /[gpiImM0-9we]/.test(s[i]!)) {
-        if (s[i] === "e") return undefined;
-        if (s[i] === "w") {
-          i++;
-          spaces();
-          files.push(toLineEnd());
-          break;
-        }
-        i++;
-      }
-    } else return undefined;
-    spaces();
-    if (i < s.length && !"\n;}#".includes(s[i]!)) return undefined;
-  }
-}
-
 /**
  * The names a glob in a written word is judged as (round 12): each name a protected path is made of
  * (src/authority/paths.ts PROTECTED_NAMES, the patterns the rules are made from, round 13) that the
  * component's pattern may meet (meetName: `settings-*` meets `settings*.json` on settings-.json),
  * and `x` for any other. A component bash may rewrite is matched by its pattern alone, never against
  * the folder on disk, which may change between the check and the run. So `R*` may be ROADMAP.md,
- * `*.ts` may not, and `*` may be any of them.
+ * `*.ts` may not, and `*` may be any of them. A name that starts with a dot meets a pattern that does
+ * not only when dotglob is on (round 14): it is kept, since Claude Code's shell snapshot replays the
+ * owner's shopt settings, but marked, so a refusal says so and names a plain name first.
  */
-const globNames = (part: string): string[] => [...PROTECTED_NAMES.flatMap((n) => meetName(part, n) ?? []), "x", ...(mayStartWith(part, ".") ? [".", ".."] : [])];
+function globNames(part: string): { name: string; dotglob: boolean }[] {
+  const dot = mayStartWith(part, ".");
+  // bash matches a leading dot only by a dot written as one (an extglob's own, `@(.x)`, counted too).
+  const plain = part.replace(/^[@!+*?]\(/, "");
+  const written = plain.startsWith(".") || plain.startsWith(`${LIT}.`);
+  const met = PROTECTED_NAMES.flatMap((n) => meetName(part, n) ?? []).map((name) => ({ name, dotglob: name.startsWith(".") && !written }));
+  return [...met, { name: "x", dotglob: false }, ...(dot ? [".", ".."].map((name) => ({ name, dotglob: false })) : [])];
+}
 /** The most candidate paths one written word is judged as before it is refused as too many. */
 const CANDIDATE_CAP = 2000;
 
@@ -970,17 +641,18 @@ function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = fals
     const prefix = globUnescape(parts.slice(0, k).join("/"));
     const base = k === 0 ? dir : prefix === "" ? "/" : expandPath(dir, prefix);
     if (base === UNKNOWN) return refuse("is in a folder Orchid can't place before it runs");
-    let candidates = [""];
+    let candidates = [{ path: "", dotglob: false }];
     for (const part of parts.slice(k)) {
-      const names = mayExpand(part) ? globNames(part) : [globUnescape(part)];
+      const names = mayExpand(part) ? globNames(part) : [{ name: globUnescape(part), dotglob: false }];
       // `**` (globstar) may also be no folder at all.
-      if (part === "**") names.push("");
-      candidates = candidates.flatMap((c) => names.map((n) => (n === "" ? c : c === "" ? n : `${c}/${n}`)));
+      if (part === "**") names.push({ name: "", dotglob: false });
+      candidates = candidates.flatMap((c) => names.map((n) => ({ path: n.name === "" ? c.path : c.path === "" ? n.name : `${c.path}/${n.name}`, dotglob: c.dotglob || n.dotglob })));
       if (candidates.length > CANDIDATE_CAP) return refuse("may name too many paths to check");
     }
-    for (const c of candidates) {
-      const problem = writeProblem(c === "" ? "." : c, base, scope, asTree);
-      if (problem) return `\`${word.text}\` may be ${c} once bash expands it. ${problem}`;
+    // The names bash makes without dotglob first, so a refusal names one it surely may.
+    for (const c of [...candidates.filter((x) => !x.dotglob), ...candidates.filter((x) => x.dotglob)]) {
+      const problem = writeProblem(c.path === "" ? "." : c.path, base, scope, asTree);
+      if (problem) return `\`${word.text}\` may be ${[prefix, c.path].filter((x) => x !== "").join("/") || "."} once bash expands it${c.dotglob ? " with dotglob on (a glob matches a name that starts with a dot only then, and the owner's shell settings may turn it on)" : ""}. ${problem}`;
     }
   }
   return undefined;
@@ -1006,13 +678,64 @@ function contentsProblem(t: Arg, dir: string, scope: ShellScope): string | undef
  * named -u there, `*` with one named -t) is refused first, so the text checks below read words bash
  * leaves as written.
  */
-const OPTION_TEXT_READERS = new Set(["env", "export", "unset", "declare", "typeset", "local", "set", "ln", "cp", ...Object.keys(WRITERS)]);
+const OPTION_TEXT_READERS = new Set(["env", "export", "unset", "declare", "typeset", "local", "set", ...WRITER_NAMES]);
 
 /** The option letter that would change what each program does, for the refusal (round 13): a file named that, there, becomes it. */
 const RISKY_LETTER: Record<string, string> = {
   sed: "-i", tee: "-a", rm: "-r or -f", cp: "-t or -u", mv: "-t or -u", ln: "-t or -s", install: "-t or -m", rsync: "-e or --delete", unlink: "--help",
   shred: "-u", truncate: "-s", touch: "-r", perl: "-i or -e", env: "-u", export: "-n", unset: "-f", declare: "-x", typeset: "-x", local: "-x", set: "-a", dd: "--help",
+  sort: "-o", uniq: "-u", find: "-fprint or -exec", tree: "-o", tar: "-f", gtar: "-f", bsdtar: "-f", zip: "-O", xxd: "-r", patch: "-o", ed: "-p", ex: "-c",
 };
+
+/** The archivers, where a word bash may rewrite may also become an `@` word (src/supervisor/permissions.ts atSentence). */
+const ARCHIVERS = new Set(["tar", "gtar", "bsdtar", "zip"]);
+
+/** The options of one reading that may be any of `names`. */
+const given = (options: ReadOption[], names: string[]) => options.filter((o) => o.could.some((c) => names.includes(c)));
+
+/** Whether a word names a folder now, links followed (round 14, the disk rule): undefined when bash may rewrite it or Orchid can't place it. */
+function folderNow(word: Arg, dir: string): boolean | undefined {
+  if (word.made || mayExpand(word.source)) return undefined;
+  const p = expandPath(dir, word.text);
+  if (p === UNKNOWN) return undefined;
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why a source landing in a target may not be written (round 14, the reviewer's disk rule): when the
+ * target is no folder now (links followed), the copy writes the target's name alone (judged as the
+ * target itself), so nothing lands; rsync lands in it anyway for a target ending in /, more than one
+ * source, -R or --mkpath, or a source that is a folder (Landing.always, ifSourceFolder). When it is a
+ * folder, each source lands as `<target>/<its name>`; a glob source's names are the ones it matches
+ * on disk now. Residual race: the target or the source folder may change between the check and the
+ * run (a folder made, a link swapped), the same race every check here has; the OS sandbox's write-deny
+ * closes it on the main checkout. A glob that matches nothing, a word Orchid made (xargs' input,
+ * find's {}) and a target Orchid can't tell is a folder are judged by pattern, as every name they may be.
+ */
+function landedProblem(file: Written, dir: string, scope: ShellScope): string | undefined {
+  const l = file.lands!;
+  const folder = folderNow(l.target, dir);
+  if (folder === false && !l.always && !(l.ifSourceFolder && folderNow(l.source, dir) !== false)) return undefined;
+  if (folder === true && l.how === "name" && !l.source.made && mayExpand(l.source.source)) {
+    const expanded = expandWord(dir, l.source.source);
+    const found = "paths" in expanded ? expanded.paths.filter((p) => !hasGlob(p) && existsSync(globUnescape(p))) : [];
+    if (found.length) {
+      const into = globEscape(l.target.text.replace(/\/+$/, ""));
+      for (const p of found) {
+        const name = globEscape(path.basename(globUnescape(p)));
+        const source = `${into}/${name}${l.suffix?.source ?? ""}`;
+        const problem = writtenProblem({ text: globUnescape(source), source }, dir, scope, file.tree === true);
+        if (problem) return problem;
+      }
+      return undefined;
+    }
+  }
+  return writtenProblem(file, dir, scope, file.tree === true);
+}
 
 /**
  * The first argument of such a program that bash may turn into an option, or undefined. Up to a
@@ -1038,8 +761,13 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
   const name = commandName(words[0] ?? "");
   const args = words.slice(1);
-  const argWords: Arg[] = args.map((text, k) => ({ text, source: sources?.[k + 1] ?? text }));
+  // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
+  const argWords: Arg[] = args.map((text, k) => {
+    const source = sources?.[k + 1] ?? text;
+    return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };
+  });
   const hidden = optionMayHide(name, argWords);
+  if (hidden && ARCHIVERS.has(name)) return `\`${hidden.text}\` may expand to a name that starts with @ or - once bash expands it (a file named @spec or ${RISKY_LETTER[name]} there, say), which ${name === "zip" ? "zip reads as a file of patterns or an option" : "bsdtar reads as an archive that may list files to read, and tar as an option"}, so Orchid can't tell what ${name} reads or writes. Write ./${hidden.text} instead of ${hidden.text}.`;
   if (hidden) return `\`${hidden.text}\` may become an option of ${name} once bash expands it (a file named ${RISKY_LETTER[name] ?? "-t or -u"} there, say), so Orchid can't tell what ${name} does. Write ./${hidden.text} instead of ${hidden.text}, and put file names after --.`;
   if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
     return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
@@ -1079,12 +807,21 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
       if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope)) return `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;
     }
   }
-  const writes = Object.hasOwn(WRITERS, name) ? WRITERS[name]!(argWords) : [];
+  // rsync's --link-dest hard-links what the folder it names holds into the target: a link to a protected file is that file.
+  for (const read of name === "rsync" ? readings(name, argWords) : []) {
+    for (const o of given(read.options, ["--link-dest"])) {
+      const source = o.value ?? "";
+      if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope)) return `\`rsync --link-dest=${source}\` hard-links the files in ${source}, which agents may not write; a hard link would let them. Copy without --link-dest.`;
+    }
+  }
+  // The one table of what a program writes (src/authority/writes.ts), shared with the callback's read-only check.
+  const writes = programWrites(name, argWords);
   if (typeof writes === "string") return writes;
   for (const file of writes) {
-    const problem = file.contents ? contentsProblem(file, at.dir, scope) : writtenProblem(file, at.dir, scope, file.tree === true);
-    // A file judged as landing in a folder: the target may be a file instead, which -T says.
-    const into = file.into === undefined ? "" : ` (where it lands if ${file.into} is a folder${name === "rsync" ? "" : `; \`${name} -T\` writes ${file.into} itself`})`;
+    if (file.unlessFolder && folderNow(file, at.dir) === true) continue;
+    if (file.unplaced && !path.isAbsolute(file.text)) return `\`${name}\` writes ${file.text} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
+    const problem = file.lands ? landedProblem(file, at.dir, scope) : file.contents ? contentsProblem(file, at.dir, scope) : writtenProblem(file, at.dir, scope, file.tree === true);
+    const into = file.lands ? ` (where it lands in ${file.lands.target.text})` : "";
     if (problem) return `\`${name}\` writes ${file.text}${into}: ${problem}`;
     if (name === "ln" && underOrchid(file.text, at.dir, scope.root)) return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
   }

@@ -30,6 +30,7 @@
 
 import { globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
 import { optionText, type OptionWord } from "../shell/options.js";
+import { programWrites } from "../authority/writes.js";
 
 /**
  * Undefined when the arguments keep the program read-only; otherwise what to do instead. Each
@@ -367,15 +368,11 @@ const UNIQ_OPTIONS: OptionSpec = {
   longOptional: ["--all-repeated", "--group"],
 };
 
-/** A second file name is where uniq writes. */
+/** uniq's options; what it writes (its second operand) is the write table's (readOnlyProblem). */
 const uniqCheck: ArgCheck = (args) => {
   const parsed = parseOptions(args, UNIQ_OPTIONS);
   if ("expands" in parsed) return expandAdvice("uniq", parsed.expands.word, parsed.expands.place, parsed.expands.option);
-  if ("unknown" in parsed) return "Run uniq with its counting and comparing options only.";
-  // `uniq *.txt` with two files there writes the second: an operand bash may rewrite may be two.
-  const many = parsed.positional.find((p) => mayExpand(p.source));
-  if (many) return `\`${many.text}\` may become several names once bash expands it, and uniq writes to its second operand. Give uniq one input, written out.`;
-  return parsed.positional.length > 1 ? "Give uniq one input at most; it writes to a second name." : undefined;
+  return "unknown" in parsed ? "Run uniq with its counting and comparing options only." : undefined;
 };
 
 
@@ -877,7 +874,23 @@ export function optionsMatter(name: string): boolean {
 export function readOnlyProblem(words: readonly string[], sources?: readonly (string | undefined)[]): string | undefined | null {
   const check = Object.hasOwn(READ_ONLY, words[0] ?? "") ? READ_ONLY[words[0]!]!.check : undefined;
   if (!check) return null;
-  return check(words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? text })));
+  const args = words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? text }));
+  return check(args) ?? writesProblem(words[0]!, args);
+}
+
+/**
+ * A read-only program only prints: what it would write, by the one table of what programs write
+ * (src/authority/writes.ts, round 14), which the hook judges protected writes by too. So uniq's second
+ * operand, sort -o and find -fprint are known in one place. A word bash may rewrite into several
+ * names counts as one it may write (`uniq ./*.txt` with two files there writes the second).
+ */
+function writesProblem(name: string, args: { text: string; source: string }[]): string | undefined {
+  const writes = programWrites(name, args);
+  if (typeof writes === "string") return writes;
+  const w = writes[0];
+  if (w === undefined) return undefined;
+  const many = mayExpand(w.source) ? " (bash may expand it into several names, and the program writes one of them)" : "";
+  return `\`${name}\` would write ${w.text}${many}. Read-only programs only print: give ${name} its input written out, and write files with the Write tool.`;
 }
 
 /**

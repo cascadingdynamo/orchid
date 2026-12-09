@@ -122,7 +122,8 @@ describe("tar's old-style first word (#226 round 10)", () => {
     expect(unallowedOption("tar", ["czfh:o.tgz", "src"])).toBeDefined();
     expect(unallowedOption("bsdtar", ["czfh:o.tgz", "src"])).toBeDefined();
     expectDenied("tar czfh:o.tgz src", place, undefined, true);
-    expectDenied("tar -czfh:o.tgz src", place, /rsh/, true);
+    // `h:o.tgz` is a drive-relative path on Windows, where the write check refuses it first (round 14), and rsh elsewhere.
+    expectDenied("tar -czfh:o.tgz src", place, /rsh|drive-relative/, true);
     expectAllowed("tar czf o.tgz src", place);
   });
 });

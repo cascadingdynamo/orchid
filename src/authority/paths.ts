@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath } from "./real-path.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
@@ -145,10 +146,15 @@ export const foldName = (name: string): string => pathKey(name);
 
 const foldPath = (rel: string) => pathKey(rel);
 
-/** The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the file system compares them. */
-function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): Protected | undefined {
+/**
+ * The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the
+ * file system compares them. `outside`: the path is in no checkout and no place of the project, so the
+ * project's own files matched by name (ROADMAP.md, orchid.config.json: the `partial` rules) are not
+ * it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
+ */
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, outside = false): Protected | undefined {
   const folded = foldPath(rel);
-  return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+  return PROTECTED.find((p) => !(outside && p.partial) && p.match(folded, kind, mainCheckout));
 }
 
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
@@ -189,13 +195,21 @@ function deviceProblem(file: string): string | undefined {
     : undefined;
 }
 
-/** A path relative to the main checkout or the worktree, or as written when it is in neither. */
-function relativeTo(file: string, root: string, worktree?: string): { rel: string; mainCheckout: boolean } {
+/**
+ * A path relative to the main checkout or the worktree; else relative to another place of the project
+ * (a stream's worktree or clone, src/authority/places.ts); else as written, `outside` all of them.
+ * The places are asked only for a path in neither tree.
+ */
+function relativeTo(file: string, root: string, worktree?: string): { rel: string; mainCheckout: boolean; outside?: boolean } {
   const inTree = worktree ? inside(worktree, file) : undefined;
   if (inTree !== undefined) return { rel: inTree, mainCheckout: false };
   const inRoot = inside(root, file);
   if (inRoot !== undefined) return { rel: inRoot, mainCheckout: true };
-  return { rel: file.split(path.sep).join("/"), mainCheckout: false };
+  for (const place of projectPlaces(root)) {
+    const rel = inside(place, file);
+    if (rel !== undefined) return { rel, mainCheckout: false };
+  }
+  return { rel: file.split(path.sep).join("/"), mainCheckout: false, outside: true };
 }
 
 /**
@@ -221,8 +235,8 @@ function refuseUnresolvable(judge: () => string | undefined): string | undefined
 function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
   const device = deviceProblem(file);
   if (device) return device;
-  const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-  const hit = protectedHit(rel, scope.kind, mainCheckout);
+  const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
+  const hit = protectedHit(rel, scope.kind, mainCheckout, outside);
   return hit ? hit.why(rel) : undefined;
 }
 

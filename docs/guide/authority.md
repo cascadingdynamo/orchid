@@ -265,6 +265,14 @@ How the list of your logins and Orchid's folder is matched against what an agent
   sed's `w`, `W` and `s///w` files are judged; `sed -f` is refused. A write from a folder Orchid
   can't place (`cd .c* && echo x > settings.json`) is refused, as is a line Orchid can't read
   (`echo x > @(R)OADMAP.md`); extglobs count as globs. After a literal `--` no word is an option.
+- One table (src/authority/writes.ts, round 14) says which words each program writes, for the hook
+  and the permission callback both: the copiers, dd, sed, tee, sort -o, uniq's output, find's
+  -fprint and -exec command, tree -o, tar and bsdtar -f when they create, zip's archive, xxd and
+  patch. A copy to a name that is no folder writes that name alone, so `cp ROADMAP.md
+  ROADMAP.md.bak` runs; into a folder it writes `<folder>/<name>` for each source. rsync -R and
+  --files-from land each source's path after its last `/./` under the target, and rsync's long
+  options may be abbreviated. ROADMAP.md and orchid.config.json are protected only inside the
+  checkout or a place.
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
 - An option that moves a program to another folder moves its relative words too: git's `-C`

@@ -422,7 +422,11 @@ const RSYNC_VALUED = [
   "--protocol", "--iconv", "--checksum-seed",
 ];
 
-/** rsync 3.4 (popt: long options are exact). */
+/**
+ * rsync 3.4. Its popt takes long options exactly (`--rel` is an error), but macOS's openrsync reads
+ * them with getopt_long, which takes any prefix that fits one (round 14: `--rel` is --relative). So
+ * they are read as getopt reads them: an abbreviation is the option it may be, which only over-reads.
+ */
 const RSYNC: OptionTable = {
   valued: ["B", "e", "f", "M", "T", "@"],
   longValued: RSYNC_VALUED,
@@ -430,7 +434,7 @@ const RSYNC: OptionTable = {
     ...RSYNC_FLAGS, ...RSYNC_FLAGS.map((f) => `--no-${f.slice(2)}`), "--remove-source-files", "--cvs-exclude", "--copy-devices", "--write-devices",
     "--blocking-io", "--ipv4", "--ipv6", "--daemon", "--no-detach", "--trust-sender",
   ],
-  abbreviate: false,
+  abbreviate: true,
   positions: "both",
   namesFrom: ["--files-from"],
   allowed: [

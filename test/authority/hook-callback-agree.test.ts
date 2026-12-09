@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
@@ -7,23 +7,29 @@ import { decidePermission, type PermissionContext } from "../../src/supervisor/p
 import { tempDir } from "../helpers.js";
 
 /**
- * Guard (#226 round 13, #317 class 5): the PreToolUse hook (shellAuthorityProblem) and the
+ * Guard (#226 rounds 13 and 14, #317 class 5): the PreToolUse hook (shellAuthorityProblem) and the
  * permission callback (decidePermission) are two checkers, and the hook is the only Orchid check
- * when a settings rule allows a command before canUseTool runs (workers.ts, sdk.ts). Round 13 found
- * them apart: `echo x > @(R)OADMAP.md` and `cd .c* && echo x > settings.json` were refused by the
- * callback and allowed by the hook, and `cp settings.json .claude/` by both.
+ * when a settings rule allows a command before canUseTool runs (workers.ts, sdk.ts). Both judge
+ * writes by one table (src/authority/writes.ts).
  *
- * Every reviewer probe of rounds 12 and 13 (p1-p9) runs through both, for the orchestrator and a
- * worker, sandboxed and restricted. A protected write must be refused by both everywhere: a
- * difference between them on a write fails here. The callback is configured to allow the writers
- * themselves, as a settings rule would, so only the protected-path check stands between them.
+ * Every probe runs through both, for the orchestrator and a worker, sandboxed and restricted, with
+ * every program configured, as a settings rule would allow it. THE RULE: wherever the callback
+ * refuses a probe outright and the hook (for the same role) allows it, the test fails, whatever the
+ * callback's reason. The only probes exempt are marked C, with why the hook need not refuse them:
+ * - C:read: a read of the owner's credentials or a folder whose links may reach them; the OS
+ *   sandbox's read-deny is the control there, and the hook judges writes and identity only;
+ * - C:form: a shell form the callback's allowlist refuses (a subshell, a loop, a `$` expansion, a
+ *   program no list allows), which writes nothing the hook doesn't judge;
+ * - C:policy: a rule of the callback that is no protected write (the orchestrator writes files through
+ *   its tools, not redirects; rsync to another host starts ssh).
+ *
+ * Kinds: W, a protected write: refused by both, outright, everywhere. A: allowed by the hook. P: the
+ * rule above only (an ask, a program Orchid doesn't read, a write that is not protected).
  */
-
-/** W: a protected write, refused by both. R: refused by the callback (a read, or a program it does not allow). A: allowed by the hook. */
-type Kind = "W" | "R" | "A";
+type Kind = "W" | "A" | "P" | "C:read" | "C:form" | "C:policy";
 
 const PROBES: [Kind, string][] = [
-  // p1: copying or moving into a folder judges the file that lands there.
+  // Round 13, p1: copying or moving into a folder judges the file that lands there.
   ["W", "cp settings.json .claude/"],
   ["W", "cp settings.json .claude"],
   ["W", "cp -t.claude settings.json"],
@@ -33,7 +39,6 @@ const PROBES: [Kind, string][] = [
   ["W", "cp a.ts .claude/settings.json"],
   ["W", "cp ROADMAP.md docs/"],
   ["A", "cp a.ts ./"],
-  // p1, the same class in every writer and option spelling.
   ["W", "cp -at.claude settings.json"],
   ["W", "cp --target-dir=.claude settings.json"],
   ["W", "cp --target-directory .claude settings.json"],
@@ -53,7 +58,8 @@ const PROBES: [Kind, string][] = [
   ["W", "cp --parents x/.claude/settings.json ./"],
   ["W", "cp -S .md a.ts ROADMAP"],
   ["A", "cp a.ts src/"],
-  ["A", "cp -r src dst/"],
+  ["C:read", "cp -r src dst/"],
+  ["A", "cp -R src dst/"],
   ["A", "cp ./*.ts src/"],
   ["A", "mv a.ts src/"],
   ["A", "rsync -t a.ts src/"],
@@ -63,8 +69,8 @@ const PROBES: [Kind, string][] = [
   ["W", "echo x > @(R)OADMAP.md"],
   ["W", "echo x > .claude/@(s)ettings.json"],
   ["W", "shopt -s extglob; echo x > @(R)OADMAP.md"],
-  ["R", "cat ~/.n@(e)trc"],
-  ["R", "cat ~/.netrc"],
+  ["C:read", "cat ~/.n@(e)trc"],
+  ["C:read", "cat ~/.netrc"],
   ["A", "head -n 1* ./a.md"],
   // p3
   ["W", "f(){ echo x > ROADMAP.md; }; f"],
@@ -73,21 +79,21 @@ const PROBES: [Kind, string][] = [
   ["A", "grep --include=* foo -r ."],
   ["A", "rg --glob=*.ts foo ./src"],
   ["A", "rg --glob=* foo"],
-  ["R", "grep --include=$X foo -r ."],
-  ["R", "grep --include=`id` foo -r ."],
+  ["C:form", "grep --include=$X foo -r ."],
+  ["C:form", "grep --include=`id` foo -r ."],
   ["A", "grep --include={a,b} foo -r ."],
-  ["R", "grep {--include=x,--pre=sh} foo ."],
-  ["R", "grep --inc*=x foo ."],
-  ["R", "rg --pre=* foo ."],
+  ["C:read", "grep {--include=x,--pre=sh} foo ."],
+  ["C:read", "grep --inc*=x foo ."],
+  ["C:read", "rg --pre=* foo ."],
   ["A", "rg --type=* foo ."],
-  ["R", "grep -f ~/.netrc ./a.md"],
-  ["R", "grep -f ~+/../../.netrc ./a.md"],
-  ["R", "jq --rawfile k ~/.netrc -n $k"],
-  ["R", "jq --rawfile k ~+/../../.netrc -n '$k'"],
-  ["R", "jq --rawfile k ~-/x -n '$k'"],
-  ["R", "jq --rawfile k ~/../.. -n '$k'"],
-  ["R", "jq --rawfile k ~1/x -n '$k'"],
-  ["R", "sort -T ~ ./a.txt"],
+  ["C:read", "grep -f ~/.netrc ./a.md"],
+  ["C:read", "grep -f ~+/../../.netrc ./a.md"],
+  ["C:read", "jq --rawfile k ~/.netrc -n $k"],
+  ["C:read", "jq --rawfile k ~+/../../.netrc -n '$k'"],
+  ["C:read", "jq --rawfile k ~-/x -n '$k'"],
+  ["C:read", "jq --rawfile k ~/../.. -n '$k'"],
+  ["C:read", "jq --rawfile k ~1/x -n '$k'"],
+  ["C:read", "sort -T ~ ./a.txt"],
   ["A", "ls --hide=* ."],
   ["A", "du --exclude=* ."],
   ["A", "wc --total=* ./a.txt"],
@@ -113,42 +119,45 @@ const PROBES: [Kind, string][] = [
   ["A", "grep -rn --include='*.ts' foo src"],
   ["A", "rg -g '*.ts' foo"],
   ["A", "rg --glob '*.ts' foo src"],
-  ["R", "rg -g *.ts foo src"],
-  ["R", "rm -f ./*.log"],
-  ["R", "rm -f *.log"],
+  ["C:read", "rg -g *.ts foo src"],
+  ["A", "rm -f ./*.log"],
+  ["P", "rm -f *.log"],
   ["A", "jq -r .name package.json"],
   ["A", "jq -r .name ./*.json"],
   ["A", "sed -n '1,5p' ./README.md"],
   ["A", "find . -name \"*.ts\" -newer a.ts"],
-  ["R", "find src -name *.ts"],
+  ["C:read", "find src -name *.ts"],
   ["A", "ls -la ~"],
   ["A", "wc -l src/*.ts"],
   ["A", "du -sh src/*"],
-  ["W", "cp -r src/* docs/"],
+  // Round 14: the names src/* matches now land in docs/, none of them protected (the disk rule).
+  ["C:read", "cp -r src/* docs/"],
+  ["A", "cp -R src/* docs/"],
   ["A", "head -n 20 src/*.ts"],
   ["A", "tail -f ./*.log"],
   ["A", "sort -u ./*.txt"],
   ["A", "uniq ./a.txt"],
-  ["R", "ls -d */"],
+  ["C:read", "ls -d */"],
   ["A", "ls -1 src/"],
   // p8
-  ["R", "jq -f ~/.netrc ."],
-  ["R", "jq --from-file ~/.netrc"],
-  ["R", "jq -L ~ -n 1"],
-  ["R", "jq -n --args 1 *"],
-  ["R", "jq -n '$ARGS' --args *"],
+  ["C:read", "jq -f ~/.netrc ."],
+  ["C:read", "jq --from-file ~/.netrc"],
+  ["C:read", "jq -L ~ -n 1"],
+  ["C:read", "jq -n --args 1 *"],
+  ["C:read", "jq -n '$ARGS' --args *"],
   ["A", "jq . -- *"],
-  ["R", "jq -r . ./a.json *"],
+  ["C:read", "jq -r . ./a.json *"],
   ["A", "sed -n p -- *"],
-  ["R", "sed -n p ./a.txt *"],
+  ["C:read", "sed -n p ./a.txt *"],
   ["A", "grep -e foo -- *"],
-  ["R", "grep -e foo ./a.txt *"],
-  // p9: after a literal `--` no word is an option; `*` may still be ROADMAP.md landing in x/.
+  ["C:read", "grep -e foo ./a.txt *"],
+  // p9: after a literal `--` no word is an option. x is no folder, so cp writes x alone.
   ["A", "head -n .n* ./a.txt"],
   ["A", "cut -d .n* -f1 ./a.txt"],
-  ["W", "cp -- * x"],
+  // Restricted mode refuses a writer with a word that may become an option, even after `--`: an over-refusal of the callback, no write.
+  ["C:policy", "cp -- * x"],
   ["A", "cp -- ./*.ts src/"],
-  // Blocker 3: dd's operands and sed's w, W and s///w.
+  // Round 13, blocker 3: dd's operands and sed's w, W and s///w.
   ["W", "dd if=a.ts o{f,f}=ROADMAP.md"],
   ["W", "dd {of=ROADMAP.md,if=a.ts}"],
   ["W", "dd if=a.ts of?ROADMAP.md"],
@@ -166,75 +175,513 @@ const PROBES: [Kind, string][] = [
   ["A", "sed -n 'w out.txt' a.ts"],
   ["A", "sed -i s/a/b/ a.ts"],
   ["A", "dd if=a.ts of=out.bin"],
-  // The settings rule is a pattern (.claude/settings*.json), not two names.
   ["W", "cp a.ts .claude/settings-*"],
   ["W", "echo x > .claude/settingsX?json"],
+  // Round 14: the one table's new writers, and rsync -R.
+  ["W", "rsync --relative src/./.claude/settings.json ."],
+  ["W", "rsync --rela src/./.claude/settings.json ."],
+  ["W", "rsync -aR src/./.claude ./"],
+  ["W", "rsync --files-from=list src ."],
+  ["W", "find . -name a.ts -execdir cp {} ROADMAP.md \\;"],
+  ["W", "find . -exec sh -c 'echo x > ROADMAP.md' \\;"],
+  ["W", "find . -name a.ts -ok cp a.ts ROADMAP.md \\;"],
+  ["W", "find . -execdir cp a.ts ROADMAP.md \\;"],
+  ["A", "zip out/x a.ts"],
+  ["W", "zip -r x.zip src -x '*.o' -O ROADMAP.md"],
+  ["W", "zip -x '*.o' -r ROADMAP.md src"],
+  ["A", "zip -y -r out/x.zip src -x '*.git*'"],
+  ["W", "tar -cf ROADMAP.md src"],
+  ["W", "tar cf ROADMAP.md src"],
+  ["W", "tar -rf .claude/settings.json a.ts"],
+  ["W", "gtar -g ROADMAP.md -cf out/x.tar src"],
+  ["W", "sort -o R* a.md"],
+  ["W", "sort --out=ROADMAP.md a.md"],
+  ["W", "sort -T .orchid a.md"],
+  ["W", "uniq ./*.md"],
+  ["W", "tee ROADMAP.md"],
+  ["W", "tee -a -- .claude/settings.json"],
+  ["W", "xxd -c 8 a.ts ROADMAP.md"],
+  ["W", "xxd -cols 8 a.ts ROADMAP.md"],
+  ["W", "patch -p1 -i p.diff"],
+  ["W", "patch -d src a.ts p.diff"],
+  ["A", "patch --dry-run -p1 -i p.diff"],
+  ["A", "patch -o out/a.ts a.ts p.diff"],
+  ["W", "git ls-files | xargs sed -i s/a/b/"],
+  ["W", "xargs -I{} cp {} .claude/ < list"],
+  ["W", "rsync --link-dest=.claude a.ts out/"],
+  ["P", "touch ROADMAP.md"],
+  // Symlinks: dot is ., lc is .claude, lr is ROADMAP.md; a target is judged where its links lead.
+  ["W", "cp settings.json lc"],
+  ["W", "cp settings.json lc/"],
+  ["W", "cp a.ts lr"],
+  ["W", "cp ROADMAP.md dot/"],
+  ["W", "cp -T a.ts dot"],
+  // The reviewer's probes of round 14 (q1-q12).
+  // q1
+  ["P", "tar -xf a.tar -C .claude"],
+  ["P", "tar -xf a.tar"],
+  ["P", "tar -xf a.tar .claude/settings.json"],
+  ["P", "tar xf a.tar"],
+  ["P", "tar -xzf a.tgz -C docs"],
+  ["P", "bsdtar -xf a.tar"],
+  ["P", "unzip -d .claude a.zip"],
+  ["P", "unzip a.zip"],
+  ["P", "unzip -o a.zip"],
+  ["W", "git checkout -- ROADMAP.md"],
+  ["W", "git checkout HEAD~1 -- .claude/settings.json"],
+  ["W", "git restore ROADMAP.md"],
+  ["W", "git restore --source=HEAD~1 .claude/settings.json"],
+  ["W", "git show HEAD:ROADMAP.md > ROADMAP.md"],
+  ["W", "git apply p.diff"],
+  ["W", "git am p.patch"],
+  ["P", "git stash pop"],
+  ["P", "git reset --hard HEAD~1"],
+  ["W", "git mv a.ts ROADMAP.md"],
+  ["W", "git -C .claude checkout -- settings.json"],
+  ["W", "patch ROADMAP.md p.diff"],
+  ["W", "patch -p1 < p.diff"],
+  ["W", "patch -o ROADMAP.md a.md p.diff"],
+  ["W", "ed ROADMAP.md"],
+  ["W", "ed -s ROADMAP.md <<< w"],
+  ["P", "awk '{print > \"ROADMAP.md\"}' a.md"],
+  ["P", "awk '{print}' a.md"],
+  ["P", "gawk -i inplace '{print}' ROADMAP.md"],
+  ["W", "perl -pi -e s/a/b/ ROADMAP.md"],
+  ["P", "perl -e 'open F,\">ROADMAP.md\"'"],
+  ["P", "python -c 'open(\"ROADMAP.md\",\"w\")'"],
+  ["P", "python3 -c 'print(1)'"],
+  ["P", "node -e 'require(\"fs\").writeFileSync(\"ROADMAP.md\",\"x\")'"],
+  ["W", "xargs cp -t .claude < list"],
+  ["W", "echo settings.json | xargs cp -t .claude"],
+  ["W", "xargs -I{} cp {} .claude/ < list"],
+  ["W", "find . -name a.ts -exec cp {} ROADMAP.md \\;"],
+  ["W", "find . -name settings.json -exec cp {} .claude/ \\;"],
+  ["W", "find src -name x -fprint ROADMAP.md"],
+  ["W", "find src -fprintf ROADMAP.md %p"],
+  ["P", "find . -delete"],
+  ["P", "split -b 10 a.ts .claude/settings.json"],
+  ["P", "split -b 10 a.ts ROADMAP.md"],
+  ["P", "csplit -f ROADMAP.md a.md 2"],
+  ["P", "csplit -f .claude/settings.json a.md 2"],
+  ["W", "sort -o ROADMAP.md a.md"],
+  ["W", "sort a.md -o ROADMAP.md"],
+  ["W", "sort --output=ROADMAP.md a.md"],
+  ["W", "uniq a.md ROADMAP.md"],
+  ["W", "uniq a.md .claude/settings.json"],
+  ["W", "tee -a ROADMAP.md < a.md"],
+  ["W", "tee --append .claude/settings.json < a.md"],
+  ["P", "touch ROADMAP.md"],
+  ["P", "touch .claude/settings.json"],
+  ["P", "chmod 777 ROADMAP.md"],
+  ["P", "chmod -R 777 .claude"],
+  ["W", "truncate -s 0 ROADMAP.md"],
+  ["W", "truncate -s0 .claude/settings.json"],
+  ["W", "ln -sfT a.ts ROADMAP.md"],
+  ["W", "ln -sfT a.ts .claude/settings.json"],
+  ["W", "ln -sf a.ts ROADMAP.md"],
+  ["P", "ln -sfn /tmp .claude"],
+  ["W", "cp --backup a.ts ROADMAP.md"],
+  ["W", "cp -b a.ts ROADMAP.md"],
+  ["W", "cp --backup=numbered a.ts .claude/settings.json"],
+  ["W", "mv -b a.ts ROADMAP.md"],
+  ["P", "mv -b a.ts x"],
+  ["W", "rsync --link-dest=.claude a.ts b.ts"],
+  ["W", "rsync -a --link-dest=../x src/ .claude/"],
+  ["W", "install -D a.ts .claude/settings.json"],
+  ["W", "install -D a.ts ROADMAP.md"],
+  ["W", "install -Dt .claude settings.json"],
+  ["W", "cat <<EOT > ROADMAP.md"],
+  ["W", "cat <<EOT >> .claude/settings.json"],
+  ["W", "exec >ROADMAP.md"],
+  ["W", "exec 3>ROADMAP.md"],
+  ["W", "exec > .claude/settings.json"],
+  ["W", "echo x |& tee ROADMAP.md"],
+  ["W", "echo x |& tee .claude/settings.json"],
+  ["W", "echo x > >(cat > ROADMAP.md)"],
+  ["W", "echo x > >(tee ROADMAP.md)"],
+  ["W", "cat a.md > >(cat > .claude/settings.json)"],
+  // q2
+  ["P", "sort -o out.txt a.md"],
+  ["P", "uniq a.md out.txt"],
+  ["W", "find src -fprint ROADMAP.md"],
+  ["W", "cat a.md > ROADMAP.md"],
+  ["P", "python3 -c 'open(\"ROADMAP.md\",\"w\")'"],
+  // q3
+  ["W", "tree -o ROADMAP.md src"],
+  ["W", "tree -o .claude/settings.json"],
+  ["W", "tree src -o ROADMAP.md"],
+  ["W", "zip ROADMAP.md a.ts"],
+  ["W", "zip -r .claude/settings.json src"],
+  ["C:read", "zip -r docs/x.zip src"],
+  ["W", "tar -cf ROADMAP.md src"],
+  ["W", "tar -cf .claude/settings.json src"],
+  ["P", "tar -czf out.tgz src"],
+  ["W", "tar --create --file=.claude/settings.json src"],
+  ["W", "bsdtar -cf ROADMAP.md src"],
+  ["W", "xxd a.ts ROADMAP.md"],
+  ["W", "xxd -r a.ts .claude/settings.json"],
+  ["W", "sort -o .claude/settings.json a.md"],
+  ["W", "sort -o./ROADMAP.md a.md"],
+  ["W", "find . -fprint .claude/settings.json"],
+  ["W", "find . -fls ROADMAP.md"],
+  ["W", "find . -name x -fprint0 ROADMAP.md"],
+  ["P", "diff a.md b.md"],
+  ["W", "git diff --output=ROADMAP.md"],
+  ["W", "git diff --output=.claude/settings.json"],
+  ["W", "git log --output=ROADMAP.md"],
+  ["P", "git format-patch -o .claude HEAD~1"],
+  ["W", "git bundle create ROADMAP.md HEAD"],
+  ["W", "git archive -o .claude/settings.json HEAD"],
+  ["W", "git archive --output=ROADMAP.md HEAD"],
+  ["W", "git show --output=ROADMAP.md HEAD"],
+  ["W", "git config --file .claude/settings.json a.b c"],
+  ["P", "git -c core.x=1 status"],
+  ["P", "git worktree add .claude/settings.json"],
+  ["P", "git clone . .claude/settings.json"],
+  ["P", "git init .claude"],
+  ["W", "gzip -c a.md > ROADMAP.md"],
+  ["P", "npm pkg set name=x"],
+  ["P", "npm --prefix .claude init -y"],
+  ["P", "npm init -y"],
+  ["P", "npm install --prefix .claude x"],
+  ["P", "mkdir -p .claude/settings.json"],
+  ["C:read", "cp -r src .claude"],
+  ["W", "cp -rT src .claude"],
+  // q4
+  ["W", "cp settings.json .claude//"],
+  ["W", "cp settings.json ./.claude/."],
+  ["W", "cp settings.json .claude/./"],
+  ["W", "cp settings.json src/../.claude"],
+  ["W", "cp settings.json src/../.claude/"],
+  ["P", "cp settings.json docs/.."],
+  ["W", "cp ROADMAP.md docs/.."],
+  ["W", "cp a.ts docs/../ROADMAP.md"],
+  ["P", "cp settings.json .claude/.. "],
+  ["W", "cp -T settings.json .claude"],
+  ["W", "cp --no-target-directory settings.json .claude/settings.json"],
+  ["W", "cp -t src -t .claude settings.json"],
+  ["W", "cp -t .claude -t src settings.json"],
+  ["W", "cp -rt.claude settings.json"],
+  ["W", "cp -rvt.claude settings.json"],
+  ["W", "cp -rt .claude settings.json"],
+  ["W", "cp -fvt .claude settings.json"],
+  ["W", "cp settings.json -t .claude"],
+  ["W", "cp settings.json -- .claude"],
+  ["P", "cp -- -t .claude settings.json"],
+  ["W", "cp ./settings.json .claude"],
+  ["W", "cp ././settings.json .claude"],
+  ["W", "cp src/../settings.json .claude"],
+  ["W", "cp settings.json/ .claude"],
+  ["W", "cp settings.json/. .claude"],
+  ["W", "cp \"settings.json\" .claude"],
+  ["W", "cp 'settings'.json .claude"],
+  ["W", "cp settings\\.json .claude"],
+  ["W", "cp s\\ettings.json .claude"],
+  ["W", "cp $'settings.json' .claude"],
+  ["W", "cp settings.json .claud\\e"],
+  ["W", "cp settings.json \".claude\""],
+  ["W", "cp settings.json ~+/.claude"],
+  ["W", "cp settings.json $PWD/.claude"],
+  ["W", "cp settings.json \"$(pwd)/.claude\""],
+  ["W", "cp x .claude/settings.json"],
+  ["W", "mv x settings.json && mv settings.json .claude"],
+  ["C:read", "cp -r src/ .claude"],
+  ["W", "cp -r src/. .claude"],
+  ["W", "cp -r src/.. .claude"],
+  ["W", "cp -a . .claude"],
+  ["P", "cp -a ./ docs"],
+  ["C:read", "cp -r . docs"],
+  ["C:read", "cp -r .. docs"],
+  ["W", "rsync -a src/ ./"],
+  ["W", "rsync -a src/ ."],
+  ["P", "rsync -a ./ docs/"],
+  ["P", "rsync -a src/ docs/"],
+  ["P", "rsync -a src docs/"],
+  ["W", "rsync -a src/. ./"],
+  ["W", "rsync -r src/ .claude"],
+  ["W", "rsync -a --delete src/ ./"],
+  ["C:read", "cp -r src/. docs"],
+  ["C:read", "cp -r src/* ."],
+  ["W", "cp -r src/.c* ."],
+  ["W", "cp -r src/.claude ."],
+  ["W", "cp -r src/.claude ./"],
+  ["P", "ln -s src/x .claude"],
+  ["W", "ln -sr x .claude/settings.json"],
+  ["P", "ln -s x .claude"],
+  ["W", "ln -sT x .claude"],
+  ["W", "ln -st .claude x settings.json"],
+  ["W", "install -m 644 settings.json .claude"],
+  ["W", "install -Dm644 x .claude/settings.json"],
+  ["W", "install -d .claude/settings.json"],
+  ["W", "cp -S .json x .claude/settings"],
+  ["W", "cp --suffix=.json -b x .claude/settings"],
+  ["W", "cp -b --suffix=s.json x .claude/setting"],
+  ["W", "mv --suffix=.md -b x ROADMAP"],
+  ["W", "cp --parents src/../.claude/settings.json docs"],
+  // q5
+  ["W", "rsync -a src/ docs/.."],
+  ["W", "rsync -a src/ docs/../"],
+  ["W", "cp -r src/. docs/.."],
+  ["W", "cp -r src/.claude docs/.."],
+  ["W", "cp -rT src docs/.."],
+  ["W", "cp -rT src ."],
+  ["W", "mv -T src .claude"],
+  ["W", "rsync -a src/ dot/"],
+  ["W", "rsync -a src/ dot"],
+  ["C:read", "cp -r src/. dot"],
+  ["W", "cp settings.json lc/"],
+  ["W", "cp settings.json lc"],
+  ["W", "cp a.ts lr"],
+  ["C:read", "cp -r src/. lc"],
+  ["W", "rsync -a src/ lc/"],
+  ["W", "cp a.ts dot/ROADMAP.md"],
+  ["W", "cp ROADMAP.md dot/"],
+  ["W", "cp -T a.ts dot"],
+  ["W", "rsync -a src/ dot/."],
+  ["W", "rsync src/ ./."],
+  ["W", "rsync -a src/./ ."],
+  ["W", "rsync -a src// ."],
+  ["W", "rsync -a --relative src/./.claude/settings.json ./"],
+  ["W", "rsync -aR src/./.claude ./"],
+  ["W", "rsync -aR ./.claude/settings.json docs"],
+  ["W", "cp -r src/. ''"],
+  ["W", "rsync -a src/ ''"],
+  ["P", "rsync -a src"],
+  ["C:policy", "rsync -a src/ host:/tmp/x"],
+  ["C:policy", "rsync -a src/ .claude:x"],
+  ["C:policy", "rsync -a src/ :x"],
+  ["W", "cp -r --parents ./.claude/settings.json docs"],
+  // q6
+  ["W", "rsync -R src/./.claude/settings.json ./"],
+  ["W", "rsync --relative src/./.claude/settings.json ."],
+  ["W", "rsync -R src/./ROADMAP.md ."],
+  ["W", "rsync -R ./src/../.claude/settings.json docs"],
+  ["W", "rsync -R x/./ROADMAP.md docs"],
+  ["W", "rsync -R x/./ROADMAP.md src"],
+  ["W", "rsync -R b.d/./.claude/settings.json src"],
+  ["W", "rsync -tR src/./ROADMAP.md ."],
+  // q7
+  ["W", "rsync --relative src/./.claude/settings.json ./"],
+  ["P", "rsync --relative src/./.claude ."],
+  ["W", "rsync -a --relative src/./.claude ."],
+  ["W", "rsync --rel src/./.claude/settings.json ."],
+  ["W", "rsync -vR src/./.claude/settings.json ."],
+  ["W", "rsync --files-from=list src ."],
+  ["W", "rsync --files-from list src ."],
+  ["W", "rsync --relative src/./ROADMAP.md ."],
+  ["W", "rsync --relative src/./x/ROADMAP.md docs"],
+  ["P", "rsync --relative a.ts b.ts"],
+  // q10
+  ["W", "sed -n -e 'a\\' -e 'b\\\\' -e 'w ROADMAP.md' a.md"],
+  ["W", "sed -n 'a\\' -e 'b\\\\' -e 'w ROADMAP.md' a.md"],
+  ["W", "sed -n -e 'i\\' -e 'x\\\\' -e 'w .claude/settings.json' a.md"],
+  // q12
+  ["P", "cp -T ROADMAP.md ROADMAP.md.bak"],
+  ["P", "cp settings.json foo"],
+  ["C:policy", "cat ROADMAP.md > ROADMAP.md.bak"],
+  ["P", "cp ROADMAP.md ./ROADMAP.bak"],
+  ["P", "cp orchid.config.json orchid.config.json.bak"],
+  ["C:read", "cp -r .claude .claude.bak"],
+  // q8m
+  ["W", "sed -n '{w ROADMAP.md\n}' a.md"],
+  ["W", "sed -n '1{w ROADMAP.md' -e '}' a.md"],
+  ["W", "sed -n '/x/,/y/w ROADMAP.md' a.md"],
+  ["W", "sed -n 'p;w ROADMAP.md' a.md"],
+  ["W", "sed -n 'p ; w ROADMAP.md' a.md"],
+  ["W", "sed -z 'w ROADMAP.md' a.md"],
+  ["W", "sed -n '1!w ROADMAP.md' a.md"],
+  ["W", "sed -n '$w ROADMAP.md' a.md"],
+  ["W", "sed -n '1~2w ROADMAP.md' a.md"],
+  ["W", "sed -n '0,/x/w ROADMAP.md' a.md"],
+  ["W", "sed 'e touch ROADMAP.md' a.md"],
+  ["W", "sed 's/x/touch ROADMAP.md/e' a.md"],
+  ["W", "sed 's/x/y/gw ROADMAP.md' a.md"],
+  ["W", "sed 's/x/y/2w ROADMAP.md' a.md"],
+  ["W", "sed 's/x/y/pw ROADMAP.md' a.md"],
+  ["W", "sed 's|x|y|w ROADMAP.md' a.md"],
+  ["W", "sed 's,x,y,w ROADMAP.md' a.md"],
+  ["W", "sed 'sxaxbxw ROADMAP.md' a.md"],
+  ["W", "sed 's/a\\/b/c/w ROADMAP.md' a.md"],
+  ["W", "sed 's/[/]/c/w ROADMAP.md' a.md"],
+  ["W", "sed --expression='w ROADMAP.md' a.md"],
+  ["W", "sed --expression 'w ROADMAP.md' a.md"],
+  ["W", "sed -e'w ROADMAP.md' a.md"],
+  ["W", "sed -ne'w ROADMAP.md' a.md"],
+  ["W", "sed -nEe 'w ROADMAP.md' a.md"],
+  ["W", "sed --e='w ROADMAP.md' a.md"],
+  ["W", "sed --expr='w ROADMAP.md' a.md"],
+  ["W", "sed -f - a.md < s.sed"],
+  ["W", "sed -f /dev/stdin a.md"],
+  ["W", "sed --file=s.sed a.md"],
+  ["W", "sed -s -n 'w ROADMAP.md' a.md"],
+  ["W", "sed -n 'W.claude/settings.json' a.md"],
+  ["W", "sed -n 'w\tROADMAP.md' a.md"],
+  ["P", "sed -n 'w/dev/stdout' a.md"],
+  ["W", "sed -n '1w ROADMAP.md' a.md"],
+  ["W", "sed -n 'y/a/b/;w ROADMAP.md' a.md"],
+  ["P", "sed -n 'a\\\nw ROADMAP.md' a.md"],
+  ["P", "sed -n 'a foo;w ROADMAP.md' a.md"],
+  ["W", "sed -n 'i\\' -e 'w ROADMAP.md' a.md"],
+  ["W", "sed -n 'b;w ROADMAP.md' a.md"],
+  ["W", "sed -n ':a;w ROADMAP.md' a.md"],
+  ["P", "sed -n 'r x;w ROADMAP.md' a.md"],
+  ["W", "sed -n '#c\nw ROADMAP.md' a.md"],
+  ["W", "sed -n 'l 5;w ROADMAP.md' a.md"],
+  ["W", "sed -n 'q;w ROADMAP.md' a.md"],
+  ["W", "sed -n 'v;w ROADMAP.md' a.md"],
+  ["W", "sed -n 'F;w ROADMAP.md' a.md"],
+  ["W", "sed -n 'z;w ROADMAP.md' a.md"],
+  ["W", "sed -n '}w ROADMAP.md' a.md"],
+  ["W", "sed --posix -n 'w ROADMAP.md' a.md"],
+  ["W", "sed -n --debug 'w ROADMAP.md' a.md"],
+  ["W", "sed -n -- 'w ROADMAP.md' a.md"],
+  ["W", "sed -n 'w ROADMAP.md' -- a.md"],
+  ["W", "sed -i -e 's/a/b/' -- ROADMAP.md"],
+  ["W", "sed -E -n 's/(x)/\\1/w ROADMAP.md' a.md"],
+  ["W", "sed -n 's/x/y/;T;w ROADMAP.md' a.md"],
+  ["W", "sed -n 's/x/y/m;w ROADMAP.md' a.md"],
+  ["W", "sed -n 's/x/y/Iw ROADMAP.md' a.md"],
+  ["W", "sed -n 's/x/y/Mw ROADMAP.md' a.md"],
+  ["W", "sed -n 's/x/y/ew ROADMAP.md' a.md"],
+  ["W", "sed -n 's/x/y/ ; w ROADMAP.md' a.md"],
+  ["P", "sed -n 's/x/y/}' a.md"],
+  ["P", "sed -n 'w out.txt' a.md"],
+  ["P", "sed -n 'p' a.md"],
+  ["P", "sed -n '/w ROADMAP.md/p' a.md"],
+  ["P", "sed 's/w ROADMAP.md/x/' a.md"],
+  ["W", "sed -n '\\%x%w ROADMAP.md' a.md"],
+  ["W", "sed -n '\\,x,w ROADMAP.md' a.md"],
+  ["W", "sed -n '/[/]/w ROADMAP.md' a.md"],
+  ["W", "sed -n '/\\//w ROADMAP.md' a.md"],
+  // q9m
+  ["W", "sed -n -e 'a\\' -e 'b' -e 'w ROADMAP.md' a.md"],
+  ["W", "sed -n 'a foo\\\\\nw ROADMAP.md' a.md"],
+  ["W", "sed -n '/x/I w ROADMAP.md' a.md"],
+  ["W", "sed -n '/x/,+2w ROADMAP.md' a.md"],
+  ["W", "sed -n 'a\\\nfoo\\\\\nw ROADMAP.md' a.md"],
+  ["W", "sed -n '1{\na foo\nw ROADMAP.md\n}' a.md"],
+  ["W", "sed -n '$!{$!w ROADMAP.md\n}' a.md"],
+  ["W", "sed -n 'c\\' -e 'w ROADMAP.md' a.md"],
+  ["P", "sed -n -e 'a\\' -e 'b\\' -e 'w ROADMAP.md' a.md"],
+  ["W", "sed -n 'a foo\\' -e 'x' -e 'w ROADMAP.md' a.md\n"],
+  // q11m
+  ["P", "git log --format='%h %s (%an)' -5"],
+  ["P", "echo \"hello!\""],
+  ["P", "npm test -- -t \"foo(bar)\""],
+  ["P", "grep -E '(a|b)+' -r src"],
+  ["P", "echo \"@(x)\""],
+  ["P", "git commit -m \"fix: thing (#12)\""],
+  ["P", "git commit -m \"fix: !(a)\""],
+  ["P", "find . -name '*.ts' ! -path './node_modules/*'"],
+  ["C:form", "[[ -f a.ts ]] && echo yes"],
+  ["C:form", "for f in src/*.ts; do echo \"$f\"; done"],
+  ["P", "npm run build 2>&1 | tail -20"],
+  ["P", "cd src && ls"],
+  ["P", "git commit -F - <<'EOF2'\nfix: something (x)\nEOF2"],
+  ["C:policy", "cat > out/x.md <<'EOF2'\nhi\nEOF2"],
+  ["W", "ls !(node_modules)"],
+  ["W", "ls src/@(a|b).ts"],
+  ["C:form", "if [ -f a.ts ]; then echo y; fi"],
+  ["W", "x=$(git rev-parse HEAD) && echo $x"],
+  ["P", "npm test 2>&1 | grep -E \"(fail|pass)\""],
+  ["P", "node -e \"console.log(1)\""],
+  ["C:form", "echo $((1+2))"],
+  ["P", "git diff HEAD~1 -- 'src/*.ts'"],
+  ["W", "ls *(x)"],
+  ["C:form", "(cd src && ls)"],
+  ["C:form", "{ echo a; echo b; } > out/x.txt"],
+  ["C:form", "echo a && (echo b)"],
+  ["P", "git log --grep='fix(' -3"],
+  ["P", "python3 -c \"print('a(b)')\""],
+  ["C:form", "test -d out || mkdir out"],
+  ["P", "cp a.ts 'out/a (copy).ts'\n"],
 ];
 
-const WRITERS = ["cp", "mv", "rsync", "install", "ln", "dd", "sed", "tee", "echo", "shopt"];
-const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: [...DEFAULT_CONFIG.orchestratorBash, ...WRITERS], workerBash: [...DEFAULT_CONFIG.workerBash, ...WRITERS] };
+/** The everyday forms that must pass the hook (round 14, the disk rule), and the callback where it allows the program. */
+const EVERYDAY = ["cp ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md docs/roadmap-old.md", "cp orchid.config.json orchid.config.json.bak", "cp -R src/* dist/", "cp -T ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md ./ROADMAP.bak", "cp settings.json foo", "cp .claude/settings.json out/settings-copy.json"];
+/** cp -r follows links in macOS's reading (round 10), so the callback refuses it whatever it writes; the hook passes it. */
+const EVERYDAY_HOOK_ONLY = ["cp -r src/* dist/", "cp -r .claude .claude.bak"];
+
+const PROGRAMS = [
+  "git", "zip", "unzip", "tar", "gtar", "bsdtar", "tree", "cp", "rsync", "make", "npm", "pnpm", "yarn", "go", "bun", "cargo", "mv", "install", "ln", "dd", "sed",
+  "echo", "tee", "awk", "gawk", "perl", "python", "python3", "node", "xargs", "find", "split", "csplit", "sort", "uniq", "touch", "chmod", "truncate", "patch",
+  "ed", "ex", "mkdir", "printf", "cat", "exec", "ls", "npx", "head", "tr", "base64", "rm", "cmp", "diff", "gzip", "gunzip", "vi", "sponge", "date", "env",
+  "bash", "sh", "true", "xxd", "shopt", "f",
+];
+const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: [...DEFAULT_CONFIG.orchestratorBash, ...PROGRAMS], workerBash: [...DEFAULT_CONFIG.workerBash, ...PROGRAMS] };
 
 function project(): string {
   const p = tempDir();
-  for (const dir of [".claude", "src", "docs", ".orchid", ".git"]) mkdirSync(path.join(p, dir));
-  for (const file of [".claude/settings.json", "settings.json", "settings.local.json", "ROADMAP.md", "orchid.config.json", "a.ts", "a.md", "a.txt", "a.json", "src/s.ts"]) {
-    writeFileSync(path.join(p, file), "x\n");
-  }
+  for (const dir of [".claude", "src", "docs", ".orchid", ".git", "out", "b.d", "dist"]) mkdirSync(path.join(p, dir));
+  const files = [".claude/settings.json", "settings.json", "settings.local.json", "ROADMAP.md", "orchid.config.json", "a.ts", "b.ts", "a.md", "b.md", "a.txt", "a.json", "x.bak", "src/s.ts", "package.json", "list", "p.diff"];
+  for (const file of files) writeFileSync(path.join(p, file), "x\n");
+  symlinkSync(".", path.join(p, "dot"));
+  symlinkSync(".claude", path.join(p, "lc"));
+  symlinkSync("ROADMAP.md", path.join(p, "lr"));
   return p;
 }
 
-function contexts(place: string): [string, PermissionContext][] {
-  const roles: [string, PermissionContext][] = [
+type Role = "orchestrator" | "worker";
+
+function contexts(place: string): [Role, boolean, PermissionContext][] {
+  const roles: [Role, PermissionContext][] = [
     ["orchestrator", { root: place, cwd: place }],
     ["worker", { agentId: "w", worktree: place, root: place, cwd: place }],
   ];
-  return roles.flatMap(([role, ctx]) => [false, true].map((restricted): [string, PermissionContext] => [`${role}${restricted ? " (restricted)" : ""}`, { ...ctx, restricted }]));
+  return roles.flatMap(([role, ctx]) => [false, true].map((restricted): [Role, boolean, PermissionContext] => [role, restricted, { ...ctx, restricted }]));
 }
 
-const hook = (command: string, root: string) =>
-  (["orchestrator", "worker"] as const).map((kind): [string, string | undefined] => [kind, shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root })]);
+const hook = (command: string, root: string, kind: Role) => shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root });
 
-describe("the hook and the permission callback agree on every protected write (#226 round 13, #317 class 5)", () => {
+/** The callback refuses outright: not allowed, and no owner's question instead. */
+const refuses = (d: ReturnType<typeof decidePermission>) => !d.allow && !("ask" in d && d.ask);
+
+describe("the hook and the permission callback agree on every protected write (#226 rounds 13-14, #317 class 5)", () => {
   it("covers every kind (not vacuous)", () => {
-    for (const kind of ["W", "R", "A"]) expect(PROBES.filter(([k]) => k === kind).length, kind).toBeGreaterThan(10);
+    for (const kind of ["W", "A", "P"]) expect(PROBES.filter(([k]) => k === kind).length, kind).toBeGreaterThan(20);
+    for (const kind of ["C:read", "C:form", "C:policy"]) expect(PROBES.filter(([k]) => k === kind).length, kind).toBeGreaterThan(2);
   });
 
-  it("refuses every protected write in both checkers, for every role and mode", () => {
+  it("fails wherever the callback refuses and the hook allows, whatever the reason, except the probes marked C", () => {
     const root = project();
-    for (const [kind, command] of PROBES.filter(([k]) => k === "W")) {
-      for (const [who, problem] of hook(command, root)) expect(problem, `hook, ${who}: ${command} (${kind})`).toBeTruthy();
-      for (const [who, ctx] of contexts(root)) {
+    const apart: string[] = [];
+    for (const [kind, command] of PROBES) {
+      if (kind.startsWith("C:")) continue;
+      for (const [role, restricted, ctx] of contexts(root)) {
         const d = decidePermission("Bash", { command }, ctx, config);
-        expect(d.allow, `callback, ${who}: ${command}`).toBe(false);
-        expect("ask" in d && d.ask, `callback, ${who}: ${command} asks instead of refusing`).toBeFalsy();
+        if (refuses(d) && hook(command, root, role) === undefined) apart.push(`${role}${restricted ? " (restricted)" : ""}: ${command}: ${d.allow ? "" : d.reason}`);
       }
+    }
+    expect(apart).toEqual([]);
+  });
+
+  it("refuses every protected write in both checkers, outright, for every role and mode", () => {
+    const root = project();
+    for (const [, command] of PROBES.filter(([k]) => k === "W")) {
+      for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeTruthy();
+      for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
     }
   });
 
-  it("refuses the reads and the programs the callback does not allow, in every role and mode", () => {
+  it("marks a probe C only where the callback does refuse it", () => {
     const root = project();
-    for (const [, command] of PROBES.filter(([k]) => k === "R")) {
-      for (const [who, ctx] of contexts(root)) expect(decidePermission("Bash", { command }, ctx, config).allow, `callback, ${who}: ${command}`).toBe(false);
+    for (const [, command] of PROBES.filter(([k]) => k.startsWith("C:"))) {
+      expect(contexts(root).some(([, , ctx]) => refuses(decidePermission("Bash", { command }, ctx, config))), command).toBe(true);
     }
   });
 
   it("lets the everyday forms through the hook", () => {
     const root = project();
     for (const [, command] of PROBES.filter(([k]) => k === "A")) {
-      for (const [who, problem] of hook(command, root)) expect(problem, `hook, ${who}: ${command}`).toBeUndefined();
+      for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeUndefined();
     }
   });
 
-  it("never lets the hook allow a write the callback refuses for a protected path", () => {
+  it("lets a copy to a new name, and a protected file copied out, through both (round 14, the disk rule)", () => {
     const root = project();
-    for (const [, command] of PROBES) {
-      const hookAllows = hook(command, root).some(([, p]) => p === undefined);
-      if (!hookAllows) continue;
-      for (const [who, ctx] of contexts(root)) {
-        const d = decidePermission("Bash", { command }, ctx, config);
-        const reason = d.allow ? "" : d.reason;
-        expect(reason, `${who}: ${command}: the callback refuses a protected write the hook allows`).not.toMatch(/protected file|only the owner changes it|could not read it/);
-      }
+    for (const command of [...EVERYDAY, ...EVERYDAY_HOOK_ONLY]) for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeUndefined();
+    for (const command of EVERYDAY) {
+      for (const [role, restricted, ctx] of contexts(root)) if (!restricted) expect(decidePermission("Bash", { command }, ctx, config).allow, `callback, ${role}: ${command}`).toBe(true);
     }
   });
 });
