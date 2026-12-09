@@ -31,6 +31,17 @@ export class FakeCi implements CiSource {
   set(sha: string, conclusion: string | null, name = UBUNTU) {
     this.runs.set(sha, [{ name, status: conclusion ? "completed" : "in_progress", conclusion }]);
   }
+  /** What Orchid cancelled (#339 P5), and started again: run ids are 1000 + the order cancelled. */
+  readonly cancelled: { sha: string; branch: string; pr: number }[] = [];
+  readonly rerun: number[] = [];
+  async cancelRuns(o: { sha: string; branch: string; pr: number }) {
+    this.cancelled.push(o);
+    const live = (this.runs.get(o.sha) ?? []).filter((r) => r.status !== "completed");
+    return live.map((r, i) => ({ id: 1000 + this.cancelled.length * 10 + i, name: r.name }));
+  }
+  async rerunRuns(ids: number[]) {
+    this.rerun.push(...ids);
+  }
 }
 
 export interface World {
