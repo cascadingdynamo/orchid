@@ -295,13 +295,13 @@ const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsigna
  */
 const ownerCache = new Map<string, { values: Map<string, string>; files: string[]; stamp: string }>();
 
-/** What a file is now, for ownerCache: its times, size and inode, or that it is not there. */
+/** What a file is now, for ownerCache: its times in nanoseconds, size and exact inode (src/fs/identity.ts), or that it is not there. */
 function fileStamp(files: readonly string[]): string {
   return files
     .map((f) => {
       try {
-        const s = statSync(f);
-        return `${f}:${s.mtimeMs}:${s.ctimeMs}:${s.size}:${s.ino}`;
+        const s = statSync(f, { bigint: true });
+        return `${f}:${s.mtimeNs}:${s.ctimeNs}:${s.size}:${inodeText(s)}`;
       } catch {
         return `${f}:-`;
       }
