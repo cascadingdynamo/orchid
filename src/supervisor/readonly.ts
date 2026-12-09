@@ -909,18 +909,23 @@ function writesProblem(name: string, args: { text: string; source: string }[]): 
 export const SPECS: Record<string, Shape | OptionSpec> = { sed: SED_OPTIONS, sort: SORT_OPTIONS, uniq: UNIQ_OPTIONS, grep: GREP_OPTIONS, egrep: GREP_OPTIONS, fgrep: GREP_OPTIONS, rg: RG_SHAPE, ls: LS_SHAPE, du: DU_SHAPE, wc: WC_SHAPE, printf: PRINTF_SHAPE };
 
 /**
- * Whether an option word takes no value in EVERY reading Orchid has of the program (round 29): the
+ * Whether an option word takes no value in EVERY reading Orchid has of the program (round 29), given the
+ * words `before` it (round 30: none after `--` or after an operand is a flag): the
  * option tables (options.ts) and the read-only specs (SPECS). A bundle passes only when each letter is a
  * flag; a valued option, attached or not, an unknown one, an abbreviation, `--name=` or a word the
  * tables can't classify does not. A program with no table: none does. For a command run from each found
  * file's folder (writes.ts foundFolderWord), where a value may name a file relative to a folder Orchid
  * can't name.
  */
-export function flagOnlyWord(program: string, text: string): boolean {
+export function flagOnlyWord(program: string, text: string, before: readonly string[] = []): boolean {
   const name = programName(program);
   const tables = optionTables(name);
   const spec = Object.hasOwn(SPECS, name) ? SPECS[name]! : undefined;
   if (!tables.length && !spec) return false;
+  // Round 30: `--` ends options, so every word after it is an operand (`sort -- -u` reads the file -u). And
+  // after an operand a dash word is an option only where the program permutes (GNU), an operand where it
+  // stops at the first operand (BSD, POSIXLY_CORRECT): Orchid can't tell which, so it is no flag either.
+  if (before.some((w) => w === "--" || !w.startsWith("-"))) return false;
   if (text === "--") return true;
   if (!/^-[^-]|^--[^=]+$/.test(text)) return false;
   const readings: { valued: Set<string>; flags?: Set<string>; long: Set<string>; twoLetter: boolean }[] = tables.map((t) => ({

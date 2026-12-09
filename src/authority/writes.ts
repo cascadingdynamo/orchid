@@ -395,12 +395,15 @@ export function runnerCommands(program: string, args: Arg[]): { program: string;
  * `{}` itself (which -execdir makes `./name`), an absolute path, the program's bare name (k 0), and an
  * option every table of the program says takes no value (readonly.ts flagOnlyWord; round 29).
  */
-export function foundFolderWord(program: string, word: Arg, k: number): boolean {
-  if (word.text === "{}" && !word.made) return false;
+export function foundFolderWord(program: string, word: Arg, k: number, before: readonly Arg[] = []): boolean {
   if (k === 0) return !path.isAbsolute(word.text) && word.text.includes("/");
-  // An option (round 29): only one every table of the program says takes no value. A file may hide in any
-  // value, attached or not (`sed "-eR k"`, `grep -fk`), named from a folder Orchid can't name.
-  if (word.text.startsWith("-")) return !flagOnlyWord(program, word.text);
+  if (word.text === "{}" && !word.made) return false;
+  const prior = before.slice(1).map((w) => w.text);
+  // After `--` every word is an operand (round 30): only `{}` passes.
+  if (prior.includes("--")) return true;
+  // An option (round 29): only one every table of the program says takes no value, and none after an
+  // operand (round 30). A file may hide in any value, attached or not (`sed "-eR k"`, `grep -fk`).
+  if (word.text.startsWith("-")) return !flagOnlyWord(program, word.text, prior);
   return !path.isAbsolute(word.text);
 }
 

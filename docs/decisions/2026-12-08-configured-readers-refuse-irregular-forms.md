@@ -727,3 +727,14 @@ The class: file names carried inside option values and script text weren't paths
   it reads and writes (writes.ts sedScriptFiles, sedReads: `r`, `R`, `w`, `W`, `s///w`), and they are
   judged as paths too. A script Orchid can't read that may read a file, or one from a file it can't see,
   is refused.
+
+**`--` ends options (round 30).** Round 29's flagOnlyWord judged each word alone, so it read the word
+after `--` as a flag. Under -execdir, with a link named -u in the found folder, `sort -- -u` read the
+key. flagOnlyWord now takes the words before the one it judges. After `--` no word is a flag, and
+foundFolderWord lets only `{}` through. After an operand, a dash word is no flag either: it is an option
+only where the program permutes its arguments (GNU), and an operand where it stops at the first operand
+(BSD, POSIXLY_CORRECT), and Orchid can't tell which. At the top of a line, the readers that place words
+(pathHitInCommand, readings, parseOptions) already stopped options at `--`.
+
+Owner-allowed interpreters and runners that read files named in their own language (awk getline,
+`split --filter`, python3 and node) are a trust decision, filed as #376 with #365.

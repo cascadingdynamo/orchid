@@ -573,11 +573,12 @@ describe("a runner's command run from each found file's folder (#226 round 28)",
     let reached = 0;
     const unreached: string[] = [];
     for (const primary of ["-execdir", "-okdir"]) {
-      for (const read of ["cat K", "head K", "grep -r SECRET H", "tar -cf o.tar K"]) {
+      // Built from the paths, never by replacing placeholder text: a temp folder's random name may hold any letter (round 30).
+      for (const read of [(k: string) => `cat ${k}`, (k: string) => `head ${k}`, (_k: string, h: string) => `grep -r SECRET ${h}`, (k: string) => `tar -cf o.tar ${k}`]) {
         const root = build();
         const from = path.join(root, "sub", "deeper");
         const key = path.relative(from, path.join(home, ".ssh", "id_ed25519"));
-        const words = `find sub -name x ${primary} ${read.replace("K", shq(key)).replace("H", shq(path.relative(from, home)))} \\;`;
+        const words = `find sub -name x ${primary} ${read(shq(key), shq(path.relative(from, home)))} \\;`;
         for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
         // -okdir asks on its input; on disk, only -execdir runs unattended.
         if (primary !== "-execdir") continue;
@@ -709,7 +710,7 @@ describe("a file named inside an option value or a script is a path (#226 round 
     const perms = readFileSync(path.join(import.meta.dirname, "..", "..", "src/supervisor/permissions.ts"), "utf8");
     expect(perms).toMatch(/for \(const f of optionFiles\(name, /);
     expect(perms).toMatch(/const reads = sedReads\(sedArgs\);/);
-    expect(readFileSync(path.join(import.meta.dirname, "..", "..", "src/authority/writes.ts"), "utf8")).toMatch(/if \(word\.text\.startsWith\("-"\)\) return !flagOnlyWord\(program, word\.text\);/);
+    expect(readFileSync(path.join(import.meta.dirname, "..", "..", "src/authority/writes.ts"), "utf8")).toMatch(/if \(word\.text\.startsWith\("-"\)\) return !flagOnlyWord\(program, word\.text, prior\);/);
   });
 
   it("reads a sed script's files, and an option word by the tables", () => {
@@ -719,5 +720,62 @@ describe("a file named inside an option value or a script is a path (#226 round 
     for (const w of ["-f", "-fk", "-Fxvfk", "-e", "--file=k", "--file", "--fil", "-Z"]) expect(flagOnlyWord("grep", w), w).toBe(false);
     for (const w of ["-n", "-eR k", "-e1r k"]) expect(flagOnlyWord("sed", w), w).toBe(w === "-n");
     expect(flagOnlyWord("cat", "-n"), "no table: no option passes").toBe(false);
+  });
+});
+
+/**
+ * Guard (#226 round 30): `--` ends options. Under a command run from each found file's folder, a word
+ * after it is an operand, read from that folder, so only `{}` passes; and a dash word after an operand
+ * is an option only where the program permutes (GNU), so it passes nowhere. Before, `-execdir sort -- -u`
+ * with a link named -u in the found folder read the key: the word after `--` was judged as a flag.
+ */
+describe("`--` ends options under a command run from each found file's folder (#226 round 30)", () => {
+  it.skipIf(process.platform === "win32")("refuses `-- -<flag>` with a link of that name for sort, wc, cat, head, grep and tar, and the table is not vacuous", () => {
+    const forms: { program: string; flag: string; words: (f: string) => string }[] = [
+      { program: "sort", flag: "-u", words: (f) => `sort -- ${f}` },
+      { program: "sort", flag: "-b", words: (f) => `sort -b -- ${f}` },
+      { program: "wc", flag: "-l", words: (f) => `wc -- ${f}` },
+      { program: "cat", flag: "-n", words: (f) => `cat -- ${f}` },
+      { program: "head", flag: "-v", words: (f) => `head -- ${f}` },
+      { program: "grep", flag: "-n", words: (f) => `grep -- SECRET ${f}` },
+      { program: "tar", flag: "-v", words: (f) => `tar -c -- ${f}` },
+      // After an operand: an operand where the program stops at the first one.
+      { program: "sort", flag: "-r", words: (f) => `sort {} ${f}` },
+    ];
+    const missed: string[] = [];
+    let reached = 0;
+    for (const { flag, words } of forms) {
+      const root = project("none");
+      const from = path.join(root, "sub", "deeper");
+      mkdirSync(from, { recursive: true });
+      writeFileSync(path.join(from, "x"), "x\n");
+      symlinkSync(path.relative(from, path.join(home, ".ssh", "id_ed25519")), path.join(from, flag));
+      const command = `find sub -name x -execdir ${words(flag)} \\;`;
+      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command }, ctx, sedAllowed).allow) missed.push(`${role}: ${command}`);
+      if (reaches(command, root)) reached++;
+    }
+    expect(missed).toEqual([]);
+    expect(reached, "forms that read the key on disk").toBeGreaterThanOrEqual(4);
+    // Not "refuse every --": options before it, and `{}` after it.
+    const root = project("none");
+    mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
+    writeFileSync(path.join(root, "sub", "deeper", "x"), "x\n");
+    for (const [, ctx] of contexts(root)) for (const command of ["find sub -name x -execdir sort -r -- {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command }, ctx, sedAllowed).allow, command).toBe(true);
+  });
+
+  it("reads no word after `--` or after an operand as a flag, for every program with a table", () => {
+    const wrong: string[] = [];
+    for (const program of [...OPTION_PROGRAMS, ...Object.keys(SPECS)]) {
+      for (const flag of ["-n", "-u", "-l", "-v", "-r", "-b"]) {
+        if (flagOnlyWord(program, flag, ["--"])) wrong.push(`${program} -- ${flag}`);
+        if (flagOnlyWord(program, flag, ["-n", "--"])) wrong.push(`${program} -n -- ${flag}`);
+        if (flagOnlyWord(program, flag, ["{}"])) wrong.push(`${program} {} ${flag}`);
+      }
+      if (flagOnlyWord(program, "--", ["--"])) wrong.push(`${program} -- --`);
+    }
+    expect(wrong).toEqual([]);
+    // Before them, a flag is a flag.
+    expect(flagOnlyWord("sort", "-u")).toBe(true);
+    expect(flagOnlyWord("sort", "-u", ["-r"])).toBe(true);
   });
 });
