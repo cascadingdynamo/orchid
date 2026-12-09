@@ -81,7 +81,7 @@ function writeSettings(root, file, before, after, report) {
         report.unchanged.push(rel);
         return;
     }
-    writeProtected(file, JSON.stringify(after, null, 2) + "\n");
+    writeProtected(file, JSON.stringify(after, null, 2) + "\n", root);
     (JSON.stringify(before) === "{}" ? report.created : report.updated).push(rel);
 }
 function writeIfMissing(file, content, report, root, write = writeFileSync) {
@@ -113,7 +113,7 @@ export function initProject(options) {
         worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),
         attribution: options.attribution ?? defaults.attribution,
     };
-    writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, writeProtected);
+    writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, (file, text) => writeProtected(file, text, root));
     writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);
     for (const [file, content] of Object.entries(template.files ?? {})) {
         writeIfMissing(path.join(root, file), content, report, root);

@@ -255,7 +255,7 @@ export function disablePlugin(root, id) {
     const file = path.join(root, ".claude", "settings.json");
     const data = readJson(file);
     data.enabledPlugins = { ...(data.enabledPlugins ?? {}), [id]: false };
-    writeProtected(file, JSON.stringify(data, null, 2) + "\n");
+    writeProtected(file, JSON.stringify(data, null, 2) + "\n", root);
 }
 /** Turn one skill off or on for this project, in .claude/settings.local.json (`skillOverrides`). */
 export function setSkillOverride(root, name, value) {
@@ -267,7 +267,7 @@ export function setSkillOverride(root, name, value) {
     else
         overrides[name] = "off";
     data.skillOverrides = overrides;
-    writeProtected(file, JSON.stringify(data, null, 2) + "\n");
+    writeProtected(file, JSON.stringify(data, null, 2) + "\n", root);
 }
 /** After an approved retire: turn the plugin off, file the cleanup task for mentions, remember it. */
 export function afterRetire(ledger, root, r, by) {

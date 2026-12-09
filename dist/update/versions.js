@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { programPath } from "../fs/program.js";
 /** The first x.y.z in `claude --version` output, such as "2.1.211 (Claude Code)". */
 export function parseClaudeVersion(output) {
     return /(\d+\.\d+\.\d+)/.exec(output)?.[1];
@@ -31,7 +32,7 @@ export function claudeVersionProblem(version, config) {
 /** `claude --version`, or undefined when it cannot run. */
 export function readClaudeVersion(claudePath = "claude") {
     try {
-        return parseClaudeVersion(execFileSync(claudePath, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }));
+        return parseClaudeVersion(execFileSync(programPath(claudePath), ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }));
     }
     catch {
         return undefined;

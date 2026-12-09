@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { eolOf, fileLine, GIT_LINE, GIT_OUTPUT, readText, rewriteText, splitLines, toLf, withEol } from "../../src/text/lines.js";
+import { eolOf, fileLines, GIT_LINE, LINE_BREAK, GIT_OUTPUT, readText, rewriteText, splitLines, toLf, withEol } from "../../src/text/lines.js";
 import { tempDir } from "../helpers.js";
 
 describe("line endings (#165)", () => {
@@ -33,9 +33,14 @@ describe("line endings (#165)", () => {
     expect("a\rb\nc\r\nd".split(GIT_OUTPUT)).toEqual(["a\rb", "c\r", "d"]);
   });
 
-  it("reads a file's line git printed without its CRLF's CR, keeping a lone CR inside (#165)", () => {
-    expect("+debugger;\r\n+a\rb\r\n".split(GIT_OUTPUT).map((l) => fileLine(l.slice(1)))).toEqual(["debugger;", "a\rb", ""]);
-    expect(fileLine("x\r\r")).toBe("x\r");
+  it("reads a file's line git printed as the edit hook reads the file: no CRLF's CR, a lone CR breaks it (#165, #341)", () => {
+    expect("+debugger;\r\n+a\rb\r\n".split(GIT_OUTPUT).flatMap((l) => fileLines(l.slice(1)))).toEqual(["debugger;", "a", "b", ""]);
+    expect(fileLines("x\r\r")).toEqual(["x", ""]);
+    // The same lines the hook's LINE_BREAK split gives for the file's text (an old Mac file, CRLF, LF).
+    for (const text of ["a\rb\rc", "a\r\nb", "a\nb\rc"]) {
+      const printed = text.replace(/\r\n/g, "\n").split("\n").map((l, i, all) => (text.includes("\r\n") && i < all.length - 1 ? `${l}\r` : l));
+      expect(printed.flatMap(fileLines), JSON.stringify(text)).toEqual(text.split(LINE_BREAK));
+    }
   });
 
   it("rewrites a mixed-ending file without turning a lone CR inside a line into a break", () => {

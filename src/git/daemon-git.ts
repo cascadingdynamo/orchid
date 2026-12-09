@@ -9,7 +9,11 @@ import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
-import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, urlLines } from "./remote-url.js";
+import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
+import { programPath } from "../fs/program.js";
+
+/** git by its absolute path (src/fs/program.ts): never a git.exe found in the folder git runs in (#237). */
+const gitProgram = () => programPath("git");
 
 /**
  * Every git Orchid runs goes through here (a test refuses any other way to start git).
@@ -138,8 +142,10 @@ const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 // (uploadpack.packObjectsHook is honoured only from protected config, never the repository's.)
 const TRANSPORT_CONFIG = ["uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
+/** git for the shell that starts the other side: its absolute path, with `/` on Windows, where git's own sh reads it. */
+const shellGit = () => shq(process.platform === "win32" ? gitProgram().replace(/\\/g, "/") : gitProgram());
 const otherSide = (cmd: string, extra: readonly string[] = TRANSPORT_CONFIG) =>
-  `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} git ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
+  `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} ${shellGit()} ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
 /** Only for a fetch from a repository of Orchid's or the owner's that needs a commit by name (makePlace). */
 const UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack")}`;
 const RECEIVE_PACK = () => `--receive-pack=${otherSide("receive-pack")}`;
@@ -162,13 +168,15 @@ export function agentRepoGit(args: string[], options: ExecFileSyncOptions & GitO
 export function agentRepoGit(args: string[], { exact, ...options }: ExecFileSyncOptions & GitOptions): string | Buffer {
   const at = subcommandAt(args);
   if (at < 0) throw new Error("agentRepoGit runs a git subcommand.");
+  refuseUnusedTransport(args, at);
   const pack = TRANSPORT[args[at]!];
+  if (pack) refuseOwnPack(args, at);
   // safe.bareRepository=explicit: git finds no bare repository on its way up from where it runs (a
   // folder of plain files an agent wrote, whose config git would read); one named explicitly opens.
   const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
   const env = { ...(options.env ?? ownEnv()), ...AGENT_REPO_ENV };
   const inv = invocation(full, placedCwd(options.cwd), env, { exact }, true);
-  return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
+  return execFileSync(gitProgram(), inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 
 export const HARDENED_FETCH = [
@@ -238,7 +246,7 @@ export function carriedSystemSettings(system: string[] = ["--system"]): [string,
       // `git config` reads the file as data: nothing it says runs here.
       // Run outside every project (#184): no repository found above it, no git.exe from its folder.
       const at = outsideProjects(systemReadEnv());
-      const out = execFileSync("git", ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const out = execFileSync(gitProgram(), ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
       return out
         .split("\0")
         .filter(Boolean)
@@ -419,7 +427,7 @@ function readOwnerGlobal(read: string[], env: NodeJS.ProcessEnv, at?: GlobalAt):
     where = at.gitDir ? [] : locationOptions(at.args ?? []);
   }
   const config = [...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]);
-  const r = spawnSync("git", [...where, ...config, "config", "--global", "--includes", "--null", ...read], { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const r = spawnSync(gitProgram(), [...where, ...config, "config", "--global", "--includes", "--null", ...read], { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   // 1: none of these keys is set.
   if (r.status === 0) return r.stdout;
   if (r.status === 1) return "";
@@ -475,7 +483,7 @@ export function globalConfigValues(key: string, gitDir?: string, env: NodeJS.Pro
  */
 export function configFileKeys(file: string): string[] | undefined {
   const out = process.platform === "win32" ? outsideProjects(systemReadEnv()) : { cwd: "/", env: { ...systemReadEnv(), GIT_CEILING_DIRECTORIES: "/" } };
-  const r = spawnSync("git", ["config", "--file", file, "--no-includes", "--null", "--name-only", "--list"], { cwd: out.cwd, env: { ...out.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: DEV_NULL }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const r = spawnSync(gitProgram(), ["config", "--file", file, "--no-includes", "--null", "--name-only", "--list"], { cwd: out.cwd, env: { ...out.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: DEV_NULL }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : undefined;
 }
 
@@ -516,7 +524,7 @@ function ownEnv(): NodeJS.ProcessEnv {
 
 function plain(args: string[], cwd: string): string {
   const env = ownEnv();
-  return execFileSync("git", hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return execFileSync(gitProgram(), hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
@@ -715,17 +723,77 @@ export function gitInvocation(args: string[], cwd: string, env: NodeJS.ProcessEn
  */
 const REACHES = new Set(["fetch", "pull", "push", "clone", "ls-remote", "fetch-pack", "send-pack", "archive", "remote", "submodule"]);
 
-/** The path a local URL names, from `dir`; undefined when it does not decode. */
-function localPath(u: string, dir: string): string | undefined {
-  let p = u;
-  if (/^file:\/\//i.test(p)) {
+/**
+ * Transport subcommands Orchid never runs (#341): each runs git on the other side, in a repository
+ * a word or a remote names, and none has a call site, so they are refused rather than hardened.
+ * `send-pack` and `fetch-pack` take no hardened other side through `--receive-pack`/`--upload-pack`
+ * as push and fetch do; `archive --remote` runs upload-archive there; `remote update`, `prune`,
+ * `show` and `set-head --auto` fetch or list every remote, and `remote add -f` fetches.
+ */
+function refuseUnusedTransport(args: string[], at: number): void {
+  const sub = args[at]!;
+  const rest = args.slice(at + 1);
+  const refuse = (what: string) => new Error(`Orchid runs no git ${what}: it would run git in the repository on the other side with that repository's own hooks and config, and Orchid has no use for it (#341).`);
+  if (sub === "send-pack" || sub === "fetch-pack") throw refuse(sub);
+  if (sub === "archive" && parseGitArgs(rest, sub).options.some((o) => o.name === "--remote" || o.name === "--exec")) throw refuse("archive --remote");
+  if (sub === "remote") {
+    const verb = rest.find((w) => !w.startsWith("-"));
+    if (verb === "update" || verb === "prune" || verb === "show" || (verb === "set-head" && rest.some((w) => w === "-a" || w === "--auto"))) throw refuse(`remote ${verb}`);
+    if (verb === "add" && rest.some((w) => w === "-f" || w === "--fetch")) throw refuse("remote add --fetch");
+  }
+}
+
+/** The other side's program named by the caller: only the hardened one Orchid adds may run (#341). */
+function refuseOwnPack(args: string[], at: number): void {
+  // git takes an unambiguous prefix of a long option (`--upload=x`): a prefix counts too.
+  const named = parseGitArgs(args.slice(at + 1), args[at]!).options.find((o) => o.name.startsWith("--") && o.name.length > 3 && ["--upload-pack", "--receive-pack", "--exec"].some((p) => p.startsWith(o.name)));
+  if (named) throw new Error(`Orchid runs no git ${args[at]} with ${named.name}: the other side runs only as Orchid hardens it (#341).`);
+}
+
+/**
+ * The paths git may open for a local repository `p`: `<p>`, `<p>/.git`, `<p>.git` and
+ * `<p>.git/.git`, as receive-pack and upload-pack look for one (#341).
+ */
+const repoForms = (p: string): string[] => [p, path.join(p, ".git"), `${p}.git`, path.join(`${p}.git`, ".git")];
+
+/** Whether any form of the local repository `p` is in an agents' area; one Orchid cannot judge counts (fails closed). */
+function reachesArea(p: string): boolean {
+  return repoForms(p).some((f) => {
     try {
-      p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ""));
+      return agentAreaOf(f) !== undefined;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** The path a local URL names, from `dir`; undefined when it does not decode. */
+/**
+ * The path a local URL names, from `dir`, as git opens it. `null` when it is no path at all: a
+ * remote helper (`x::y`, run by its name, which the protocol allow-list refuses) or another
+ * `scheme://` URL, which git never opens as a folder. Undefined when Orchid cannot read it (a
+ * `file:` URL that does not decode, or names another host): the caller refuses it (fails closed).
+ * On Windows `file:///C:/x` is `C:/x`, not the rooted `/C:/x` (#317, class 4: read the same on every OS).
+ */
+export function localPath(u: string, dir: string, platform: NodeJS.Platform = process.platform): string | null | undefined {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  // git's own test (transport.c): a scheme of URL characters, then `::` (a helper) or `://`.
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*)(::|:\/\/)/.exec(u);
+  // A one-letter "scheme" on Windows is a drive (`C://x` is a path there).
+  const drive = platform === "win32" && scheme?.[1]!.length === 1 && scheme[2] === "://";
+  if (scheme && !drive && !(scheme[2] === "://" && scheme[1]!.toLowerCase() === "file")) return null;
+  let named = u;
+  if (scheme && !drive) {
+    const m = /^file:\/\/([^/]*)(.*)$/is.exec(u)!;
+    if (m[1] !== "" && m[1]!.toLowerCase() !== "localhost") return undefined;
+    try {
+      named = decodeURIComponent(m[2]!);
     } catch {
       return undefined;
     }
+    if (platform === "win32" && /^\/[A-Za-z]:([\\/]|$)/.test(named)) named = named.slice(1);
   }
-  return path.isAbsolute(p) ? p : join(dir, p);
+  return p.isAbsolute(named) ? named : dir + p.sep + named;
 }
 
 /**
@@ -745,12 +813,11 @@ function agentRemote(args: string[], cwd: string): string | undefined {
     if (p.startsWith("-")) continue;
     const full = localPath(p, dir);
     if (full === undefined) return word;
-    if (!path.isAbsolute(p) && !/^file:/i.test(p) && !existsSync(full)) continue;
-    try {
-      if (agentAreaOf(full)) return word;
-    } catch {
-      return word;
-    }
+    if (full === null) continue;
+    // A relative word is a path when git would open it: it or its `.git` form is there (a branch or
+    // refspec is not). An absolute one or a `file:` URL is judged whether it exists or not (#341).
+    if (!path.isAbsolute(p) && !/^file:/i.test(p) && !existsSync(full) && !existsSync(`${full}.git`)) continue;
+    if (reachesArea(full)) return word;
   }
   return undefined;
 }
@@ -769,7 +836,7 @@ function reachedUrls(global: string[], sub: string, rest: string[], cwd: string,
   // character is refused, so git's LF can end a printed URL (#317, classes 1 and 5). Config values
   // come with --null, which keeps an LF in a value for the judge to see.
   const run = (args: string[]): string | undefined => {
-    const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const r = spawnSync(gitProgram(), [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     return r.status === 0 ? r.stdout : undefined;
   };
   const values = (args: string[]): string[] => (run(["config", "--null", ...args]) ?? "").split("\0").filter(Boolean);
@@ -797,11 +864,16 @@ function reachedUrls(global: string[], sub: string, rest: string[], cwd: string,
     else targets = [first];
   }
   const urls: string[] = [];
+  // Only the URLs this operation uses (#341): a fetch's are `url`, a push's `pushurl`, else `url`.
+  // A remote that fetches from a local mirror and pushes to a forge is judged by each in turn.
+  const push = sub === "push";
   for (const name of every ? [...remotes] : targets.filter((t) => remotes.has(t))) {
     // `remote get-url` knows no remote set only by `-c`: its raw values count too, as written and rewritten.
-    const raw = [...values(["--get-all", `remote.${name}.url`]), ...values(["--get-all", `remote.${name}.pushurl`])];
-    for (const r of raw) judgeUrl(r);
-    urls.push(...urlLines(run(["remote", "get-url", "--all", "--", name]) ?? ""), ...urlLines(run(["remote", "get-url", "--push", "--all", "--", name]) ?? ""), ...one(["ls-remote", "--get-url", "--", name]), ...raw);
+    const fetchRaw = values(["--get-all", `remote.${name}.url`]);
+    const pushRaw = values(["--get-all", `remote.${name}.pushurl`]);
+    for (const r of [...fetchRaw, ...pushRaw]) judgeUrl(r);
+    const raw = push && pushRaw.length ? pushRaw : fetchRaw;
+    urls.push(...urlLines(run(["remote", "get-url", ...(push ? ["--push"] : []), "--all", "--", name]) ?? ""), ...(push ? [] : one(["ls-remote", "--get-url", "--", name])), ...raw);
     for (const r of raw) urls.push(...one(["ls-remote", "--get-url", "--", r]));
   }
   for (const w of every ? [] : targets.filter((t) => !remotes.has(t))) {
@@ -822,7 +894,8 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
   const at = subcommandAt(inv.args);
   const sub = inv.args[at]!;
   if (sub === "submodule") throw new Error("Orchid runs no git submodule: its clone and update run git in repositories the submodule's files name (#317).");
-  if (!REACHES.has(sub) || (sub === "remote" && inv.args[at + 1] !== "update")) return inv;
+  if (!PLAIN_TRANSPORT[sub]) return inv;
+  refuseOwnPack(inv.args, at);
   const global = inv.args.slice(0, at);
   let dir = cwd;
   for (let i = 0; i < global.length; i++) if (global[i] === "-C" && global[i + 1] !== undefined) dir = join(dir, global[++i]!);
@@ -832,7 +905,7 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
     // rewritten URL is not among those asked (PR #283 round 4). Rather than model git's rewrite, a
     // push with any pushInsteadOf that does not provably lead to another machine is refused
     // (reachedUrls has judged every rewrite rule's characters already).
-    const r = spawnSync("git", [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const r = spawnSync(gitProgram(), [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     for (const entry of (r.stdout ?? "").split("\0").filter(Boolean)) {
       const key = entry.split(GIT_OUTPUT, 1)[0]!;
       const base = key.slice("url.".length, -".pushinsteadof".length);
@@ -841,16 +914,15 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
   }
   const local = urls.filter((u) => judgeUrl(u) === "local");
   for (const u of local) {
+    // A loopback host (ssh://localhost/..., git://127.0.0.1/...) is this machine, but its other side
+    // is started by sshd, a git daemon or a web server, never with the hardened command (#341).
+    if (overNetwork(u)) throw new Error(`Orchid reaches no repository on this machine through a network transport (${u}): its other side would run with that repository's own hooks and config. Name it by its path (#341).`);
     const p = localPath(u, dir);
-    // Nothing there (a clone's new folder): no git runs in it.
-    if (p !== undefined && !existsSync(p)) continue;
-    let reached: boolean;
-    try {
-      reached = p === undefined || agentAreaOf(p) !== undefined;
-    } catch {
-      reached = true;
-    }
-    if (reached) throw new Error(`Orchid runs git into the agent's repository ${u} only through agentRepoGit (#317).`);
+    // Not a folder git opens (a remote helper, an unknown scheme): hardened below, and the protocol
+    // allow-list refuses it in git.
+    if (p === null) continue;
+    // Every form git may open is judged, there or not (#341).
+    if (p === undefined || reachesArea(p)) throw new Error(`Orchid runs git into the agent's repository ${u} only through agentRepoGit (#317).`);
   }
   const pack = PLAIN_TRANSPORT[sub];
   // Only a transport whose every URL is provably on another machine runs plain: one with no URL git
@@ -863,6 +935,8 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
 
 function invocation(args: string[], cwd: string, env: NodeJS.ProcessEnv | undefined, options: Omit<GitOptions, "cwd">, agentRepo: boolean): { args: string[]; env: NodeJS.ProcessEnv } {
   placedCwd(cwd);
+  const sub = subcommandAt(args);
+  if (sub >= 0) refuseUnusedTransport(args, sub);
   if (!agentRepo) {
     const reached = agentRemote(args, cwd);
     if (reached) throw new Error(`Orchid runs git into the agent's repository ${reached} only through agentRepoGit (#317).`);
@@ -925,7 +999,7 @@ function worksInArea(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: number
   if (!inArea(dir)) return false;
   if (!gitDir) return true;
   // A named repository run from a place: git says whether it has a work tree, and where.
-  const r = spawnSync("git", [...inv.args.slice(0, at), "rev-parse", "--is-bare-repository", "--show-toplevel"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const r = spawnSync(gitProgram(), [...inv.args.slice(0, at), "rev-parse", "--is-bare-repository", "--show-toplevel"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   // Git prints the top folder raw and ends it with its own LF: everything between the first line and
   // that LF is the path, a CR or LF in it included (#317, class 5: "x\r" never reads as a link "x").
   const out = r.stdout ?? "";
@@ -987,7 +1061,7 @@ function noNestedRepos(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: numb
   if (!paths.length && !options.some((a) => /^(-[A-Za-z]*[Au][A-Za-z]*|--all|--update|--no-ignore-removal)$/.test(a))) return { args: inv.args, env };
   // The index git would use, read as data: `ls-files --stage` compares nothing. All of it, named
   // from the top, whatever folder of the work tree git runs in (`add -A` with no pathspec is all of it).
-  const r = spawnSync("git", [...inv.args.slice(0, at), "ls-files", "-z", "--stage", "--full-name", "--", ":(top)"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync(gitProgram(), [...inv.args.slice(0, at), "ls-files", "-z", "--stage", "--full-name", "--", ":(top)"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw refuse(`its index could not be read (${(r.stderr ?? "").trim() || r.error?.message})`);
   const gitlinks = r.stdout
     .split("\0")
@@ -1012,7 +1086,7 @@ function subcommandAt(args: string[]): number {
 function remoteUrl(global: string[], remote: string, push: boolean, cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   // One URL, one line, judged (remote-url.ts): never trimmed, so a CR or LF in it is refused, not dropped.
   const ask = (args: string[]) => {
-    const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const r = spawnSync(gitProgram(), [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     return r.status === 0 && r.stdout ? oneUrl(r.stdout) || undefined : undefined;
   };
   return (push ? ask(["remote", "get-url", "--push", "--", remote]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
@@ -1060,7 +1134,7 @@ function placedInvocation(args: string[], cwd: string, env: NodeJS.ProcessEnv | 
 }
 
 /**
- * execFileSync("git", ...), safely. git's stderr is captured, never passed to the terminal: a
+ * execFileSync(gitProgram(), ...), safely. git's stderr is captured, never passed to the terminal: a
  * failure carries it in the thrown error (its message and `.stderr`), so a caller that expects
  * git to fail (a lookup outside a repository) prints nothing. Pass `stdio` to choose otherwise.
  */
@@ -1068,10 +1142,10 @@ export function execGit(args: string[], options: ExecFileSyncOptions & GitOption
 export function execGit(args: string[], options: ExecFileSyncOptions & GitOptions): string | Buffer;
 export function execGit(args: string[], { exact, ...options }: ExecFileSyncOptions & GitOptions): string | Buffer {
   const inv = gitInvocation(args, placedCwd(options.cwd), options.env, { exact });
-  return execFileSync("git", inv.args, { stdio: "pipe", ...options, env: inv.env });
+  return execFileSync(gitProgram(), inv.args, { stdio: "pipe", ...options, env: inv.env });
 }
 
-/** spawnSync("git", ...), safely. Refusals come back as a failed run. */
+/** spawnSync(gitProgram(), ...), safely. Refusals come back as a failed run. */
 export function spawnGit(args: string[], options: SpawnSyncOptions & { cwd: string }): SpawnSyncReturns<string> {
   let inv: { args: string[]; env: NodeJS.ProcessEnv };
   try {
@@ -1079,7 +1153,7 @@ export function spawnGit(args: string[], options: SpawnSyncOptions & { cwd: stri
   } catch (err) {
     return { pid: 0, output: [], stdout: "", stderr: (err as Error).message, status: 1, signal: null, error: err as Error };
   }
-  return spawnSync("git", inv.args, { ...options, env: inv.env }) as SpawnSyncReturns<string>;
+  return spawnSync(gitProgram(), inv.args, { ...options, env: inv.env }) as SpawnSyncReturns<string>;
 }
 
 /**
@@ -1143,7 +1217,7 @@ export function makePlace(root: string, area: AgentPlace["area"], name: string, 
     const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
     // --no-local: objects are copied through git, not hard-linked to the main repository's files.
     plain([...HARDENED_FETCH, "clone", "-q", "--no-local", "--no-checkout", root, staging], root);
-    const branchTip = opts.branch ? spawnSync("git", hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
+    const branchTip = opts.branch ? spawnSync(gitProgram(), hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
     const want = branchTip || sha;
     plain(["--git-dir", path.join(staging, ".git"), ...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK(), "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), want], root);
     const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];

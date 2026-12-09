@@ -7,7 +7,7 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { Catalog, CatalogEntry } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
-import { fileLine, GIT_OUTPUT } from "../text/lines.js";
+import { fileLines, GIT_OUTPUT } from "../text/lines.js";
 
 export { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity-config.js";
 
@@ -200,7 +200,7 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
         out.problem ??= `git could not show what this branch changes in ${c.file}`;
         continue;
       }
-      const added = diff.split(GIT_OUTPUT).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map(fileLine);
+      const added = diff.split(GIT_OUTPUT).filter((l) => l.startsWith("+") && !l.startsWith("+++")).flatMap(fileLines);
       for (const l of added) {
         for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
           const key = `${c.file}#${m[1]}`;
