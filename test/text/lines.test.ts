@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { eolOf, GIT_LINE, GIT_OUTPUT, readText, rewriteText, splitLines, toLf, withEol } from "../../src/text/lines.js";
+import { eolOf, fileLine, GIT_LINE, GIT_OUTPUT, readText, rewriteText, splitLines, toLf, withEol } from "../../src/text/lines.js";
 import { tempDir } from "../helpers.js";
 
 describe("line endings (#165)", () => {
@@ -31,6 +31,11 @@ describe("line endings (#165)", () => {
   it("splits git's output at LF alone: a CR there is data, as in a folder git prints raw (#317, class 5)", () => {
     expect("true\n/w/x\r\n".split(GIT_OUTPUT)).toEqual(["true", "/w/x\r", ""]);
     expect("a\rb\nc\r\nd".split(GIT_OUTPUT)).toEqual(["a\rb", "c\r", "d"]);
+  });
+
+  it("reads a file's line git printed without its CRLF's CR, keeping a lone CR inside (#165)", () => {
+    expect("+debugger;\r\n+a\rb\r\n".split(GIT_OUTPUT).map((l) => fileLine(l.slice(1)))).toEqual(["debugger;", "a\rb", ""]);
+    expect(fileLine("x\r\r")).toBe("x\r");
   });
 
   it("rewrites a mixed-ending file without turning a lone CR inside a line into a break", () => {

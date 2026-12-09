@@ -12,7 +12,7 @@ import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 import type { BoundaryRule, PatternRule } from "./rules.js";
-import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
+import { fileLine, GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 export { DEFAULT_CHECKS, PATTERN_PRESETS, type BoundaryRule, type ChecksConfig, type PatternRule } from "./rules.js";
 
@@ -76,7 +76,8 @@ export function addedLines(cwd: string, base?: string): { base?: string; added: 
     if (!file || l.startsWith("---")) continue;
     if (l.startsWith("+")) {
       const list = added.get(file) ?? [];
-      list.push({ line: lineNo, text: l.slice(1) });
+      // The `+` line is the file's text, which LINE_BREAK reads in the edit hook: no CRLF's CR (#165).
+      list.push({ line: lineNo, text: fileLine(l.slice(1)) });
       added.set(file, list);
       lineNo++;
     }
