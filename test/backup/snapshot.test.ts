@@ -113,8 +113,8 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     const edited = backupNow(repo, wt, { now: new Date(Date.now() + 6000) })!;
     expect(edited.stored).toBe(true);
-    // Only a.txt: under core.autocrlf on Windows every converted tracked file also counts as M (#320).
-    expect(snapshotChanges(repo, edited.commit).filter((c) => c.path === "a.txt")).toEqual([{ path: "a.txt", status: "M" }]);
+    // Only a.txt: a tracked file core.autocrlf converted on checkout (Windows) is not a change (#320).
+    expect(snapshotChanges(repo, edited.commit)).toEqual([{ path: "a.txt", status: "M" }]);
     // Rewritten with the same bytes: the same tree, nothing stored.
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     expect(backupNow(repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
@@ -144,6 +144,33 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     ]);
     const orphan = git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "--git-dir", path.join(repo, ".orchid", "backup.git"), "commit-tree", snap.tree, "-m", "no parent");
     expect(snapshotChanges(repo, orphan)).toEqual([{ path: "new.md", status: "A" }]);
+  });
+
+  it("counts a change of line ends alone as no change, and a binary file's or a mode's as one (#320)", () => {
+    const repo = tempRepo();
+    const w = addWorktree(repo, "w13");
+    writeFileSync(path.join(w, "bin.dat"), Buffer.from([0, 1, 10, 122, 10]));
+    writeFileSync(path.join(w, "edit.txt"), "x\n");
+    writeFileSync(path.join(w, "mixed.txt"), "m\nn\n");
+    git(w, "add", ".");
+    git(w, "-c", "core.autocrlf=false", "commit", "-qm", "files");
+    writeFileSync(path.join(w, "README.md"), "test\r\n");
+    writeFileSync(path.join(w, "bin.dat"), Buffer.from([0, 1, 13, 10, 122, 13, 10]));
+    writeFileSync(path.join(w, "edit.txt"), "y\r\n");
+    writeFileSync(path.join(w, "mixed.txt"), "m\r\nn2\r\n");
+    const snap = backupNow(repo, w)!;
+    // What is stored is the bytes on disk, CRs and all.
+    expect(execFileSync("git", ["--git-dir", backupDir(repo), "cat-file", "-p", `${snap.commit}:README.md`], { encoding: "utf8" })).toBe("test\r\n");
+    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: "bin.dat", status: "M" },
+      { path: "edit.txt", status: "M" },
+      { path: "mixed.txt", status: "M" },
+    ]);
+    // A mode change with line ends changed too is still a change (no executable bit on Windows).
+    if (process.platform === "win32") return;
+    chmodSync(path.join(w, "README.md"), 0o755);
+    const moded = backupNow(repo, w, { now: new Date(Date.now() + 2000) })!;
+    expect(snapshotChanges(repo, moded.commit).filter((c) => c.path === "README.md")).toEqual([{ path: "README.md", status: "M" }]);
   });
 
   it("snapshots again after a prune deleted every object the worktree's snapshot index named", () => {
