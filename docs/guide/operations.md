@@ -114,6 +114,9 @@ streams can worsen a backlog too.
   review or the owner are shown, but never slow new starts by themselves. A wait on others that
   lasts longer than 9 in 10 of this project's own landings counts too, because unmerged work
   piles up and can conflict. Other people's PRs are never counted: only Orchid's own streams.
+  The same record marks a PR whose head was sent back as not ready to land, and cancels that
+  head's CI runs, so a runner goes to work closer to landing ([Costly checks wait for a landing
+  candidate](merging.md#costly-checks-wait-for-a-landing-candidate)).
 - **Work that overlaps waits.** While any of Orchid's PRs is stuck, a new stream whose plan
   changes files that PR changes or works in, or whose task depends on a task in it, waits for it
   to land. Independent work still starts. Critical work keeps its exception.

@@ -156,8 +156,12 @@ Orchid marks each of its own PRs by where its head is (src/streams/verify-stage.
 - **Not ready to land**: the stream has unfinished work (a fix task from the pre-merge review, a
   "merge main in" task, an editor at work), or the head got changes requested or review findings.
   Orchid puts the label `orchid: not ready to land` on the PR and cancels the queued and running CI
-  runs of exactly that commit on that branch. When the head becomes a candidate the label comes
-  off; if no new commit was pushed (a finding withdrawn), the runs it cancelled start again.
+  runs of exactly the head that was sent back, on that branch: the head the findings name, or the
+  head the PR was a candidate at. A newer head (a fix pushed before its task is marked done) is the
+  next candidate, and its runs are left alone. When the head becomes a candidate the label comes
+  off, which starts its run. Where no label came off (a forge without labels) and the head is one
+  Orchid cancelled, those runs start again, each tried once; one the forge refuses is named in the
+  log for you to rerun. A forge that refuses the label is logged once per head and tried again.
 
 Which checks are costly, and which changes make one worth running early, is the project's own say
 in its CI. Orchid only sets the label: a project's CI can read it to run only its cheap checks on
@@ -170,8 +174,9 @@ Only Orchid's own PRs are touched: the streams in this project's ledger, each on
 never the base branch, another branch or a fork. Each change is logged as `stream.verify_stage`.
 Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.json) and
 `scripts/ci-plan.ts`: Linux runs on every push; Windows and macOS run on the candidate, or early
-when the change touches their platform's code (named paths, or a changed line naming the
-platform) or when CI has nothing else queued. A job that waits is left out of its run, so its
+when the change touches their platform's code (named paths, on either side of a rename, or a
+changed file that names the platform anywhere) or when CI has nothing else queued. A diff that
+can't be read counts as touching every platform. A job that waits is left out of its run, so its
 check never reports and the merge waits for it.
 
 ## Turning it off

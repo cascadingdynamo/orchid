@@ -67,5 +67,18 @@ the workflow's `concurrency`. This change cuts macOS load to candidate heads and
 (test, probe and README install jobs). Whether macOS stays a required check on every PR, or runs on
 the release PR and a schedule only, changes branch protection, so it is the owner's decision.
 
+**After the independent review (2026-12-09, same day).** Four fixes, each with a test:
+a rerun the forge refused threw before the stage was recorded, so every pass reran the ids that
+had started (a full Windows and macOS run about every 20 minutes); now the stage is recorded
+whatever the forge says, each id is tried once, and a refused one is named in the log. Relevance
+read markers only on changed lines and paths only for two folders, so an edit to `DEVICE_NAME` in
+src/authority/paths.ts, glob.ts's separator, a Windows-only test, or a move out of src/fs deferred
+Windows; now a marker anywhere in a changed file counts, and both sides of a rename
+(`--name-status -M`). A land pass between a fixer's push and the task being marked done cancelled
+the fix head's runs and later reran them while the label removal started another; now only the
+head the PR was a candidate at (or the head the findings name) is cancelled, and cancelled runs
+start again only where no label came off. A refused label was logged every pass; now once per
+head and error.
+
 **Not done here.** Measuring each check's cost from CI's own timings rather than the file's
 reasons; P6's scoped re-reviews.
