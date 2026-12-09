@@ -10,7 +10,7 @@ import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
+import { expandAdvice, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
 import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { parseShell } from "../shell/shell.js";
 import { orchidStateDirs } from "../setup/user-paths.js";
@@ -80,7 +80,7 @@ function redirectProblem(r, scope, cwd) {
         ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
-function commandProblem(words, piped, scope) {
+function commandProblem(words, piped, scope, sources) {
     const name = words[0];
     if (!name)
         return "A redirect needs a command.";
@@ -90,7 +90,7 @@ function commandProblem(words, piped, scope) {
     const configured = scope.prefixes.some((p) => startsWith(words, p));
     if (configured && !piped)
         return undefined;
-    const ro = readOnlyProblem(words);
+    const ro = readOnlyProblem(words, sources);
     if (ro === undefined)
         return undefined;
     if (configured)
@@ -146,7 +146,7 @@ export function judgeBash(command, scope, worker = true) {
         for (const [k, c] of commands.entries()) {
             if (c.words[0]?.text === "cd")
                 return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-            const problem = commandProblem(words(c), k > 0, scope) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
+            const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
             if (problem)
                 return { ok: false, problem };
         }
@@ -417,8 +417,6 @@ function expandsToOption(words, sources) {
     }
     return undefined;
 }
-/** The refusal for a word bash may turn into an option (round 11), with the form that cannot be. */
-const dashSentence = (program, word) => `\`${word}\` in a ${program} command may become an option: bash puts the names it matches in its place, and ${program} reads a name that starts with - (a file named -R or -L, say) as an option, which may reach anything, including the owner's credentials. Write ./${word} instead of ${word}.`;
 /** The refusal for a tar, bsdtar or zip word that starts with @, or may once bash expands it (round 11). */
 const atSentence = (program, word, literal, tar) => literal
     ? `\`${program} ${word}\`: bsdtar${tar} reads a word that starts with @ as an archive wherever it reads names, and an archive may be an mtree spec that lists files to read, so it may reach anything, including the owner's credentials. Orchid refuses any word that starts with @ in a tar command: name the files on the command line.`
@@ -492,6 +490,10 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                     found(`${shown} (a ~name whose home folder Orchid cannot look up)`);
                     continue;
                 }
+                if (expanded.why === "stack") {
+                    found(`${shown} (~+ and ~- are the folder the shell is in and the one it was in before, which Orchid does not follow)`, "reach", `\`${shown}\` starts with ~+ or ~-, which bash reads as the folder the shell is in now or the one it was in before. Orchid doesn't follow those, so it can't tell what ${shown} names, and it may reach the owner's credentials. Write the path from the folder the command runs in, or an absolute one.`);
+                    continue;
+                }
                 // Past a cap: still judged by its literal part, so a pattern aimed at a credential reads as one.
                 const unmatched = expandWord(dir, w, { match: false });
                 const aimed = "paths" in unmatched ? unmatched.paths.find((p) => judge(p) || (reach.whole && judge(everythingUnder(p)))) : undefined;
@@ -520,7 +522,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? w) ? "*" : (sources[k] ?? globEscape(w))));
             const reach = reachOf(words, srcs);
             const dirs = workingDirs(words, at.dir, srcs);
-            const skip = patternWords(words);
+            const skip = patternWords(words, srcs);
             const name = programName(words[0] ?? "");
             // cp's destination is written, not read: the links in it are not followed (round 11).
             const dest = cpDestination(words, srcs);
@@ -542,7 +544,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             else if (list?.kind === "at" && !list.literal)
                 found(`${words[0]} ${list.what} (it may expand to a word that starts with @)`, "reach", atSentence(words[0], list.what, false, tar));
             else if (option !== undefined)
-                found(`${words[0]} ${option} (it may expand to an option)`, "reach", dashSentence(words[0], option));
+                found(`${words[0]} ${option} (it may expand to an option)`, "reach", expandAdvice(words[0], option, "option"));
             let operands = false;
             for (const [k, word] of words.entries()) {
                 if (k === 0 || skip.has(k))
@@ -805,14 +807,34 @@ export function decidePermission(tool, input, context, config) {
 /**
  * What the owner is asked about a tar command that reads an archive (round 11): in plain words, with
  * no tar jargon, since the owner may not know what an mtree spec is. `mode` is the tar option that
- * reads it (`tar -x`, `bsdtar --list`, ...), so the question says whether it unpacks, lists or adds to one.
+ * reads it (`tar -x`, `bsdtar --list`, ...), and each mode says what it really risks (round 12, checked
+ * with bsdtar 3.8.8): unpacking a crafted archive copies the files it names into a folder the agent
+ * reads; listing one prints only the names written in it; appending or updating reads the archive only
+ * as tar (bsdtar refuses any other format there), and adds the files the command names, which Orchid
+ * judged. `place` is the folder the command runs in, the question's `In:` line.
  */
-export const UNSEEN_ASK = (mode) => {
+export const UNSEEN_ASK = (mode, place) => {
     const option = mode.split(" ").at(-1) ?? "";
-    const does = /^(-r|-u|--append|--update)$/.test(option) ? "adds files to an archive" : /^(-t|--list)$/.test(option) ? "lists an archive" : "unpacks an archive";
+    if (/^(-t|--list)$/.test(option)) {
+        return {
+            what: "lists the files in an archive",
+            risk: "prints the names of the files in an archive Orchid can't look inside",
+            recommend: "Allow",
+            why: "Listing copies nothing. On macOS and Windows tar can read a crafted archive as a list of other files, and then it prints only their names.",
+        };
+    }
+    if (/^(-r|-u|--append|--update)$/.test(option)) {
+        return {
+            what: /^(-u|--update)$/.test(option) ? "updates files in an archive" : "adds files to an archive",
+            risk: "adds the files it names to an archive Orchid can't look inside",
+            recommend: "Allow",
+            why: "Only the files named in the command go in, and Orchid checked them; the archive itself may hold anything already.",
+        };
+    }
     return {
-        what: `${does}; on macOS and Windows, tar can treat a crafted archive as a list of files to copy`,
-        risk: "may copy files from anywhere on this computer, such as your SSH keys, into the folder",
+        what: "unpacks an archive; on macOS and Windows, tar can treat a crafted archive as a list of files to copy",
+        risk: `may copy files from anywhere on this computer, such as your SSH keys, into ${place}, where the agent can read them`,
+        recommend: "Deny",
         why: "Orchid can't see what the archive contains. Allow it only if you know where the archive came from.",
     };
 };
@@ -853,7 +875,7 @@ function beyondPolicy(command, worker, context, config) {
         ? {
             allow: false,
             reason: readable(archive.sentence),
-            ask: { kind: "unseen", command, ...UNSEEN_ASK(archive.what), recommend: "Deny", place },
+            ask: { kind: "unseen", command, ...UNSEEN_ASK(archive.what, cwd), place },
         }
         : { allow: false, reason: `Orchid denied this command: ${readable(archive.sentence)}` };
     if (context.root && context.state) {
@@ -888,10 +910,20 @@ function beyondPolicy(command, worker, context, config) {
         if (archive)
             return archiveAsk();
         if (unjudged) {
+            // The option as the command has it (`tar -I`), named in each line of the question.
+            const option = unjudged.replace(/ \(.*$/s, "");
             return {
                 allow: false,
                 reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes: it uses ${unjudged}.`,
-                ask: { kind: "restricted", command, what: `uses ${unjudged.replace(/ \(.*$/s, "")}`, risk: "uses an option Orchid has not checked, which may read files or run programs Orchid can't see", recommend: "Deny", why: "Orchid can't tell what this option reads or runs.", place },
+                ask: {
+                    kind: "restricted",
+                    command,
+                    what: `uses ${option}`,
+                    risk: `uses ${option}, which Orchid hasn't checked and which may read files or run programs Orchid can't see`,
+                    recommend: "Deny",
+                    why: `Orchid can't tell what ${option} reads or runs.`,
+                    place,
+                },
             };
         }
         if (t.tier === "ask") {

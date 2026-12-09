@@ -254,6 +254,10 @@ function shellValue(raw) {
         return v.slice(1, -1).replace(/\\([$`"\\])/g, "$1");
     return v.replace(/\\(.)/g, "$1");
 }
+/** A shell word made of quoted and bare parts (`a'b'"c"$'d'`) as bash reads it, each part by shellValue. */
+function shellWord(raw) {
+    return [...raw.matchAll(/\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|(?:\\.|[^'"\\$]|\$(?!'))+/g)].map((m) => shellValue(m[0])).join("");
+}
 /**
  * Relative PATH entries in the shell Claude Code gives agents (#226 round 10). Claude Code runs an
  * agent's commands in a snapshot of the owner's shell (`<config>/shell-snapshots/snapshot-*.sh`),
@@ -270,9 +274,16 @@ export function agentPathCheck(env, home = os.homedir()) {
         return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
     let value;
     for (const line of text.split("\n")) {
-        const m = /^(?:export\s+|(?:declare|typeset)\s+-[A-Za-z]*\s+)?PATH=(.*)$/.exec(line.trim());
-        if (m)
-            value = shellValue(m[1]);
+        // `export FOO=1 PATH=...` too (round 12): every PATH= word of an export, declare, typeset or plain assignment line.
+        if (!/^(?:export\s|(?:declare|typeset)\s+-[A-Za-z]*\s|[A-Za-z_]\w*=)/.test(line.trim()))
+            continue;
+        for (const m of line.trim().matchAll(/(?:^|\s)PATH=((?:\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*)/g)) {
+            // `$PATH` and `${PATH}` are the value before (round 12): what the line adds is judged, not the inherited part.
+            value = shellWord(m[1])
+                .split(":")
+                .flatMap((e) => (e === "$PATH" || e === "${PATH}" ? (value === undefined ? [] : value.split(":")) : [e]))
+                .join(":");
+        }
     }
     if (value === undefined)
         return { name, level: "ok", detail: "the shell snapshot sets no PATH" };
@@ -298,15 +309,16 @@ export function agentCdCheck(env, home = os.homedir()) {
     const text = newestSnapshot(env, home);
     if (text === undefined)
         return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
-    // `eval $'cd () ...` (Claude Code's form), `cd () {`, `cd() {` and `function cd {`.
-    const defined = /^\s*(?:eval\s+\$?['"])?\s*(?:function\s+(cd|pushd|popd)\b|(cd|pushd|popd)\s*\(\s*\))/m.exec(text);
+    // `eval $'cd () ...` (Claude Code's form), `cd () {`, `cd() {` and `function cd {`; and an alias
+    // (round 12: `alias cd=z`, `alias -- cd=z`), which a snapshot that sets expand_aliases uses.
+    const defined = /^\s*(?:eval\s+\$?['"])?\s*(?:function\s+(cd|pushd|popd)\b|(cd|pushd|popd)\s*\(\s*\)|alias\s+(?:--\s+)?['"]?(cd|pushd|popd)=)/m.exec(text);
     if (!defined)
         return { name, level: "ok", detail: "cd is bash's own" };
-    const which = defined[1] ?? defined[2];
+    const which = defined[1] ?? defined[2] ?? defined[3];
     return {
         name,
         level: "warn",
-        detail: `the shell Claude Code gives agents makes ${which} a function, from your shell's startup files (zoxide and rvm do this). Orchid works out which folder a command runs in from where bash's own ${which} goes, so it may judge a path from the wrong folder`,
+        detail: `the shell Claude Code gives agents makes ${which} a function or an alias, from your shell's startup files (zoxide and rvm do this). Orchid works out which folder a command runs in from where bash's own ${which} goes, so it may judge a path from the wrong folder`,
         fix: `Leave ${which} as bash's own in your shell's startup files: for zoxide, use \`zoxide init bash\` without \`--cmd cd\` and type z to jump.`,
     };
 }

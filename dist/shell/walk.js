@@ -196,7 +196,7 @@ function placedSource(from, q) {
  * programs expand it themselves. With `match: false`, the patterns are kept as they are and nothing is read from disk.
  * `why` when the word cannot be judged at all, for the caller to refuse: `over`, too many
  * alternatives or a glob past its cap or over a folder it cannot read; `home`, a `~name` whose home
- * is unknown.
+ * is unknown; `stack`, `~+` or `~-`, the folder the shell is in or was in before (round 12).
  */
 export function expandWord(from, source, glob = {}) {
     const braced = braceWords(source);
@@ -208,6 +208,9 @@ export function expandWord(from, source, glob = {}) {
     const out = [];
     for (const alt of alts) {
         const q = homeSource(alt);
+        // `~+` and `~-` (and `~+2`, `~-1`) are the shell's current and previous folders, from its folder stack (round 12).
+        if (/^[+-]\d*$/.exec(TILDE.exec(q)?.[1] ?? "x"))
+            return { why: "stack" };
         if (TILDE.test(q))
             return { why: "home" };
         const p = placedSource(from, q);

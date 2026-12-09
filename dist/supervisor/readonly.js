@@ -27,14 +27,99 @@
  * no check on its program text could be sound. sed is, because its check reads the script as sed
  * does and allows only commands that print (sedOnlyPrints).
  */
+import { mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
+import { optionText } from "../shell/options.js";
 const anyArgs = () => undefined;
-/** Refuses any of `flags`, also written `--flag=value` or bundled into short flags (`-ni`). */
+const arg = (w) => (typeof w === "string" ? { text: w, source: w } : w);
+const texts = (args) => args.map(optionText);
+/**
+ * THE ONE READING of a read-only program's option positions for words bash may rewrite (round 12,
+ * #317 class 1): the first word, up to a literal `--`, that may expand (mayExpand) and stands where
+ * the program reads an option (it may start with `-`) or an option's value (attached, or the next
+ * word after a valued option). Bash puts each name a glob matches in its place, so `-l 1*` with files
+ * `1` and `1eid` there is `-l 1 1eid` and shifts every later word: Orchid cannot tell what the
+ * program gets. Undefined when every such word is as written. Operands are the caller's to judge
+ * (a script or program operand may not expand; a trailing file operand may).
+ */
+function expandingOptionWord(args, shape) {
+    const takesValue = (name) => shape.longValued.some((l) => l === name || (shape.gnu === true && gnuLong(name, l)));
+    for (let i = 0; i < args.length; i++) {
+        const a = arg(args[i]);
+        if (a.text === "--" && !mayExpand(a.source))
+            return undefined;
+        const next = () => {
+            const v = args[++i];
+            return v !== undefined && mayExpandPastTilde(arg(v).source) ? { word: optionText(v), place: "value" } : undefined;
+        };
+        if (mayExpand(a.source)) {
+            if (!mayStartWith(a.source, "-"))
+                continue;
+            // `--name=<glob>`: the name is as written, and a glob or brace keeps every word it makes starting
+            // with it; only an option whose value may be any text keeps it. A `$` or backtick may split it into more words.
+            const eq = a.source.indexOf("=");
+            const name = eq < 0 ? "" : a.source.slice(0, eq);
+            const anyValue = (shape.anyValue ?? []).some((n) => n === name || (shape.gnu === true && gnuLong(name, n)));
+            if (eq < 0 || !/^--[A-Za-z0-9][-A-Za-z0-9]*$/.test(name))
+                return { word: a.text, place: "option" };
+            if (!anyValue || unmarked(a.source, "$`", eq) >= 0)
+                return { word: a.text, place: "value" };
+            continue;
+        }
+        if (!/^-./.test(a.text))
+            continue;
+        if (/^--./.test(a.text)) {
+            if (!a.text.includes("=") && takesValue(a.text)) {
+                const v = next();
+                if (v !== undefined)
+                    return v;
+            }
+            continue;
+        }
+        // A bundle of short letters: flags until one that takes a value, which takes the rest or the next word.
+        for (let j = 1; j < a.text.length; j++) {
+            if (!shape.valued.includes(a.text[j]))
+                continue;
+            if (j + 1 === a.text.length) {
+                const v = next();
+                if (v !== undefined)
+                    return v;
+            }
+            break;
+        }
+    }
+    return undefined;
+}
+/**
+ * The refusal for a word bash may rewrite where a read-only program reads an option, a value, its
+ * script or program, or find's expression (round 12), with the form that keeps it as written. The
+ * option one is the same sentence pathHitInCommand gives (src/supervisor/permissions.ts).
+ */
+export function expandAdvice(program, word, place) {
+    const names = "bash puts the names of the files it matches in its place";
+    const reach = "which may reach anything, including the owner's credentials";
+    switch (place) {
+        case "option":
+            return `\`${word}\` in a ${program} command may become an option: ${names}, and ${program} reads a name that starts with - (a file named -R or -L, say) as an option, ${reach}. Write ./${word} instead of ${word}, and put file names after --.`;
+        case "value":
+            return `\`${word}\` is the value of a ${program} option: ${names}, so ${program} may take the first name as the value and read the rest as more options or files, ${reach}. Write the value out in quotes.`;
+        case "expression":
+            return `\`${word}\` is in find's expression: ${names}, so a file named -delete or -exec may become one of find's primaries. Quote it, as in find . -name '*.ts'.`;
+        default:
+            return `\`${word}\` is where ${program} reads its ${place}: ${names}, so a file's name may become the ${place}, ${reach}. Write the ${place} out in quotes, and put file names after it as ./*, not *.`;
+    }
+}
+/** A check that refuses a word bash may rewrite in an option or value position (expandingOptionWord). */
+const optionPositions = (program, shape) => (args) => {
+    const found = expandingOptionWord(args, shape);
+    return found === undefined ? undefined : expandAdvice(program, found.word, found.place);
+};
+/** Refuses any of `flags`, also written `--flag=value` or bundled into short flags (`-ni`). Only after expandingOptionWord found every option word as written (allOf runs that first). */
 function refuseFlags(flags, advice) {
     const long = flags.filter((f) => f.startsWith("--"));
     const short = flags.filter((f) => /^-[A-Za-z]$/.test(f)).map((f) => f[1]);
     const words = flags.filter((f) => !f.startsWith("--") && !/^-[A-Za-z]$/.test(f));
     return (args) => {
-        for (const a of args) {
+        for (const a of texts(args)) {
             if (a === "--")
                 break;
             if (words.includes(a))
@@ -47,20 +132,27 @@ function refuseFlags(flags, advice) {
         return undefined;
     };
 }
-/** The arguments split by `spec`, or the first option it does not list. */
+/**
+ * The arguments split by `spec`; the first option it does not list (`unknown`); or the first word bash
+ * may rewrite where an option or a value stands (`expands`, expandingOptionWord, round 12), before any
+ * word's text is read. Long options' values may be any text (`longOptional`, `anyValue`) only as `--name=value`.
+ */
 function parseOptions(args, spec) {
+    const expands = expandingOptionWord(args, { valued: spec.valued, longValued: spec.longValued, anyValue: [...(spec.longOptional ?? []), ...(spec.anyValue ?? [])] });
+    if (expands !== undefined)
+        return { expands };
     const out = { values: [], positional: [] };
     for (let i = 0; i < args.length; i++) {
-        const a = args[i];
+        const a = optionText(args[i]);
         if (a === "--") {
-            out.positional.push(...args.slice(i + 1));
+            out.positional.push(...args.slice(i + 1).map(arg));
             break;
         }
         if (a.startsWith("--")) {
             const eq = a.indexOf("=");
             const name = eq < 0 ? a : a.slice(0, eq);
             if (spec.longValued.includes(name))
-                out.values.push({ option: name, value: eq < 0 ? (args[++i] ?? "") : a.slice(eq + 1) });
+                out.values.push({ option: name, value: eq < 0 ? optionText(args[++i] ?? "") : a.slice(eq + 1) });
             else if (spec.longOptional?.includes(name))
                 continue;
             else if (eq < 0 && spec.long.includes(name))
@@ -72,7 +164,7 @@ function parseOptions(args, spec) {
             for (let j = 1; j < a.length; j++) {
                 const c = a[j];
                 if (spec.valued.includes(c)) {
-                    out.values.push({ option: `-${c}`, value: j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? "") });
+                    out.values.push({ option: `-${c}`, value: j + 1 < a.length ? a.slice(j + 1) : optionText(args[++i] ?? "") });
                     break;
                 }
                 if (!spec.flags.includes(c))
@@ -80,7 +172,7 @@ function parseOptions(args, spec) {
             }
         }
         else
-            out.positional.push(a);
+            out.positional.push(arg(args[i]));
     }
     return out;
 }
@@ -204,15 +296,21 @@ const SED_OPTIONS = {
 };
 function sedCheck(args) {
     const parsed = parseOptions(args, SED_OPTIONS);
+    if ("expands" in parsed)
+        return expandAdvice("sed", parsed.expands.word, parsed.expands.place);
     if ("unknown" in parsed)
         return SED_ADVICE;
     const scripts = parsed.values.filter((v) => v.option === "-e" || v.option === "--expression").map((v) => v.value);
-    // Without -e the first operand is the script; with it, every operand is a file.
-    if (!scripts.length && parsed.positional.length)
-        scripts.push(parsed.positional[0]);
+    // Without -e the first operand is the script, which bash must leave as written; with it, every operand is a file.
+    if (!scripts.length && parsed.positional.length) {
+        const script = parsed.positional[0];
+        if (mayExpand(script.source))
+            return expandAdvice("sed", script.text, "script");
+        scripts.push(script.text);
+    }
     if (!scripts.length)
         return SED_ADVICE;
-    // sed joins its -e scripts with newlines and reads them as one.
+    // sed joins its -e scripts with newlines and reads them as one; each is as written (parseOptions).
     return sedOnlyPrints(scripts.join("\n")) ? undefined : SED_ADVICE;
 }
 const SORT_ADVICE = "Run sort with its ordering options only (no -o, -T or --compress-program); write files with the Write tool.";
@@ -228,7 +326,10 @@ const SORT_OPTIONS = {
     // Not --files0-from: it reads the names of the files to sort from a file Orchid does not see (#226).
     longValued: ["--key", "--field-separator", "--buffer-size", "--parallel", "--sort", "--random-source"],
 };
-const sortCheck = (args) => ("unknown" in parseOptions(args, SORT_OPTIONS) ? SORT_ADVICE : undefined);
+const sortCheck = (args) => {
+    const parsed = parseOptions(args, SORT_OPTIONS);
+    return "expands" in parsed ? expandAdvice("sort", parsed.expands.word, parsed.expands.place) : "unknown" in parsed ? SORT_ADVICE : undefined;
+};
 const UNIQ_OPTIONS = {
     flags: "cdDiuz",
     valued: "fsw",
@@ -239,8 +340,14 @@ const UNIQ_OPTIONS = {
 /** A second file name is where uniq writes. */
 const uniqCheck = (args) => {
     const parsed = parseOptions(args, UNIQ_OPTIONS);
+    if ("expands" in parsed)
+        return expandAdvice("uniq", parsed.expands.word, parsed.expands.place);
     if ("unknown" in parsed)
         return "Run uniq with its counting and comparing options only.";
+    // `uniq *.txt` with two files there writes the second: an operand bash may rewrite may be two.
+    const many = parsed.positional.find((p) => mayExpand(p.source));
+    if (many)
+        return `\`${many.text}\` may become several names once bash expands it, and uniq writes to its second operand. Give uniq one input, written out.`;
     return parsed.positional.length > 1 ? "Give uniq one input at most; it writes to a second name." : undefined;
 };
 /**
@@ -292,7 +399,7 @@ export function recurses(args, r) {
  */
 function refuseFiles0(program) {
     return (args) => {
-        for (const a of args) {
+        for (const a of texts(args)) {
             if (a === "--")
                 break;
             const name = a.split("=")[0];
@@ -322,8 +429,29 @@ const GREP_OPTIONS = {
     ],
     longValued: ["--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--include", "--exclude", "--exclude-dir", "--label", "--binary-files"],
     longOptional: ["--color", "--colour"],
+    // Patterns of names and a label: any value reads nothing else.
+    anyValue: ["--include", "--exclude", "--exclude-dir", "--label", "--binary-files"],
 };
-const grepCheck = (args) => ("unknown" in parseOptions(args, GREP_OPTIONS) ? GREP_ADVICE : undefined);
+const grepCheck = (args) => {
+    const parsed = parseOptions(args, GREP_OPTIONS);
+    if ("expands" in parsed)
+        return expandAdvice("grep", parsed.expands.word, parsed.expands.place);
+    if ("unknown" in parsed)
+        return GREP_ADVICE;
+    return patternExpands("grep", args, GREP_PATTERNS);
+};
+/**
+ * A grep or rg pattern bash may rewrite (round 12): `grep 1* ./a.md` with files `1` and `1eid` there
+ * is `grep 1 1eid ./a.md`, which reads 1eid as a file the credential check never judged as one.
+ */
+function patternExpands(program, args, spec) {
+    for (const i of patternIndexes(texts(args), spec)) {
+        const a = arg(args[i]);
+        if (mayExpand(a.source))
+            return expandAdvice(program, a.text, "pattern");
+    }
+    return undefined;
+}
 /**
  * The indexes in `args` of the words that are a pattern, not a path: an -e value (or the option
  * word that carries it, `-efoo`, `--regexp=foo`), and the first operand when no pattern option or
@@ -411,19 +539,22 @@ const RG_PATTERNS = {
     pattern: ["-e", "--regexp"],
     noOperand: ["-f", "--file", "--files", "--type-list", "--generate", "--pcre2-version", "--help", "-h", "--version", "-V"],
 };
+/** rg's option positions; a glob or a type name may be any text as `--name=value`. rg takes no abbreviations. */
+const RG_SHAPE = { valued: RG_PATTERNS.valued, longValued: RG_PATTERNS.longValued, anyValue: ["--glob", "--iglob", "--type", "--type-not", "--color", "--sort", "--sortr"] };
 const PATTERN_SPECS = { grep: GREP_PATTERNS, egrep: GREP_PATTERNS, fgrep: GREP_PATTERNS, rg: RG_PATTERNS };
 /**
  * The indexes in `words` (the program first) of the words that are a search pattern, not a path:
  * grep's and rg's (#226 round 6). A pattern such as `~/` or `/home` names no file. Empty for any
  * other program, and for one given an option Orchid does not know (a configured list runs grep
- * with any arguments): then every word is judged as a path.
+ * with any arguments): then every word is judged as a path. A word bash may rewrite (`sources`) is
+ * never one (round 12): `grep 1* ./a.md` may make it `1 1eid`, and 1eid is read as a file.
  */
-export function patternWords(words) {
+export function patternWords(words, sources) {
     const name = words[0] ?? "";
     const spec = Object.hasOwn(PATTERN_SPECS, name) ? PATTERN_SPECS[name] : undefined;
     if (!spec)
         return new Set();
-    return new Set([...patternIndexes(words.slice(1), spec)].map((i) => i + 1));
+    return new Set([...patternIndexes(words.slice(1), spec)].map((i) => i + 1).filter((k) => !mayExpand(sources?.[k] ?? words[k] ?? "")));
 }
 const GREP = { check: grepCheck, recurses: "always", reads: "contents", followsLinks: (args) => GREP_FOLLOWS(args), followsFix: "use -r, not -R or -S" };
 const FIND_ADVICE = "Use find only to list, with its tests (-name, -path, -type, -size, -mtime, -newer, ...), -maxdepth, -prune and -print/-print0/-printf/-ls: not -L or -follow, -exec, -ok, -delete, -rm, -fprint, -fls or -files0-from. Read what it finds with the Read tool, and remove files with `orchid archive <paths> --reason \"...\"`.";
@@ -450,7 +581,14 @@ const FIND_VALUED = new Set([
     "-since", "-asince", "-Bsince", "-csince", "-msince", "-xattrname", "-limit",
 ]);
 const FIND_OPERATORS = new Set(["!", "(", ")", ","]);
-function findCheck(args) {
+function findCheck(words) {
+    const args = texts(words);
+    // A word bash may rewrite may become a primary, an operator or a value, and moves every word after
+    // it (round 12): allowed only as a folder to search that cannot start an expression (`./*`, `src*`).
+    for (const w of words.map(arg)) {
+        if (mayExpand(w.source) && ["-", "!", "(", ")", ","].some((c) => mayStartWith(w.source, c)))
+            return expandAdvice("find", w.text, "expression");
+    }
     let i = 0;
     while (i < args.length && FIND_LEADING.test(args[i]))
         i++;
@@ -459,11 +597,16 @@ function findCheck(args) {
         i++;
     for (; i < args.length; i++) {
         const a = args[i];
+        // In the expression every word is a primary, an operator or a value: none may be rewritten.
+        if (mayExpand(arg(words[i]).source))
+            return expandAdvice("find", a, "expression");
         if (FIND_FLAGS.has(a))
             continue;
         if (FIND_VALUED.has(a) || /^-newer[aBcmt][aBcmt]$/.test(a)) {
             if (++i >= args.length)
                 return FIND_ADVICE;
+            if (mayExpand(arg(words[i]).source))
+                return expandAdvice("find", args[i], "expression");
             continue;
         }
         return FIND_ADVICE;
@@ -472,9 +615,28 @@ function findCheck(args) {
 }
 /** Refused options: short letters (also bundled) and long names, each in any abbreviation GNU accepts (gnuLong). */
 function refuseOptions(options, advice) {
-    return (args) => (recurses(args, options) ? advice : undefined);
+    return (args) => (recurses(texts(args), options) ? advice : undefined);
 }
-/** Every check in turn; the first refusal. */
+/**
+ * Where ls, du, wc and printf read values (round 12), GNU's and BSD's letters both (macOS's ls -D,
+ * du -I), so a word bash may rewrite there is refused: optionPositions. A value that is only a
+ * pattern of names or a format may be any text as `--name=value`.
+ */
+const LS_SHAPE = {
+    valued: "ITwD",
+    longValued: ["--block-size", "--format", "--hide", "--ignore", "--indicator-style", "--quoting-style", "--sort", "--time", "--time-style", "--tabsize", "--width"],
+    anyValue: ["--block-size", "--format", "--hide", "--ignore", "--indicator-style", "--quoting-style", "--sort", "--time", "--time-style", "--tabsize", "--width", "--color", "--hyperlink", "--classify"],
+    gnu: true,
+};
+const DU_SHAPE = {
+    valued: "BdtXI",
+    longValued: ["--block-size", "--max-depth", "--threshold", "--exclude", "--exclude-from", "--files0-from", "--time-style"],
+    anyValue: ["--block-size", "--max-depth", "--threshold", "--exclude", "--time", "--time-style"],
+    gnu: true,
+};
+const WC_SHAPE = { valued: "", longValued: ["--files0-from", "--total"], anyValue: ["--total"], gnu: true };
+const PRINTF_SHAPE = { valued: "v", longValued: [] };
+/** Every check in turn; the first refusal. The first should be the option-position one, so the later ones read words bash leaves as written. */
 function allOf(...checks) {
     return (args) => checks.map((c) => c(args)).find((r) => r !== undefined);
 }
@@ -519,14 +681,31 @@ const JQ_LONG = {
 };
 /** What in a jq program loads a file or prints the environment. */
 const JQ_REACHES = /\b(?:import|include|modulemeta|env)\b|\$(?:\s|#[^\n]*)*ENV\b/;
-const jqCheck = (args) => {
+const jqCheck = (words) => {
     let program;
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === "--") {
-            program ??= args[i + 1];
+    // Each word that takes a place jq reads by position must be as written (round 12): an option, its
+    // values, and the program. `jq -n i*` with a file named `import "config" as $c ...; $c` there, or
+    // `jq --arg a i* -n 1`, whose glob shifts which word is the program, are refused.
+    const fixed = (w, place) => {
+        if (w === undefined)
+            return undefined;
+        const source = arg(w).source;
+        return (place === "value" ? mayExpandPastTilde(source) : mayExpand(source)) ? expandAdvice("jq", optionText(w), place) : undefined;
+    };
+    for (let i = 0; i < words.length; i++) {
+        const w = arg(words[i]);
+        if (w.text === "--" && !mayExpand(w.source)) {
+            if (program === undefined) {
+                const late = fixed(words[i + 1], "program");
+                if (late)
+                    return late;
+                program = words[i + 1] === undefined ? undefined : arg(words[i + 1]);
+            }
             break;
         }
+        if (mayExpand(w.source) && (program === undefined || mayStartWith(w.source, "-")))
+            return expandAdvice("jq", w.text, mayStartWith(w.source, "-") ? "option" : "program");
+        const a = w.text;
         // jq 1.6 and 1.7 skip a lone `-`, 1.8 takes it as the program: refused, so the program is the same word in each.
         if (a === "-")
             return JQ_ADVICE;
@@ -534,6 +713,11 @@ const jqCheck = (args) => {
             const takes = Object.hasOwn(JQ_LONG, a) ? JQ_LONG[a] : undefined;
             if (takes === undefined)
                 return JQ_ADVICE;
+            for (let k = 1; k <= takes; k++) {
+                const v = fixed(words[i + k], "value");
+                if (v)
+                    return v;
+            }
             i += takes;
             continue;
         }
@@ -543,9 +727,10 @@ const jqCheck = (args) => {
             continue;
         }
         // The first operand is the program; the rest are input files (or $ARGS after --args), judged as paths by the credential check.
-        program ??= a;
+        program ??= w;
     }
-    return program !== undefined && JQ_REACHES.test(program) ? JQ_ADVICE : undefined;
+    // The program is as written here (checked above), so its text is what jq reads.
+    return program !== undefined && JQ_REACHES.test(program.text) ? JQ_ADVICE : undefined;
 };
 /**
  * Every read-only program. Each says whether it recurses (`recurses`), so a new one cannot be added
@@ -556,14 +741,14 @@ export const READ_ONLY = {
     cat: { check: anyArgs, recurses: "never", reads: "contents" },
     head: { check: anyArgs, recurses: "never", reads: "contents" },
     tail: { check: anyArgs, recurses: "never", reads: "contents" },
-    wc: { check: refuseFiles0("wc"), recurses: "never", reads: "contents" },
-    ls: { check: refuseOptions(LS_FOLLOWS, "Run ls without -L or --dereference, which follow links out of the folder."), recurses: { short: "R", long: ["--recursive"] }, reads: "names", followsLinks: followsWith(LS_FOLLOWS), followsFix: "drop -L/--dereference" },
+    wc: { check: allOf(optionPositions("wc", WC_SHAPE), refuseFiles0("wc")), recurses: "never", reads: "contents" },
+    ls: { check: allOf(optionPositions("ls", LS_SHAPE), refuseOptions(LS_FOLLOWS, "Run ls without -L or --dereference, which follow links out of the folder.")), recurses: { short: "R", long: ["--recursive"] }, reads: "names", followsLinks: followsWith(LS_FOLLOWS), followsFix: "drop -L/--dereference" },
     grep: GREP,
     egrep: GREP,
     fgrep: GREP,
     // --pre runs a program on every file it searches, --hostname-bin runs a program to name the host
     // for hyperlinks, and -L/--follow follow links out of the folder. rg does not abbreviate options.
-    rg: { check: refuseFlags(["--pre", "--hostname-bin", "-L", "--follow"], "Run rg without --pre, --hostname-bin or -L/--follow."), recurses: "always", reads: "contents", followsLinks: RG_FOLLOWS, followsFix: "drop -L/--follow" },
+    rg: { check: allOf(optionPositions("rg", RG_SHAPE), refuseFlags(["--pre", "--hostname-bin", "-L", "--follow"], "Run rg without --pre, --hostname-bin or -L/--follow."), (args) => patternExpands("rg", args, RG_PATTERNS)), recurses: "always", reads: "contents", followsLinks: RG_FOLLOWS, followsFix: "drop -L/--follow" },
     find: { check: findCheck, recurses: "always", reads: "names", followsLinks: findFollows, followsFix: "drop -L/-follow" },
     // diff -r compares two folders file by file and prints what differs: their contents. Without -r
     // it compares the files two folders share, and it follows the links in them unless --no-dereference.
@@ -579,7 +764,7 @@ export const READ_ONLY = {
     nl: { check: anyArgs, recurses: "never", reads: "contents" },
     column: { check: anyArgs, recurses: "never", reads: "contents" },
     stat: { check: anyArgs, recurses: "never", reads: "names" },
-    du: { check: allOf(refuseFiles0("du"), refuseOptions(LS_FOLLOWS, "Run du without -L or --dereference, which follow links out of the folder.")), recurses: "always", reads: "names", followsLinks: followsWith(LS_FOLLOWS), followsFix: "drop -L/--dereference" },
+    du: { check: allOf(optionPositions("du", DU_SHAPE), refuseFiles0("du"), refuseOptions(LS_FOLLOWS, "Run du without -L or --dereference, which follow links out of the folder.")), recurses: "always", reads: "names", followsLinks: followsWith(LS_FOLLOWS), followsFix: "drop -L/--dereference" },
     df: { check: anyArgs, recurses: "never", reads: "names" },
     realpath: { check: anyArgs, recurses: "never", reads: "names" },
     readlink: { check: anyArgs, recurses: "never", reads: "names" },
@@ -588,7 +773,7 @@ export const READ_ONLY = {
     pwd: { check: anyArgs, recurses: "never", reads: "names" },
     which: { check: anyArgs, recurses: "never", reads: "names" },
     echo: { check: anyArgs, recurses: "never", reads: "names" },
-    printf: { check: refuseFlags(["-v"], "Run printf without -v."), recurses: "never", reads: "names" },
+    printf: { check: allOf(optionPositions("printf", PRINTF_SHAPE), refuseFlags(["-v"], "Run printf without -v.")), recurses: "never", reads: "names" },
     true: { check: anyArgs, recurses: "never", reads: "names" },
 };
 export const READ_ONLY_NAMES = Object.keys(READ_ONLY);
@@ -602,10 +787,33 @@ export function optionsMatter(name) {
     const r = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name] : undefined;
     return r !== undefined && (r.check !== anyArgs || r.recurses !== "never" || r.followsLinks !== undefined);
 }
-/** Undefined when `words` is a read-only program with safe arguments; else why not, or null when it is no read-only program. */
-export function readOnlyProblem(words) {
+/**
+ * Undefined when `words` is a read-only program with safe arguments; else why not, or null when it is
+ * no read-only program. `sources` are the words' glob sources (src/shell/glob.ts), the program's
+ * first; without them each word is read as one with nothing quoted, so a quoted `*` counts as a glob
+ * (an over-refusal, never a let-through).
+ */
+export function readOnlyProblem(words, sources) {
     const check = Object.hasOwn(READ_ONLY, words[0] ?? "") ? READ_ONLY[words[0]].check : undefined;
     if (!check)
         return null;
-    return check(words.slice(1));
+    return check(words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? text })));
 }
+/**
+ * Each read-only program's valued options (round 12), for the guard test that hands each one a glob:
+ * a word in any of these places that bash may rewrite must be refused. Long ones as `--name`.
+ */
+export function valuedOptions(name) {
+    const short = (letters) => [...letters].map((c) => `-${c}`);
+    const shapes = { sed: SED_OPTIONS, sort: SORT_OPTIONS, uniq: UNIQ_OPTIONS, grep: GREP_OPTIONS, egrep: GREP_OPTIONS, fgrep: GREP_OPTIONS, rg: RG_SHAPE, ls: LS_SHAPE, du: DU_SHAPE, wc: WC_SHAPE, printf: PRINTF_SHAPE };
+    if (name === "find")
+        return [...FIND_VALUED];
+    if (name === "jq")
+        return Object.keys(JQ_LONG).filter((o) => JQ_LONG[o] > 0);
+    const shape = Object.hasOwn(shapes, name) ? shapes[name] : undefined;
+    return shape ? [...short(shape.valued), ...shape.longValued] : [];
+}
+/** The read-only programs whose first operand is a script, program or pattern (round 12): it may not be a glob. */
+export const SCRIPT_OPERAND = new Set(["sed", "jq", "grep", "egrep", "fgrep", "rg"]);
+/** Whether a read-only program has an argument check (not `anyArgs`), for the guard test. */
+export const hasArgCheck = (name) => Object.hasOwn(READ_ONLY, name) && READ_ONLY[name].check !== anyArgs;
