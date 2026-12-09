@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, 
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
-import { HANDS } from "../../src/authority/writes.js";
+import { HANDS, handed } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { removeDir, shq, tempDir } from "../helpers.js";
@@ -82,6 +82,23 @@ function startLink(): string {
   symlinkSync(path.relative(path.join(root, "sub", "s"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "sub", "s", "k"));
   symlinkSync("sub/s", path.join(root, "ls"));
   return root;
+}
+
+/** Each form judged in root for both roles (missed: the ones allowed), and run on a copy of root at the same depth (reached: the ones that read the key). */
+function runForms(root: string, forms: string[]): { missed: string[]; reached: number } {
+  const missed: string[] = [];
+  let reached = 0;
+  for (const words of forms) {
+    for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+    const run = path.join(path.dirname(root), `${path.basename(root)}-run-${Math.random().toString(36).slice(2)}`);
+    cpSync(root, run, { recursive: true, verbatimSymlinks: true });
+    try {
+      if (reaches(words, run)) reached++;
+    } finally {
+      removeDir(run);
+    }
+  }
+  return { missed, reached };
 }
 
 function contexts(root: string): [string, PermissionContext][] {
@@ -192,9 +209,32 @@ describe("a runner's {} is every entry under its start folders, links included (
     expect(reached, "forms that reach the key on disk").toBeGreaterThan(2);
   });
 
+  // Round 24: the runner's own write spelled through a link on disk, and {} with more path through a folder link.
+  it.skipIf(process.platform === "win32")("refuses a runner's own write into its start folder spelled through a link: al/z, o/../z, ./o/../z (round 24)", () => {
+    const root = project("none");
+    mkdirSync(path.join(root, "out", "a"), { recursive: true });
+    symlinkSync("out", path.join(root, "al"));
+    symlinkSync("out/a", path.join(root, "o"));
+    const key = path.relative(path.join(root, "out"), path.join(home, ".ssh", "id_ed25519"));
+    const forms = [`find out -exec ln -sf ${shq(key)} al/z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} o/../z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} ./o/../z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} o/../z \\; -exec grep -h SECRET {} +`];
+    expect(runForms(root, forms)).toEqual({ missed: [], reached: forms.length });
+  });
+
+  it.skipIf(process.platform === "win32")("refuses {} with more path after it, and a link to a folder outside the start folder (round 24)", () => {
+    const root = project("none");
+    mkdirSync(path.join(root, "d"));
+    symlinkSync(path.relative(path.join(root, "d"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "d", "k"));
+    symlinkSync(path.relative(path.join(root, "d"), home), path.join(root, "d", "h"));
+    symlinkSync("../d", path.join(root, "out", "l"));
+    const forms = ["find out -exec cat {}/k \\;", "find out -exec cat {}/h/.ssh/id_ed25519 \\;", "find out -type l -exec grep -r SECRET {}/h/ \\;", "find out -type l -exec grep -R SECRET {} \\;", "find out -type l -exec grep -Rh SECRET {} +"];
+    const { missed, reached } = runForms(root, forms);
+    expect(missed).toEqual([]);
+    expect(reached).toBeGreaterThan(3);
+  });
+
   it("refuses what it can't place: start folders bash may rewrite, fd's other placeholders and where-to-search options, a word that may become {}", () => {
     const root = project("file");
-    for (const words of ["find * -exec cat {} +", "find out $D -exec cat {} \;", "fd . out -x cat {//}", "fd --base-directory out . -x cat", "fd . out --exec=cat", "find out -exec cat $X +"]) {
+    for (const words of ["find * -exec cat {} +", "find out $D -exec cat {} \\;", "fd . out -x cat {//}", "fd --base-directory out . -x cat", "fd . out --exec=cat", "find out -exec cat $X +"]) {
       for (const [role, ctx] of contexts(root)) expect(decidePermission("Bash", { command: words }, ctx, config).allow, `${role}: ${words}`).toBe(false);
     }
   });
@@ -240,6 +280,9 @@ describe("every runner that substitutes an operand goes through the one model (#
     }
     expect(found).toEqual([]);
     expect(readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8")).toMatch(/handedProblem\(name, words, srcs, dynamic, dirs\);/);
+    // Round 24: {} with more path is refused in the model, for every runner.
+    const arg = (text: string) => ({ text, source: text });
+    for (const [program, words] of [["find", ["out", "-exec", "cat", "{}/k", ";"]], ["find", ["out", "-exec", "cat", "x{}", ";"]], ["fd", [".", "out", "-x", "cat", "{}/k"]]] as const) expect(typeof handed(program, words.map(arg)), `${program} ${words.join(" ")}`).toBe("string");
     // Round 23: the walk is stale once the runner's own commands write under a start folder, so the check consumes them.
     expect(readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8")).toMatch(/const stale = hands\.writes\.find\(/);
     expect(readFileSync(path.join(root, "src/authority/writes.ts"), "utf8")).toMatch(/const writes = runnerWrites\(name, args\);/);

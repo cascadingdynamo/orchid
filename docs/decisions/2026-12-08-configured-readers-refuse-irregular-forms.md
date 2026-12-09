@@ -645,3 +645,14 @@ start folder makes the walk stale and is refused. So is a write Orchid can't pla
 bash may rewrite, a word from xargs). Known usability limit: the walk doesn't honour -prune or
 -maxdepth, so `find . -exec … {}` on a tree with more than 20,000 entries (node_modules) is refused
 even when the command prunes it. Name the folders to search instead.
+
+**Spellings and folder links (round 24).** Two near neighbours passed round 23. The runner's own write
+was compared as text: with `al -> out`, `-exec ln -sf <key> al/z \;` wrote into the start folder
+unseen, and so did `o/../z` with `o -> out/a`. Every spelling of a written path is now compared with
+every spelling of each start folder, named and real: the path as written, its parent through real(),
+and real-path.ts spellings. A write whose parent can't be resolved is refused. The second: `{}` with
+more path after it (`find out -exec cat {}/k \;`, with out/l -> ../d and d/k a link to the key) names
+places through a folder link that the walk never saw. Such a word is refused in the model (writes.ts
+handed), for every runner. A link under a start folder to a folder outside it is refused too: a
+command handed it (`grep -R {}`) reads that folder's links. A walk of those folders could replace the
+refusal later.
