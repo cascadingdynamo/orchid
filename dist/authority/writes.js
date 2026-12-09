@@ -283,7 +283,9 @@ function copyWrites(name, args) {
         const writes = [];
         // The reader keeps each word as given, so a word Orchid made stays marked.
         const ops = read.operandWords;
-        const recursive = name === "mv" || given(read.options, rsync ? ["-r", "-a", "--recursive", "--archive"] : ["-r", "-R", "-a", "--recursive", "--archive"]).length > 0;
+        const recursive = name !== "mv" && given(read.options, rsync ? ["-r", "-a", "--recursive", "--archive"] : ["-r", "-R", "-a", "--recursive", "--archive"]).length > 0;
+        // A move is whole where what it moves is a folder: judged so where a source may be one (bash.ts).
+        const whole = (moved) => (name === "mv" ? { treeIf: moved } : {});
         const filesFrom = rsync && given(read.options, ["--files-from"]).length > 0;
         const relative = rsync && (filesFrom || given(read.options, ["-R", "--relative"]).length > 0);
         const mkpath = rsync && given(read.options, ["--mkpath"]).length > 0;
@@ -327,7 +329,7 @@ function copyWrites(name, args) {
         const suffixes = given(read.options, ["-S", "--suffix"]).map(valueArg);
         for (const t of targets) {
             // The target itself: written whole with -T, or by a recursive copy, when it is no folder now.
-            writes.push({ ...t, tree: recursive || noTarget, ...(noTarget ? {} : { unlessFolder: true }) });
+            writes.push({ ...t, tree: recursive || (noTarget && name !== "mv"), ...whole(sources), ...(noTarget ? {} : { unlessFolder: true }) });
             for (const suffix of suffixes)
                 writes.push({ text: t.text + suffix.text, source: t.source + suffix.source, ...(noTarget ? {} : { unlessFolder: true }) });
             if (noTarget)
@@ -347,7 +349,7 @@ function copyWrites(name, args) {
                     }
                     const how = parents || relative ? "path" : "name";
                     const base = { target: t, source: s, how, ...(always ? { always } : {}), ...(rsync ? { ifSourceFolder: true } : {}) };
-                    writes.push({ ...l, tree: recursive, lands: base });
+                    writes.push({ ...l, tree: recursive, ...whole([s]), lands: base });
                     for (const suffix of suffixes)
                         writes.push({ text: l.text + suffix.text, source: l.source + suffix.source, lands: { ...base, suffix } });
                 }

@@ -211,9 +211,9 @@ const foldPath = (rel) => pathKey(rel);
  * project's own files matched by name (ROADMAP.md, orchid.config.json: the `partial` rules) are not
  * it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
  */
-function protectedHit(rel, kind, mainCheckout, outside = false) {
+function protectedHit(rel, kind, mainCheckout, outside = false, partialAt = "any") {
     const folded = foldPath(rel);
-    return PROTECTED.find((p) => !(outside && p.partial) && p.match(folded, kind, mainCheckout));
+    return PROTECTED.find((p) => !(outside && p.partial) && !(partialAt === "top" && p.partial && folded.includes("/")) && p.match(folded, kind, mainCheckout));
 }
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
 const isTop = (rel, name) => foldPath(rel) === foldName(name);
@@ -275,8 +275,8 @@ function relativeTo(file, root, worktree) {
  * whole here. `file` is absolute, or relative when Orchid cannot tell where the command runs: it
  * is then judged by its name.
  */
-export function shellWriteProblem(file, scope) {
-    return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+export function shellWriteProblem(file, scope, relative = "unplaced") {
+    return refuseUnresolvable(() => shellWriteProblemIn(file, scope, relative));
 }
 /** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
 function refuseUnresolvable(judge) {
@@ -289,12 +289,16 @@ function refuseUnresolvable(judge) {
         throw e;
     }
 }
-function shellWriteProblemIn(file, scope) {
+function shellWriteProblemIn(file, scope, relative) {
     const device = deviceProblem(file);
     if (device)
         return device;
+    const placed = path.isAbsolute(file) || relative === "checkout";
     const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
-    const hit = protectedHit(rel, scope.kind, mainCheckout, outside);
+    // The checkout's own ROADMAP.md and orchid.config.json are at its top (round 16), as editProblem and
+    // protectedChange read them: docs/ROADMAP.md is the project's own file. A path Orchid can't place
+    // (relative to an unknown folder) may be the top one.
+    const hit = protectedHit(rel, scope.kind, mainCheckout, outside, placed ? "top" : "any");
     return hit ? hit.why(rel) : undefined;
 }
 /**

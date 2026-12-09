@@ -1,13 +1,14 @@
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
-import { mayHave } from "../shell/options.js";
+import { mayHave, surelyHas } from "../shell/options.js";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { pathKey } from "./real-path.js";
 import { programWrites, WRITERS } from "./writes.js";
 /** Nothing else on the line changes the disk. */
-export const STEADY = { disturbed: () => false, linkedAt: () => false };
+export const STEADY = { disturbed: () => false, linkedAt: () => false, relinked: () => false, through: () => [], changers: [] };
 const NONE = { anywhere: false, names: [], linksAnywhere: false, links: [] };
 const ANYWHERE = { anywhere: true, names: [], linksAnywhere: false, links: [] };
 /** Wrappers: the walk visits the command they run on its own; the wrapper itself writes nothing. */
@@ -75,7 +76,8 @@ export function diskEffect(words, dir, dynamic = [], sources = words) {
     const args = argsOf(words, dynamic, sources);
     let written;
     // Every word that may be a name: one bash may turn into an option counts as a name too.
-    if (name === "mkdir" || name === "touch")
+    const makes = name === "mkdir" || name === "touch";
+    if (makes)
         written = args.filter((a) => a.made || mayExpand(a.source) || !a.text.startsWith("-"));
     else if (Object.hasOwn(WRITERS, name) && !NAMES_UNKNOWN.has(name)) {
         const w = programWrites(name, args);
@@ -86,14 +88,69 @@ export function diskEffect(words, dir, dynamic = [], sources = words) {
     else
         return ANYWHERE;
     const names = [];
+    const landed = [];
     for (const a of written) {
-        const n = nameOf(a, dir);
-        if (n === undefined)
+        const found = nameOf(a, dir);
+        if (found === undefined)
             return ANYWHERE;
+        // A folder another's contents land in (`cp -R dist/. out/`) changes under it: anything there, as a glob's names.
+        const n = a.contents ? found.map((x) => ({ ...x, broad: true })) : found;
         names.push(...n);
+        const target = a.lands === undefined && !a.contents;
+        // mv's own sources are removed, not made; a target only folders' contents land in is a folder, no link.
+        if (target && name === "mv" && a.unlessFolder === undefined && a.tree === undefined && a.treeIf === undefined)
+            continue;
+        if (target && !written.some((w) => w.lands))
+            continue;
+        landed.push(...n);
     }
     const linker = name === "ln" || name === "mv" || name === "rsync" || (name === "cp" && mayHave("cp", args, CP_LINKS));
-    return { anywhere: false, names, linksAnywhere: false, links: linker ? names : [] };
+    if (!linker)
+        return { anywhere: false, names, linksAnywhere: false, links: [], ...(makes ? { makes } : {}) };
+    if (name === "ln")
+        return { anywhere: false, names, linksAnywhere: false, links: lnLinks(written, args, dir) };
+    // cp, mv and rsync make a link only by copying one, or a folder that may hold one (round 16:
+    // `mv a.md b.md && cp b.md c.md` reads no link). A source that is a plain file now is no link unless
+    // another command of the line may change it, which the line decides (LineDisk).
+    const moved = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+    const plain = moved.length > 0 && moved.every((src) => plainFile(src, dir));
+    const sourceNames = plain ? moved.flatMap((src) => nameOf(src, dir) ?? []) : [];
+    return { anywhere: false, names, linksAnywhere: false, links: landed.map((name) => ({ name })), ...(plain ? { linksIfChanged: sourceNames } : {}) };
+}
+/**
+ * The links ln makes, each with where it leads when the target is written out (round 16: `ln -s dist d
+ * && ls d` reads dist). A symbolic link's target is read from the link's own folder (with -r, from
+ * where ln runs); a hard link is the file named. Undefined where Orchid can't tell: a target bash may
+ * rewrite, more than one, or options whose reading differs.
+ */
+function lnLinks(written, args, dir) {
+    const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
+    const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
+    const relative = surelyHas("ln", args, ["-r", "--relative"]);
+    const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+    const sources = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+    return written.flatMap((w) => {
+        const names = nameOf(w, dir) ?? [];
+        const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
+        const at = w.made || mayExpand(w.source) ? UNKNOWN : expandPath(dir, w.text);
+        const target = !known || source === undefined || source.made || mayExpand(source.source) || at === UNKNOWN ? UNKNOWN : expandPath(symbolic && !relative ? path.dirname(at) : dir, source.text);
+        return names.map((name) => (target === UNKNOWN || names.length !== 1 ? { name } : { name, at, to: target }));
+    });
+}
+/** Whether a source word names a plain file now, no link and no folder: one bash leaves as written, placed. */
+function plainFile(word, dir) {
+    if (word.made || mayExpand(word.source) || dir === UNKNOWN)
+        return false;
+    const p = expandPath(dir, word.text);
+    if (p === UNKNOWN)
+        return false;
+    try {
+        const st = lstatSync(p);
+        return st.isFile() && !st.isSymbolicLink();
+    }
+    catch {
+        return false;
+    }
 }
 /** A redirect's effect: the file it writes (never a link: bash writes through one that is there). */
 function redirectEffect(op, target, dir) {
@@ -105,6 +162,10 @@ function redirectEffect(op, target, dir) {
 /** Whether one name is the other or lies under it (segment by segment); `either`: in both directions. */
 function under(inner, outer) {
     return outer.length <= inner.length && outer.every((s, i) => s === inner[i]);
+}
+function sameName(a, b) {
+    const eq = (x, y) => x.length === y.length && x.every((s, i) => s === y[i]);
+    return eq(a.raw, b.raw) || eq(a.norm, b.norm);
 }
 function related(a, b, either) {
     const forms = (n) => [n.raw, n.norm];
@@ -120,25 +181,34 @@ export class LineDisk {
     constructor(command, cwd, options = {}) {
         let group = -1;
         let last;
-        const add = (effect, at) => {
+        const add = (effect, at, text) => {
             // Every view of one command (`env cp ...` and `cp ...`) shares its Where: one command.
             if (at === undefined || at !== last)
                 group++;
             last = at;
-            this.events.push({ group, effect });
+            this.events.push({ group, effect, text });
         };
         try {
             walkCommands(command, cwd, (words, at, _depth, dynamic, _patterns, sources) => {
-                add(diskEffect(words, at.dir, dynamic, sources), at);
+                add(diskEffect(words, at.dir, dynamic, sources), at, words.join(" ").slice(0, 80));
                 return undefined;
             }, () => undefined, 0, (r, at) => {
-                add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir), undefined);
+                add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir), undefined, `${r.op} ${r.target.text}`);
                 return undefined;
             }, undefined, options);
         }
         catch {
             // A line the walk can't read: everything may change (the checkers refuse it anyway).
-            this.events.push({ group: -2, effect: { ...ANYWHERE, linksAnywhere: true } });
+            this.events.push({ group: -2, effect: { ...ANYWHERE, linksAnywhere: true }, text: "" });
+        }
+        // A copy of plain files makes links only where another command may change a source first.
+        for (const e of this.events) {
+            const sources = e.effect.linksIfChanged;
+            if (!sources)
+                continue;
+            const changed = this.events.some((o) => o.group !== e.group && (o.effect.anywhere || o.effect.names.some((m) => sources.some((n) => related(n, m, true)))));
+            if (!changed)
+                e.effect = { ...e.effect, links: [] };
         }
     }
     /** Whether any command on the line may change the disk. */
@@ -151,15 +221,47 @@ export class LineDisk {
         if (!effects.some((e) => e.anywhere || e.names.length || e.linksAnywhere))
             return STEADY;
         const name = (abs) => (abs === UNKNOWN ? undefined : { raw: segs(abs), norm: segs(path.resolve(abs)), broad: false });
+        const through = (abs, tree = false) => {
+            const n = name(abs);
+            const out = [];
+            for (const e of effects) {
+                if (e.linksAnywhere)
+                    out.push(undefined);
+                for (const l of e.links) {
+                    if (n !== undefined && !related(n, l.name, tree || l.name.broad))
+                        continue;
+                    // A glob's or a folder's contents are under the folder, never the folder itself: read alone, it is no link.
+                    if (n !== undefined && l.name.broad && !tree && sameName(n, l.name))
+                        continue;
+                    if (n === undefined || l.at === undefined || l.to === undefined) {
+                        out.push(undefined);
+                        continue;
+                    }
+                    // Through it (`d/x` with d a link to dist is dist/x), or, for a link under a folder read whole, all of its target.
+                    const rel = path.relative(path.resolve(l.at), path.resolve(abs));
+                    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)))
+                        out.push({ path: path.join(l.to, rel), whole: false });
+                    else if (tree || l.name.broad)
+                        out.push({ path: l.to, whole: true });
+                    else
+                        out.push(undefined);
+                }
+            }
+            return out;
+        };
         return {
             disturbed: (abs) => {
                 const n = name(abs);
                 return n === undefined || effects.some((e) => e.anywhere || e.names.some((m) => related(n, m, true)));
             },
-            linkedAt: (abs, tree = false) => {
+            relinked: (abs) => {
                 const n = name(abs);
-                return effects.some((e) => e.linksAnywhere || (n !== undefined && e.links.some((m) => related(n, m, tree || m.broad))));
+                // mkdir and touch make a folder or an empty file, or leave one there as it is: no link, nothing new under it.
+                return n === undefined || effects.some((e) => e.anywhere || (!e.makes && e.names.some((m) => related(n, m, true))));
             },
+            linkedAt: (abs, tree = false) => through(abs, tree).length > 0,
+            through,
+            changers: [...new Set(this.events.filter((e) => e.group !== group && (e.effect.anywhere || e.effect.names.length > 0)).map((e) => e.text).filter((t) => t !== ""))],
         };
     }
     /** The view from every command at once (a checker that does not walk the line event by event). */
