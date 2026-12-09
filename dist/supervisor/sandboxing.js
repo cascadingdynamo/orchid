@@ -46,8 +46,8 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
         mkdirSync(d, { recursive: true });
     // With a forge, the place starts from main as last verified with it (#89); the daemon verifies
     // before starting the supervisor and on every land pass.
-    const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
-    ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
+    const verified = config.github?.repo || config.forge ? lastVerified(ledger) : undefined;
+    ensureOrchestratorPlace(ledger, root, baseOf(config), remoteOf(config), verified);
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
     return planSandbox(root, config, support, ledger, env);
 }
@@ -162,7 +162,7 @@ export function before(root, place, config, ledger, tell) {
         const head = worktreeHead(root, place);
         // One listing of the latest snapshots serves every place in this pass (#193).
         const latest = latestSnapshots(root);
-        const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
+        const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
         snapshotWorked(ledger, place);
         // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
         // can delete another's place; what it held a moment before is kept.
@@ -218,12 +218,12 @@ export function backupTick(ledger, root, config, now = new Date()) {
     for (const p of places) {
         if (!existsSync(p))
             continue;
-        if (backupNow(root, p, { now, maxFileMb: config.backups.maxFileMb, onRebuild: (why) => ledger.logEvent("backup.index_rebuilt", { place: p, why }, "supervisor") })?.stored)
+        if (backupNow(ledger, root, p, { now, maxFileMb: config.backups.maxFileMb, onRebuild: (why) => ledger.logEvent("backup.index_rebuilt", { place: p, why }, "supervisor") })?.stored)
             n++;
     }
     const day = now.toISOString().slice(0, 10);
     if (ledger.getSetting("backups.pruned") !== day) {
-        pruneBackups(root, config.backups.retentionDays, now);
+        pruneBackups(ledger, root, config.backups.retentionDays, now);
         ledger.setSetting("backups.pruned", day);
     }
     return n;

@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "../fs/stamp-cache.js";
-import { withFileLock } from "../fs/file-lock.js";
+import { withLease } from "../ledger/lease.js";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
     if (raw === undefined)
@@ -105,15 +105,17 @@ export function worktreeHead(root, worktree) {
 }
 const tipsFile = (root) => path.join(backupDir(root), "orchid-tips.json");
 /**
- * backup.git's lock between Orchid's processes (#324): the daemon, each hook process and `orchid
- * undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under it, with
- * the refs it describes: a prune that deletes a saved tip and drops its record cannot interleave
- * with a save that read the record before and writes it back after (the record would come back
- * naming a ref that is gone, and that tip would not be saved again until its branch moved). The
- * prune's gc runs under it too, so it never deletes objects a fetch has written and not yet named.
+ * backup.git's lease between Orchid's processes (#324, #369): the daemon, each hook process and
+ * `orchid undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under
+ * it, with the refs it describes: a prune that deletes a saved tip and drops its record cannot
+ * interleave with a save that read the record before and writes it back after (the record would
+ * come back naming a ref that is gone, and that tip would not be saved again until its branch
+ * moved). The prune's gc runs under it too, so it never deletes objects a fetch has written and
+ * not yet named. A row in the project's ledger (src/ledger/lease.ts), which every one of those
+ * processes holds; the git runs outside any ledger transaction.
  */
-function withBackupLock(root, fn) {
-    return withFileLock(path.join(backupDir(root), "orchid-backup.lock"), fn);
+function withBackupLease(ledger, fn) {
+    return withLease(ledger, "backup", fn);
 }
 function readSavedTips(root) {
     try {
@@ -129,9 +131,9 @@ function readSavedTips(root) {
  * Save every branch and tag tip of the main repository that changed since the last save, under
  * refs/tips/<stamp>/..., so a rewritten or deleted branch's old commits stay reachable here.
  */
-export function saveTips(root, now = new Date()) {
+export function saveTips(ledger, root, now = new Date()) {
     ensureBackup(root);
-    return withBackupLock(root, () => saveTipsLocked(root, now));
+    return withBackupLease(ledger, () => saveTipsLocked(root, now));
 }
 function saveTipsLocked(root, now) {
     const current = currentTips(root);
@@ -394,15 +396,15 @@ function refExists(root, ref) {
     }
 }
 /** Snapshot the worktree and save the tips: what runs before an agent's command and on the timer. */
-export function backupNow(root, worktree, options = {}) {
-    saveTips(root, options.now);
+export function backupNow(ledger, root, worktree, options = {}) {
+    saveTips(ledger, root, options.now);
     return worktree ? snapshotWorktree(root, worktree, options) : undefined;
 }
 /** Drop snapshots and saved tips older than the retention, then let git drop what nothing names. */
-export function pruneBackups(root, retentionDays, now = new Date()) {
+export function pruneBackups(ledger, root, retentionDays, now = new Date()) {
     if (!existsSync(backupDir(root)))
         return 0;
-    return withBackupLock(root, () => pruneLocked(root, retentionDays, now));
+    return withBackupLease(ledger, () => pruneLocked(root, retentionDays, now));
 }
 function pruneLocked(root, retentionDays, now) {
     const cutoff = now.getTime() - retentionDays * 86_400_000;
