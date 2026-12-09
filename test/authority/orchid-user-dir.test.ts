@@ -12,7 +12,7 @@ import { defaultAccountDbPath } from "../../src/streams/account.js";
 import { defaultJobsDbPath, osProcessProbe } from "../../src/jobs/queue.js";
 import { dashboardLinkFile, launcherFile } from "../../src/dashboard-link.js";
 import { clearRunningUserDir, orchidEnvFile, recordRunningUserDir } from "../../src/setup/env.js";
-import { stubHome, tempDir } from "../helpers.js";
+import { stubHome, tempDir, NO_SUCH_PID } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
 const realPlatform = process.platform;
@@ -265,7 +265,7 @@ describe("trusting the running Orchid's record (#303)", () => {
 
   it("is ignored when its Orchid is gone, and the doctor calls it stale", () => {
     const { home, dir } = recorded();
-    writeRecord(home, { dir, pid: 2 ** 22 + 12345, token: null });
+    writeRecord(home, { dir, pid: NO_SUCH_PID, token: null });
     expect(runningUserDir(home)).toBeUndefined();
     expect(readRunningRecord(home)).toMatchObject({ state: "stale", dir });
   });
