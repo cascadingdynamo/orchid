@@ -156,9 +156,11 @@ head. The hold applies to `orchid stream merge` run by you too.
 
 Which code feeds a security or authority decision is listed once, with a reason per entry, in
 `src/docs/review-coverage.ts` (the shell reader, the git safety code, the sandbox and backups,
-private files and the share check, besides the areas above). A test holds Orchid's own map to it:
-every file it covers sits in a before-merge area, and every `src/` file sits in some area, so a
-new file or area can't go unheld (#340).
+private files, owner checks and the share check, besides the areas above), and any `src/` file
+that uses a gate primitive listed there (an owner or caller check, the dashboard's access check,
+the CI verdict, the sandbox plan) counts too. A test holds Orchid's own map to it: every such file
+sits in a before-merge area, and every `src/` file sits in some area, so a new file or area can't
+go unheld (#340).
 
 - `orchid next` asks the orchestrator for the reviewer. It registers it with
   `--review <stream>`, which makes the reviewer's worktree at the PR's head, and the brief says
