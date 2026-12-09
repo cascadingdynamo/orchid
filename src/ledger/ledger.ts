@@ -40,6 +40,21 @@ export interface Agent {
   kind: string;
 }
 
+/**
+ * An agent id is a name, never a path: it becomes a folder (its cache), a socket's file name and a
+ * part of settings keys (#106). Letters, digits, `_`, `.` and `-`, starting with a letter or digit,
+ * no `..`, at most 64 characters.
+ */
+export const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** Why `id` is not an agent id, or undefined. */
+export function agentIdProblem(id: string): string | undefined {
+  // Orchid's own askers ("heal:T7", "supervisor") are never an agent's id, whoever registers it (#317).
+  if (isReservedTag(id)) return `Agent id ${JSON.stringify(id.slice(0, 80))} is reserved for Orchid's own askers (an id with ":", ${RESERVED_NAMES.join(", ")}, or a name starting with "owner"). Pick a plain id, or leave out --id.`;
+  if (!AGENT_ID_PATTERN.test(id) || id.includes("..")) return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
+  return undefined;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -367,8 +382,8 @@ export class Ledger {
     assertOneOf(status, AGENT_STATUSES, "agent status");
     return this.db.transaction(() => {
       const id = input.id ?? this.nextAgentId(input.role);
-      // Orchid's own askers ("heal:T7", "supervisor") are never an agent's id, whoever registers it (#317).
-      if (isReservedTag(id)) throw new Error(`Agent id "${id}" is reserved for Orchid's own askers (an id with ":", or ${RESERVED_NAMES.join(", ")}). Pick a plain id, or leave out --id.`);
+      const bad = agentIdProblem(id);
+      if (bad) throw new Error(bad);
       if (this.getAgent(id)) throw new Error(`Agent ${id} already exists`);
       const ts = this.ts();
       this.db

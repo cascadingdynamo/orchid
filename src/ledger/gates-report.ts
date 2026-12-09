@@ -36,6 +36,7 @@ export const GATES: Record<string, { protects: string; neverOffer?: NeverOffer }
   selfcheck: { protects: "work called done before each Done when line is mapped to a test", neverOffer: "verification" },
   close_verify: { protects: "an issue closed with points the verifier has not checked", neverOffer: "verification" },
   evidence: { protects: "work called done without a passing test run on its final commit", neverOffer: "verification" },
+  evidence_command: { protects: "evidence from a passing command that isn't the project's test command, such as `true`" },
   repro: { protects: "a bug reported without a reproduced failure", neverOffer: "verification" },
   docs: { protects: "code changing while the docs that describe it go stale" },
   doc_read: { protects: "an agent reading a whole long doc instead of the section it needs" },
