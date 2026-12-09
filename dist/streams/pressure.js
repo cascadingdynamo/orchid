@@ -37,10 +37,15 @@ const ACTIONABLE = new Set(["changes", "findings", "ci-failed", "stale-head", "t
 const EXTERNAL = new Set(["ci-queued", "ci-running", "review-pending", "owner"]);
 export const isActionable = (k) => ACTIONABLE.has(k);
 const waitKey = (stream) => `land.wait:${stream}`;
-function readWait(ledger, stream) {
+function readWait(ledger, stream, now = Date.now()) {
     try {
         const v = JSON.parse(ledger.getSetting(waitKey(stream)) ?? "null");
-        return v && typeof v.pr === "number" && Array.isArray(v.kinds) ? { ...v, files: Array.isArray(v.files) ? v.files : [] } : undefined;
+        if (!v || typeof v.pr !== "number" || !Array.isArray(v.kinds))
+            return undefined;
+        const seen = Date.parse(v.seen ?? "");
+        if (now !== undefined && !(now - seen <= STALE_PASSES * LAND_PASS_MS))
+            return undefined;
+        return { ...v, files: Array.isArray(v.files) ? v.files : [] };
     }
     catch {
         return undefined;
@@ -52,7 +57,8 @@ function readWait(ledger, stream) {
  * once per head (`files` given, as in tests, skips git).
  */
 export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files) {
-    const old = readWait(ledger, stream);
+    // Any age: a PR that waited while no pass ran has still waited since then.
+    const old = readWait(ledger, stream, undefined);
     const head = pr.headSha ?? "";
     const same = old && old.pr === pr.number && old.head === head;
     const kinds = [...new Set(waits.map((w) => w.kind))];
@@ -71,10 +77,18 @@ export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files
         actionableSince: actionable ? (same && old.actionableSince) || at : undefined,
         externalSince: external ? (same && old.externalSince) || at : undefined,
         files: changed,
+        seen: at,
     };
     ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
-/** A merged or dropped stream waits on nothing. */
+/**
+ * The land pass refreshes a record on every pass (every LAND_PASS_MS). One not refreshed for
+ * STALE_PASSES passes is from a pass that no longer runs (landing turned off, the pass failing)
+ * and is ignored, so an old wait never holds work forever.
+ */
+export const LAND_PASS_MS = 5 * 60_000;
+const STALE_PASSES = 3;
+/** A merged, dropped or closed PR's stream waits on nothing. */
 export function clearWait(ledger, stream) {
     ledger.setSetting(waitKey(stream), undefined);
 }
@@ -124,7 +138,7 @@ export function integrationPressure(ledger, config, now = Date.now()) {
         const pr = savedPr(ledger, s.id);
         if (!pr)
             continue;
-        const rec = readWait(ledger, s.id);
+        const rec = readWait(ledger, s.id, now);
         const known = rec && rec.pr === pr.number ? rec : undefined;
         const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [] };
         if (holdsSlot(ledger, s)) {
@@ -168,13 +182,14 @@ export function blockedBy(ledger, task, p) {
     return undefined;
 }
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+/** The norm in plain words: "about 2 PRs waiting". */
+const usual = (b) => plural(Math.max(1, Math.round(b)), "PR", "PRs");
 /** The status lines about integration pressure: at most one sentence each for stuck and outside waits. */
 export function pressureLines(p) {
     const out = [];
     const n = p.stuck.length;
     if (p.on) {
-        out.push(`Finishing first: ${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes or a long wait (usually ${fmt(p.history.baseline)} ${p.history.baseline === 1 ? "waits" : "wait"} at a time here), so new work in their files waits${p.finishingNeeded ? ` and ${plural(p.finishingNeeded, "slot is", "slots are")} kept for their fix rounds` : ""}; other work still starts.`);
+        out.push(`Finishing first: ${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck, and this project usually has about ${usual(p.history.baseline)} waiting, so new work in their files waits${p.finishingNeeded ? ` and ${plural(p.finishingNeeded, "slot is", "slots are")} kept to fix them` : ""}. Other work still starts.`);
     }
     else if (n) {
         out.push(`${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes or a long wait, so new work in ${n === 1 ? "its files waits until it lands" : "their files waits until they land"}; other work still starts.`);
@@ -185,9 +200,13 @@ export function pressureLines(p) {
     }
     return out;
 }
+/** Why a new stream can't take the free slots: they are kept for fix rounds on stuck PRs. */
+export function floorReason(p, free) {
+    return `${free === 1 ? "the free slot is" : `the ${free} free slots are`} kept to fix ${plural(p.finishingNeeded, "stuck PR", "stuck PRs")} of Orchid's (${p.stuck.filter((w) => w.state === "actionable").map((w) => `#${w.pr}`).join(", ")}), so new work waits until one is fixed or lands`;
+}
 /** How a finished stream's wait reads in a stream list: CI capacity apart from review. */
-export function waitLabel(ledger, stream) {
-    const rec = readWait(ledger, stream.id);
+export function waitLabel(ledger, stream, now = Date.now()) {
+    const rec = readWait(ledger, stream.id, now);
     const pr = savedPr(ledger, stream.id);
     const kinds = rec && pr && rec.pr === pr.number ? rec.kinds : [];
     if (kinds.includes("changes") || kinds.includes("findings"))

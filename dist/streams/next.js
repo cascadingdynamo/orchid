@@ -9,7 +9,7 @@ import { holdReason, slotsReason } from "./usage-hold.js";
 import { accountAllows, accountFromEnv } from "./account.js";
 import { readText } from "../text/lines.js";
 import { taskOrder } from "../ledger/rank.js";
-import { blockedBy, integrationPressure, pressureLines } from "./pressure.js";
+import { blockedBy, floorReason, integrationPressure, pressureLines } from "./pressure.js";
 import { savedPr } from "./work-state.js";
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
@@ -60,15 +60,17 @@ export function activeEditor(ledger, streamId, except) {
  */
 export function reportClaim(ledger, config, root, account, now = Date.now(), pressure) {
     const p = pressure ?? integrationPressure(ledger, config, now);
+    const open = ledger.listStreams().filter((s) => holdsSlot(ledger, s)).length;
     const claim = {
         root,
         name: path.basename(root),
-        open: ledger.listStreams().filter((s) => holdsSlot(ledger, s)).length,
+        open,
         wanting: unstreamedReady(ledger).some((t) => !blockedBy(ledger, t, p)),
         share: p.on ? config.usage.share * Math.min(1, p.history.baseline / p.stuck.length) : config.usage.share,
         priority: config.usage.priority,
         maxStreams: config.maxStreams,
-        finishing: p.on ? p.finishingNeeded : 0,
+        // Never more than the project could run itself; accountAllows also bounds it by its fair share.
+        finishing: p.on ? Math.min(p.finishingNeeded, Math.max(0, config.maxStreams - open)) : 0,
     };
     account.claim(claim, now);
     return { ...claim, updated: new Date(now).toISOString() };
@@ -111,9 +113,10 @@ export function canOpen(ledger, config, lane, options = {}) {
         return { ok: false, reason: slotsReason(streams.length, budget, config.maxStreams, config.usage, lane, config.hookCommand), budget };
     }
     // Each stuck PR Orchid can act on will need a slot for its fix round: those stay free.
-    const floor = pressure.on ? pressure.finishingNeeded : 0;
+    // Critical work is never held by the floor (its exception, as for the overlap check).
+    const floor = pressure.on && !options.critical ? pressure.finishingNeeded : 0;
     if (floor && budget.cap - streams.length - floor <= 0) {
-        return { ok: false, reason: `the free slot${budget.cap - streams.length === 1 ? " is" : "s are"} kept for fix rounds: ${pressureLines(pressure)[0]}`, budget };
+        return { ok: false, reason: floorReason(pressure, budget.cap - streams.length), budget };
     }
     const min = config.lanes[lane]?.min ?? 0;
     if (inLane(lane) < min)
@@ -132,7 +135,7 @@ export function canOpen(ledger, config, lane, options = {}) {
     if (account && options.root) {
         const me = reportClaim(ledger, config, options.root, account, Date.now(), pressure);
         const claims = account.claims();
-        const shared = accountAllows(me, claims, accountTotal(ledger, config, claims, account));
+        const shared = accountAllows(me, claims, accountTotal(ledger, config, claims, account), { critical: options.critical });
         if (!shared.ok)
             return { ok: false, reason: shared.reason, budget };
     }
@@ -239,7 +242,8 @@ export function nextWork(ledger, config, orchidDir, root) {
     // (a fix round) goes before one that has none, after critical work (#319).
     const finishing = (c) => (pressure.on && savedPr(ledger, c.stream.id) ? 0 : 1);
     const crit = (c) => (c.task.severity === "critical" ? 0 : 1);
-    candidates.sort((a, b) => crit(a) - crit(b) || finishing(a) - finishing(b) || byRank(a.task, b.task));
+    // Without pressure the order is taskOrder's alone (interrupted work first).
+    candidates.sort((a, b) => (pressure.on ? crit(a) - crit(b) || finishing(a) - finishing(b) : 0) || byRank(a.task, b.task));
     if (candidates[0]) {
         const { stream, task } = candidates[0];
         return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };

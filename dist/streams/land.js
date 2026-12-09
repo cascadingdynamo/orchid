@@ -10,7 +10,7 @@ import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStream
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
-import { recordWait } from "./pressure.js";
+import { clearWait, recordWait } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
 /** Tasks whose risk tier means the owner approves the landing. */
 export function highRiskTasks(ledger, stream) {
@@ -279,8 +279,9 @@ export async function landReady(env) {
                     ? { stream: s.id, action: "merged", pr: r.pr?.number, lines: [`Merged PR #${r.pr?.number} for ${s.id} into ${baseOf(config)}.`, ...r.after] }
                     : { stream: s.id, action: "waiting", pr: r.pr?.number, lines: r.problems, waits: r.waits };
                 // What integration pressure reads (pressure.ts): why this PR waits, by kind, every pass.
+                // A closed PR holds nothing: only an open one's wait counts.
                 if (!r.merged && r.pr)
-                    recordWait(ledger, env, s.id, r.pr, r.waits);
+                    (r.pr.state === "open" ? recordWait(ledger, env, s.id, r.pr, r.waits) : clearWait(ledger, s.id));
             }
         }
         catch (err) {
