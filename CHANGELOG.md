@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 - 2026-12-09
+
+### Fixed
+
+- **tests:** Host- and load-independent tests, with a time budget guard (#354, #218, #336, #344, #320, #193) (#356) (06473db)
+- **git:** A failed git read is a failure, never 'nothing changed' (#322, #307) (#359) (ff7736a)
+- **tests:** Hook timeouts follow the time budget (#373) (4c6d5fe)
+
 ## 0.5.1 - 2026-12-09
 
 ### Fixed
