@@ -1,4 +1,5 @@
 import type { Ledger } from "../ledger/ledger.js";
+import { MIGRATIONS, schemaVersionOf } from "../ledger/schema.js";
 import { activeEditor } from "../streams/next.js";
 import type { ModelRole, Tier } from "./config.js";
 import { modelLabel } from "./label.js";
@@ -130,8 +131,20 @@ export interface ModelShown {
   reason: string | null;
 }
 
+/** The schema version that has the model columns (the session-models migration). */
+const MODELS_SCHEMA = MIGRATIONS.findIndex((m) => m.name === "session-models") + 1;
+
+/**
+ * Whether the ledger records models yet. A ledger opened read-only before it is migrated
+ * (`orchid status --no-reconcile`, #332) has no model columns, and shows no models.
+ */
+function recordsModels(ledger: Ledger): boolean {
+  return schemaVersionOf(ledger.db) >= MODELS_SCHEMA;
+}
+
 /** The orchestrator's model: its latest session's. */
 export function orchestratorModel(ledger: Ledger): ModelShown | undefined {
+  if (!recordsModels(ledger)) return undefined;
   const row = ledger.db.prepare("SELECT model, model_reason FROM sessions WHERE role = 'orchestrator' AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get() as
     | { model: string; model_reason: string | null }
     | undefined;
@@ -144,6 +157,7 @@ export function orchestratorModel(ledger: Ledger): ModelShown | undefined {
  * inherits its model): the orchestrator's model is shown once, not repeated on every stream.
  */
 export function streamModel(ledger: Ledger, stream: string): ModelShown | undefined {
+  if (!recordsModels(ledger)) return undefined;
   const editor = activeEditor(ledger, stream);
   if (!editor) return undefined;
   const row = ledger.db.prepare("SELECT model, model_reason FROM sessions WHERE agent_id = ? AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get(editor.id) as

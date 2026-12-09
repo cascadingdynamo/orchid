@@ -236,9 +236,11 @@ describe("PreToolUse hook", () => {
     const home = tempDir();
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ models: {}, requireLedgerEntryForAgents: false }));
     const spawn = { tool_name: "Agent", tool_input: { subagent_type: "feature-dev:code-reviewer", prompt: "Review." } };
-    // Nothing sets a subagent model: a plain spawn passes, supervised (FORCE on) or not.
+    // Nothing sets a subagent model: a plain spawn passes, supervised (FORCE on) or not. Supervised,
+    // the orchestrator starts only Explore and Plan subagents (#106).
+    const explore = { tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "Look." } };
     expect(decision((await hook(repo, "pre-tool-use", spawn, { HOME: home })).out)).toBeUndefined();
-    expect(decision((await hook(repo, "pre-tool-use", spawn, { HOME: home, ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" })).out)).toBeUndefined();
+    expect(decision((await hook(repo, "pre-tool-use", explore, { HOME: home, ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" })).out)).toBeUndefined();
     // Supervised, the environment Claude Code gives its hooks must hold subagents to the model.
     const unforced = await hook(repo, "pre-tool-use", spawn, { HOME: home, ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: "haiku" });
     expect(decision(unforced.out)).toBe("deny");
