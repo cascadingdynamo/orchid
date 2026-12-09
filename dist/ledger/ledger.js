@@ -646,9 +646,13 @@ export class Ledger {
      * (streamPlaceProblem). A merged or dropped stream's branch and place are free again.
      */
     requireClaim(claim, place, make = false) {
-        const problem = placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make, place });
+        const problem = this.claimProblem(claim, place, make);
         if (problem)
             throw new Error(problem);
+    }
+    /** The rule's answer for `claim` against the live streams and opens being made: why not, or undefined. */
+    claimProblem(claim, place, make = false) {
+        return placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make, place });
     }
     /**
      * Why stream `claim.id` may not have this branch and place, or undefined when it may
@@ -878,9 +882,37 @@ export class Ledger {
         const streams = this.db.prepare("SELECT id, status FROM streams").all();
         return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
     }
-    /** Put a task's or stream's status back as it was before a forged owner action. For the watch only. */
-    restoreStatus(table, id, status) {
-        this.db.prepare(`UPDATE ${table} SET status = ? WHERE id = ?`).run(status, id);
+    /** Put a task's status back as it was before a forged owner action. For the watch only. */
+    restoreTaskStatus(id, status) {
+        this.db.prepare("UPDATE tasks SET status = ? WHERE id = ?").run(status, id);
+    }
+    /**
+     * Put a stream's status back as it was before a forged owner action, by the place-and-branch
+     * rule (#374; #317 class 5). Putting back a merged or dropped stream to a live status revives it:
+     * its branch and place are judged in the same write transaction as the write, so a stream that
+     * took them while it was dead keeps them. Then nothing is written and `refused` says why, with
+     * the stream holding them (`holder`) and whether that is by its branch or its place. For the watch only.
+     */
+    restoreStreamStatus(id, status) {
+        const first = this.getStream(id);
+        const ahead = first ? streamClaimOf(first, { status: status }) : undefined;
+        // What git says about the place is read now, before the transaction (never under the write lock).
+        const place = ahead ? this.placeFor(ahead) : undefined;
+        return this.db.transaction(() => {
+            const before = this.getStream(id);
+            if (!before)
+                return {};
+            const claim = streamClaimOf(before, { status: status });
+            const refused = claim ? this.claimProblem(claim, place) : undefined;
+            if (refused) {
+                const byBranch = this.branchHolder(id, claim.branch);
+                const byPlace = claim.worktree ? this.placeHolder(id, claim.worktree) : undefined;
+                const holder = byBranch ? { id: byBranch, branch: claim.branch } : byPlace ? { id: byPlace, place: claim.worktree } : undefined;
+                return holder ? { refused, holder } : { refused };
+            }
+            this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);
+            return {};
+        })();
     }
     /** Put a question's answer fields back as they were (no row before: open, unanswered). For the watch only. */
     restoreAnswer(id, row) {
