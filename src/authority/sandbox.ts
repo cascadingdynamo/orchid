@@ -1,9 +1,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
+import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
@@ -419,6 +421,104 @@ export interface PlanInput {
   places?: string[];
   /** One agent session's own sandbox (#106): see SessionSandbox. */
   session?: SessionSandbox;
+  /**
+   * Plugin folders the session reports loading (its init message, #266). The enabled plugins in
+   * installed_plugins.json are added either way; skillReadPaths keeps only plugin code.
+   */
+  plugins?: string[];
+}
+
+/** The folders under ~/.claude/plugins that hold plugin code; the rest (data/, the plugin lists) stays hidden. */
+const PLUGIN_CODE = ["cache", "marketplaces", "synced"];
+
+/**
+ * What commands may read inside Claude Code's hidden folder, read-only (#264): ~/.claude/skills and
+ * the folders of the plugins the session loads, so a skill's bundled scripts run. A plugin folder
+ * counts only strictly inside one of PLUGIN_CODE, judged where it really leads (the sandbox binds a
+ * link's target), so no entry can show transcripts, credentials, plugin data or anything outside.
+ */
+export function skillReadPaths(root: string, home: string, plugins: string[] = []): string[] {
+  const claude = path.join(home, ".claude");
+  const real = tryReal;
+  const claudeReal = real(claude);
+  if (!claudeReal) return [];
+  const inside = (p: string, dir: string) => p.startsWith(dir + path.sep);
+  const out: string[] = [];
+  const skills = path.join(claude, "skills");
+  if (real(skills) === path.join(claudeReal, "skills")) out.push(skills);
+  const areas = PLUGIN_CODE.map((a) => path.join(claudeReal, "plugins", a));
+  for (const dir of [...enabledPluginDirs(root, home), ...plugins]) {
+    const at = real(path.resolve(dir));
+    if (at && areas.some((a) => inside(at, a))) out.push(at);
+  }
+  return [...new Set(out)];
+}
+
+/** Error text that means a file could not be read. */
+const READ_FAILED = /No such file|cannot access|can't open|cannot find|not found|does not exist/i;
+/** Absolute or ~/ paths in a piece of text. */
+const PATH_WORDS = /(?<![\w.\-/~$])(?:~(?=\/)|\/)[^\s'"`:;,()<>|&]+/g;
+
+/** A redirect and its target (`>`, `>>`, `2>`, `&>`, `>|`). */
+const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
+/** A `tee` and its arguments, up to the end of its command. */
+const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
+
+/**
+ * Path functions for judging what the sandbox sees. The OS sandbox exists only on Linux and macOS
+ * (sandboxSupport), so its paths and the commands inside it are POSIX on every host: judging them with
+ * the host's `path` would turn `/home/u/x` into `C:\\home\\u\\x` on Windows and match nothing (#317, class 4).
+ */
+const posix = path.posix;
+
+/** A path the sandbox hid from a command (hiddenRead). */
+export interface HiddenHit {
+  path: string;
+  /** The denied folder that covers it. */
+  folder: string;
+  /** Whether an error line named it; false when only the command did. */
+  inError: boolean;
+  /**
+   * Whether the command itself names it, or a folder above it inside `folder` (after ~ and $HOME are
+   * expanded). False means the path came only from text the command printed, such as a file, a web
+   * page or a log, which the agent does not control.
+   */
+  named: boolean;
+  /** What the command did with it: write for a redirect or tee target, read otherwise. */
+  access: "read" | "write";
+}
+
+/**
+ * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
+ * a path that a denied folder covers and no allowed read does. The path comes from the error lines
+ * themselves when they name any, so a failure elsewhere is never blamed on a hidden path the command
+ * only wrote to; only when they name none, the paths the command reads (redirect and tee targets
+ * left out). Of several hidden paths, one the command names comes first (#296).
+ */
+export function hiddenRead(command: string, output: string, fs: { denyRead: string[]; allowRead: string[] }, home = os.homedir()): HiddenHit | undefined {
+  const errors = output.split(LINE_BREAK).filter((l) => READ_FAILED.test(l));
+  if (!errors.length) return undefined;
+  const expand = (word: string) => posix.resolve(word.startsWith("~") ? posix.join(home, word.slice(1)) : word);
+  // $HOME and ${HOME}, bare or in quotes, become `~/`, never the home path itself: a home with a space,
+  // quote or other path-word break would lose the read. expand() joins the real home later. Plain text,
+  // no quote tracking: it may over-match, which only alerts more (#321 tracks reading quoting properly).
+  const cmd = command.replace(/"?\$(?:HOME(?!\w)|\{HOME\})"?\/?/g, "~/");
+  const targets = [...(cmd.match(REDIRECT) ?? []), ...(cmd.match(TEE) ?? [])];
+  const writes = targets.flatMap((t) => t.match(PATH_WORDS) ?? []).map(expand);
+  const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
+  const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
+  const inError = inErrors.length > 0;
+  const under = (p: string, dir: string) => p === dir || p.startsWith(dir + posix.sep);
+  const hits: HiddenHit[] = [];
+  for (const p of inError ? inErrors : reads) {
+    const folder = fs.denyRead.find((d) => under(p, d));
+    if (!folder || fs.allowRead.some((a) => under(p, a))) continue;
+    const names = (list: string[]) => list.some((c) => under(p, c) && under(c, folder));
+    const read = names(reads);
+    const write = !read && names(writes);
+    hits.push({ path: p, folder, inError, named: read || write, access: write ? "write" : "read" });
+  }
+  return hits.find((h) => h.named) ?? hits[0];
 }
 
 /**
@@ -503,7 +603,8 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const run = session ? [path.join(root, ".orchid", "run")] : [];
   const denyRead = [...withTargets(credentialPaths(planEnv, home)), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
   // Claude Code sources its shell snapshot from ~/.claude before each command.
-  const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...(session ? [session.socket] : [])];
+  // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
+  const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];
   return {
     mode: "sandboxed",
     env,

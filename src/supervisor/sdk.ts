@@ -1,5 +1,6 @@
-import { query, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type HookCallbackMatcher, type HookEvent, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { sandboxSupport, type SandboxSettings, type SandboxSupport } from "../authority/sandbox.js";
+import { skillNameOf } from "../skills/skills.js";
 import {
   AsyncQueue,
   type ContextUsage,
@@ -42,7 +43,92 @@ export function sdkOptions(options: StartOptions): Options {
   if (options.tools) sdkOptions.tools = options.tools;
   // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
   if (options.sandbox) sdkOptions.sandbox = options.sandbox;
+  const hooks = sessionHooks(options);
+  if (Object.keys(hooks).length) sdkOptions.hooks = hooks;
   return sdkOptions;
+}
+
+/**
+ * In-process hooks for what canUseTool never sees. Claude Code 2.1.339 allows the Skill tool itself
+ * (no canUseTool call), but fires PreToolUse for it: probed with SDK 0.3.336, a project skill's
+ * call logged \`Skill {"skill":...}\` in PreToolUse and nothing in canUseTool (#263). The hooks only
+ * watch; they never decide, so a failure in one changes nothing about what runs.
+ */
+function sessionHooks(options: StartOptions): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {};
+  const onSkill = options.onSkill;
+  if (onSkill) {
+    hooks.PreToolUse = [
+      {
+        matcher: "Skill",
+        hooks: [
+          async (input) => {
+            if (input.hook_event_name === "PreToolUse" && input.tool_name === "Skill") {
+              const name = skillNameOf((input.tool_input ?? {}) as Record<string, unknown>);
+              if (name) onSkill(name, { agentId: input.agent_id });
+            }
+            return { continue: true };
+          },
+        ],
+      },
+    ];
+  }
+  const afterBash = options.afterBash;
+  if (afterBash) {
+    // A failing command fires PostToolUseFailure (its error text), one that exits 0 fires PostToolUse.
+    const after = (event: "PostToolUse" | "PostToolUseFailure"): HookCallbackMatcher[] => [
+      {
+        matcher: "Bash",
+        hooks: [
+          async (input) => {
+            if ((input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") || input.tool_name !== "Bash") return { continue: true };
+            const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
+            const failure = input.hook_event_name === "PostToolUseFailure";
+            const output = failure ? input.error : bashOutput(input.tool_response);
+            const note = afterBash(command, output, { agentId: input.agent_id, failed: failure || exitedNonZero(input.tool_response) });
+            return note ? { continue: true, hookSpecificOutput: { hookEventName: event, additionalContext: note } } : { continue: true };
+          },
+        ],
+      },
+    ];
+    hooks.PostToolUse = after("PostToolUse");
+    hooks.PostToolUseFailure = after("PostToolUseFailure");
+  }
+  return hooks;
+}
+
+/** Display text from Claude Code, made safe to store and show: no control characters, bounded. */
+const clean = (v: unknown, max = 300) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").slice(0, max);
+
+/**
+ * What a session loaded, from its init message (#266), checked against SDK 0.3.336's SDKSystemMessage:
+ * `skills` (names as the Skill tool takes them), `plugins` (name, path), `mcp_servers` (name, status)
+ * and `plugin_errors` (plugin, type, message; absent when there are none). The issue called these
+ * plugin warnings. Only names, paths and statuses are kept: never a server's config.
+ */
+export function loadedFromInit(message: { skills?: unknown; plugins?: unknown; mcp_servers?: unknown; plugin_errors?: unknown }): NonNullable<Extract<SessionEvent, { type: "init" }>["loaded"]> {
+  const list = <T>(v: unknown) => (Array.isArray(v) ? (v as T[]) : []);
+  return {
+    skills: list<unknown>(message.skills).map((n) => clean(n, 200)).filter(Boolean),
+    plugins: list<{ name?: unknown; path?: unknown }>(message.plugins).map((p) => ({ name: clean(p?.name, 200), path: clean(p?.path, 1000) })).filter((p) => p.name),
+    mcpServers: list<{ name?: unknown; status?: unknown }>(message.mcp_servers).map((m) => ({ name: clean(m?.name, 200), status: clean(m?.status, 40) })).filter((m) => m.name),
+    pluginErrors: list<{ plugin?: unknown; type?: unknown; message?: unknown }>(message.plugin_errors).map((e) => ({ plugin: clean(e?.plugin, 200), type: clean(e?.type, 60), message: clean(e?.message) })),
+  };
+}
+
+/** Whether a Bash result that reached PostToolUse still reports a non-zero exit code. */
+function exitedNonZero(response: unknown): boolean {
+  const r = response as { exitCode?: unknown; exit_code?: unknown; returnCode?: unknown } | undefined;
+  const code = r && typeof r === "object" ? (r.exitCode ?? r.exit_code ?? r.returnCode) : undefined;
+  return typeof code === "number" && code !== 0;
+}
+
+/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
+function bashOutput(response: unknown): string {
+  if (typeof response === "string") return response;
+  const r = response as { stdout?: unknown; stderr?: unknown } | undefined;
+  if (r && (typeof r.stdout === "string" || typeof r.stderr === "string")) return [r.stdout, r.stderr].filter((x) => typeof x === "string").join("\n");
+  return JSON.stringify(response ?? "");
 }
 
 class SdkSession implements OrchestratorSession {
@@ -85,7 +171,7 @@ class SdkSession implements OrchestratorSession {
   private translate(message: SDKMessage): void {
     switch (message.type) {
       case "system":
-        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
+        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version, loaded: loadedFromInit(message) });
         else if (message.subtype === "compact_boundary") {
           this.output.push({
             type: "compacted",

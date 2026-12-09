@@ -25,6 +25,10 @@ Doctor reads the shell Claude Code gives agents (its newest shell snapshot) and 
 startup files put a relative folder such as `.` on PATH, or make `cd` a function, as zoxide and rvm
 do ([Who may do what](authority.md)).
 
+Doctor gives each MCP server that failed to start and each plugin that did not load cleanly in the
+last supervised session its own line, with the command to check it. That line is the only place
+they show: Orchid records each change in the ledger but posts nothing to #alerts.
+
 Setup asks two questions about credit lines, with yes recommended: keep Claude Code's lines
 (Co-Authored-By, "Generated with Claude Code") in commits and PRs, and add a "via Orchid" line
 to the PRs and releases Orchid creates. The answers go to `attribution` in

@@ -1,12 +1,13 @@
 import type { SandboxSettings, SandboxSupport } from "../authority/sandbox.js";
+import type { SessionLoaded } from "../skills/skills.js";
 /**
  * The slice of a Claude session the supervisor drives. The Agent SDK adapter and
  * the scripted fake both implement it, so the supervisor is tested offline.
  */
 
 export type SessionEvent =
-  /** The session is up. `sessionId` is Claude's id for it. */
-  | { type: "init"; sessionId: string; claudeVersion?: string }
+  /** The session is up (Claude Code says so at each turn's start). `sessionId` is Claude's id for it; `loaded`, what it loaded (#266). */
+  | { type: "init"; sessionId: string; claudeVersion?: string; loaded?: Omit<SessionLoaded, "session" | "at"> }
   /** Assistant text from the orchestrator itself (not from its subagents). */
   | { type: "text"; text: string }
   /**
@@ -84,6 +85,19 @@ export interface StartOptions {
    * servers load in supervised sessions just as in a plain \`claude\`.
    */
   settingSources?: ("user" | "project" | "local")[];
+  /**
+   * Told before every Skill tool call, from an in-process PreToolUse hook (the SDK's \`hooks\`).
+   * Claude Code allows the Skill tool itself and never asks canUseTool about it (checked against
+   * SDK 0.3.336 and Claude Code 2.1.339), so this is how the supervisor learns which skill a
+   * session, or one of its subagents (\`agentId\`), is running.
+   */
+  onSkill?: (skill: string, context: { agentId?: string }) => void;
+  /**
+   * Told after every Bash call, with its output (in-process PostToolUse and PostToolUseFailure
+   * hooks). `failed`: the call failed (PostToolUseFailure, or a non-zero exit). What it returns is
+   * added to the agent's context: the sandbox's note on a read it hid (#264).
+   */
+  afterBash?: (command: string, output: string, context: { agentId?: string; failed: boolean }) => string | undefined;
   /** Answers every permission request the session would otherwise prompt for. */
   canUseTool?: (tool: string, input: Record<string, unknown>, context: { agentId?: string }) => Promise<ToolPermission>;
 }

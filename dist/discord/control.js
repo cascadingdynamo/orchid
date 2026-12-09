@@ -21,7 +21,7 @@ import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-ho
 import { warningLine } from "../ledger/warnings.js";
 import { DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
 import path from "node:path";
-import { listSkills, skillsEmbeds } from "../skills/skills.js";
+import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
@@ -1939,6 +1939,7 @@ export class ControlBot {
                     orchidPlugin: path.join(orchidRoot(), "plugin"),
                     required: loadConfig(root).requiredPlugins,
                     filter: options.filter ? String(options.filter) : undefined,
+                    loaded: readLoaded(this.options.project.ledger),
                 });
                 return reply("", { embeds: skillsEmbeds(report) });
             }
