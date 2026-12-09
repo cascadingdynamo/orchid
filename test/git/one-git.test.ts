@@ -69,6 +69,8 @@ describe("one way to run git", () => {
       "update/update.ts": ["cmd"],
       // The keeper starts the daemon: node itself.
       "cli/app.ts": ["process.execPath"],
+      // The share check's worker: Orchid's own scan script, forked with node (#288).
+      "ledger/artifact-scan.ts": ["file"],
     };
     // A child_process function passed on as a value, with its reason: the forge CLI's runner (gh, glab).
     const VALUE_USES: Record<string, string[]> = { "forge/cli.ts": ["const exec = promisify(execFile);"] };
