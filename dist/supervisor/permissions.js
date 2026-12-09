@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { foundFolderWord, handed, programWrites, runnerCommands, sedReads } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
-import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
+import { agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine } from "../authority/index.js";
@@ -836,7 +836,7 @@ function reachable(context, config) {
     const project = context.root ? agentReach(context.root, projectWritable(context.root, extraWrite)) : extraWrite.map((p) => expandHome(p));
     return [...project, context.worktree, context.cwd].filter((p) => !!p);
 }
-const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
+const READERS = READ_TOOLS;
 /**
  * A Glob tool pattern as a glob source (src/shell/glob.ts), read wider than the tool reads it (#226
  * round 7): `\\x` (an escape there) may be any one character, an extglob's `@( ) !( ) +( )` any
@@ -943,6 +943,10 @@ export function decidePermission(tool, input, context, config) {
         const over = targets.find(([, judged]) => judged === undefined);
         if (over)
             return { allow: false, reason: overReason(over[0], braceWords(over[0]) === undefined ? "braces" : "glob") };
+        // Other processes' environments hold their session keys and secrets: no read tool goes there.
+        const proc = readToolProcessProblem(tool, input, context.cwd ?? context.root ?? process.cwd());
+        if (proc)
+            return { allow: false, reason: proc };
     }
     if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool))
         return { allow: true };
