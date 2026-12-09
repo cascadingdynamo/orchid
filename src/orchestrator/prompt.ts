@@ -9,12 +9,21 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
 import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
-import { getIntent, intentTag } from "../direction/intent.js";
+import { awaitedIntents, getIntent, intentTag, openSections } from "../direction/intent.js";
+import { ownerAnswered } from "../authority/index.js";
+import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
+import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Ledger } from "../ledger/ledger.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
+
+/** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
+export function spawnTaskId(ledger: Ledger, input: Record<string, unknown>): string | undefined {
+  const id = AGENT_TAG_PATTERN.exec(`${String(input.description ?? "")}\n${String(input.prompt ?? "")}`)?.[1];
+  return (id && ledger.getAgent(id)?.task_id) || undefined;
+}
 
 /**
  * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
@@ -112,8 +121,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     `  stream from \`${cmd} review brief <stream>\` alone; \`${cmd} next\` says when. Never give them the author's notes or plan.`,
     "- Mechanisms earn their place (docs/decisions/2026-12-07-mechanisms-earn-their-place.md):",
     ...mechanismRules(cmd).map((r) => `  - ${r}`),
-    "- A request for a feature is a need, not a design. Add it with `--kind feature` (a large task gets the same):",
-    "  its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier",
+    "- The owner talks with you about the software; not every message is a request. Read what they mean in context: an",
+    "  idea (\"wouldn't it be cool if...\") invites exploration; a concern invites discussion or a proportionate look; \"what",
+    "  do you think\" invites analysis and honest disagreement; agreement is agreement with the assessment, not by itself a",
+    "  go-ahead. These phrases show intentions; they are not matching rules. When the owner says to build it, or their intent",
+    "  to build is otherwise clear, plan and build within the usual boundaries without asking for formal wording. While",
+    `  discussing, help shape the idea: challenge assumptions, name implications, check what exists and what was decided (\`${cmd} recall\`,`,
+    `  \`${cmd} docs find\`), and when it settles, offer the concrete requirements. Don't turn discussion into tasks, issues or`,
+    "  questions until the owner's intent to act is clear; if you can't tell, ask in your reply, not through a question card.",
+    "- Once the owner's intent to act is clear, a request for a feature is a need, not a design. Add it with",
+    "  `--kind feature` (a large task gets the same): its plan carries a spec (Problem, Extends, Acceptance criteria AC1..., Non-goals, Assumed reading, Easier",
     `  next time; \`${cmd} spec template\`). Search for what exists to extend first. When the request can be read two`,
     "  ways, write the reading you chose under Assumed reading and go on; ask the human one question only when the",
     "  other reading would change the design. If Easier next time names a foundation worth doing first, add it with",
@@ -130,12 +147,17 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  The outcome is implement, explore further, or don't build: nothing follows automatically, and a direction the owner",
     "  approves becomes a normal task through the normal workflow.",
     `- Read docs by section, not whole: \`${cmd} docs find <topic>\` returns only the matching part.`,
-    `- Before deciding or redoing something, \`${cmd} recall <topic>\`: what was already decided, answered or tried.`,
+    `- Before deciding, redoing or asking about something, \`${cmd} recall <topic>\`: what was already decided, answered or tried.`,
+    "  If a recorded answer or decision covers it, act on it and cite it.",
     `- When the owner asks for something at a time ("every friday, summarize"), add it: \`${cmd} schedule add "<when>" <sweep|summary|what to do>\`.`,
     `- Nothing is deleted: \`${cmd} archive <paths> --reason "..."\` asks the owner, and files move to .archive/. New decisions: \`${cmd} adr add\` checks for duplicates; \`${cmd} decisions check\` finds pairs to merge.`,
     `- One decision record per decision. To change or add to one, amend it: \`${cmd} adr amend <n> --text "..."\`; never file`,
     "  a second ADR for the same task or topic (adr add refuses while one is open). A real replacement uses --supersedes <n>.",
     `- Skills: project know-how only, named orchid-<name>, extend before adding, at most the cap. Draft in .orchid/skills/drafts/<name>/SKILL.md and \`${cmd} skill propose\`; the owner approves.`,
+    "- Ask the owner only when it matters: at a boundary (security, permissions, spending, a release, purpose or scope,",
+    "  relaxing a required check) or when the other reading would change the design. Settle routine, reversible choices",
+    "  inside approved scope yourself and record why (the plan, a stream note or an ADR). An answered decision is not asked",
+    "  again unless something changed; then the new question says what changed.",
     `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`,
     "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), poll with",
     "  --options and --expires <hours> for something that can wait (no votes means nothing is picked), or action with",
@@ -178,7 +200,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
       "",
       `Turned on by ${idle.by} at ${idle.since}. Answer the owner as usual; start no development. Orchid refuses new`,
       "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
-      `finishes. File what the owner asks for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
+      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
     );
   }
 
@@ -211,7 +233,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     );
   }
 
-  const firstPlan = firstPlanSection(project.ledger, cmd);
+  const firstPlan = firstPlanSection(project.ledger, cmd, openSections(root, config.roadmap).length);
   if (firstPlan.length) parts.push("", ...firstPlan);
 
   // Roadmap sections with no task, listed by name every time the prompt is built, so seeding does
@@ -241,26 +263,70 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   return parts.join("\n") + "\n";
 }
 
+const BUG_REPORT_LINES = [
+  "- The owner's answer is a bug report. Draft the fix first, and pass `--lane fix` on the task that fixes it: the fix lane starts even when",
+  "  usage pacing opens only the fix lane. Pass it only on the fix: any other task the answer asks for stays in the feature lane. Put nothing before the fix:",
+  "  Orchid's own setup checks (doctor, tests, docs check, health baseline) are no task and no dependency; the fix's checks cover them.",
+];
+
 /**
  * The first plan (#97): while no release goal is set, or pieces are still open, the orchestrator
  * drafts the plan as pieces from the owner's answers, and the owner accepts each on its own.
+ * `openSections` counts the roadmap's (and TODO.md's) open sections; undefined when not known.
+ * Required, so a caller that knows the count cannot leave it out by mistake.
  */
-export function firstPlanSection(ledger: Ledger, cmd: string): string[] {
+export function firstPlanSection(ledger: Ledger, cmd: string, openSections: number | undefined): string[] {
   const goals = listGoals(ledger);
   const pieces = listPieces(ledger);
   const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
   if (goals.length && !open.length) return [];
-  const purpose = getPurpose(ledger);
   const release = getIntent(ledger, "release");
+  const bugReport = !!release && isBugReport(release.text);
+  const purpose = getPurpose(ledger);
   const out = getIntent(ledger, "out-of-scope");
-  const waiting = ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("intent:"));
+  // Open, or answered and not applied yet: both are still coming (#211).
+  const awaited = awaitedIntents(ledger);
   const lines = ["## The first plan", ""];
   lines.push(`- Purpose: ${purpose ? purpose.sentence : "not set yet"}.`);
   lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
   if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
-  if (!release && waiting.some((q) => q.agent_id === intentTag("release"))) {
-    lines.push("", `Wait for the owner's answers (questions ${waiting.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.`);
+  else {
+    const given = awaited.find((q) => q.agent_id === intentTag("out-of-scope") && ownerAnswered(q));
+    if (given) lines.push(`- Out of scope: the owner has answered (question #${given.id}); Orchid applies it within a minute, and it shows here then.`);
+  }
+  // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
+  // The reminder keeps to the first plan, like the guard: once a task piece is accepted, only a first-plan piece still open brings it back.
+  if (bugReport && firstPlanOpen(ledger, pieces)) {
+    lines.push(...BUG_REPORT_LINES);
+    // Which piece of the first plan is the fix, and what to do about it: one decision from piece state and lane (fix-lane.ts).
+    lines.push(...fixLaneAdvice(ledger, pieces));
+  }
+  if (!release && awaited.some((q) => q.agent_id === intentTag("release"))) {
+    const answered = awaited.filter(ownerAnswered);
+    lines.push(
+      "",
+      `Wait for the owner's answers (questions ${awaited.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.` +
+        (answered.length ? ` The owner has answered ${answered.map((q) => `#${q.id}`).join(", ")}: Orchid applies the answers within a minute, and they show here then.` : ""),
+    );
     return lines;
+  }
+  // No answer about the next release, and none awaited (a project setup or adopt never asked, #211):
+  // Orchid does not ask (#285). The open roadmap sections are the owner's intent, and the piece
+  // questions below are where the owner checks the plan. With none open, there is nothing to plan from.
+  if (!release && openSections === 0) {
+    lines.push(
+      "",
+      "There is no answer about the next release, none is coming, and ROADMAP.md (or TODO.md) has no open section. Draft nothing:",
+      "wait for the owner's request, and ask nothing meanwhile.",
+    );
+    return lines;
+  }
+  if (!release) {
+    lines.push(
+      "",
+      "The open sections of ROADMAP.md (or TODO.md) stand for the owner's intent: there is no answer about the next release, and",
+      "none is coming. Draft from those sections, keeping to what they say, and ask nothing first; each piece question is the owner's check.",
+    );
   }
   lines.push(
     "",

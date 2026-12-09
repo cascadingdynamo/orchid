@@ -1,4 +1,5 @@
 import { execRunner } from "../forge/cli.js";
+import { laneFor } from "../streams/lane.js";
 import { foundBy } from "../direction/record.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
 export function isNotFound(err) {
@@ -321,7 +322,8 @@ export async function syncIssues(ledger, source, label) {
         if (!task) {
             if (issue.state === "closed")
                 continue;
-            task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
+            // A lane:<x> label decides; else an issue labelled bug, or titled as one, is fix work (#241).
+            task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane: laneFor({ lane, labels: issue.labels, wording: [issue.title] }), severity, milestone: issue.milestone ?? undefined });
             const priority = priorityLabel(issue.labels);
             if (priority !== undefined)
                 task = ledger.updateTask(task.id, { priority });

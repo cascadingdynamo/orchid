@@ -21,7 +21,8 @@ function documents(ledger, config, root, orchidDir) {
         docs.push({ source: "answer", ref: `#${q.id}`, when: q.answered_at ?? q.created_at, title: q.text, body: `answer: ${q.answer}`, more: `${cmd} recall --show answer:#${q.id}` });
     }
     const tasks = new Map(ledger.listTasks().map((t) => [t.id, t]));
-    for (const e of ledger.eventsSince(0)) {
+    // Only the two kinds it indexes: reading every event would also read one row per Discord post.
+    for (const e of [...ledger.eventsSince(0, "warning.overridden"), ...ledger.eventsSince(0, "run.finished")]) {
         const p = e.payload;
         if (e.kind === "warning.overridden") {
             docs.push({ source: "reason", ref: String(p.id ?? ""), when: e.ts, title: `${p.rule ?? "warning"} gone past${p.task ? ` on ${p.task}` : ""}`, body: `${p.reason ?? ""} ${p.message ?? ""} ${p.file ?? ""}`, more: `${cmd} recall --show reason:${p.id ?? ""}` });

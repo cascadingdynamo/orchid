@@ -12,7 +12,7 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
+import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerStartRefusal } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -55,6 +55,7 @@ import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree 
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
@@ -91,7 +92,7 @@ import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
 import type { Ask } from "../setup/wizard.js";
-import { healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
+import { escalateRatchet, escalationTag, healthOn, healthRecord, isSpike, ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
@@ -451,8 +452,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         opts.task ??= opts.verify ?? opts.reproduce;
       }
       // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-      const workerTask = opts.task ? p.ledger.getTask(opts.task) : undefined;
-      if (opts.role === "worker" && idleHeld("starting a worker", !!workerTask && isFixWork(workerTask))) {
+      const idle = opts.role === "worker" && me().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root).hookCommand) : undefined;
+      if (idle) {
+        p.ledger.logEvent("idle.refused", { what: "starting a worker" });
+        deps.err(idle);
         taskExit = 1;
         return;
       }
@@ -644,16 +647,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
         const failures = ratchetFailures(p.ledger, id);
         deps.err(`Refused: ${result.reason} ${refusalAdvice(id, mode === "strict")} (${failures} of ${config.retryBudget} tries used.)`);
-        if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === `ratchet-escalation:${id}`)) {
-          const q = p.ledger.askQuestion({
-            agent_id: `ratchet-escalation:${id}`,
-            kind: "choose",
-            text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
-            // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
-            options: ["Re-plan the task", "Grant an exception", "Drop it"],
-            recommend: "Re-plan the task",
-            why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
-          });
+        if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === escalationTag(id))) {
+          const q = escalateRatchet(p.ledger, task, failures, result.reason ?? "");
           p.ledger.updateTask(id, { status: "blocked" });
           deps.err(`${id} is blocked and the owner is asked (question #${q.id}).`);
         }
@@ -734,9 +729,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const q = p.ledger.askQuestion({
       agent_id: `followups:${parentId}`,
       text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
-      options: ["Carry on", "Drop the follow-ups", "I'll look"],
-      recommend: "I'll look",
-      why: `${children.length} follow-ups on one task usually means its scope grew; worth a look before more pile up.`,
+      // A re-plan is an outcome Orchid carries out; "I'll look" hands the review back to the owner (#285 F4).
+      options: ["Re-plan with the follow-ups", "Carry on", "Drop the follow-ups", "I'll look"],
+      recommend: "Re-plan with the follow-ups",
+      why: `${children.length} follow-ups on one task usually means its scope grew; a re-plan folds them into its plan, so the scope is checked once.`,
     });
     p.ledger.updateTask(parentId, { status: "blocked" });
     p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });
@@ -769,7 +765,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--ref <roadmapRef>", "roadmap section this task comes from")
     .option("--depends <ids>", "comma-separated task ids", list)
     .option("--owner <agentId>")
-    .option("--lane <lane>", "fix or feature", "feature")
+    .option("--lane <lane>", "fix or feature (default: fix for a bug report, else feature)")
     .addOption(new Option("--severity <severity>").choices(SEVERITIES))
     .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
     .option("--parent <id>", "the task this one follows up")
@@ -791,7 +787,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const agent = me().kind !== "owner";
       // An agent's task goes where admission says (inbox, or planned roadmap work); it never picks ready.
       if (agent && opts.status && opts.status !== "inbox") requireOwner(me(), "task.status");
-      const idleInbox = agent && idleHolds(open().ledger, opts.lane === "fix");
+      // With no --lane, a bug report is fix work (#241): its title, or --serves bug:<proof>.
+      const lane = laneFor({ lane: opts.lane ? checkLane(opts.lane, loadConfig(open().paths.root).lanes) : undefined, wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined });
+      const idleInbox = agent && idleHolds(open().ledger, lane === "fix");
       let status = (opts.status as TaskStatus | undefined) ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
       let stream: string | undefined = opts.stream;
       if (!stream && opts.area) {
@@ -836,7 +834,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         depends_on: opts.depends,
         owner_agent: opts.owner,
         status,
-        lane: opts.lane,
+        lane,
         severity: opts.severity as Severity | undefined,
         priority: opts.priority,
         parent,
@@ -1309,6 +1307,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--force", "owner only: open even over the cap (logged)")
     .action(async (name: string, opts) => {
       const p = open();
+      opts.lane = checkLane(opts.lane, loadConfig(p.paths.root).lanes);
       // A fix stream still opens when the roadmap is done (#130): decided by its tasks alone, every
       // one of them fix work (the --lane flag says nothing about what the stream will do).
       const fixTask = (id: string) => {

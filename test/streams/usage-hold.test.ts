@@ -320,7 +320,7 @@ describe("only the owner changes what Orchid may spend (#232 review)", () => {
 
   it("names the forged owner action's effects that cannot be put back", async () => {
     const { OWNER_ONLY } = await import("../../src/authority/index.js");
-    expect(OWNER_ONLY["usage.free"]).toBe("Only the owner turns spending freely on or off. Ask with `orchid question ask`.");
+    expect(OWNER_ONLY["usage.free"]).toBe("Only the owner turns spending freely on or off. If your work needs it, ask with `orchid question ask`.");
   });
 
   it("never lets spending freely last past a week, whatever a reading says", () => {

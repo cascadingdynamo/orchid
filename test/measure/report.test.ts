@@ -80,6 +80,24 @@ describe("renderReport", () => {
     expect(md.slice(md.indexOf("## t1-word-count"))).toBe(EXPECTED);
   });
 
+  it("adds an owner-load table where the ledger kept one, with the take rate as context (#285 F7)", () => {
+    const load = { questionsByKind: { confirm: 2, choose: 1 }, refusedRepeats: 1, inboxClicks: 4, reminders: 1, posts: 37, pushes: 0, medianAnswerMinutes: 2.5, tasksHeld: 2 };
+    const runs = [run("orchid", 1, { passed: 9, failed: 0, regFailed: 0, rework: [0, 1], interventions: 6, wallMin: 40, t: transcript(tokens(1, 1, 1, 1)), ledger: ledger({ questionsAnswered: 3, recommendationTaken: 2, ownerLoad: load }) })];
+    const md = renderReport(runs);
+    expect(md).toContain(
+      [
+        "Owner load (from the ledger)",
+        "",
+        "| Arm | Run | Questions by kind | Refused repeats | Inbox clicks | Reminders | Discord posts | Pushes | Median ask to answer | Tasks held by a question | Recommendation taken |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| orchid | 1 | choose 1, confirm 2 | 1 | 4 | 1 | 37 | 0 | 2.5 min | 2 | 2 of 3 |",
+      ].join("\n"),
+    );
+    expect(CAVEATS.join(" ")).toContain("The recommendation take rate is context only");
+    // Runs collected before the owner-load line was kept show none.
+    expect(renderReport(RUNS)).not.toContain("Owner load (from the ledger)");
+  });
+
   it("uses no verdict or target words, whatever the numbers", () => {
     const md = renderReport(RUNS) + renderReport([]);
     expect(md).not.toMatch(/\b(better|worse|best|worst|wins?|winner|loser|outperform\w*|faster|slower|cheaper|improve\w*|degrad\w*|target|threshold|goal|good|bad|pass(ed)? the bar)\b/i);

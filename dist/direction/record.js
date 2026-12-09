@@ -1,3 +1,4 @@
+import { laneFor } from "../streams/lane.js";
 import { workState } from "../streams/work-state.js";
 import { NEXT_RELEASE } from "./goals.js";
 const KEY = (task) => `task.serves:${task}`;
@@ -26,7 +27,7 @@ export function addFoundTask(ledger, input, serves) {
         title: input.title,
         status: "inbox",
         milestone: NEXT_RELEASE,
-        ...(input.lane ? { lane: input.lane } : {}),
+        lane: laneFor({ lane: input.lane, wording: [input.title], serves }),
         ...(input.stream_id ? { stream_id: input.stream_id } : {}),
         ...(input.roadmap_ref ? { roadmap_ref: input.roadmap_ref } : {}),
         ...(input.parent ? { parent: input.parent } : {}),

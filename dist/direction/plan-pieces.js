@@ -4,6 +4,7 @@ import { draftPlan } from "../ledger/plans.js";
 import { getGoal, goalKey, NEXT_RELEASE, setGoal } from "./goals.js";
 import { getIntent } from "./intent.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { recordServes, setFoundBy } from "./record.js";
 /** Open piece questions at once: few enough to answer in one sitting. */
 export const PIECE_BATCH = 5;
@@ -61,6 +62,14 @@ function refuseCommandWording(p) {
             throw new Error(`Refused: the piece's wording asks the owner to run a command (${command.slice(0, 80)}). The owner runs none; reword it without the command.`);
     }
 }
+/**
+ * A goal piece as it holds its name: one the owner accepted lets go of it once the owner dropped
+ * that goal (`goal drop`), so the goal can be proposed again as a new piece (#211).
+ */
+function goalPieceHolding(ledger, name) {
+    const p = getPiece(ledger, goalPieceId(name));
+    return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
+}
 function refuseTaken(p, what) {
     if (!p)
         return;
@@ -84,7 +93,7 @@ export function proposeGoal(ledger, input, by) {
     if (purpose && !input.servesPurpose?.trim())
         throw new Error(`Say how ${name} serves the purpose ("${shortPurpose(purpose)}"): --serves-purpose "<one line>".`);
     const id = goalPieceId(name);
-    const before = getPiece(ledger, id);
+    const before = goalPieceHolding(ledger, name);
     refuseTaken(before, `the goal "${name}"`);
     refuseCap(ledger, before);
     const draft = {
@@ -104,12 +113,16 @@ export function proposeGoal(ledger, input, by) {
     ledger.logEvent("piece.proposed", { id, kind: "goal", name, text: p.text }, by);
     return p;
 }
-/** Propose a task piece under a goal that is proposed or set. */
+/**
+ * Propose a task piece under a goal that is proposed or set. `lane` is the drafter's choice, checked
+ * against the built-in lanes and `lanes` (orchid.config.json's). Once accepted, its task's lane is fixed.
+ */
 export function proposeTask(ledger, input, by) {
     const task = input.task.trim();
     const title = input.title.trim();
     if (!task || !title)
         throw new Error("A task needs an id and a title.");
+    const lane = input.lane?.trim() ? checkLane(input.lane, input.lanes) : undefined;
     if (ledger.getTask(task))
         throw new Error(`There is already a task ${task}.`);
     const goal = getGoal(ledger, input.goal);
@@ -117,8 +130,11 @@ export function proposeTask(ledger, input, by) {
     if (!goal) {
         if (!goalPiece)
             throw new Error(`No goal "${input.goal}" is proposed or set. Propose it first: orchid plan propose-goal "${input.goal}".`);
+        // Dropped as a piece, or accepted and later dropped with `goal drop`: no task goes under it.
         if (goalPiece.status === "dropped")
             throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
+        if (goalPiece.status === "accepted")
+            throw new Error(`The owner dropped the goal "${goalPiece.name}" after accepting it; no task goes under it until it is accepted again: propose it again only if the owner asks for it.`);
     }
     const id = taskPieceId(task);
     const before = getPiece(ledger, id);
@@ -131,6 +147,7 @@ export function proposeTask(ledger, input, by) {
         text: clean(input.text),
         goal: goal?.name ?? goalPiece.name,
         task,
+        ...(lane ? { lane } : {}),
         why: clean(input.why),
         status: "draft",
         by,
@@ -255,15 +272,21 @@ function reworded(p, wording) {
 /**
  * Accept one piece. The goal or task and the piece's state are written in one transaction, so a
  * crash cannot leave a task without its accepted piece (which the next pass would mark dropped).
- * The task's plan file is drafted after it.
+ * The task's plan file is drafted after it; if that fails, the piece stays accepted (its task exists),
+ * and the failure is logged: the plan check asks for the plan when the task moves on.
  */
 function accept(ledger, p, q, paths, by) {
     const out = ledger.db.transaction(() => acceptInLedger(ledger, p, q, by))();
     if (out.outcome === "accepted" && p.kind === "task") {
         const task = ledger.getTask(p.task);
-        const plan = draftPlan(paths.orchidDir, paths.root, paths.roadmap, task);
-        if (plan.created)
-            ledger.logEvent("plan.drafted", { task: task.id, path: plan.path }, by);
+        try {
+            const plan = draftPlan(paths.orchidDir, paths.root, paths.roadmap, task);
+            if (plan.created)
+                ledger.logEvent("plan.drafted", { task: task.id, path: plan.path }, by);
+        }
+        catch (err) {
+            ledger.logEvent("plan.draft_failed", { task: task.id, error: err.message }, by);
+        }
     }
     return out;
 }
@@ -292,12 +315,22 @@ function acceptInLedger(ledger, p, q, by) {
         ledger.logEvent("piece.skipped", { id: p.id, reason, question: q.id }, by);
         return { piece: next, outcome: "skipped", question: q.id, reason };
     }
-    const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name });
+    const task = ledger.addTask({ id: p.task, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(p) });
     setFoundBy(ledger, task.id, "owner");
     recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
     const next = save(ledger, { ...p, status: "accepted" });
     ledger.logEvent("piece.accepted", { id: p.id, kind: "task", task: task.id, goal: goal.name, question: q.id, answered_at: q.answered_at }, by);
     return { piece: next, outcome: "accepted", question: q.id };
+}
+/**
+ * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task's
+ * title reads as a bug report, else feature. Only the title, as for every other task (task add, an
+ * issue, a recorded task): its text may mention bugs it does not fix ("report crashes to Sentry"). Neither its goal nor the owner's answer about the
+ * next release decides it: either can ask for a fix and features at once, so the first-plan prompt
+ * tells the drafter to pass `--lane fix` on the fix task instead (fix is opt-in).
+ */
+export function pieceLane(p) {
+    return laneFor({ lane: p.lane, wording: [p.name] });
 }
 function drop(ledger, p, q, by) {
     const next = save(ledger, { ...p, status: "dropped" });

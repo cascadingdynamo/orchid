@@ -11,10 +11,11 @@ import type { TokenCounts } from "./transcript.js";
 export const CAVEATS = [
   "Few runs: one or two per task and arm. A gap between arms smaller than the spread within one arm says nothing.",
   "Tokens come from the Claude Code transcripts for every arm, subagents included. The subscription does not report usage per run, so tokens stand in for it.",
-  "Interventions come from the ledger when the arm kept one (owner answers, owner actions, forced gates, pauses and resumes), and otherwise from the messages typed after the first prompt.",
+  "Interventions come from the ledger when the arm kept one (owner answers, owner actions, inbox card clicks, forced gates, pauses and resumes), and otherwise from the messages typed after the first prompt.",
   "Every arm is graded by the same hidden tests, copied into a copy of the finished tree only at grading. The owner skimmed them before the runs. A run whose transcripts name them may have read them.",
   "Wall time runs from the first to the last transcript line, so it includes time waiting for the owner and for usage limits; the limit wait is shown on its own where a ledger recorded it.",
   "Rework counts commits that change lines an earlier commit of the same run added (docs/guide/honesty.md); a run that never committed has none to count.",
+  "Owner load counts what a run put in front of the owner. The recommendation take rate is context only: a taken recommendation never shows on its own that a question was unneeded, and fewer questions are no aim in themselves.",
   "These are numbers, not verdicts: reading them is the owner's call.",
 ];
 
@@ -154,6 +155,24 @@ function section(task: string, runs: RunRecord[]): string {
         ledgerRuns.map(({ label, run }) => {
           const l = run.metrics!.ledger!;
           return [label, String(run.repeat), int(l.compactions), int(l.resets), int(l.crashes), int(l.blindReviews), int(l.blindFindings), int(l.flaggedApproved), int(l.regressions), ofTotal(l.recommendationTaken, l.questionsAnswered)];
+        }),
+      ),
+      "",
+    );
+  }
+  const loadRuns = ledgerRuns.filter((r) => r.run.metrics!.ledger!.ownerLoad);
+  if (loadRuns.length) {
+    out.push(
+      "Owner load (from the ledger)",
+      "",
+      table(
+        ["Arm", "Run", "Questions by kind", "Refused repeats", "Inbox clicks", "Reminders", "Discord posts", "Pushes", "Median ask to answer", "Tasks held by a question", "Recommendation taken"],
+        loadRuns.map(({ label, run }) => {
+          const l = run.metrics!.ledger!;
+          const o = l.ownerLoad!;
+          const kinds = Object.entries(o.questionsByKind).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${n}`).join(", ") || "0";
+          const answer = o.medianAnswerMinutes === null ? DASH : `${Math.round(o.medianAnswerMinutes * 10) / 10} min`;
+          return [label, String(run.repeat), kinds, int(o.refusedRepeats), int(o.inboxClicks), int(o.reminders), int(o.posts), int(o.pushes), answer, int(o.tasksHeld), ofTotal(l.recommendationTaken, l.questionsAnswered)];
         }),
       ),
       "",

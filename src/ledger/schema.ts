@@ -331,13 +331,14 @@ export const MIGRATIONS: readonly Migration[] = [
   `,
   },
   // Lookups that must not read all of history (#248): one stream's agents (Ledger.streamAgents,
-  // the forum tags per stream) and the open questions (every ask, via planAskInput). Indexes only,
+  // the forum tags per stream) and the open questions and the answered ones of a subject (every ask, via planAskInput). Indexes only,
   // IF NOT EXISTS: no row changes, and safe to run again.
   {
     name: "history-lookup-indexes",
     sql: `
   CREATE INDEX IF NOT EXISTS agents_stream ON agents (stream_id, started_at);
   CREATE INDEX IF NOT EXISTS questions_status ON questions (status);
+  CREATE INDEX IF NOT EXISTS questions_subject ON questions (subject);
   `,
   },
 ];

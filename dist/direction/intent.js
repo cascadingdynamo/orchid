@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { roadmapLeaves } from "../ledger/plans.js";
 import { listGoals } from "./goals.js";
@@ -9,9 +10,10 @@ export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
 const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
 const NOTHING_YET = "Nothing yet";
-export function foundInRepo(root, input = {}) {
+/** The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. */
+export function openSections(root, roadmap = "ROADMAP.md") {
     const headings = [];
-    for (const file of [input.roadmap ?? "ROADMAP.md", "TODO.md"]) {
+    for (const file of [roadmap, "TODO.md"]) {
         const full = path.join(root, file);
         if (!existsSync(full))
             continue;
@@ -19,7 +21,10 @@ export function foundInRepo(root, input = {}) {
         for (const s of leaves)
             headings.push({ file, heading: s.heading.trim() });
     }
-    return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings };
+    return headings;
+}
+export function foundInRepo(root, input = {}) {
+    return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings: openSections(root, input.roadmap) };
 }
 const quoteList = (xs, max = 4) => xs.slice(0, max).map((x) => `"${x}"`).join(", ") + (xs.length > max ? `, and ${xs.length - max} more` : "");
 const cut = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
@@ -99,6 +104,18 @@ export function askIntent(ledger, name, found) {
         asked.push(ask);
     }
     return { asked };
+}
+/**
+ * The intent questions whose answer is still to come into the plan: of a kind not applied yet, and
+ * not cancelled. An open one waits for the owner; one the owner answered waits for the next
+ * approvals pass (every minute) to apply it. An answer counts as applyIntent reads it: one that is
+ * not the owner's leaves the question open, and one the owner left blank is never applied, so it is
+ * not awaited (waiting on it would stall the plan for good).
+ */
+export function awaitedIntents(ledger) {
+    return INTENT_KINDS.filter((kind) => !getIntent(ledger, kind))
+        .map((kind) => latest(ledger, kind))
+        .filter((q) => !!q && (!ownerAnswered(q) || !!q.answer?.trim()));
 }
 /** The owner's answer of a kind, once applied. */
 export function getIntent(ledger, kind) {

@@ -1,6 +1,7 @@
 import { isIdle, isPaused } from "./actors/index.js";
 import { loadConfig } from "./config.js";
-import { questionTaskId } from "./ledger/questions.js";
+import { questionTaskId, tasksWithOpenQuestion } from "./ledger/questions.js";
+import { prRequired } from "./streams/merge.js";
 import { accountFromEnv } from "./streams/account.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard } from "./streams/board.js";
 import { awaitingMerge } from "./streams/next.js";
@@ -66,12 +67,18 @@ export function waitingRows(src, now) {
         const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
         rows.push({ key: `q:${q.id}`, kind: "question", critical: task?.severity === "critical", title: oneLine(q.text), from, minutes: minutesSince(q.created_at, now), command: questionCommand(q) });
     }
-    for (const s of ledger.listStreams()) {
+    // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
+    const landsItself = src.root !== undefined && prRequired(src.root, src.config).on;
+    for (const s of landsItself ? [] : ledger.listStreams()) {
         if (!awaitingMerge(ledger, s))
             continue;
         rows.push({ key: `merge:${s.id}`, kind: "question", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, minutes: minutesSince(s.updated_at, now), command: `orchid stream merge ${arg(s.id)}` });
     }
+    // A blocked task with its own open question is listed once, as that question.
+    const asked = tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id);
     for (const t of ledger.tasksWithStatus(["blocked"])) {
+        if (asked.has(t.id))
+            continue;
         rows.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", minutes: minutesSince(t.updated_at, now), command: `orchid task show ${arg(t.id)}` });
     }
     // Critical first, then the longest wait.
@@ -143,7 +150,7 @@ export function queueLine(jobs) {
 }
 /** Everything the page shows, for every project this process runs. */
 export function buildView(projects, jobs, now = Date.now(), login) {
-    const views = projects.map((p) => projectView({ name: p.entry.name, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now));
+    const views = projects.map((p) => projectView({ name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now));
     const waitingCount = views.reduce((n, v) => n + v.waiting.length, 0);
     const name = views.length === 1 ? views[0].name : "orchid";
     return { projects: views, queue: jobs ? queueLine(jobs.list()) : null, waitingCount, title: waitingCount ? `(${waitingCount}) ${name}` : name, builtAt: now };
