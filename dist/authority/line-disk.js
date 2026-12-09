@@ -6,7 +6,7 @@ import { mayHave, surelyHas } from "../shell/options.js";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { pathKey } from "./real-path.js";
-import { programWrites, WRITERS } from "./writes.js";
+import { onlyNoLinkOptions, programWrites, WRITERS } from "./writes.js";
 /** Nothing else on the line changes the disk. */
 export const STEADY = { disturbed: () => false, linkedAt: () => false, relinked: () => false, through: () => [], changers: [] };
 const NONE = { anywhere: false, names: [], linksAnywhere: false, links: [] };
@@ -18,12 +18,10 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const QUIET = new Set(["test", "[", "[[", ":", "((", "true", "false", "exit", "return", "break", "continue", "shift", "wait", "sleep", "read", "export", "unset", "declare", "typeset", "local", "readonly", "set", "shopt", "let", "printf", "echo", "pwd", "type", "hash", "date", "whoami", "id", "uname"]);
 /** Programs whose written names the table gives, but which may extract or make other names too. */
 const NAMES_UNKNOWN = new Set(["tar", "gtar", "bsdtar", "patch"]);
-/** cp options that copy a link as a link (or make one). */
-const CP_LINKS = ["-s", "--symbolic-link", "-d", "-P", "--no-dereference", "-a", "--archive", "-r", "-R", "--recursive", "--preserve"];
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
 const DEVICES = /^\/dev\/(null|stdout|stderr)$/;
 /** A path's segments, compared as the file system compares names. */
-const segs = (p) => p.split(/[\\/]+/).filter((s) => s !== "" && s !== ".").map(pathKey);
+const segs = (p) => p.split(/[\\/]+/).filter((s) => s !== "" && s !== ".").map((s) => pathKey(s));
 /** The Name for a word written from `dir`, or undefined when Orchid can't place it. */
 function nameOf(word, dir) {
     if (word.made || dir === UNKNOWN)
@@ -102,17 +100,28 @@ export function diskEffect(words, dir, dynamic = [], sources = words) {
             continue;
         if (target && !written.some((w) => w.lands))
             continue;
+        // A target written with a trailing / is a folder or the command fails: cp, mv and rsync never make
+        // a link there (symlink() and rename() refuse the name), only under it, which its landed names hold
+        // (round 17: `mkdir -p dist && cp -r src/* dist/` read dist itself as a link the cp may make).
+        if (target && /\/$/.test(a.text) && !a.made && !mayExpand(a.source))
+            continue;
         landed.push(...n);
     }
-    const linker = name === "ln" || name === "mv" || name === "rsync" || (name === "cp" && mayHave("cp", args, CP_LINKS));
+    // Round 17: cp, mv and rsync count as making no link only when every option they carry is on the
+    // allowlist of options that make none (writes.ts NO_LINK_OPTIONS); any other option, one Orchid can't
+    // place included, may make one (`cp -s` links a plain file). With only those, cp follows a source
+    // that is a link and rsync skips one, so neither makes a link.
+    const copier = name === "cp" || name === "mv" || name === "rsync";
+    const noLinkOptions = copier && onlyNoLinkOptions(name, args);
+    const linker = name === "ln" || (copier && !(noLinkOptions && name !== "mv"));
     if (!linker)
         return { anywhere: false, names, linksAnywhere: false, links: [], ...(makes ? { makes } : {}) };
     if (name === "ln")
         return { anywhere: false, names, linksAnywhere: false, links: lnLinks(written, args, dir) };
-    // cp, mv and rsync make a link only by copying one, or a folder that may hold one (round 16:
-    // `mv a.md b.md && cp b.md c.md` reads no link). A source that is a plain file now is no link unless
-    // another command of the line may change it, which the line decides (LineDisk).
-    const moved = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+    // mv with only such options makes a link only by moving one (round 16: `mv a.md b.md && cp b.md
+    // c.md` reads no link). A source that is a plain file now is no link unless another command of the
+    // line may change it, which the line decides (LineDisk). Any other copy counts its landed names as links.
+    const moved = noLinkOptions ? [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))] : [];
     const plain = moved.length > 0 && moved.every((src) => plainFile(src, dir));
     const sourceNames = plain ? moved.flatMap((src) => nameOf(src, dir) ?? []) : [];
     return { anywhere: false, names, linksAnywhere: false, links: landed.map((name) => ({ name })), ...(plain ? { linksIfChanged: sourceNames } : {}) };
