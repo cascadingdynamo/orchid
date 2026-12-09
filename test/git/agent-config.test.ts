@@ -438,6 +438,59 @@ describe("the owner's global config is read with its includes, where git works (
     }
   });
 
+  it("reads per place when the only includeIf is `onbranch:`, its HEAD stamped (#437 review)", async () => {
+    const { ownerGlobalConfig } = await countedGit();
+    const home = tempDir();
+    const global = path.join(home, "gitconfig");
+    writeFileSync(path.join(home, "signed"), "[commit]\n\tgpgSign = true\n");
+    writeFileSync(global, `[includeIf "onbranch:signed"]\n\tpath = ${bashPath(path.join(home, "signed"))}\n`);
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const repo = tempRepo();
+    const gitDir = path.join(repo, ".git");
+    const sign = () => new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo, gitDir }))).get("commit.gpgSign");
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      // Not on the branch: the include does not match, and never with no location.
+      expect(sign()).toBe("false");
+      expect(sign()).toBe("false");
+      // On the branch, in the same place: HEAD changed, so it is read again, and matches.
+      git(repo, "checkout", "-q", "-b", "signed");
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(sign()).toBe("true");
+      // Another place, not on the branch, gets its own answer, not this one.
+      const other = tempRepo();
+      expect(new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: other, gitDir: path.join(other, ".git") }))).get("commit.gpgSign")).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads per place when the only includeIf is `hasconfig:remote.*.url:` (#437 review)", async () => {
+    const { ownerGlobalConfig } = await countedGit();
+    const home = tempDir();
+    const global = path.join(home, "gitconfig");
+    writeFileSync(path.join(home, "work"), "[core]\n\tsshCommand = ssh -i work\n");
+    writeFileSync(global, `[core]\n\tsshCommand = ssh -i home\n[includeIf "hasconfig:remote.*.url:https://work.example/**"]\n\tpath = ${bashPath(path.join(home, "work"))}\n`);
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const work = tempRepo();
+    git(work, "remote", "add", "origin", "https://work.example/team/repo.git");
+    const plain = tempRepo();
+    const ssh = (repo: string) => new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo }))).get("core.sshCommand");
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      const reads = ownerReads.count;
+      // git's `config --global` reads no repository config, so `hasconfig:` matches nowhere in it
+      // (git 2.55): the answer is git's own in both places. What it must not be is one read for all.
+      for (let i = 0; i < 2; i++) expect([ssh(plain), ssh(work)]).toEqual(["ssh -i home", "ssh -i home"]);
+      // With no location (its includes found, then stamped), then once in each place.
+      expect(ownerReads.count - reads).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never keeps a failed read of the owner's values, though their files were found (#369 review)", async () => {
     const { ownerGlobalConfig } = await countedGit();
     const repo = tempRepo();
