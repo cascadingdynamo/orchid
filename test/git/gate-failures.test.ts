@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { branchCreditLines } from "../../src/attribution/attribution.js";
@@ -18,10 +18,11 @@ import { runStandards } from "../../src/maintenance/standards.js";
 import { changedAgainstBase, unknownChanges } from "../../src/streams/pre-merge.js";
 import { fileUrl } from "./local-url.js";
 import { dropObject, git, tempDir, tempRepo, testProject } from "../helpers.js";
-import { gitState } from "../../src/git/git-state.js";
+import { gitState, readGitState } from "../../src/git/git-state.js";
 import { checkMove } from "../../src/ledger/gates.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { landsOnBase } from "../../src/streams/landing.js";
+import { gitIndex } from "../../src/archive/case-collision.js";
 import { agentConfig, agentConfigValues, agentGitWhere } from "../../src/git/agent-git.js";
 
 /**
@@ -175,6 +176,32 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
     expect(mergeBase(repo, ["refs/heads/main"]).ok).toBe(false);
   });
 
+  it("a base ref that is a folder: not 'no base', and the reason says what is there", () => {
+    const repo = branchRepo();
+    rmSync(path.join(repo, ".git", "refs", "heads", "main"));
+    mkdirSync(path.join(repo, ".git", "refs", "heads", "main", "x"), { recursive: true });
+    expect(commitAt(repo, "refs/heads/main")).toMatchObject({ ok: false, why: expect.stringContaining("is a folder") });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a reftable repository whose tables git can't read: not 'no base'; readable, a truly absent ref still is", () => {
+    const repo = path.join(tempDir(), "rt");
+    git(path.dirname(repo), "init", "-q", "--ref-format=reftable", "-b", "main", repo);
+    git(repo, "config", "user.email", "t@example.com");
+    git(repo, "config", "user.name", "T");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "chore: a");
+    git(repo, "checkout", "-q", "-b", "feat/x");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "feat: b");
+    expect(commitAt(repo, "refs/heads/nothing-here")).toEqual({ ok: true, out: undefined });
+    const found = mergeBase(repo, ["refs/heads/main"]);
+    expect(found.ok && found.out).toBeTruthy();
+    const stack = path.join(repo, ".git", "reftable");
+    const tables = readdirSync(stack).filter((f) => f.endsWith(".ref"));
+    for (const t of tables) chmodSync(path.join(stack, t), 0o000);
+    restore.push(() => tables.forEach((t) => chmodSync(path.join(stack, t), 0o644)));
+    expect(commitAt(repo, "refs/heads/main")).toMatchObject({ ok: false, why: expect.stringContaining("ref table") });
+    expect(mergeBase(repo, ["refs/heads/main"]).ok).toBe(false);
+  });
+
   it("a base that is truly absent is still 'no base': nothing of it on disk", () => {
     const repo = branchRepo();
     expect(commitAt(repo, "refs/heads/nothing-here")).toEqual({ ok: true, out: undefined });
@@ -206,7 +233,10 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
 
   it("git missing from PATH: every gate says git isn't there", () => {
     const repo = branchRepo();
+    expect(gitIndex(repo)).toContain("src/a.ts");
     withPath([tempDir()]);
+    // The case-collision refusal can't check, so it stops, never "nothing tracked".
+    expect(() => gitIndex(repo)).toThrow(/can't check for case-only name collisions/);
     for (const [gate, probe] of Object.entries(PROBES)) expect(probe(repo), gate).toMatch(/git is not installed, or not on PATH/);
     expect(trackedFiles(repo)).toMatchObject({ ok: false, kind: "missing" });
   });
@@ -234,18 +264,20 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
     const index = readFileSync(path.join(repo, ".git", "index"));
     writeFileSync(path.join(repo, ".git", "index"), "not an index");
     const state = gitState(repo);
+    const read = readGitState(repo);
     // The gate is judged on that answer; the index comes back so the other gates can read the checkout.
     writeFileSync(path.join(repo, ".git", "index"), index);
-    expect(state).toMatchObject({ commit: heads.get(repo), branch: "feat/x" });
+    expect(state).toMatchObject({ commit: heads.get(repo) });
     expect(state.clean).toBeUndefined();
     expect(state.problem).toMatch(/uncommitted changes/);
+    expect(read).toMatchObject({ ok: false, why: expect.stringContaining("uncommitted changes") });
     const ledger = ledgers.get(repo)!;
     ledger.addTask({ id: "T9", title: "x", status: "verifying" });
     ledger.finishRun(ledger.startRun({ task_id: "T9", kind: "test", command: "npm test", cwd: repo, commit_sha: heads.get(repo)!, clean: true }).id, 0, 1);
-    const ctx = { ledger, orchidDir: path.join(repo, ".orchid"), root: repo, config: DEFAULT_CONFIG, git: () => state };
-    expect(checkMove(ctx, ledger.getTask("T9")!, "done")).toMatchObject({ ok: false, gate: "evidence", reason: expect.stringContaining("can't tell whether") });
+    const ctx = { ledger, orchidDir: path.join(repo, ".orchid"), root: repo, config: DEFAULT_CONFIG, git: () => read };
+    expect(checkMove(ctx, ledger.getTask("T9")!, "done")).toMatchObject({ ok: false, gate: "evidence", reason: expect.stringContaining("uncommitted changes") });
     // The same task, with git able to say the tree is clean, passes the evidence gate.
-    expect(checkMove({ ...ctx, git: () => ({ ...state, clean: true }) }, ledger.getTask("T9")!, "done").gate).not.toBe("evidence");
+    expect(checkMove({ ...ctx, git: readGitState }, ledger.getTask("T9")!, "done").gate).not.toBe("evidence");
   });
 
   it("the landing check refuses a push in a repository whose git config it can't read, never reading it as 'not set'", () => {

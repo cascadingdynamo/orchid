@@ -37,8 +37,10 @@ checks.
    minutes, `setGateReadTimeout` for tests) and output over 64 MB are failures. An answer counts
    only when git said nothing on stderr but advice (`hint:`): git reads a garbage ref file as
    missing and warns "ignoring broken ref", and an unreadable ref file as missing without a word.
-   So a ref's absence is proven on disk too: no loose file at its path, no line for it in
-   packed-refs, both readable, and `for-each-ref` lists nothing. "No common ancestor" and "not on
+   So a ref's absence is proven on disk too, in the ref store git says the repository uses
+   (`rev-parse --show-ref-format`): for "files", no loose file or folder at its path and no line
+   for it in packed-refs, both readable; for "reftable", `tables.list` and every table it names
+   readable. Any other store format, or `for-each-ref` listing the ref, is a failure. "No common ancestor" and "not on
    it" are proven only in a repository whose history is whole: in a shallow clone they are
    failures. A full commit id is "absent" only through `hasObject` (`cat-file -e`); `commitAt` on a
    missing object is a damaged repository.
@@ -75,15 +77,20 @@ checks.
    can't forge a record boundary.
 6. **Guard:** test/git/git-failure-guard.test.ts, in two layers. Gate code is every src file in a
    before-merge area, every user of a gate primitive, and the gate readers #322 names.
-   - **Structural.** Every import of gate code is resolved to its module and the names it takes.
-     Gate code outside src/git imports no raw git runner: node:child_process's process starters
-     (a file that starts other programs is listed with them, and none may start git), or any
-     src/git export but gate-read's that runs git. The runners are worked out from the git layer
-     itself: a declaration that uses a process starter or another runner is one, so a new helper
-     is caught without a list to keep. Each file allowed a runner is listed with the names, the
-     decision each read feeds and why a failed read can't pass it; an entry that no longer applies
-     fails the test.
-   - **Patterns**, over gate code and the git layer: no `try` around a git call whose `catch` is
+   - **Structural.** Every import in src is resolved to its module and the names it takes
+     (static, re-exports and `import()`). No file outside src/git imports a raw git runner:
+     node:child_process's process starters (a file that starts other programs is listed with
+     them, and none may start git), or any src/git export but gate-read's that runs git, or a
+     re-export of one from any module. The runners are worked out from the code: a declaration
+     that uses a process starter or another runner is one, so a new helper is caught without a
+     list to keep. Each file allowed a runner is listed with the names, the decision each read
+     feeds and why a failed read can't pass it; an entry that no longer applies fails the test.
+     An `import()` must name one plain string, `createRequire` is allowed only where listed, and
+     node:child_process is named only in an import, so nothing loads a runner the graph can't
+     see. A git state handed in (`ctx.git`, a job's `git`) has the type `GitStateReader`, which
+     returns `Checked`, so an injected reader can't hand back "clean" for a failed read.
+   - **Patterns**, over gate code, the git layer and every file that runs git directly or
+     through any runner (a wrapper of a wrapper included): no `try` around a git call whose `catch` is
      empty or returns an empty value (or `false`/`true` after a read), no git output defaulted
      with `?? ""`, `|| []` or `.catch(() => [])`, no `spawnGit` or `spawnSync("git")` whose status
      is never read (`.stdout` straight off the call, `{ stdout = "" }`, a later `r.stdout ?? ""`).

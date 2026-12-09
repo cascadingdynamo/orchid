@@ -49,6 +49,8 @@ const GIT_LAYER = SRC.filter((f) => f.startsWith("src/git/"));
 interface Import {
   from: string;
   names: [string, string][];
+  /** A re-export (`export { x } from`, `export * from`): the module hands these on as its own. */
+  reexport?: boolean;
 }
 
 /** Every value import of `text` (in `file`): static, re-exports and dynamic, type-only ones left out. */
@@ -69,7 +71,7 @@ export function importsOf(file: string, text: string): Import[] {
     else if (clause.trim() === "*") names.push(["*", "*"]);
     const def = /^([\w$]+)\s*(?:,|$)/.exec(clause.trim());
     if (def && m[1] === "import") names.push(["default", def[1]!]);
-    out.push({ from: resolve(m[3]!), names });
+    out.push({ from: resolve(m[3]!), names, reexport: m[1] === "export" });
   }
   for (const m of text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) out.push({ from: resolve(m[1]!), names: [["*", "*"]] });
   return out;
@@ -78,7 +80,7 @@ export function importsOf(file: string, text: string): Import[] {
 /** node:child_process's process starters. */
 const STARTERS = ["execFileSync", "spawnSync", "spawn", "execFile", "exec", "execSync", "fork"];
 const CHILD = "node:child_process";
-const code = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+const code = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
 
 /** `text`'s top-level declarations, each with the text up to the next. */
 function declarations(text: string): { name: string; body: string }[] {
@@ -91,17 +93,29 @@ const isRunner = (runners: Map<string, Set<string>>, from: string, name: string)
   (from === CHILD && STARTERS.includes(name)) || runners.get(from)?.has(name) === true || (name === "*" && (from === CHILD || (runners.get(from)?.size ?? 0) > 0));
 
 /**
- * Each src/git module's declarations that run git, gate-read's aside: those that use a process
- * starter or another runner, the module's own or one it imports, until nothing more is found.
+ * Each module's declarations that run git, gate-read's aside, worked out until nothing more is
+ * found. A module re-exports a runner as a runner of its own. In a module `wraps` says yes to, a
+ * declaration that uses a runner (or, in the git layer, a process starter) is one too.
  */
-export function gitRunners(modules: Record<string, string>): Map<string, Set<string>> {
+export function gitRunners(modules: Record<string, string>, wraps: (file: string) => boolean = () => true): Map<string, Set<string>> {
   const runners = new Map<string, Set<string>>(Object.keys(modules).map((f) => [f, new Set()]));
   const parsed = Object.entries(modules).map(([f, text]) => ({ f, imports: importsOf(f, text), decls: declarations(code(text)) }));
   for (let grew = true; grew; ) {
     grew = false;
     for (const { f, imports, decls } of parsed) {
       const mine = runners.get(f)!;
-      const atoms = [...imports.flatMap((i) => i.names.filter(([n]) => isRunner(runners, i.from, n)).map(([, local]) => local)), ...mine];
+      // What it re-exports from a runner is a runner of its own, under the name it is handed on as.
+      for (const i of imports.filter((x) => x.reexport))
+        for (const [n, local] of i.names) {
+          const handed = n === "*" ? [...(runners.get(i.from) ?? [])] : isRunner(runners, i.from, n) ? [local] : [];
+          for (const h of handed.filter((x) => !mine.has(x))) {
+            mine.add(h);
+            grew = true;
+          }
+        }
+      if (!wraps(f)) continue;
+      // A process starter is git inside the git layer; elsewhere one that starts git is refused on its own (below).
+      const atoms = [...imports.filter((i) => !i.reexport).flatMap((i) => i.names.filter(([n]) => (i.from !== CHILD || f.startsWith("src/git/")) && isRunner(runners, i.from, n)).map(([, local]) => local)).filter((l) => l !== "*"), ...mine];
       for (const d of decls)
         if (!mine.has(d.name) && atoms.some((a) => new RegExp(`(?<![\\w$.])${a.replace(/\$/g, "\\$")}\\b`).test(d.body))) {
           mine.add(d.name);
@@ -112,7 +126,17 @@ export function gitRunners(modules: Record<string, string>): Map<string, Set<str
   return runners;
 }
 
-const RUNNERS = gitRunners(Object.fromEntries(GIT_LAYER.filter((f) => f !== "src/git/gate-read.ts").map((f) => [f, read(f)])));
+const MODULES = Object.fromEntries(SRC.filter((f) => f !== "src/git/gate-read.ts").map((f) => [f, read(f)]));
+/**
+ * The raw runners: the git layer's, and what any module hands on of them by re-export. Importing
+ * one outside the git layer makes a file a wrapper, listed below with the decision it feeds.
+ */
+const RUNNERS = gitRunners(MODULES, (f) => f.startsWith("src/git/"));
+/**
+ * Every file that starts git, directly or through any runner (a wrapper of a wrapper included):
+ * each is held to the patterns.
+ */
+const RUNNER_FILES = [...gitRunners(MODULES)].filter(([, names]) => names.size > 0).map(([f]) => f);
 
 /** The raw git runners `file` imports, as `module: name`. */
 export function rawImports(file: string, text: string, runners = RUNNERS): string[] {
@@ -128,6 +152,13 @@ const RAW_OK: Record<string, { names: string[]; why: string }> = {
   "src/authority/actor.ts": { names: ["execGit"], why: "toplevel(): where a pinned check's call runs. A folder git can't place runs in no checkout, so runsIn() says no and the pinned check refuses" },
   "src/authority/places.ts": { names: ["execGit"], why: "projectPlaces(): the places the daemon may act in. Without the worktree list it acts only in the main checkout: fewer places, never more" },
   "src/authority/real-base.ts": { names: ["spawnGit"], why: "a fetch of the base (a write); whether the commit arrived is read through gate-read (commitAt), and one it can't read is reported" },
+  "src/archive/archive.ts": { names: ["execGit"], why: "`git mv` when archiving a tracked path (a write); git refusing it moves the file on disk instead, which the index then shows as a delete and an add" },
+  "src/archive/referrers.ts": { names: ["execGit"], why: "projectFiles(): the files searched for links to an archived path; a list git can't give is replaced by a walk of the folder (more files, never none)" },
+  "src/cli/docs.ts": { names: ["execGit"], why: "gitRoot(): the folder `orchid docs` works in; one git can't place is the folder itself, whose files the docs check then reads (its own tracked-file read throws where .git exists)" },
+  "src/direction/not-now.ts": { names: ["archiveBranch"], why: "parks a stream's branch (a write); its reads go through gate-read and throw when they fail" },
+  "src/measure/run.ts": { names: ["execGit"], why: "the measuring run's own scratch repository; a failed git throws and stops the measure" },
+  "src/setup/adopt.ts": { names: ["execGit"], why: "adopt's draft of the project (tags, commit count, origin) for the owner to review; a failed read leaves that line out of the draft, and nothing is gated on it" },
+  "src/setup/hotspots.ts": { names: ["execGit"], why: "adopt's suggested foundation tasks from recent history; a failed read suggests none, and nothing is gated on it" },
   "src/backup/snapshot.ts": { names: ["agentRepoGit", "cloneProblem", "execGit", "syncMirror"], why: "backups (writes). worktreeHead(): no HEAD makes the destructive check ask before any history edit (gitWorkState); a for-each-ref that fails throws, never an empty tip list" },
   "src/cli/app.ts": { names: ["execGit", "spawnGit", "addStreamWorktree", "checkedOutBranch", "checkWorktree", "cleanupMerged", "restoreBranch", "tidyBranches"], why: "orchidVersion() (the commit shown next to the version); fullCommit(): a ref git can't read resolves to nothing and `ci sync` refuses, a full id names itself; a fetch before review (a write); checkedOutBranch(): a branch it can't read is 'no branch', which refuses reusing the place; stream places and branch upkeep (writes, whose reads go through gate-read in branches.ts)" },
   "src/cli/release.ts": { names: ["execGit"], why: "gitRoot(): the folder a release runs from; one git can't place is the folder itself, where each release step's git then fails on its own. The tags and commits a release reads go through its throwing git()" },
@@ -156,6 +187,7 @@ const CHILD_OK: Record<string, string> = {
   "src/dashboard-link.ts": "the system's opener for the dashboard link",
   "src/forge/cli.ts": "the forge's CLI",
   "src/jobs/exec.ts": "the POSIX shell for `orchid run`",
+  "src/jobs/process-probe.ts": "the OS's memory tools (vm_stat) for the job queue",
   "src/ledger/artifact-scan.ts": "Orchid's own artifact scanner, forked",
   "src/maintenance/health.ts": "the POSIX shell for a health command",
   "src/measure/grade.ts": "the graded command and taskkill",
@@ -164,6 +196,29 @@ const CHILD_OK: Record<string, string> = {
   "src/update/update.ts": "the update's shell steps other than git",
   "src/update/versions.ts": "the agent CLI's `--version`",
 };
+
+/**
+ * `<file>` -> why it uses createRequire. Nothing else may: a require built at run time loads a
+ * module the import graph never sees. None of these may load node:child_process.
+ */
+const REQUIRE_OK: Record<string, string> = {
+  "src/db/sqlite.ts": "loads node:sqlite, which has no static import on every supported Node",
+  "src/ledger/artifact-scan.ts": "resolves tsx's loader path for the scanner it forks",
+  "src/reuse/catalog.ts": "resolves the project's own packages for the reuse catalog",
+};
+
+/** Lines (1-based) of an `import()` whose module is not one plain string, and of createRequire. */
+export function hiddenImports(source: string): number[] {
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")).replace(/^([ \t]*)\/\/.*$/gm, (l) => " ".repeat(l.length));
+  const out: number[] = [];
+  const lineOf = (at: number) => text.slice(0, at).split("\n").length;
+  for (const m of text.matchAll(/\bimport\s*\(\s*/g)) {
+    const rest = text.slice(m.index! + m[0].length);
+    if (!/^(["'])[^"'`$\n]*\1\s*\)/.test(rest)) out.push(lineOf(m.index!));
+  }
+  for (const m of text.matchAll(/\bcreateRequire\b/g)) out.push(lineOf(m.index!));
+  return [...new Set(out)];
+}
 
 /** A call that runs git: Orchid's git entries, git by name, or a local wrapper named for git. */
 const GIT_CALL = /(?<!function\s+)\b(?:execGit|spawnGit|agentRepoGit|agentGitOut|bgit|git|gitOut|gitTry|gitDo|gitIn\(\w+\))\s*\(|\b(?:execFileSync|spawnSync|execFile|spawn)\(\s*(?:["'`]git["'`]|gitProgram\(\))|this\.git\(/;
@@ -204,7 +259,7 @@ function statement(text: string, at: number): string {
 /** Lines (1-based) where a git error is swallowed into an empty answer. */
 export function swallowedGitErrors(source: string): number[] {
   // Comments blanked, lines kept.
-  const text = source.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")).replace(/^(\s*)\/\/.*$/gm, (l) => " ".repeat(l.length));
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")).replace(/^([ \t]*)\/\/.*$/gm, (l) => " ".repeat(l.length));
   const out: number[] = [];
   const lineOf = (at: number) => text.slice(0, at).split("\n").length;
   // try { <git> } catch { <empty> }, or catch { return false } after a read.
@@ -249,6 +304,7 @@ const SWALLOW_OK: Record<string, string> = {
   "src/authority/actor.ts": RAW_OK["src/authority/actor.ts"]!.why,
   "src/authority/places.ts": RAW_OK["src/authority/places.ts"]!.why,
   "src/backup/snapshot.ts": RAW_OK["src/backup/snapshot.ts"]!.why,
+  "src/archive/archive.ts": RAW_OK["src/archive/archive.ts"]!.why,
   "src/cli/app.ts": "orchidVersion(): the commit shown next to Orchid's version",
   "src/cli/setup.ts": RAW_OK["src/cli/setup.ts"]!.why,
   "src/forge/forge.ts": RAW_OK["src/forge/forge.ts"]!.why,
@@ -257,6 +313,8 @@ const SWALLOW_OK: Record<string, string> = {
   "src/git/daemon-git.ts":
     "carriedSystemSettings(): a system config git can't read carries no line-ending, long-path, SSL or credential setting into Orchid's own git, which then fails to fetch rather than reading more; worksInArea(): a repository git can't place counts as in an agent's area, the hardened side",
   "src/hooks/handlers.ts": RAW_OK["src/hooks/handlers.ts"]!.why,
+  "src/setup/adopt.ts": RAW_OK["src/setup/adopt.ts"]!.why,
+  "src/setup/hotspots.ts": RAW_OK["src/setup/hotspots.ts"]!.why,
   "src/streams/rework.ts": RAW_OK["src/streams/rework.ts"]!.why,
 };
 
@@ -318,16 +376,16 @@ describe("a failed git read is a failure, never 'nothing changed' (#322, #307)",
     for (const f of ["src/git/gate-read.ts", "src/streams/pre-merge.ts", "src/maintenance/diff.ts", "src/attribution/attribution.ts", "src/ledger/spec.ts", "src/authority/destructive.ts", "src/backup/snapshot.ts"]) expect(GATE_CODE).toContain(f);
   });
 
-  it("imports no raw git runner in gate code: only gate-read's typed readers, or a listed one with the decision it feeds", () => {
-    const outside = GATE_CODE.filter((f) => !GIT_LAYER.includes(f));
+  it("imports no raw git runner outside the git layer: only gate-read's typed readers, or a listed one with the decision it feeds", () => {
+    const outside = SRC.filter((f) => !GIT_LAYER.includes(f));
     const found = outside.flatMap((f) => rawImports(f, read(f)).filter((r) => !RAW_OK[f]?.names.includes(r.slice(r.indexOf(": ") + 2))).map((r) => `${f} -> ${r}`));
     expect(found).toEqual([]);
     const children = outside.filter((f) => importsOf(f, read(f)).some((i) => i.from === CHILD) && !(f in CHILD_OK));
     expect(children).toEqual([]);
     // A listed file still imports every name it is listed for; one that stopped is taken off.
-    const stale = Object.entries(RAW_OK).flatMap(([f, { names }]) => (!GATE_CODE.includes(f) ? [f] : names.filter((n) => !rawImports(f, read(f)).some((r) => r.endsWith(`: ${n}`))).map((n) => `${f}: ${n}`)));
+    const stale = Object.entries(RAW_OK).flatMap(([f, { names }]) => (!SRC.includes(f) || GIT_LAYER.includes(f) ? [f] : names.filter((n) => !rawImports(f, read(f)).some((r) => r.endsWith(`: ${n}`))).map((n) => `${f}: ${n}`)));
     expect(stale).toEqual([]);
-    expect(Object.keys(CHILD_OK).filter((f) => !GATE_CODE.includes(f) || !importsOf(f, read(f)).some((i) => i.from === CHILD))).toEqual([]);
+    expect(Object.keys(CHILD_OK).filter((f) => !SRC.includes(f) || !importsOf(f, read(f)).some((i) => i.from === CHILD))).toEqual([]);
   });
 
   it("starts no git with node:child_process outside the git layer", () => {
@@ -341,8 +399,50 @@ describe("a failed git read is a failure, never 'nothing changed' (#322, #307)",
     expect(found).toEqual([]);
   });
 
-  it("swallows no git error into an empty answer in gate code or the git layer", () => {
-    const scanned = [...new Set([...GATE_CODE, ...GIT_LAYER])];
+  it("loads no module the import graph can't see: every import() names one plain string, and createRequire is listed", () => {
+    const found = SRC.flatMap((f) => (f in REQUIRE_OK ? hiddenImports(read(f)).filter((l) => !/createRequire/.test(read(f).split("\n")[l - 1]!)) : hiddenImports(read(f))).map((l) => `${f}:${l}`));
+    expect(found).toEqual([]);
+    for (const [f] of Object.entries(REQUIRE_OK)) expect(read(f), f).toMatch(/\bcreateRequire\b/);
+    // node:child_process is named only in a static import, which the import rule reads.
+    const named = SRC.flatMap((f) =>
+      code(read(f))
+        .split("\n")
+        .map((l, i) => ({ l, i }))
+        .filter(({ l }) => /["'`](?:node:)?child_process["'`]/.test(l) && !/^\s*import\s.*\sfrom\s+["']node:child_process["'];?\s*$/.test(l) && !/\bimport\(["']node:child_process["']\)/.test(l))
+        .map(({ l, i }) => `${f}:${i + 1}: ${l.trim()}`),
+    );
+    expect(named).toEqual([]);
+  });
+
+  it("catches the second review's evasions of the import rule (mutation)", () => {
+    expect(hiddenImports(`const m = await import("../git/" + "daemon-git.js");`)).toEqual([1]);
+    expect(hiddenImports("const m = await import(`../git/${name}.js`);")).toEqual([1]);
+    expect(hiddenImports(`import { createRequire } from "node:module";\nconst cp = createRequire(import.meta.url)("node:child_process");`)).not.toEqual([]);
+    expect(hiddenImports(`const m = await import("../git/gate-read.js");`)).toEqual([]);
+    // A re-export through a module outside the git layer is an import there, and a runner to whoever imports it.
+    const runners = gitRunners(
+      {
+        "src/git/a.ts": `import { spawnSync } from "node:child_process";\nexport function run(args) {\n  return spawnSync("git", args);\n}`,
+        "src/text/b.ts": `export { run as quiet } from "../git/a.js";`,
+        "src/text/c.ts": `import { run } from "../git/a.js";\nexport function wrap(x) {\n  return run([x]);\n}`,
+      },
+      (f) => f.startsWith("src/git/"),
+    );
+    expect(rawImports("src/text/b.ts", `export { run as quiet } from "../git/a.js";`, runners)).toEqual(["src/git/a.ts: run"]);
+    expect(rawImports("src/streams/x.ts", `import { quiet } from "../text/b.js";`, runners)).toEqual(["src/text/b.ts: quiet"]);
+    // A wrapper outside the git layer: its own import is the one listed; and it runs git, so its patterns are scanned.
+    expect(rawImports("src/text/c.ts", `import { run } from "../git/a.js";`, runners)).toEqual(["src/git/a.ts: run"]);
+    expect([...gitRunners({ "src/git/a.ts": `import { spawnSync } from "node:child_process";\nexport function run(args) {\n  return spawnSync("git", args);\n}`, "src/text/c.ts": `import { run } from "../git/a.js";\nexport function wrap(x) {\n  try {\n    return run(["ls-files", x]);\n  } catch {\n    return [];\n  }\n}` }).get("src/text/c.ts")!]).toEqual(["wrap"]);
+    expect(RUNNER_FILES).toContain("src/archive/archive.ts");
+    // The live hole the review found: case-collision's index read swallowed into [] (now through gate-read).
+    const old = `import { execGit } from "../git/daemon-git.js";\nexport function gitIndex(root: string): string[] {\n  try {\n    return execGit(["-C", root, "ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\\0").filter(Boolean);\n  } catch {\n    return [];\n  }\n}`;
+    expect(rawImports("src/archive/case-collision.ts", old)).toEqual(["src/git/daemon-git.ts: execGit"]);
+    expect(swallowedGitErrors(old)).not.toEqual([]);
+    expect(rawImports("src/archive/case-collision.ts", read("src/archive/case-collision.ts"))).toEqual([]);
+  });
+
+  it("swallows no git error into an empty answer in gate code, the git layer, or any file that runs git", () => {
+    const scanned = [...new Set([...GATE_CODE, ...GIT_LAYER, ...RUNNER_FILES])];
     const found = scanned.filter((f) => !(f in SWALLOW_OK)).flatMap((f) => swallowedGitErrors(read(f)).map((l) => `${f}:${l}`));
     expect(found).toEqual([]);
     expect(Object.keys(SWALLOW_OK).filter((f) => !scanned.includes(f) || !swallowedGitErrors(read(f)).length)).toEqual([]);

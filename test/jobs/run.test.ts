@@ -206,7 +206,7 @@ describe("orchid run and memory (#150)", () => {
     const r = await runJob({
       kind: "test", command: `node -e "setTimeout(() => {}, 300)"`, cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"),
       config: DEFAULT_CONFIG, ledger, queue: jobs, env: { PATH: process.env.PATH }, echo: false, log: () => {}, sampleMs: 20,
-      git: () => ({ branch: "main", commit: "abc", clean: true }),
+      git: () => ({ ok: true, out: { branch: "main", commit: "abc", clean: true } }),
     });
     expect(r.exitCode).toBe(0);
     expect(jobs.peakMb("test")).toBe(1800);
@@ -227,7 +227,7 @@ describe("orchid run and memory (#150)", () => {
     const run = runJob({
       kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"), task_id: "T7",
       config: DEFAULT_CONFIG, ledger: testLedger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
-      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
+      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ ok: true, out: { branch: "main", commit: "abc", clean: true } }),
     });
     await new Promise((r) => setTimeout(r, 100));
     expect(lines.filter((l) => l.includes("waiting for 1.8 GB free"))).toHaveLength(1);
@@ -254,7 +254,7 @@ describe("orchid run and memory (#150)", () => {
     const r = await runJob({
       kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"),
       config, ledger: testLedger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
-      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
+      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ ok: true, out: { branch: "main", commit: "abc", clean: true } }),
     });
     expect(r.exitCode).toBe(75);
     expect(lines.at(-1)).toMatch(/no memory for a test run after 0\.001 minutes: needed 1\.8 GB free; giving up \(exit 75\)/);
