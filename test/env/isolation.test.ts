@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
-import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, machineStateFolder, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
+import { canonical, checkoutFromGitFiles, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, machineStateFolder, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
 import { tempDir, tempRepo } from "../helpers.js";
+import { mainRepoRoot } from "../../src/git/worktrees.js";
+import { orchidScratchDir } from "../../src/setup/user-paths.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const temps: string[] = [];
@@ -105,6 +107,35 @@ describe("isolateEnv and protectedPaths", () => {
     expect(project).toBeTruthy();
     const guarded = protectedPaths({}, "/home/u", repoRoot);
     expect(isProtected(path.join(project!, ".orchid", "orchid.db"), guarded)).toBe(true);
+  });
+
+  it("guards the main checkout's ledger from a worktree in Orchid's scratch folder, as a release tree is (#317 class 4)", () => {
+    // A release runs the suite in a detached worktree in Orchid's scratch folder (src/release/tree.ts).
+    // Orchid refuses git there unless this process pinned the tree, so its own lookup finds nothing.
+    const main = tempRepo();
+    mkdirSync(orchidScratchDir(), { recursive: true });
+    const holder = mkdtempSync(path.join(orchidScratchDir(), "orchid-release-1-"));
+    temps.push(holder);
+    const wt = path.join(holder, "wt");
+    execFileSync("git", ["worktree", "add", "-q", "--detach", wt, "HEAD"], { cwd: main });
+    mkdirSync(path.join(wt, "deep", "er"), { recursive: true });
+    expect(() => mainRepoRoot(wt)).toThrow(/scratch folder/);
+    const real = realpathSync.native(main);
+    for (const at of [wt, path.join(wt, "deep", "er")]) {
+      expect(mainCheckout(at)).toBe(real);
+      expect(isProtected(path.join(main, ".orchid", "orchid.db"), protectedPaths({}, "/home/u", at)), at).toBe(true);
+    }
+    expect(checkoutFromGitFiles(path.join(main, ".orchid", "x"))).toBe(real);
+  });
+
+  it("adds the project's ledger as the tests find it, whatever the real environment found (#317 class 4)", () => {
+    const sandbox = temp();
+    // A guard list made where Orchid's lookup failed: no project in it.
+    const env: NodeJS.ProcessEnv = { HOME: "/real-home", [SANDBOX_VAR]: sandbox, [PROTECTED_VAR]: JSON.stringify([canonical("/real-home/.local/state/orchid")]) };
+    prepare(env);
+    const guarded = JSON.parse(env[PROTECTED_VAR]!) as string[];
+    expect(guarded).toContain(canonical("/real-home/.local/state/orchid"));
+    expect(guarded).toContain(canonical(path.join(mainCheckout(process.cwd())!, ".orchid")));
   });
 
   it("sees through a symlink to a guarded folder", () => {
