@@ -3,6 +3,7 @@ import { agentPlaceOf, execGit } from "./daemon-git.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
+import { fromGit } from "./reported-path.js";
 
 export interface Worktree {
   path: string;
@@ -146,7 +147,7 @@ export function mainRepoRoot(cwd: string): string {
   if (place) return normalizePath(place.root);
   let commonDir: string;
   try {
-    commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+    commonDir = fromGit(execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim());
   } catch (err) {
     const stderr = String((err as { stderr?: unknown }).stderr ?? "").trim();
     // Outside a repository: say so plainly. Anything else (dubious ownership, a broken repository,

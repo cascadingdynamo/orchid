@@ -237,7 +237,9 @@ describe("the owner's global config is read with its includes, where git works (
     const place = path.join(worktreesRoot(repo), "s1");
     const global = ownerHome(worktreesRoot(repo), "", "[alias]\n\tship3 = push origin HEAD:main\n");
     // Orchid's probes of the place read its mirror, under the project: the condition names the place.
-    const gitDir = agentGitOut(agentGitWhere(place, [], {}), ["rev-parse", "--absolute-git-dir"]);
+    // In Orchid's spelling (fromGit, as gitDirOf reads it): Git for Windows prints C:/Users/...
+    const { fromGit } = await import("../../src/git/reported-path.js");
+    const gitDir = fromGit(agentGitOut(agentGitWhere(place, [], {}), ["rev-parse", "--absolute-git-dir"]) ?? "");
     expect(gitDir).toContain(path.join(".orchid", "mirrors"));
     withGlobal(global, () => {
       expect(globalConfigValues("alias.ship3", gitDir)).toEqual(["push origin HEAD:main"]);

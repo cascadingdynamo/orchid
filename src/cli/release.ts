@@ -16,6 +16,7 @@ import { realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
 import { userOmitList } from "../release/omit.js";
+import { fromGit } from "../git/reported-path.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -26,7 +27,7 @@ interface Ctx {
 
 function gitRoot(cwd: string): string {
   try {
-    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     return cwd;
   }

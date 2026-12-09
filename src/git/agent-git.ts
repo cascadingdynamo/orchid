@@ -1,5 +1,6 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
+import { fromGit } from "./reported-path.js";
 
 /**
  * Git Orchid runs to read what an agent's git command would do (#240): the landing check
@@ -135,7 +136,10 @@ const gitDirs = new WeakMap<AgentGitWhere, string | undefined>();
 
 /** The git folder the command works in, asked of git through the hardened entry (once per `w`). */
 function gitDirOf(w: AgentGitWhere): string | undefined {
-  if (!gitDirs.has(w)) gitDirs.set(w, agentGitOut(w, ["rev-parse", "--absolute-git-dir"]));
+  if (!gitDirs.has(w)) {
+    const dir = agentGitOut(w, ["rev-parse", "--absolute-git-dir"]);
+    gitDirs.set(w, dir ? fromGit(dir) : undefined);
+  }
   return gitDirs.get(w);
 }
 

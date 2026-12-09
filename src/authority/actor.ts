@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { samePlace, tryReal } from "./real-path.js";
 import path from "node:path";
+import { fromGit } from "../git/reported-path.js";
 
 /**
  * Who is calling: the owner, the orchestrator or a worker. Every owner-only check in Orchid asks
@@ -103,7 +104,7 @@ const same = samePlace;
 function toplevel(cwd: string): string | undefined {
   if (!existsSync(cwd)) return undefined;
   try {
-    return execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    return fromGit(execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()) || undefined;
   } catch {
     return undefined;
   }

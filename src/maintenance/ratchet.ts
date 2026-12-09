@@ -30,6 +30,7 @@ import {
 } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
 import { GIT_OUTPUT, readText } from "../text/lines.js";
+import { fromGit } from "../git/reported-path.js";
 
 /** What `orchid health` recorded for a task: the done gate reads it. */
 export interface HealthRecord {
@@ -319,7 +320,7 @@ export function branchBaseline(cwd: string, file: string, base?: string): Baseli
   if (!point) return own;
   let atPoint: Baseline | undefined;
   try {
-    const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
+    const rel = path.relative(fromGit(gitIn(cwd)("rev-parse", "--show-toplevel").trim()), file).split(path.sep).join("/");
     const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`)) as Partial<Baseline>;
     atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
   } catch {
