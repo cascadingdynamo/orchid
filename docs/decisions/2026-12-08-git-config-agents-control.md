@@ -251,6 +251,9 @@ in its own, so every snapshot's git (backup.git by GIT_DIR, no work tree but the
 - **An include's `~\` is the home folder on Windows** (`includedFile`). Upstream git expands only
   `~/` and fails on `~\`; listing one file more for the owner's cache can only make Orchid read
   the values again sooner.
+- **The gitlink read is cached** like the index's tree (`gitlinkFree`, against the index file's
+  stamp), so after the merge with #312 an unchanged place is still one git (ls-files). The one
+  judged command after a write-tree rewrote an index reads it once more.
 - **`core.worktree` is not read** by the gate when git runs outside the areas, for a repository
   found or named there: those are repositories agents cannot write (the project's own, backup.git,
   the mirrors). The OS sandbox write-denies their config, and in restricted mode Orchid's checks

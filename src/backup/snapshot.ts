@@ -323,15 +323,20 @@ function indexTree(root: string, index: string, work: Record<string, string>): s
  * starts in a nested repository.
  */
 function dropGitlinks(root: string, work: { GIT_WORK_TREE: string; GIT_INDEX_FILE: string }): void {
-  if (!existsSync(work.GIT_INDEX_FILE)) return;
-  const index = { GIT_INDEX_FILE: work.GIT_INDEX_FILE };
-  // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
-  const gitlinks = bgit(root, ["ls-files", "-z", "--stage"], index)
-    .split("\0")
-    .filter((e) => e.startsWith("160000 "));
-  if (!gitlinks.length) return;
-  const removals = gitlinks.map((e) => `0 ${"0".repeat(e.split(" ")[1]!.length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
-  bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
+  const file = work.GIT_INDEX_FILE;
+  if (!existsSync(file)) return;
+  gitlinkFree.get(file, () => stampIndexFile(file), () => {
+    const index = { GIT_INDEX_FILE: file };
+    // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
+    const gitlinks = bgit(root, ["ls-files", "-z", "--stage"], index)
+      .split("\0")
+      .filter((e) => e.startsWith("160000 "));
+    if (gitlinks.length) {
+      const removals = gitlinks.map((e) => `0 ${"0".repeat(e.split(" ")[1]!.length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
+      bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
+    }
+    return true;
+  });
 }
 
 function refExists(root: string, ref: string): boolean {
@@ -374,7 +379,7 @@ export function pruneBackups(root: string, retentionDays: number, now = new Date
   // cached trees. A restore's index (restore-<pid>) is its own run's, and is left to it.
   const indexDir = path.join(backupDir(root), "orchid-index");
   for (const name of existsSync(indexDir) ? readdirSync(indexDir) : []) if (!name.startsWith("restore-")) rmSync(path.join(indexDir, name), { recursive: true, force: true });
-  indexTrees.forget((index) => index.startsWith(indexDir + path.sep) && !path.basename(index).startsWith("restore-"));
+  for (const cache of [indexTrees, gitlinkFree]) cache.forget((index) => index.startsWith(indexDir + path.sep) && !path.basename(index).startsWith("restore-"));
   return old.length;
 }
 
@@ -520,9 +525,14 @@ export function currentTips(root: string): Record<string, string> {
  *   mtime, inode and git's own checksum at its end). `add -A` runs whenever ls-files sees a change
  *   and rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
  *   indexes themselves, when pruneBackups lets git delete objects.
+ * - `gitlinkFree`: a snapshot index found to hold no gitlink (dropGitlinks), against the same stamp.
+ *   Only a write changes what an index holds, and every write changes the stamp; one that dropped
+ *   gitlinks rewrote the index while it was read, so that answer is not kept and the next snapshot
+ *   reads it again.
  */
 const refLists = new StampCache<string>("for-each-ref listings");
 const indexTrees = new StampCache<string>("snapshot index trees");
+const gitlinkFree = new StampCache<true>("snapshot indexes with no gitlink");
 
 /** `list()` (a for-each-ref of `prefixes`), or its last answer while no ref file in `dirs` changed; nothing is kept when `dirs` could not be resolved. */
 function listRefs(dirs: GitDirs | undefined, repo: string, prefixes: string[], list: () => string): string {
