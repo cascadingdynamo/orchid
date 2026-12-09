@@ -1,6 +1,6 @@
 ---
-description: Read before changing how src/db/sqlite.ts waits for SQLite's write lock. A write (BEGIN in Database.transaction, or run or exec outside a transaction) waits as long as another connection committed during the last busy timeout, and fails with "database is locked" only when the holder made no progress for a whole timeout; a deferred transaction is query_only; every connection has a positive busy timeout; no module reaches the driver under Database or writes through a read (#438, #317).
-topic: database is locked SQLITE_BUSY busy_timeout busy handler starvation data_version write lock wait deferred query_only RETURNING raw driver Windows parallel writers
+description: Read before changing how src/db/sqlite.ts waits for SQLite's write lock. A write (BEGIN in Database.transaction, or run, one-statement exec or pragma outside a transaction) waits as long as another connection committed during the last busy timeout, up to LOCK_WAIT_WINDOWS timeouts or a caller's deadline; it fails with "database is locked" at once only when the holder made no progress for a whole timeout. Several statements in one exec run in one waited transaction; get and all only read; the driver is private; a deferred transaction is query_only; every connection has a positive busy timeout (#438, #317).
+topic: database is locked SQLITE_BUSY busy_timeout busy handler starvation data_version write lock wait deferred query_only RETURNING get all read only exec several statements raw driver private lease deadline waitingUntil LOCK_WAIT_WINDOWS Windows parallel writers
 status: active
 areas: src/db
 ---
@@ -32,34 +32,58 @@ code 5), and never after it.
 ## The decision
 
 - `Database.waitForLock` wraps every attempt to take the write lock outside a transaction: the
-  BEGIN of `Database.transaction` (every mode), and `run` and `exec` when no transaction is open.
-  On SQLITE_BUSY it reads `PRAGMA data_version`, which changes exactly when another connection
-  commits. If it changed since the wait began, the other writers are making progress, and it waits
-  another busy timeout. If not, the holder is stuck, and the error is passed on. The busy timeout
-  keeps its meaning (how long a stuck holder is waited for); it is not raised.
-- `get` and `all` are reads: in WAL a reader never waits for a writer, so they do not pay for the
-  extra pragma. A statement that writes and returns rows (`RETURNING`) would write through them,
-  so the guard keeps `RETURNING` out of `src/`.
+  BEGIN of `Database.transaction` (every mode), and `run`, a one-statement `exec` and `pragma` when
+  no transaction is open. On SQLITE_BUSY it reads `PRAGMA data_version`, which changes exactly when
+  another connection commits. If it changed since the last try, the other writers are making
+  progress, and it waits another busy timeout. If not, the holder is stuck, and the error is passed
+  on. The busy timeout keeps its meaning (how long a stuck holder is waited for); it is not raised.
+- Only one statement is ever tried again. A BUSY statement changed nothing, so running it again is
+  safe; a string of several had committed the ones before it. So `exec` outside a transaction runs
+  several statements in one transaction of its own, whose BEGIN waits (the review of #443 saw the
+  first of two statements run sixteen times without this). A string with several statements and a
+  transaction statement among them is refused before any runs.
+- The wait has two limits though others keep committing: `LOCK_WAIT_WINDOWS` (10) busy timeouts in
+  a row, after which it fails with "database is locked: waited 10 busy timeouts ...", relative to
+  the connection's own timeout rather than a fixed time; and a caller's deadline, set with
+  `waitingUntil(deadline, fn)`.
+- `withLease` (src/ledger/lease.ts) runs each try under `waitingUntil` with its own deadline, so a
+  lease wait ends near `waitMs` (30 s by default), past it by at most about one ledger busy timeout
+  (5 s), instead of after up to ten of them: the lease's `waitMs` is its caller's limit for the
+  whole wait, and the ledger wait inside one try must not outlast it.
+- `get` and `all` only read: in WAL a reader never waits for a writer, so they do not wait for the
+  write lock or pay for the extra pragma. They refuse, before running, any SQL that is not a read:
+  SELECT, VALUES, EXPLAIN, WITH whose main statement is a SELECT or VALUES, or a PRAGMA from a list
+  of known reads (`table_info(t)` and the like; an argument-less PRAGMA can act, as `wal_checkpoint`
+  does). A statement with `RETURNING` is a write by its verb (INSERT, UPDATE, DELETE, REPLACE). The SQL is read past strings, quoted names and comments
+  (`sqlShape`), once per prepared statement.
+- The driver is the private field `#raw`, so the compiler keeps every other module on the methods
+  that wait and count. Tests that need the driver open their own `node:sqlite` connection.
 - A deferred transaction runs with `PRAGMA query_only = ON`. It takes the write lock at its first
   write, and if another connection committed since it began reading, SQLite answers "database is
   locked" at once, without waiting, so a write in one is refused every time, not only under load.
-  No caller in `src/` uses `.deferred`.
+  The switch is made inside the transaction's try, so a throw there rolls back and keeps the count
+  right. No caller in `src/` uses `.deferred`.
 - The constructor refuses a busy timeout that is not a positive whole number of milliseconds: a
   connection that does not wait fails whenever another process writes.
 
 ## Guards
 
-- `test/db/lock-wait.test.ts`: for each write path (transaction, `.exclusive`, `run`, `exec`), a
-  second process holds the write lock for five busy timeouts, committing every 20 ms; the write
-  must succeed. A stuck holder must still fail the write after one timeout, not when it lets go. A
-  deferred write is refused; a zero, negative, fractional or infinite busy timeout is refused.
-- The same file scans `src/` so no module but `src/db/sqlite.ts` reaches the driver under
-  `Database` (`.raw.exec`, `.raw.prepare` and every other `DatabaseSync` member) and no statement
-  uses `RETURNING`. Opening a connection is already limited to the files listed in
-  `test/authority/supervised-ledger.test.ts`, and every connection goes through the constructor.
+- `test/db/lock-wait.test.ts`: for each write path (transaction, `.exclusive`, `run`, `exec`,
+  `pragma`), a second process holds the write lock for several busy timeouts, committing every
+  20 ms; the write must succeed. A stuck holder must still fail the write after one timeout. A
+  writer that never lets go makes the write fail with the `LOCK_WAIT_WINDOWS` error, and a
+  `waitingUntil` deadline ends the wait first. Two statements in one `exec`, with another process
+  taking the lock between them and keeping it past a busy timeout, each run once. Every form of a
+  write through `get`/`all` is refused (19 forms) and every form of a read passes (13 forms). A
+  failing `query_only` switch leaks neither transaction nor count. A deferred write is refused;
+  bad busy timeouts are refused.
+- `test/ledger/lease.test.ts`: a lease wait with `waitMs: 300` against a ledger whose lock another
+  process keeps busy ends with `LEASE_WAIT` well before ten busy timeouts.
+- Opening a connection is limited to the files listed in `test/authority/supervised-ledger.test.ts`,
+  and every connection goes through the constructor; the driver under it is private.
 
 ## What it does not do
 
-A waiter is not given a place in a queue: SQLite has none, and while other writers keep committing
-it may wait longer than the busy timeout. Every Orchid writer runs a bounded amount of work, so the
-wait ends when they do.
+A waiter is not given a place in a queue: SQLite has none. While other writers keep committing it
+may wait up to `LOCK_WAIT_WINDOWS` busy timeouts (50 s for a ledger) before it fails. Every Orchid
+writer runs a bounded amount of work, so in practice the wait ends long before that.
