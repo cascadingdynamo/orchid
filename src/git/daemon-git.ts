@@ -666,10 +666,16 @@ export interface GitOptions {
   cwd: string;
 }
 
-/** The named folder git runs in; git with none is refused rather than run where the process happens to be. */
-function placedCwd(cwd: string | URL | undefined): string {
+/**
+ * The named folder git runs in; git with none is refused rather than run where the process happens
+ * to be. On Windows only a full path counts (PR #283 round 7): a drive and its root (`C:\`) or a
+ * UNC share (`\\server\share`). `\foo` is on the process's current drive and `C:foo` in that
+ * drive's current folder, though path.win32.isAbsolute takes the first.
+ */
+export function placedCwd(cwd: string | URL | undefined, platform: NodeJS.Platform = process.platform): string {
   const dir = cwd?.toString();
-  if (!dir || !path.isAbsolute(dir)) throw new Error(`Orchid's git names the folder it runs in by its full path (cwd${dir ? ` ${dir}` : ""}): the process's own folder may be an agent's place (#317).`);
+  const full = platform === "win32" ? (d: string) => path.win32.isAbsolute(d) && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/])/.test(d) : (d: string) => path.posix.isAbsolute(d);
+  if (!dir || !full(dir)) throw new Error(`Orchid's git names the folder it runs in by its full path (cwd${dir ? ` ${dir}` : ""}): the process's own folder may be an agent's place (#317).`);
   return dir;
 }
 

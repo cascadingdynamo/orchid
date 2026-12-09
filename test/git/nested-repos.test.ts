@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentRepoGit, execGit, spawnGit } from "../../src/git/daemon-git.js";
+import { agentRepoGit, execGit, placedCwd, spawnGit } from "../../src/git/daemon-git.js";
 import { IN_PLACE } from "../../src/git/safe.js";
 import { historyCopy } from "../../src/git/daemon-git.js";
 import { addStreamWorktree, ensureOrchestratorPlace, worktreesRoot } from "../../src/git/admin.js";
@@ -291,6 +291,15 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     expect(() => execGit(["-C", repo, "status"], { cwd: "relative" })).toThrow(/names the folder it runs in/);
     expect(() => agentRepoGit(["-C", repo, "status"], unnamed)).toThrow(/names the folder it runs in/);
     expect(spawnGit(["-C", repo, "status"], unnamed).stderr).toMatch(/names the folder it runs in/);
+  });
+
+  it("on Windows takes only a full path: a drive and its root, or a UNC share (PR #283 round 7)", () => {
+    // `\foo` is on whatever drive the process is on, `C:foo` in that drive's current folder.
+    for (const dir of ["\\foo", "/foo", "C:foo", "C:", "relative\\x", "\\\\server"]) expect(() => placedCwd(dir, "win32"), dir).toThrow(/names the folder it runs in/);
+    for (const dir of ["C:\\x", "c:/x", "D:\\", "\\\\server\\share\\x", "//server/share", "\\\\?\\C:\\x"]) expect(placedCwd(dir, "win32"), dir).toBe(dir);
+    // Elsewhere a full POSIX path.
+    expect(placedCwd("/x", "linux")).toBe("/x");
+    expect(() => placedCwd("x", "linux")).toThrow(/names the folder it runs in/);
   });
 
   it("refuses abbreviations of the options it checks there (PR #283 round 5)", () => {
