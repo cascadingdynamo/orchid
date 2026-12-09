@@ -1,5 +1,5 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, and a glob may stand only where a file name does (#226 rounds 9 to 12).
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, and a write into a folder is judged as the file that lands there (#226 rounds 9 to 13).
 topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith mayExpand sed jq writers owner question
 status: active
 areas: src/shell, src/supervisor, src/authority
@@ -228,3 +228,27 @@ risk again. test/authority/approval-text.test.ts refuses "this option", "the fol
 cd=z`), reads `$PATH` in a PATH assignment as the value before it, and reads PATH set beside other
 variables on one export line. `~+` and `~-` are refused as the folder the shell is in or was in
 before, which Orchid doesn't follow, not as an unknown home folder.
+
+Round 13 (#317 class 5, one rule in several places): the PreToolUse hook (shellAuthorityProblem)
+and the permission callback (judgeBash) disagreed, and the hook is the only Orchid check when a
+settings rule allows a command before canUseTool runs. The callback refused a line it could not
+read (`echo x > @(R)OADMAP.md`, `f(){ ...; }; f`) and a write after `cd .c*`; the hook let both
+through. Now the hook refuses an unreadable line with the callback's own sentence (unreadableLine),
+and writtenProblem, which both use, refuses a plain word written from a folder Orchid can't place,
+as it already did for a glob. Extglobs (`@( !( +( *( ?(`) count as globs everywhere. A guard test
+(test/authority/hook-callback-agree.test.ts) runs every reviewer probe through both, for each role
+and mode.
+
+A copy, move or link into a folder writes the file that lands there: cp, mv, ln, install and rsync
+are read by the shared option reader (src/shell/options.ts, with tables for mv, ln and install), and
+each source is judged as `<target>/<its name>` (`cp settings.json .claude` is .claude/settings.json).
+The target is judged too, since it may be a file; `-T` says it is. A glob source lands as that glob,
+so `cp ./R* docs/` is refused. A folder's contents copied into another (`cp -r src/. dst`, `rsync -a
+src/ dst/`) are judged by the protected places that folder holds, not by each name, since the names
+are the source's contents, which may change before the copy runs: refused into the checkout, allowed
+into an ordinary folder. dd's operands are text to dd, so one bash may rewrite (`o{f,f}=x`) is
+refused whole. sed is read as GNU sed and BSD sed (whose -i takes the next word); the files its
+script writes with w, W and s///w are judged, and a script Orchid can't read (-f, a glob, an unusual
+delimiter) that holds w, W or e is refused, unless it only prints or --sandbox is given. The glob
+names a written word is judged against come from paths.ts (PROTECTED_NAMES), the settings pattern
+from the settings rule itself (`settings*.json`), so `.claude/settings-*` is refused.

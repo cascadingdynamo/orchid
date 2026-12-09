@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, type ApprovalAsk, type WorkState } from "../authority/index.js";
+import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine, type ApprovalAsk, type WorkState } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
@@ -77,7 +77,8 @@ const PARSE_PROBLEM = {
   subshell: (d: string) => `\`${d}\` starts a subshell or process substitution. Run the commands one after another with &&.`,
   group: () => "`{ ...; }` groups are not allowed. Run the commands one after another with &&.",
   background: () => "A lone & runs it in the background: use the Bash tool's run_in_background option instead.",
-  syntax: (d: string) => `Orchid could not read it (${d}). Write it as plain commands joined by &&.`,
+  // The same refusal the hook gives (round 13): one sentence, one place.
+  syntax: unreadableLine,
 };
 
 const startsWith = (words: string[], prefix: string) => {

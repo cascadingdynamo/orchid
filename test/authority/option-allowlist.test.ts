@@ -194,8 +194,8 @@ describe("the programs a configured list may run are read by an allowlist of the
     expect(readOptions("bsdtar", ["-cf", "o.tar", "-W", "dereference", "in"])!.options.map((o) => o.could)).toContainEqual(["--dereference"]);
     expect(readOptions("bsdtar", ["-cf", "o.tar", "-Wdereference", "in"])!.options.map((o) => o.could)).toContainEqual(["--dereference"]);
     expect(readOptions("bsdtar", ["cWf", "deref", "o.tar", "in"])!.options.map((o) => o.could)).toContainEqual(["--dereference"]);
-    expect(readOptions("bsdtar", ["-cf", "o.tar", "-W", "cd=x", "y"])!.options).toContainEqual({ could: ["--cd"], value: "x", sure: true });
-    expect(readOptions("bsdtar", ["-cf", "o.tar", "-W", "cd", "x", "y"])!.options).toContainEqual({ could: ["--cd"], value: "x", sure: true });
+    expect(readOptions("bsdtar", ["-cf", "o.tar", "-W", "cd=x", "y"])!.options).toContainEqual(expect.objectContaining({ could: ["--cd"], value: "x", sure: true }));
+    expect(readOptions("bsdtar", ["-cf", "o.tar", "-W", "cd", "x", "y"])!.options).toContainEqual(expect.objectContaining({ could: ["--cd"], value: "x", sure: true }));
   });
 
   it("reads tar's --mtime and --suffix as taking a value, and tree's --fromtabfile as a list of names", () => {

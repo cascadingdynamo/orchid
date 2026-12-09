@@ -251,6 +251,15 @@ How the list of your logins and Orchid's folder is matched against what an agent
   script. Write values and scripts out in quotes, and file names last, after `--`, as `./*`:
   `jq . -- ./*.json` and `sed -n 1p ./*.md` run. A written word is judged as every protected file
   it may name, so `cp a.ts R*` is refused as `cp a.ts ROADMAP.md` is, and `rm ./*.ts` runs.
+- The PreToolUse hook and the permission callback judge writes with the same function (round 13),
+  since the hook is the only check when a settings rule allows a command. A copy, move or link into
+  a folder is judged as the file that lands there (`cp settings.json .claude/` is
+  `.claude/settings.json`; `cp -T` writes the target itself), with `-t.claude`, `--target=` and
+  `--target-dir=` read as getopt reads them. A folder's contents copied into one that holds
+  protected files (`cp -r src/. ./`) are refused. dd's operands may not hold a glob or braces, and
+  sed's `w`, `W` and `s///w` files are judged; `sed -f` is refused. A write from a folder Orchid
+  can't place (`cd .c* && echo x > settings.json`) is refused, as is a line Orchid can't read
+  (`echo x > @(R)OADMAP.md`); extglobs count as globs. After a literal `--` no word is an option.
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
 - An option that moves a program to another folder moves its relative words too: git's `-C`

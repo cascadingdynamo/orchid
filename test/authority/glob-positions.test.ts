@@ -107,7 +107,11 @@ describe("a glob in a read-only program's option, value or script position is re
   });
 
   it("names the option or the script in the refusal, and says to put file names after --", () => {
-    expect(ro("sed -l 1* p ./a.md")).toMatch(/`1\*` is the value of a sed option/);
+    // The value refusal names the option (#226 round 13).
+    expect(ro("sed -l 1* p ./a.md")).toMatch(/`1\*` is the value of sed's -l option/);
+    expect(ro("rg -g *.ts foo src")).toMatch(/`\*\.ts` is the value of rg's -g option/);
+    expect(ro("grep --file 1* ./a.md")).toBeTruthy();
+    expect(ro("jq --arg k 1* -n 1")).toMatch(/is the value of jq's --arg option/);
     expect(ro("jq -n i*")).toMatch(/`i\*` is where jq reads its program/);
     expect(ro("grep -n foo *.ts")).toMatch(/may become an option.*after --/);
   });
@@ -134,6 +138,20 @@ describe("a write through a glob is judged as every protected name it may be (#2
     const root = place();
     for (const command of ["rm *.ts", "cp a.ts ?t x", "env ?u ORCHID_ROLE true", "set ?a"]) for (const problem of judge(command, root)) expect(problem, command).toBeTruthy();
     expect(judge("rm *.ts", root)[0]).toMatch(/Write \.\/\*\.ts instead.*after --/);
+    // Each program's own letter (#226 round 13).
+    expect(judge("rm *.ts", root)[0]).toMatch(/a file named -r or -f there/);
+    expect(judge("sed -n p *.ts", root)[0]).toMatch(/a file named -i there/);
+    expect(judge("tee *.log", root)[0]).toMatch(/a file named -a there/);
+    expect(judge("cp *.ts x/", root)[0]).toMatch(/a file named -t or -u there/);
+  });
+
+  it("reads no word after a literal `--` as an option, as sed's, cp's and grep's checks agree (#226 round 13)", () => {
+    const root = place();
+    for (const command of ["sed -n p -- *.ts", "cp -- ./a.ts *.ts src/", "rm -- *.ts", "grep -e foo -- *"]) {
+      for (const problem of judge(command, root)) expect(problem ?? "", command).not.toMatch(/may become an option/);
+    }
+    expect(ro("grep -e foo -- *")).toBeUndefined();
+    expect(ro("sed -n p -- *")).toBeUndefined();
   });
 
   it("allows a glob that cannot name a protected file", () => {

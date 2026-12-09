@@ -311,10 +311,10 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ] as const).map(([file, holds]) => ({ file, holds, why: "cd's operand and a hard link's sources: an option word bash may rewrite is dropped, so a worker's cd reads as cd to its home, which leaves() refuses; ln and cp ran optionMayHide first" })),
   ...([
     ["authority/bash.ts", "const operands = (args: Arg[]) => args.filter((a) => !a.text.startsWith("],
-    ["authority/bash.ts", "dd: (a) => a.filter((x) => x.text.startsWith(\"of=\")).map((x) => ({ text:"],
-    ["authority/bash.ts", "sed: (a) => (a.some((x) => /^-[a-zA-Z]*i|^--in-place/.test(x.text)) ? op"],
+    ["authority/bash.ts", "return args.filter((x) => x.text.startsWith(\"of=\")).map((x) => ({ text: x.text.slice(3)"],
+    ["authority/bash.ts", "if (named === undefined && /[wWe]/.test(script)) return"],
+    ["authority/bash.ts", "if (!suffix.text.includes(\"*\")) {"],
     ["authority/bash.ts", "perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? operands(a) :"],
-    ["authority/bash.ts", "const t = args.findIndex((a) => a.text === \"-t\" || a.text.startsWith(\"--"],
     ["authority/bash.ts", "if (name === \"env\" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--igno"],
     ["authority/bash.ts", "for (let i = 0; name === \"env\" && i < args.length && /^-|^\\w+=/.test(arg"],
     ["authority/bash.ts", "const to = a === \"-C\" || a === \"--chdir\" ? args[++i] : /^(?:-C|--chdir=)"],
@@ -322,9 +322,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/bash.ts", "const exports = name === \"export\" || name === \"unset\" || (DECLARES.has(n"],
     ["authority/bash.ts", "if (orchidVar || (exports && (assigned.some((a) => a === ANY_VARIABLE ||"],
     ["authority/bash.ts", "if (name === \"set\" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a ="],
-    ["authority/bash.ts", "const symbolic = args.some((a) => a === \"--symbolic\" || /^-[a-zA-Z]*s/.t"],
-    ["authority/bash.ts", "const hardLinks = (name === \"ln\" && !symbolic) || (name === \"cp\" && args"],
-    ["authority/bash.ts", "const toDir = args.some((a) => a === \"-t\" || a.startsWith(\"--target-dire"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "authority/bash.ts commandProblem refuses first a word bash may turn into an option of env, the variable builtins and the writers (optionMayHide), and judges each written word by every path it may be (writtenProblem)" })),
   ...([
     ["authority/bash.ts", "const orchidVar = assigned.find((a) => a === ANY_VARIABLE || /^ORCHID_/."],

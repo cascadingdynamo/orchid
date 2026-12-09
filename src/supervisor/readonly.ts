@@ -28,7 +28,7 @@
  * does and allows only commands that print (sedOnlyPrints).
  */
 
-import { mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
+import { globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
 import { optionText, type OptionWord } from "../shell/options.js";
 
 /**
@@ -71,14 +71,15 @@ interface Shape {
  * program gets. Undefined when every such word is as written. Operands are the caller's to judge
  * (a script or program operand may not expand; a trailing file operand may).
  */
-function expandingOptionWord(args: readonly OptionWord[], shape: Shape): { word: string; place: "option" | "value" } | undefined {
+function expandingOptionWord(args: readonly OptionWord[], shape: Shape): { word: string; place: "option" | "value"; option?: string } | undefined {
   const takesValue = (name: string) => shape.longValued.some((l) => l === name || (shape.gnu === true && gnuLong(name, l)));
   for (let i = 0; i < args.length; i++) {
     const a = arg(args[i]!);
     if (a.text === "--" && !mayExpand(a.source)) return undefined;
-    const next = () => {
+    /** The word after `option`, when bash may rewrite it: the option's value. */
+    const next = (option: string) => {
       const v = args[++i];
-      return v !== undefined && mayExpandPastTilde(arg(v).source) ? { word: optionText(v), place: "value" as const } : undefined;
+      return v !== undefined && mayExpandPastTilde(arg(v).source) ? { word: optionText(v), place: "value" as const, option } : undefined;
     };
     if (mayExpand(a.source)) {
       if (!mayStartWith(a.source, "-")) continue;
@@ -88,13 +89,13 @@ function expandingOptionWord(args: readonly OptionWord[], shape: Shape): { word:
       const name = eq < 0 ? "" : a.source.slice(0, eq);
       const anyValue = (shape.anyValue ?? []).some((n) => n === name || (shape.gnu === true && gnuLong(name, n)));
       if (eq < 0 || !/^--[A-Za-z0-9][-A-Za-z0-9]*$/.test(name)) return { word: a.text, place: "option" };
-      if (!anyValue || unmarked(a.source, "$`", eq) >= 0) return { word: a.text, place: "value" };
+      if (!anyValue || unmarked(a.source, "$`", eq) >= 0) return { word: a.text, place: "value", option: globUnescape(name) };
       continue;
     }
     if (!/^-./.test(a.text)) continue;
     if (/^--./.test(a.text)) {
       if (!a.text.includes("=") && takesValue(a.text)) {
-        const v = next();
+        const v = next(a.text);
         if (v !== undefined) return v;
       }
       continue;
@@ -103,7 +104,7 @@ function expandingOptionWord(args: readonly OptionWord[], shape: Shape): { word:
     for (let j = 1; j < a.text.length; j++) {
       if (!shape.valued.includes(a.text[j]!)) continue;
       if (j + 1 === a.text.length) {
-        const v = next();
+        const v = next(`-${a.text[j]}`);
         if (v !== undefined) return v;
       }
       break;
@@ -120,14 +121,14 @@ type Place = "option" | "value" | "script" | "program" | "pattern" | "expression
  * script or program, or find's expression (round 12), with the form that keeps it as written. The
  * option one is the same sentence pathHitInCommand gives (src/supervisor/permissions.ts).
  */
-export function expandAdvice(program: string, word: string, place: Place): string {
+export function expandAdvice(program: string, word: string, place: Place, option?: string): string {
   const names = "bash puts the names of the files it matches in its place";
   const reach = "which may reach anything, including the owner's credentials";
   switch (place) {
     case "option":
       return `\`${word}\` in a ${program} command may become an option: ${names}, and ${program} reads a name that starts with - (a file named -R or -L, say) as an option, ${reach}. Write ./${word} instead of ${word}, and put file names after --.`;
     case "value":
-      return `\`${word}\` is the value of a ${program} option: ${names}, so ${program} may take the first name as the value and read the rest as more options or files, ${reach}. Write the value out in quotes.`;
+      return `\`${word}\` is the value of ${option === undefined ? `a ${program} option` : `${program}'s ${option} option`}: ${names}, so ${program} may take the first name as the value and read the rest as more options or files, ${reach}. Write the value out in quotes.`;
     case "expression":
       return `\`${word}\` is in find's expression: ${names}, so a file named -delete or -exec may become one of find's primaries. Quote it, as in find . -name '*.ts'.`;
     default:
@@ -140,7 +141,7 @@ const optionPositions =
   (program: string, shape: Shape): ArgCheck =>
   (args) => {
     const found = expandingOptionWord(args, shape);
-    return found === undefined ? undefined : expandAdvice(program, found.word, found.place);
+    return found === undefined ? undefined : expandAdvice(program, found.word, found.place, found.option);
   };
 
 /** Refuses any of `flags`, also written `--flag=value` or bundled into short flags (`-ni`). Only after expandingOptionWord found every option word as written (allOf runs that first). */
@@ -191,7 +192,7 @@ interface ParsedArgs {
  * may rewrite where an option or a value stands (`expands`, expandingOptionWord, round 12), before any
  * word's text is read. Long options' values may be any text (`longOptional`, `anyValue`) only as `--name=value`.
  */
-function parseOptions(args: readonly OptionWord[], spec: OptionSpec): ParsedArgs | { unknown: string } | { expands: { word: string; place: Place } } {
+function parseOptions(args: readonly OptionWord[], spec: OptionSpec): ParsedArgs | { unknown: string } | { expands: { word: string; place: Place; option?: string } } {
   const expands = expandingOptionWord(args, { valued: spec.valued, longValued: spec.longValued, anyValue: [...(spec.longOptional ?? []), ...(spec.anyValue ?? [])] });
   if (expands !== undefined) return { expands };
   const out: ParsedArgs = { values: [], positional: [] };
@@ -324,7 +325,7 @@ const SED_OPTIONS: OptionSpec = {
 
 function sedCheck(args: readonly OptionWord[]): string | undefined {
   const parsed = parseOptions(args, SED_OPTIONS);
-  if ("expands" in parsed) return expandAdvice("sed", parsed.expands.word, parsed.expands.place);
+  if ("expands" in parsed) return expandAdvice("sed", parsed.expands.word, parsed.expands.place, parsed.expands.option);
   if ("unknown" in parsed) return SED_ADVICE;
   const scripts = parsed.values.filter((v) => v.option === "-e" || v.option === "--expression").map((v) => v.value);
   // Without -e the first operand is the script, which bash must leave as written; with it, every operand is a file.
@@ -355,7 +356,7 @@ const SORT_OPTIONS: OptionSpec = {
 
 const sortCheck: ArgCheck = (args) => {
   const parsed = parseOptions(args, SORT_OPTIONS);
-  return "expands" in parsed ? expandAdvice("sort", parsed.expands.word, parsed.expands.place) : "unknown" in parsed ? SORT_ADVICE : undefined;
+  return "expands" in parsed ? expandAdvice("sort", parsed.expands.word, parsed.expands.place, parsed.expands.option) : "unknown" in parsed ? SORT_ADVICE : undefined;
 };
 
 const UNIQ_OPTIONS: OptionSpec = {
@@ -369,7 +370,7 @@ const UNIQ_OPTIONS: OptionSpec = {
 /** A second file name is where uniq writes. */
 const uniqCheck: ArgCheck = (args) => {
   const parsed = parseOptions(args, UNIQ_OPTIONS);
-  if ("expands" in parsed) return expandAdvice("uniq", parsed.expands.word, parsed.expands.place);
+  if ("expands" in parsed) return expandAdvice("uniq", parsed.expands.word, parsed.expands.place, parsed.expands.option);
   if ("unknown" in parsed) return "Run uniq with its counting and comparing options only.";
   // `uniq *.txt` with two files there writes the second: an operand bash may rewrite may be two.
   const many = parsed.positional.find((p) => mayExpand(p.source));
@@ -506,7 +507,7 @@ const GREP_OPTIONS: OptionSpec = {
 
 const grepCheck: ArgCheck = (args) => {
   const parsed = parseOptions(args, GREP_OPTIONS);
-  if ("expands" in parsed) return expandAdvice("grep", parsed.expands.word, parsed.expands.place);
+  if ("expands" in parsed) return expandAdvice("grep", parsed.expands.word, parsed.expands.place, parsed.expands.option);
   if ("unknown" in parsed) return GREP_ADVICE;
   return patternExpands("grep", args, GREP_PATTERNS);
 };
@@ -769,10 +770,10 @@ const jqCheck: ArgCheck = (words) => {
   // Each word that takes a place jq reads by position must be as written (round 12): an option, its
   // values, and the program. `jq -n i*` with a file named `import "config" as $c ...; $c` there, or
   // `jq --arg a i* -n 1`, whose glob shifts which word is the program, are refused.
-  const fixed = (w: OptionWord | undefined, place: Place) => {
+  const fixed = (w: OptionWord | undefined, place: Place, option?: string) => {
     if (w === undefined) return undefined;
     const source = arg(w).source;
-    return (place === "value" ? mayExpandPastTilde(source) : mayExpand(source)) ? expandAdvice("jq", optionText(w), place) : undefined;
+    return (place === "value" ? mayExpandPastTilde(source) : mayExpand(source)) ? expandAdvice("jq", optionText(w), place, option) : undefined;
   };
   for (let i = 0; i < words.length; i++) {
     const w = arg(words[i]!);
@@ -792,7 +793,7 @@ const jqCheck: ArgCheck = (words) => {
       const takes = Object.hasOwn(JQ_LONG, a) ? JQ_LONG[a]! : undefined;
       if (takes === undefined) return JQ_ADVICE;
       for (let k = 1; k <= takes; k++) {
-        const v = fixed(words[i + k], "value");
+        const v = fixed(words[i + k], "value", a);
         if (v) return v;
       }
       i += takes;

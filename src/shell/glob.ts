@@ -83,6 +83,8 @@ export function mayStartWith(source: string, prefix: string): boolean {
       } else if (c === "~" && i === 0) return /^[/\\~A-Za-z]/.test(prefix.slice(k));
       // A `{` left after brace expansion is text; a `~` past the start is text; a `[` with no `]` after it is text.
       else if (c !== "~" && c !== "{" && (c !== "[" || alt.includes("]", i + 1)) && EXPANDS.includes(c)) return true;
+      // An extglob (`@(-x|a)`) may make any text.
+      else if ("@!+".includes(c) && alt[i + 1] === "(") return true;
       else if (c !== prefix[k]) return false;
       k++;
     }
@@ -91,11 +93,28 @@ export function mayStartWith(source: string, prefix: string): boolean {
 }
 
 /**
+ * Where an extglob starts in a glob source (round 13), or -1: `@(`, `!(`, `+(`, `*(` or `?(` with the
+ * first character unmarked. bash reads them as globs once `shopt -s extglob` is on, which a command
+ * may turn on, and Claude Code's shell snapshot may already have on: they count as globs in every
+ * check, whether or not they are on. `@`, `!`, `+` and `(` are never marked, so a quoted `@(` counts
+ * too, which only over-refuses.
+ */
+export function extglobAt(source: string, from = 0): number {
+  for (let i = from; i + 1 < source.length; i++) {
+    const c = source[i]!;
+    if (c === LIT) i++;
+    else if ("@!+*?".includes(c) && source[i + 1] === "(") return i;
+  }
+  return -1;
+}
+
+/**
  * Whether bash may rewrite the word `source` into other text: it holds an unmarked glob, brace, `$`,
  * backtick or `~` (EXPANDS). A `[` counts only with a `]` after it, as in bash, so `[` and `[[` as
  * commands are themselves.
  */
 export function mayExpand(source: string): boolean {
+  if (extglobAt(source) >= 0) return true;
   for (let at = unmarked(source, EXPANDS); at >= 0; at = unmarked(source, EXPANDS, at + 1)) {
     if (source[at] !== "[" || source.includes("]", at + 1)) return true;
   }
@@ -172,7 +191,7 @@ export const MATCH_CAP = 512;
 export const DIR_CAP = 256;
 
 /** Whether a glob source (a path component or a whole path) holds a glob bash expands: an unmarked `*`, `?` or `[`. */
-export const hasGlob = (source: string) => unmarked(source, "*?[") >= 0;
+export const hasGlob = (source: string) => unmarked(source, "*?[") >= 0 || extglobAt(source) >= 0;
 
 /** The last `]` of a component at or after `from` (marked or not), or -1: where a bracket that opens at `from` may end at the latest. */
 function lastClose(component: string, from: number): number {
@@ -191,6 +210,12 @@ export function componentRegex(component: string): RegExp {
     const c = component[i]!;
     if (c === LIT) {
       if (i + 1 < component.length) re += escape(component[++i]!);
+    } else if ("@!+*?".includes(c) && component[i + 1] === "(") {
+      // An extglob matches any text up to the last `)` of the component, as wide as a bracket.
+      const close = component.lastIndexOf(")");
+      re += "[\\s\\S]*";
+      if (close > i) i = close;
+      else i++;
     } else if (c === "*") re += "[\\s\\S]*";
     else if (c === "?") re += "[\\s\\S]";
     else if (c === "[") {
@@ -314,4 +339,70 @@ export function globMatches(pattern: string, opts: { names?: boolean } = {}): st
     throw err;
   }
   return [...out];
+}
+
+/** One position of a pattern: any text (`*`), any one character (`?`), or one character, compared in either case. */
+type Token = { star: true } | { any: true } | { char: string };
+
+/** A component's pattern as tokens, as wide as componentRegex: a bracket or an extglob is any text. */
+function componentTokens(component: string): Token[] {
+  const out: Token[] = [];
+  for (let i = 0; i < component.length; i++) {
+    const c = component[i]!;
+    if (c === LIT) {
+      if (i + 1 < component.length) out.push({ char: component[++i]! });
+    } else if ("@!+*?".includes(c) && component[i + 1] === "(") {
+      const close = component.lastIndexOf(")");
+      out.push({ star: true });
+      i = close > i ? close : i + 1;
+    } else if (c === "*") out.push({ star: true });
+    else if (c === "?") out.push({ any: true });
+    else if (c === "[" && lastClose(component, i + 1) >= 0) {
+      out.push({ star: true });
+      i = lastClose(component, i + 1);
+    } else out.push({ char: c });
+  }
+  return out;
+}
+
+/**
+ * A name both `component` (a glob source's path component) and `pattern` (a name pattern whose `*`
+ * is any text, src/authority/paths.ts PROTECTED_NAMES) may match, or undefined when they meet on
+ * none (round 13): `settings-*` and `settings*.json` meet on `settings-.json`, `*.ts` and
+ * `ROADMAP.md` on none. Letters meet in either case (nocaseglob); the name takes the pattern's case,
+ * so the rule it came from matches it. As wide as componentRegex, never narrower.
+ */
+export function meetName(component: string, pattern: string): string | undefined {
+  const a = componentTokens(component);
+  const b: Token[] = [...pattern].map((c) => (c === "*" ? { star: true } : { char: c }));
+  const memo = new Map<number, string | null>();
+  const meet = (i: number, j: number): string | undefined => {
+    const key = i * (b.length + 1) + j;
+    if (memo.has(key)) return memo.get(key) ?? undefined;
+    let found: string | undefined;
+    const x = a[i];
+    const y = b[j];
+    if (x === undefined && y === undefined) found = "";
+    else if (x !== undefined && "star" in x) {
+      // The star makes nothing, or takes the other side's next character (or star) as well.
+      found = meet(i + 1, j);
+      if (found === undefined && y !== undefined) {
+        const rest = meet(i, j + 1);
+        if (rest !== undefined) found = ("star" in y ? "" : "char" in y ? y.char : "x") + rest;
+      }
+    } else if (y !== undefined && "star" in y) {
+      found = meet(i, j + 1);
+      if (found === undefined && x !== undefined) {
+        const rest = meet(i + 1, j);
+        if (rest !== undefined) found = ("char" in x ? x.char : "x") + rest;
+      }
+    } else if (x !== undefined && y !== undefined) {
+      const c = "char" in y ? ("char" in x ? (x.char.toLowerCase() === y.char.toLowerCase() ? y.char : undefined) : y.char) : "char" in x ? x.char : "x";
+      const rest = c === undefined ? undefined : meet(i + 1, j + 1);
+      if (rest !== undefined) found = c + rest;
+    }
+    memo.set(key, found ?? null);
+    return found;
+  };
+  return meet(0, 0);
 }
