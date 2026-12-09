@@ -13,9 +13,11 @@ Part of #317, class 3 (a cache or derived state answering after what it describe
 **The helper moves to src/fs/stamp-cache.ts**, beside the other file primitives, so any area can
 use it. What changed in it:
 
-- Stamps hold ctime as well as mtime, size and inode. No one can set ctime back: a file rewritten
-  to the same size with its old mtime restored (utimes) still changes the stamp. That matters for
-  the caches below that feed a gate, whose inputs an agent may be able to write. The coarse-time
+- Stamps hold ctime as well as mtime, size and inode. Ordinary writes do not change ctime back:
+  a file rewritten to the same size with its old mtime restored (utimes) still changes the stamp.
+  That matters for the caches below that feed a gate, whose inputs an agent may be able to write.
+  It is not a proof against everything: on Windows a program can set ChangeTime
+  (SetFileInformationByHandle), and on FAT ctime is the creation time or a copy of mtime. The coarse-time
   rule (no trust within two seconds) now counts the newest of mtime and ctime.
 - `stampEntries(paths)` stamps paths themselves, links followed, folders not walked: an answer
   about which names exist (programs on PATH, the worktrees git records) changes with a folder's

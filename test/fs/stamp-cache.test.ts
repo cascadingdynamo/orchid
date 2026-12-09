@@ -5,7 +5,7 @@ import { forgetStampCaches, joinStamps, resolveGitDirs, StampCache, stampEntries
 import { git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 /**
- * Set a file's mtime `seconds` into the past. Its ctime is now (utimes changes it, and nothing can
+ * Set a file's mtime `seconds` into the past. Its ctime is now (utimes changes it, and ordinary writes do not
  * set it back), so a test that wants a stamp trusted also moves the clock ahead (clockAhead).
  */
 function age(file: string, seconds = 60): void {

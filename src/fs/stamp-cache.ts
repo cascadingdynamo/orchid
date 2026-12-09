@@ -10,8 +10,10 @@ import { inodeText } from "./identity.js";
  * - The inputs are stamped (size, mtime, ctime, inode; folders walked or not) before and after the
  *   answer is computed. A write during the computation makes the two differ, and nothing is kept:
  *   the answer may describe either state. What is kept is keyed on the stamp taken before.
- * - The stamp holds ctime, which no one can set back (utimes sets mtime, and changes ctime): a file
- *   rewritten to the same size with its old mtime restored still changes the stamp.
+ * - The stamp holds ctime, which ordinary writes do not change back (utimes sets mtime, and
+ *   changes ctime): a file rewritten to the same size with its old mtime restored still changes
+ *   the stamp. It is not proof against everything: on Windows a program can set ChangeTime
+ *   (SetFileInformationByHandle), and on FAT ctime is the creation time or a copy of mtime.
  * - The stamped paths are the real ones: a repository's git folder and common folder are resolved
  *   from a `gitdir:` file and a `commondir` file (separate git dir, submodule, linked worktree).
  *   When they cannot be resolved there is no stamp, and nothing is cached. An input that cannot be
