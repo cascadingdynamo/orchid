@@ -29,6 +29,26 @@ export class StampCache {
             this.entries.set(key, { stamp: before.text, value });
         return value;
     }
+    /**
+     * As `get`, for an answer whose inputs are found as it is made (a config file and the files it
+     * includes): `find()` names the input files (undefined: they cannot be told, nothing is kept),
+     * and the answer is kept against a stamp of those files (stampEntries) before and after
+     * `compute()`. Kept answers are checked against the files found when they were made: while those
+     * are unchanged, what `find()` would name is too, since it reads only them.
+     */
+    getFound(key, find, compute) {
+        const hit = this.entries.get(key);
+        if (hit?.inputs && stampEntries(hit.inputs).text === hit.stamp)
+            return hit.value;
+        this.entries.delete(key);
+        const inputs = find();
+        const before = inputs && stampEntries(inputs);
+        const value = compute();
+        const after = inputs && stampEntries(inputs);
+        if (inputs && before && after && after.text === before.text && Date.now() - before.newest >= COARSE_MTIME_MS)
+            this.entries.set(key, { stamp: before.text, value, inputs: [...inputs] });
+        return value;
+    }
     /** Drop the answers whose key `match` names (what an operation removed), or all of them. */
     forget(match = () => true) {
         for (const key of [...this.entries.keys()])
