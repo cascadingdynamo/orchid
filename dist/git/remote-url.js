@@ -29,14 +29,32 @@ function refuseControl(u, what) {
     if (CONTROL.test(u))
         throw new Error(`Orchid uses no ${what} with a control character in it (${JSON.stringify(u)}): no real remote needs one, and git prints it so that it can read as something else (#317).`);
 }
-/** The host a network URL or an scp-like address names, lower case, without brackets, user or port. */
-function hostOf(u) {
-    const net = /^[a-z+]+:\/\/(?:[^@/\\]*@)?(\[[^\]]*\]|[^/\\:?#]*)/i.exec(u);
+/**
+ * The host a network URL or an scp-like address names, lower case, without brackets, user or port;
+ * undefined when its authority does not read as `[user@]host[:port]` (#317, class 4): a backslash,
+ * a port that is not digits (`ssh://127.0.0.1C:\\Users\\x`), a host that is no host name or
+ * bracketed address. judgeUrl then judges it local, so it fails closed.
+ */
+export function hostOf(u) {
+    const net = /^[a-z][a-z0-9+.-]*:\/\/([^/]*)/i.exec(u);
     const scp = net ? undefined : /^(?:[^@/\\:]+@)?(\[[^\]/\\]+\]|[^@/\\:]+):/.exec(u);
-    const h = (net ?? scp)?.[1];
-    if (h === undefined)
+    let host;
+    if (net) {
+        const authority = net[1];
+        if (/[\\\s?#]/.test(authority))
+            return undefined;
+        const hostPort = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d*)?$/i.exec(authority.slice(authority.lastIndexOf("@") + 1));
+        if (!hostPort)
+            return undefined;
+        host = hostPort[1];
+    }
+    else if (scp)
+        host = scp[1];
+    else
         return undefined;
-    return h.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+    host = host.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+    // A name of letters, digits, dots and dashes, or an IPv6 address: anything else is not judged.
+    return /^[a-z0-9._-]+$/.test(host) || /^[0-9a-f:.]+$/.test(host) ? host : undefined;
 }
 /**
  * An IPv4 address in any form `inet_aton` reads (what ssh and git resolve a host with): one to four

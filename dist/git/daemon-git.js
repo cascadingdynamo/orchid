@@ -738,17 +738,36 @@ function reachesArea(p) {
     });
 }
 /** The path a local URL names, from `dir`; undefined when it does not decode. */
-function localPath(u, dir) {
-    let p = u;
-    if (/^file:\/\//i.test(p)) {
+/**
+ * The path a local URL names, from `dir`, as git opens it. `null` when it is no path at all: a
+ * remote helper (`x::y`, run by its name, which the protocol allow-list refuses) or another
+ * `scheme://` URL, which git never opens as a folder. Undefined when Orchid cannot read it (a
+ * `file:` URL that does not decode, or names another host): the caller refuses it (fails closed).
+ * On Windows `file:///C:/x` is `C:/x`, not the rooted `/C:/x` (#317, class 4: read the same on every OS).
+ */
+export function localPath(u, dir, platform = process.platform) {
+    const p = platform === "win32" ? path.win32 : path.posix;
+    // git's own test (transport.c): a scheme of URL characters, then `::` (a helper) or `://`.
+    const scheme = /^([A-Za-z][A-Za-z0-9+.-]*)(::|:\/\/)/.exec(u);
+    // A one-letter "scheme" on Windows is a drive (`C://x` is a path there).
+    const drive = platform === "win32" && scheme?.[1].length === 1 && scheme[2] === "://";
+    if (scheme && !drive && !(scheme[2] === "://" && scheme[1].toLowerCase() === "file"))
+        return null;
+    let named = u;
+    if (scheme && !drive) {
+        const m = /^file:\/\/([^/]*)(.*)$/is.exec(u);
+        if (m[1] !== "" && m[1].toLowerCase() !== "localhost")
+            return undefined;
         try {
-            p = decodeURIComponent(p.replace(/^file:\/\/(localhost)?/i, ""));
+            named = decodeURIComponent(m[2]);
         }
         catch {
             return undefined;
         }
+        if (platform === "win32" && /^\/[A-Za-z]:([\\/]|$)/.test(named))
+            named = named.slice(1);
     }
-    return path.isAbsolute(p) ? p : join(dir, p);
+    return p.isAbsolute(named) ? named : dir + p.sep + named;
 }
 /**
  * The word of `args` naming a repository in an agents' area (a path, a `file://` URL, or
@@ -772,6 +791,8 @@ function agentRemote(args, cwd) {
         const full = localPath(p, dir);
         if (full === undefined)
             return word;
+        if (full === null)
+            continue;
         // A relative word is a path when git would open it: it or its `.git` form is there (a branch or
         // refspec is not). An absolute one or a `file:` URL is judged whether it exists or not (#341).
         if (!path.isAbsolute(p) && !/^file:/i.test(p) && !existsSync(full) && !existsSync(`${full}.git`))
@@ -889,6 +910,10 @@ function hardenedTransport(inv, cwd) {
         if (overNetwork(u))
             throw new Error(`Orchid reaches no repository on this machine through a network transport (${u}): its other side would run with that repository's own hooks and config. Name it by its path (#341).`);
         const p = localPath(u, dir);
+        // Not a folder git opens (a remote helper, an unknown scheme): hardened below, and the protocol
+        // allow-list refuses it in git.
+        if (p === null)
+            continue;
         // Every form git may open is judged, there or not (#341).
         if (p === undefined || reachesArea(p))
             throw new Error(`Orchid runs git into the agent's repository ${u} only through agentRepoGit (#317).`);
