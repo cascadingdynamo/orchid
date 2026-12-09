@@ -9,16 +9,22 @@ export const GATE_READ_LIMIT = 64 * 1024 * 1024;
 const READ = ["-c", "core.quotePath=false", "--literal-pathspecs"];
 function run(root, args) {
     try {
-        return execGit([...READ, "-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: GATE_READ_LIMIT });
+        return execGit([...READ, "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: GATE_READ_LIMIT });
     }
     catch {
         return undefined;
     }
 }
 const short = (rev) => (/^[0-9a-f]{40}/.test(rev) ? rev.slice(0, 7) : rev);
-/** The files that differ between `from` and `to`, no renames, by name as git stores it. */
+/**
+ * The files that differ between `from` and `to`, no renames, by name as git stores it. With
+ * `diff-tree`, not `diff`: Orchid's `git diff` runs with `--ignore-submodules=all` (NO_PROGRAMS in
+ * src/git/safe.ts), which leaves a submodule link out of even a commit-to-commit listing, so a
+ * branch adding one at `.claude` would list nothing. `diff-tree` compares the two trees' entries
+ * only, never a submodule's insides, and lists every gitlink it changes.
+ */
 export function changedFiles(root, from, to) {
-    const out = run(root, ["diff", "-z", "--name-only", "--no-renames", from, to, "--"]);
+    const out = run(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to, "--"]);
     if (out === undefined)
         return failed(`git could not list the files ${short(to)} changes since ${short(from)}`, REFETCH);
     return ok(out.split("\0").filter(Boolean));

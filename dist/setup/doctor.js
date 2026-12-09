@@ -122,6 +122,18 @@ export function usagePacingCheck(config) {
     };
 }
 /**
+ * git's version. Orchid's git in agents' repositories sets GIT_NO_LAZY_FETCH (src/git/daemon-git.ts),
+ * which git honours from 2.45.1: an older git may fetch a missing object from a promisor remote an
+ * agent's config names, running that remote's upload-pack. A warning, not a minimum (PR #283 review).
+ */
+function gitVersionCheck(text) {
+    const [major = 0, minor = 0, patch = 0] = (/(\d+)\.(\d+)(?:\.(\d+))?/.exec(text)?.slice(1) ?? []).map((n) => Number(n ?? 0));
+    const ok = major > 2 || (major === 2 && (minor > 45 || (minor === 45 && patch >= 1)));
+    if (ok)
+        return { name: "git", level: "ok", detail: text };
+    return { name: "git", level: "warn", detail: `${text}; git before 2.45.1 ignores GIT_NO_LAZY_FETCH, so Orchid's git in an agent's repository could fetch a missing object from a remote that repository's config names`, fix: `Update git to 2.45.1 or newer. ${GIT_INSTALL}` };
+}
+/**
  * Run each step in its own try: a step that throws becomes a failed line with its message, and
  * every step after it still runs. The one way the doctor's checks are run (machineChecks,
  * projectChecks, runDoctor); test/setup/doctor-steps.test.ts makes each step throw in turn.
@@ -168,7 +180,7 @@ export function machineSteps(o) {
             blocking: true,
             run: () => {
                 const git = o.shell.run("git", ["--version"], emptyDir(o.env), plainEnv(o.env));
-                return git.code === 0 ? { name: "git", level: "ok", detail: git.stdout.trim() } : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL };
+                return git.code === 0 ? gitVersionCheck(git.stdout.trim()) : { name: "git", level: "fail", blocking: true, detail: "not found; Orchid keeps every change on a git branch", fix: GIT_INSTALL };
             },
         },
         {

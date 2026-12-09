@@ -172,7 +172,7 @@ function gitFolderProblem(target, via, shown, own, indirect) {
             return `\`${shown}\` is a .git file Orchid cannot read. ${PLANTED_ADVICE}`;
         return gitFolderProblem(next, at, shown, own, true);
     }
-    const parts = at.split(/[\\/]/).map(pathKey);
+    const parts = at.split(/[\\/]/).map((p) => pathKey(p));
     const dotgit = parts.lastIndexOf(".git");
     if (dotgit < 0)
         return `\`${shown}\` leads to ${at}, which is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). ${PLANTED_ADVICE}`;
@@ -200,7 +200,7 @@ function gitFolderProblem(target, via, shown, own, indirect) {
             const c = tryReal(common);
             if (c === undefined)
                 return `\`${shown}\` shares the git folder ${common}, which Orchid cannot resolve. ${PLANTED_ADVICE}`;
-            if (!c.split(/[\\/]/).map(pathKey).includes(".git"))
+            if (!c.split(/[\\/]/).map((p) => pathKey(p)).includes(".git"))
                 return `\`${shown}\` shares the git folder ${c} (its commondir), which is not a .git folder, so its config may be one an agent wrote. ${PLANTED_ADVICE}`;
         }
     }
