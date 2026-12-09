@@ -169,6 +169,32 @@ const suffix = (ref) => Number(/-(\d+)$/.exec(ref)?.[1] ?? 1);
 export function latestSnapshot(root, key, before = Infinity) {
     return latestSnapshots(root, before, key).get(key);
 }
+/** Consecutive write-tree failures (not a missing object) in one place before its snapshot index is made again. */
+export const WRITE_TREE_RETRIES = 3;
+const AT_WRITE_TREE = Symbol("write-tree");
+/** git's empty tree, in both object formats. */
+const isEmptyTree = (tree) => tree === "4b825dc642cb6eb9a060e54bf8d69288fbee4904" || tree === "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+const readIfExists = (file) => {
+    try {
+        return readFileSync(file, "utf8");
+    }
+    catch {
+        return "";
+    }
+};
+/**
+ * An empty tree is a snapshot of nothing. When files that `add -A` should have taken are there (it
+ * leaves none of them behind), the tree is wrong and must never become the latest snapshot: the
+ * failure is told and every delete asks until a snapshot works.
+ */
+export function refuseEmptySnapshot(root, worktree, work, skipped, nested) {
+    const left = new Set([...skipped, ...nested]);
+    const files = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--exclude-standard", "--", ":(top)"], work)
+        .split("\0")
+        .filter((f) => f && !left.has(f) && !left.has(f.replace(/\/$/, "")));
+    if (files.length)
+        throw new Error(`Orchid's snapshot of ${worktree} came out empty, but ${files.length} file${files.length === 1 ? " is" : "s are"} there (${files[0]}${files.length > 1 ? ", ..." : ""}); it was not stored.`);
+}
 /**
  * Snapshot a worktree's files into backup.git: its HEAD commit (fetched in) as the parent, the
  * working tree, untracked files that are not ignored included, as the tree. Skipped when the tree
@@ -187,47 +213,82 @@ export function snapshotWorktree(root, worktree, options = {}) {
     const index = path.join(indexDir, key);
     const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
     const max = (options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb) * 1024 * 1024;
-    // Gitlinks are dropped from Orchid's own index first, read again on every snapshot (PR #283 round
-    // 5): git compares none, an ignored one cannot make `add` fail on its exclusion, and a nested
-    // repository replaced by plain files is snapshotted again.
-    dropGitlinks(root, work);
-    const candidates = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--modified", "--exclude-standard", "--", ":(top)"], work)
-        .split("\0")
-        .filter(Boolean);
-    const skipped = candidates.filter((f) => {
-        try {
-            const s = statSync(path.join(worktree, f));
-            return s.isFile() && s.size > max;
-        }
-        catch {
-            return false;
-        }
-    });
-    // The worktree's own .git file is not work to keep, nor is a nested repository (ls-files lists
-    // one as `dir/`): its files are its own repository's, and git would keep only a gitlink, which
-    // later snapshots leave out (Orchid's git compares no gitlink, src/git/daemon-git.ts noNestedRepos).
-    // Nothing else untracked and nothing modified (ls-files checks racily clean entries by content):
-    // `add` would change nothing, and is not run. It would still rewrite the index whenever an entry
-    // is racily clean (a file's mtime in the index's own second), which drops the index's cached
-    // trees and the cached answer below with it.
-    const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
-    const add = () => {
-        if (candidates.length > nested.length)
+    // Everything below is read from the files and the index as they are NOW, and is read again whole
+    // after the index was removed (`capture(true)`): nothing decided before a rebuild is reused after
+    // it (PR #283 review: a listing made against the old index let `add` be skipped, and an empty tree
+    // became the latest snapshot).
+    const capture = (rebuilt) => {
+        // Gitlinks are dropped from Orchid's own index first, read again on every snapshot (PR #283 round
+        // 5): git compares none, an ignored one cannot make `add` fail on its exclusion, and a nested
+        // repository replaced by plain files is snapshotted again.
+        dropGitlinks(root, work);
+        const candidates = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--modified", "--exclude-standard", "--", ":(top)"], work)
+            .split("\0")
+            .filter(Boolean);
+        const skipped = candidates.filter((f) => {
+            try {
+                const s = statSync(path.join(worktree, f));
+                return s.isFile() && s.size > max;
+            }
+            catch {
+                return false;
+            }
+        });
+        // The worktree's own .git file is not work to keep, nor is a nested repository (ls-files lists
+        // one as `dir/`): its files are its own repository's, and git would keep only a gitlink, which
+        // later snapshots leave out (Orchid's git compares no gitlink, src/git/daemon-git.ts noNestedRepos).
+        // Nothing else untracked and nothing modified (ls-files checks racily clean entries by content):
+        // `add` would change nothing, and is not run (unless the index was just made again: then it holds
+        // nothing, and the listing says nothing about what it should). It would still rewrite the index
+        // whenever an entry is racily clean (a file's mtime in the index's own second), which drops the
+        // index's cached trees and the cached answer below with it.
+        const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
+        if (rebuilt || candidates.length > nested.length)
             bgit(root, ["add", "-A", "--", ":(top)", ":(top,exclude,literal).git", ...[...skipped, ...nested].map((f) => `:(top,exclude,literal)${f}`)], work);
-        return indexTree(root, index, work);
+        let tree;
+        try {
+            tree = indexTree(root, index, work);
+        }
+        catch (err) {
+            throw Object.assign(err, { [AT_WRITE_TREE]: true });
+        }
+        if (isEmptyTree(tree))
+            refuseEmptySnapshot(root, worktree, work, skipped, nested);
+        return { tree, skipped };
+    };
+    // The index is only a cache of file stats: it is made again from the files when it names objects a
+    // failed snapshot left behind (would fail every snapshot from now on), and when write-tree failed
+    // WRITE_TREE_RETRIES times running for any other reason (a damaged index would not mend by itself
+    // before the daily prune). Any other failure would come back the same, and rehashing every file
+    // each time would not mend it.
+    const failsFile = `${index}.fails`;
+    const remake = () => {
+        rmSync(index, { force: true });
+        rmSync(failsFile, { force: true });
+        return capture(true);
     };
     let tree;
+    let skipped;
     try {
-        tree = add();
+        ({ tree, skipped } = capture(false));
+        rmSync(failsFile, { force: true });
     }
     catch (err) {
-        // The index is only a cache of file stats: one that names objects a failed snapshot left behind
-        // would fail every snapshot from now on, so it is made again from the files. Only then: any
-        // other failure would come back the same, and rehashing every file each time would not mend it.
-        if (!missingObject(err))
+        if (missingObject(err)) {
+            ({ tree, skipped } = remake());
+        }
+        else if (err?.[AT_WRITE_TREE]) {
+            const n = (Number(readIfExists(failsFile)) || 0) + 1;
+            if (n < WRITE_TREE_RETRIES) {
+                writeFileSync(failsFile, String(n));
+                throw err;
+            }
+            options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String(err.message).split("\n")[0]}`);
+            ({ tree, skipped } = remake());
+        }
+        else {
             throw err;
-        rmSync(index, { force: true });
-        tree = add();
+        }
     }
     const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
     if (last && !options.force && last.tree === tree) {
@@ -258,6 +319,23 @@ export function snapshotWorktree(root, worktree, options = {}) {
                 throw err;
         }
     }
+}
+/** Why a snapshot failed, as a fixed category: the alert's text and its dedupe key. The raw stderr goes to the ledger only. */
+export const FAILURE_CATEGORIES = ["index-write", "lock", "missing-object", "permission", "gate-refusal", "other"];
+export function failureCategory(err) {
+    const e = err;
+    const text = `${e?.message ?? ""}\n${e?.stderr ?? ""}`;
+    if (/Orchid runs no git|its index could not be read|came out empty|was not stored/.test(text))
+        return "gate-refusal";
+    if (missingObject(err))
+        return "missing-object";
+    if (/\.lock\b|cannot lock|could not lock|unable to lock|another git process/i.test(text))
+        return "lock";
+    if (/permission denied|operation not permitted|\bEACCES\b|\bEPERM\b|insufficient permission/i.test(text))
+        return "permission";
+    if (/unable to write (?:new )?index|index file|could not write (?:the )?index|\bindex\b.*\b(?:corrupt|signature|checksum)/i.test(text))
+        return "index-write";
+    return "other";
 }
 /** Whether a git failure says an object is missing (an index naming one: `invalid object <mode> <id> for <path>`). */
 function missingObject(err) {
