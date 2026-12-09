@@ -30,7 +30,8 @@
       "costly": "Windows is about 60 of the roughly 75 runner-minutes of a full run (19-20 minutes a job, measured on #323, 2026-12-08).",
       "paths": [
         "src/text/**", "src/fs/**", "src/shell/**", "src/setup/**", "src/jobs/**",
-        "src/authority/paths.ts", "src/authority/real-path.ts", "src/authority/line-disk.ts", "src/authority/bash.ts",
+        "src/authority/paths.ts", "src/authority/real-path.ts", "src/authority/line-disk.ts", "src/authority/bash.ts", "src/authority/sandbox.ts",
+        "src/supervisor/permissions.ts", "src/release/tree.ts",
         "src/git/reported-path.ts", "src/git/safe.ts", "src/git/daemon-git.ts", "src/git/agent-git.ts", "src/git/scratch.ts",
         "src/daemon/socket-path.ts", "src/daemon/rpc.ts",
         "test/text/**", "test/fs/**", "test/shell/**",
