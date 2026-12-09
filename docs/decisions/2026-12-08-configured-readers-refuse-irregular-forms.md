@@ -680,8 +680,22 @@ used read-only writes nothing. Any other program may write anything, so the comm
 
 perl was in the table as writing nothing without -i, but a script may write any file. perl, ed and ex
 (SCRIPTED) now count as writing anywhere, in line-disk.ts and under a runner. The callback's allowlist
-also judges each runner's command as if it stood alone (permissions.ts innerProblem, through
-commandProblem). A program the human didn't allow is not allowed under find either.
+also judges each runner's command as if it stood alone (round 27 made that the whole judgment). A program the human didn't allow is not allowed under find either.
 
 A program the human did allow still runs with any arguments at the top of a line, as before. That
 includes `rename … .claude/settings.json` with rename in the config.
+
+**A runner's command gets the whole judgment of a line (round 27).** Round 26 judged a runner's command
+by the allowlist alone. The callback's other checks never saw it: the options Orchid judges per program,
+and the owner's asks. `find . -maxdepth 0 -exec tar -xf t.tar \;` overwrote ROADMAP.md and
+.claude/settings.json, though `tar -x` alone asks the owner. `-exec zip -qm z.zip .claude/settings.json
+\;` moved the settings away, though `zip -m` alone is refused. The class: a runner's command was judged
+by a part of what a line gets. The callback's judgment of a Bash line is now one function
+(permissions.ts bashDecision): the allowlist and the hook's checks, then credentials, protected paths,
+judged options, and the destructive, archive and restricted-mode asks. It judges the line, then each
+command a runner on it runs, as a line of its own from the folder the runner runs in (runnerDecision).
+An ask there is a refusal: the command runs once for each file found, and the owner can't be asked
+about each. The reason says so and points the agent to run the command on its own, where the owner can
+be asked. A test samples every program in the callback's option tables (options.ts OPTION_PROGRAMS), with
+its unjudged, list and link options and tar's modes, plus the destructive asks and restricted mode. Under
+find -exec, `+`, fd -x and fd -X, each is at least as strict as alone.

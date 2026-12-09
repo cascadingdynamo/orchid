@@ -146,21 +146,6 @@ function commandProblem(words: string[], piped: boolean, scope: BashScope, sourc
 }
 
 /**
- * The commands a runner runs (find -exec, fd -x; writes.ts runnerCommands), judged by the allowlist as
- * if each stood alone (round 26): a program the human didn't allow is not allowed under find either.
- */
-function innerProblem(words: string[], scope: BashScope, sources?: string[]): string | undefined {
-  const runs = runnerCommands(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? text })));
-  if (runs === undefined) return undefined;
-  if (typeof runs === "string") return runs;
-  for (const run of runs) {
-    const problem = commandProblem([run.program, ...run.args.map((a) => a.text)], false, scope, [run.program, ...run.args.map((a) => a.source)]);
-    if (problem) return `\`${words[0]}\` runs ${run.program}: ${problem}`;
-  }
-  return undefined;
-}
-
-/**
  * Whether a Bash command may run: every command in it is an allowed program (any arguments)
  * or a read-only one (safe arguments), joined by &&, || or ;. A pipeline may start with any
  * allowed program but feeds only read-only ones, so no program acts on another's output.
@@ -199,7 +184,7 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
     }
     for (const [k, c] of commands.entries()) {
       if (c.words[0]?.text === "cd") return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-      const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? innerProblem(words(c), scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
+      const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
       if (problem) return { ok: false, problem };
     }
     const placed = places.leave(pipeline, before, before);
@@ -1066,23 +1051,7 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
     return worker ? { allow: false, reason: "Workers do not spawn their own subagents." } : { allow: true };
   }
 
-  if (tool === "Bash") {
-    const command = String(input.command ?? "");
-    // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
-    const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
-    if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
-    const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
-    // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
-    if (verdict.ok) return beyondPolicy(command, worker, context, config);
-    return {
-      allow: false,
-      reason:
-        `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
-        `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs. ` +
-        `The human can add programs in orchid.config.json (${context.skill ? "skillBash, for the commands skills run, or " : ""}${worker ? "workerBash" : "orchestratorBash"}).`,
-    };
-  }
+  if (tool === "Bash") return bashDecision(String(input.command ?? ""), context, config);
 
   return {
     allow: false,
@@ -1216,4 +1185,83 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   }
   if (archive) return archiveAsk();
   return { allow: true };
+}
+
+/**
+ * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on
+ * it runs (find -exec, fd -x): the allowlist and the hook's checks (judgeBash), then credentials,
+ * protected paths, the options Orchid judges, the owner's asks (beyondPolicy). A runner's command is
+ * judged as a line of its own by this same function (runnerDecision), so it is never judged by less.
+ */
+function bashDecision(command: string, context: PermissionContext, config: OrchidConfig): PermissionDecision {
+  const worker = Boolean(context.agentId);
+  // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
+  const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
+  if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
+  const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
+  // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
+  const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
+  if (!verdict.ok) {
+    return {
+      allow: false,
+      reason:
+        `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
+        `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs. ` +
+        `The human can add programs in orchid.config.json (${context.skill ? "skillBash, for the commands skills run, or " : ""}${worker ? "workerBash" : "orchestratorBash"}).`,
+    };
+  }
+  // A runner's commands first: one the owner would be asked about alone is refused, never asked about with the line.
+  return runnerDecision(command, context, config) ?? beyondPolicy(command, worker, context, config);
+}
+
+/**
+ * A word as shell text that bash reads back as the same word (runnerDecision): what the glob source marks
+ * literal, and any character bash would read as syntax, escaped; a glob, a brace or `~` left as written.
+ */
+function shellWord(source: string): string {
+  let out = "";
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i]!;
+    if (c === LIT) {
+      const next = source[++i];
+      if (next !== undefined) out += `\\${next}`;
+    } else out += /[\w/.,:@%+=*?[\]{}~^!-]/.test(c) ? c : `\\${c}`;
+  }
+  return out === "" ? "''" : out;
+}
+
+/**
+ * Each command a runner on the line runs (find -exec, fd -x; writes.ts runnerCommands), judged by
+ * bashDecision as a line of its own (round 27), from the folder the runner runs in. One the owner would
+ * be asked about alone is refused: it runs once for each file found, and Orchid can't ask about each.
+ * Undefined when every one is allowed.
+ */
+function runnerDecision(command: string, context: PermissionContext, config: OrchidConfig): PermissionDecision | undefined {
+  const runs: { text: string; dir: string }[] = [];
+  let why: string | undefined;
+  try {
+    walkCommands<true>(
+      command,
+      context.cwd ?? context.root ?? UNKNOWN,
+      (words, at, _depth, dynamic, _patterns, sources) => {
+        const found = runnerCommands(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text) })));
+        if (found === undefined) return undefined;
+        if (typeof found === "string") why ??= found;
+        else if (dynamic.some(Boolean)) why ??= `\`${words[0]}\` runs a command with a word bash rewrites, which Orchid can't judge as a command of its own. Write the command out.`;
+        else for (const run of found) runs.push({ text: [run.program, ...run.args.map((a) => shellWord(a.source))].map((w, k) => (k === 0 ? shellWord(globEscape(w)) : w)).join(" "), dir: at.dir });
+        return undefined;
+      },
+      () => undefined as unknown as true,
+    );
+  } catch (err) {
+    why ??= `Orchid could not read the commands it runs (${(err as Error).message})`;
+  }
+  if (why) return { allow: false, reason: `Orchid denied this command: ${why}` };
+  for (const run of runs) {
+    const d = bashDecision(run.text, { ...context, cwd: run.dir === UNKNOWN ? undefined : run.dir }, config);
+    if (d.allow) continue;
+    if (d.ask) return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\` once for each file it finds, and that command needs the owner's yes, which Orchid can't ask for each run. Run \`${run.text.slice(0, 120)}\` on its own, so the owner can be asked.` };
+    return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\`, which Orchid refuses on its own. ${d.reason}` };
+  }
+  return undefined;
 }

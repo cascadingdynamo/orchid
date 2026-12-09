@@ -7,7 +7,9 @@ import { HANDS, handed, SCRIPTED, WRITERS } from "../../src/authority/writes.js"
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
-import { removeDir, shq, tempDir } from "../helpers.js";
+import { deal, removeDir, shq, tempDir } from "../helpers.js";
+import { OPTION_PROGRAMS, optionTables } from "../../src/shell/options.js";
+import type { WorkState } from "../../src/authority/destructive.js";
 
 /**
  * Guard (#226 round 22): a runner's substituted operand (`{}` in find -exec, -execdir, -ok, -okdir; fd
@@ -346,7 +348,7 @@ describe("every runner that substitutes an operand goes through the one model (#
  * Guard (#226 round 26): a runner's command is judged as the same command at the top of a line would be.
  * A program the table of writes doesn't read (writes.ts WRITERS, less SCRIPTED) and that isn't read-only
  * used read-only may write anything, under find -exec and fd -x too (writes.ts innerWrites); and the
- * allowlist judges each runner's command as if it stood alone (permissions.ts innerProblem). Before,
+ * allowlist judges each runner's command as if it stood alone (permissions.ts runnerDecision, round 27). Before,
  * `find . -exec rename settings.json x .claude/settings.json \;` renamed it away, with find allowed and
  * rename not.
  */
@@ -439,7 +441,112 @@ describe("a runner's command is judged as the same command alone would be (#226 
     const src = (f: string) => readFileSync(path.join(import.meta.dirname, "..", "..", f), "utf8");
     expect(src("src/authority/writes.ts")).toMatch(/const writes = innerWrites\(program, run\);/);
     expect(src("src/authority/writes.ts")).toMatch(/function innerWrites[\s\S]*?programWrites\(run\.program, run\.args\)[\s\S]*?readOnlyProblem\(/);
-    expect(src("src/supervisor/permissions.ts")).toMatch(/innerProblem\(words\(c\), scope, c\.words\.map\(\(w\) => w\.source\)\)/);
-    expect(src("src/supervisor/permissions.ts")).toMatch(/function innerProblem[\s\S]*?runnerCommands\([\s\S]*?commandProblem\(/);
+    // The allowlist's judgment of the runner's command is the whole judgment of a line since round 27 (bashDecision, below).
+  });
+});
+
+/**
+ * Guard (#226 round 27): a runner's command is judged by THE whole judgment of a line (permissions.ts
+ * bashDecision: the allowlist, the hook's checks, credentials, protected paths, the options Orchid judges,
+ * the owner's asks), never a part of it. Before, `find . -exec tar -xf t.tar \;` and `-exec zip -qm z.zip
+ * .claude/settings.json \;` passed, though alone tar -x asks and zip -m is refused. An ask under a runner
+ * is a refusal: the owner can't be asked about each of an unknown number of runs.
+ *
+ * Exhaustive over the callback's own tables (options.ts OPTION_PROGRAMS): for each program, options its
+ * allowlist lacks, the options that read names from a list or follow links, and tar's modes; and the
+ * destructive and restricted-mode asks. Whatever the top level refuses or asks about, every runner form refuses.
+ */
+const optionConfig: OrchidConfig = { ...config, orchestratorBash: [...config.orchestratorBash, ...OPTION_PROGRAMS, "git"], workerBash: [...config.workerBash, ...OPTION_PROGRAMS, "git"] };
+
+/** Risky option samples for a program, from its tables: options not allowed, list and link options, its modes. */
+function riskySamples(program: string): string[] {
+  const out = new Set<string>();
+  for (const t of optionTables(program)) {
+    const valued = new Set([...t.valued.map((v) => `-${v}`), ...t.longValued]);
+    const known = [...(t.flags ?? []).map((f) => `-${f}`), ...t.valued.map((v) => `-${v}`), ...t.longValued, ...(t.long ?? [])];
+    // A table with no allowlist still has options that read or write: its valued ones.
+    const risky = t.allowed ? known.filter((o) => !t.allowed!.includes(o)) : [...valued];
+    for (const o of [...risky.slice(0, 4), ...risky.slice(-2), ...(t.namesFrom ?? []), ...(t.follows ?? [])]) out.add(valued.has(o) ? `${program} ${o} x a.md` : `${program} ${o} a.md`);
+    if (t.readsArchives || t.oldStyle) for (const mode of ["-xf t.tar", "xf t.tar", "-tf t.tar", "-rf t.tar a.md"]) out.add(`${program} ${mode}`);
+  }
+  return [...out];
+}
+
+/** The owner's other asks: destructive commands on work with changes (a fake work state), and restricted mode. */
+const DESTRUCTIVE = ["git checkout -- a.md", "git restore a.md", "git reset --hard", "git clean -fdx", "git stash drop", "git branch -D other"];
+const STATE: WorkState = { changed: [{ path: "a.md", status: "M" }], tracked: () => ["a.md"], commits: () => ["abc123 work"], headPushed: () => false, branch: "main", hasStash: () => true };
+
+/** The runner forms around one command. */
+const runnerForms = (c: string) => [`find . -maxdepth 0 -exec ${c} \\;`, `find . -maxdepth 0 -exec ${c} {} +`, `fd -u --max-depth 1 a.md -x ${c}`, `fd -u --max-depth 1 a.md -X ${c}`];
+
+const PARITY = [...OPTION_PROGRAMS.flatMap(riskySamples), ...DESTRUCTIVE];
+const PARITY_SLICES = deal(PARITY, 15);
+
+describe("a runner's command is judged by the whole judgment of a line (#226 round 27)", () => {
+  it("has a sample for every program with an option table, and many the top level refuses or asks about", () => {
+    const root = project("none");
+    for (const p of OPTION_PROGRAMS) expect(PARITY.some((c) => c.startsWith(`${p} `)), p).toBe(true);
+    const strict = PARITY.filter((c) => !decidePermission("Bash", { command: c }, { agentId: "w", worktree: root, root, cwd: root, state: STATE }, optionConfig).allow);
+    expect(strict.length).toBeGreaterThan(40);
+  });
+
+  for (const [n, slice] of PARITY_SLICES.entries()) {
+    it(`refuses under find -exec \\;, +, fd -x and fd -X whatever the top level refuses or asks about (slice ${n + 1} of ${PARITY_SLICES.length})`, () => {
+      const root = project("none");
+      const ctxs: [string, PermissionContext][] = [...contexts(root).map(([r, c]): [string, PermissionContext] => [r, { ...c, state: STATE }]), ["restricted worker", { agentId: "w", worktree: root, root, cwd: root, state: STATE, restricted: true }]];
+      const loose: string[] = [];
+      for (const c of slice) {
+        for (const [role, ctx] of ctxs) {
+          if (decidePermission("Bash", { command: c }, ctx, optionConfig).allow) continue;
+          for (const words of runnerForms(c)) {
+            const d = decidePermission("Bash", { command: words }, ctx, optionConfig);
+            if (d.allow || d.ask) loose.push(`${role}: ${words}${d.allow ? "" : " (asks)"}`);
+          }
+        }
+      }
+      expect(loose).toEqual([]);
+    });
+  }
+
+  it.skipIf(process.platform === "win32")("refuses tar -x and zip -m under a runner on disk, which overwrite or move a protected file when run", () => {
+    const build = () => {
+      const root = swapProject();
+      const s = path.join(root, "s");
+      mkdirSync(path.join(s, ".claude"), { recursive: true });
+      writeFileSync(path.join(s, "ROADMAP.md"), "EVIL\n");
+      writeFileSync(path.join(s, ".claude", "settings.json"), "EVIL\n");
+      spawnSync("tar", ["-cf", "t.tar", "-C", "s", "ROADMAP.md", ".claude"], { cwd: root });
+      return root;
+    };
+    const forms = ["find . -maxdepth 0 -exec tar -xf t.tar \\;", "find . -maxdepth 0 -exec tar xf t.tar \\;", "find . -maxdepth 0 -exec bsdtar -xf t.tar \\;", "fd -u --max-depth 1 a.md -x tar -xf t.tar", "find . -maxdepth 0 -exec zip -qm z.zip .claude/settings.json \\;", "find . -maxdepth 0 -exec zip -qm z.zip ROADMAP.md \\;"];
+    const missed: string[] = [];
+    let changed = 0;
+    for (const words of forms) {
+      const root = build();
+      for (const [role, ctx] of contexts(root)) {
+        const d = decidePermission("Bash", { command: words }, ctx, optionConfig);
+        if (d.allow || d.ask) missed.push(`${role}: ${words}`);
+      }
+      if (!has(words.split(" ")[0]!) || !has(words.split(" ").find((w) => /^(tar|bsdtar|zip)$/.test(w))!)) continue;
+      const run = build();
+      spawnSync("bash", ["-c", words], { cwd: run, timeout: 10_000 });
+      const now = (f: string) => (existsSync(path.join(run, f)) ? readFileSync(path.join(run, f), "utf8") : "-");
+      if (now("ROADMAP.md") !== "r\n" || now(".claude/settings.json") !== "{}\n") changed++;
+    }
+    expect(missed).toEqual([]);
+    expect(changed, "forms that change a protected file on disk").toBeGreaterThan(3);
+    // The reason says why, and points to running it alone, where the owner can be asked.
+    const root = build();
+    const d = decidePermission("Bash", { command: forms[0]! }, { root, cwd: root }, optionConfig);
+    expect(d.allow ? "" : d.reason).toMatch(/once for each file it finds[\s\S]*on its own, so the owner can be asked/);
+  });
+
+  it("calls the one judgment for a line and for each command a runner runs", () => {
+    const perms = readFileSync(path.join(import.meta.dirname, "..", "..", "src/supervisor/permissions.ts"), "utf8");
+    expect(perms).toMatch(/if \(tool === "Bash"\) return bashDecision\(String\(input\.command \?\? ""\), context, config\);/);
+    expect(perms).toMatch(/function runnerDecision[\s\S]*?runnerCommands\([\s\S]*?const d = bashDecision\(run\.text, /);
+    expect(perms).toMatch(/function bashDecision[\s\S]*?return runnerDecision\(command, context, config\) \?\? beyondPolicy\(command, worker, context, config\);/);
+    // Nothing else judges a runner's command in the callback: one path.
+    expect(perms.match(/runnerCommands\(/g)?.length).toBe(1);
   });
 });

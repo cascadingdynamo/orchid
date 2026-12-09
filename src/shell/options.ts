@@ -543,6 +543,9 @@ export const programName = (word: string) => path.basename(word).replace(/\.exe$
  */
 const TAR_READINGS: Record<string, OptionTable[]> = { tar: [GNU_TAR, BSDTAR], sed: [GNU_SED, BSD_SED] };
 
+/** Every program Orchid reads options for (round 27): the callback's tables, for the guard that a runner's command is judged by all of them. */
+export const OPTION_PROGRAMS: readonly string[] = [...new Set([...Object.keys(TABLES), ...Object.keys(TAR_READINGS)])];
+
 /** The option table for a program, by its command word; undefined when Orchid has none. For `tar`, GNU tar's (tables gives both). */
 export function optionTable(program: string): OptionTable | undefined {
   const name = programName(program);
