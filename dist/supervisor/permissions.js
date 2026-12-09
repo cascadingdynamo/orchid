@@ -1194,7 +1194,7 @@ function runnerDecision(command, context, config) {
             else
                 for (const run of found) {
                     // Run from each found file's folder (round 28: -execdir, -okdir): a relative word names a place Orchid can't judge.
-                    const unplaced = run.cwd === "found" ? [{ text: run.program, source: globEscape(run.program) }, ...run.args].find((w, k) => foundFolderWord(run.program, w, k))?.text : undefined;
+                    const unplaced = run.cwd === "found" ? [{ text: run.program, source: globEscape(run.program) }, ...run.args].find((w, k, all) => foundFolderWord(run.program, w, k, all.slice(0, k)))?.text : undefined;
                     if (unplaced !== undefined)
                         why ??= `\`${words[0]}\` runs \`${run.program}\` from each found file's folder, which Orchid can't name before it runs, so \`${unplaced}\` may name any file there or above it. Use -exec instead, or write paths in full (absolute).`;
                     runs.push({ text: [run.program, ...run.args.map((a) => shellWord(a.source))].map((w, k) => (k === 0 ? shellWord(globEscape(w)) : w)).join(" "), dir: at.dir });
