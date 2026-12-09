@@ -78,6 +78,9 @@ runs. So everything below that only you do is refused outright, and `supervise`,
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in
 orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
+project's worktrees come from `git worktree list`, kept in memory only while git's worktree
+records (each gitdir file, the worktrees folder, the repository's config) are unchanged, so a
+worktree removed or a record rewritten counts at the next call (#324). The
 daemon's own git runs no hooks or file monitors, whatever a worktree's config says, and never
 reads Git's system config, which a per-user Git install keeps where agents can write; on Windows
 it takes only the line-ending, long-path, TLS and credential-helper settings from it, as data

@@ -1,0 +1,75 @@
+---
+description: Read before keeping any answer about files, git or config in memory, or changing src/fs/stamp-cache.ts or src/fs/file-lock.ts. Every such cache is a StampCache (stamps hold ctime; an input that cannot be stamped means no caching), a guard over all of src enforces it with a reasoned allowlist; the project's places, program and bash lookups moved onto it; orchid-tips.json is read and written under backup.git's lock (#324, #317 class 3).
+topic: cache stamp stale stampcache ctime guard places worktree list program path bash tips lock backup prune
+areas: src/fs, src/authority/places.ts, src/shell/posix.ts, src/backup
+status: active
+---
+# 2026-12-09: Caches answer only while their inputs are unchanged
+
+Part of #317, class 3 (a cache or derived state answering after what it describes has changed).
+#312 made `StampCache` for the git answers kept in src/backup (2026-12-08-fewer-git-per-snapshot.md);
+#324 found the same class elsewhere. This makes the helper the one way for all of src.
+
+**The helper moves to src/fs/stamp-cache.ts**, beside the other file primitives, so any area can
+use it. What changed in it:
+
+- Stamps hold ctime as well as mtime, size and inode. No one can set ctime back: a file rewritten
+  to the same size with its old mtime restored (utimes) still changes the stamp. That matters for
+  the caches below that feed a gate, whose inputs an agent may be able to write. The coarse-time
+  rule (no trust within two seconds) now counts the newest of mtime and ctime.
+- `stampEntries(paths)` stamps paths themselves, links followed, folders not walked: an answer
+  about which names exist (programs on PATH, the worktrees git records) changes with a folder's
+  entries, not with every write inside it. A missing path stamps as missing, so one that appears
+  changes the stamp.
+- `joinStamps(...)` combines inputs of different kinds, with no stamp when any one has none. #361
+  (git config reads per command) can key on the config files (`ownerConfigFiles` lists them) and
+  the refs with it.
+
+**Converted.**
+
+- `projectPlaces` (src/authority/places.ts): the places the daemon acts in for an agent, a gate.
+  Its `git worktree list` was kept two seconds on a timer, so a worktree removed or a gitdir record
+  rewritten was trusted in that window. It is now kept against the root's `.git`, the git folder,
+  the common folder, its `config` and `config.worktree`, `worktrees/` and each worktree's folder and
+  `gitdir` file. A config with an `[include` section is not cached (the included files are not
+  stamped). The agents' area folders are listed afresh each time (a readdir, no git).
+- `programPath` (src/fs/program.ts): the program Orchid starts by name. It kept a found path while
+  it stayed runnable, so a program installed earlier on PATH was not seen until a restart. Now
+  kept against every name the search tries in every folder (links followed). Not found is never kept.
+- The Windows bash lookup (src/shell/posix.ts, now `findGitBash`): kept the bash found while it
+  existed, with the same gap. Now kept against each folder's git.exe and the install's `usr\bin`
+  and `bin\bash.exe`.
+
+**The guard** (test/fs/cache-guard.test.ts) replaces the line regex over src/backup. It reads all
+of src with comments, strings, template text and regular expressions blanked, tracks brace frames,
+and fails on a module-level `let`; a module-level `const` holding an empty literal or a new Map,
+Set, WeakMap or WeakSet (an UPPER_CASE table built with contents is a constant); a class field
+holding one; and, at any depth, a variable named for a cache holding one or made by calling a
+function whose name starts with cache or memo. Every exception is listed with its reason: constant
+tables, the process's own records (what it wrote, started or was told), handles, fakes, things
+kept for one call, and the Discord route cache (an answer from Discord, nothing on disk to stamp;
+it decides which project answers, not what an agent may do). An entry that matches nothing fails,
+so the list stays true. An opt-out comment in the source was the other choice; the list keeps the
+reasons in one place and covers files other open pull requests are changing.
+
+**orchid-tips.json under a lock.** saveTips runs in the daemon, in each hook process and in
+`orchid undo`; pruneBackups in the daemon. Both read, changed and wrote the file with no lock, so
+interleaved, a pruned tip's record came back naming a ref that was gone, and that tip was not saved
+again until its branch moved. Both now run whole under one lock file in backup.git
+(`orchid-backup.lock`, src/fs/file-lock.ts): made with O_CREAT | O_EXCL and no link followed,
+removed only by its maker, waited for in short sleeps up to 30 s (then the save fails, and a failed
+snapshot makes deletes ask), and taken over when its process is gone or it is ten minutes old. The
+prune's `gc --prune=now` runs under it too, so it never deletes objects a tip fetch has written and
+not yet named. The other choice in #324, checking that each saved ref still exists, costs a git per
+ref on every save.
+
+**Not done here** (follow-ups on #324, in files other open pull requests change):
+
+- `ownerCache` in src/git/daemon-git.ts (the owner's global git config per place) already checks
+  its own file stamp; it moves onto StampCache with #361, after #359.
+- `carried` in src/git/daemon-git.ts: on Windows the system git config settings carried into
+  Orchid's git are read once per process. To stamp the system config file.
+- The reuse catalog (src/reuse/guard.ts) is a file on disk rebuilt hourly, not a memory cache; it
+  feeds a suggestion, not a gate.
+- `snapshotWorktree` writes objects into backup.git outside the lock while the daily prune's
+  `gc --prune=now` may run in another process; git's own locks do not cover that.
