@@ -4,7 +4,8 @@ import { FORUM_TAGS, taskTags } from "../../src/discord/forum-tags.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { renderStateMarkdown } from "../../src/ledger/state.js";
 import { buildBoard } from "../../src/streams/board.js";
-import { clearLanding, landingProof, progressLine, recordLanding, recordVerification, statusLabel, workState } from "../../src/streams/work-state.js";
+import { clearLanding, landingProof, progressLine, recordLanding, statusLabel, workState } from "../../src/streams/work-state.js";
+import { recordVerification } from "../../src/streams/verify.js";
 
 function setup() {
   const ledger = new Ledger(":memory:");
@@ -48,11 +49,11 @@ describe("built, landed, verified", () => {
   it("verified needs a landing and every checklist point checked", () => {
     const ledger = setup();
     const t = ledger.addTask({ id: "T3", title: "Errors", status: "done" });
-    recordVerification(ledger, "T3", { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "Errors", ok: true, evidence: "test/errors.test.ts" }] });
+    recordVerification(ledger, ledger.getTask("T3")!, { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "Errors", ok: true, evidence: "test/errors.test.ts" }] }, { id: "owner", kind: "owner" });
     expect(workState(ledger, t)).toBe("built");
     recordLanding(ledger, "T3", { commit: "c1" });
     expect(workState(ledger, t)).toBe("verified");
-    recordVerification(ledger, "T3", { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "Errors", ok: true, evidence: "x" }, { text: "and the column", ok: false, evidence: "" }] });
+    recordVerification(ledger, ledger.getTask("T3")!, { commit: "c1", proof: "npm test", actor: "verifier", points: [{ text: "Errors", ok: true, evidence: "x" }, { text: "and the column", ok: false, evidence: "" }] }, { id: "owner", kind: "owner" });
     expect(workState(ledger, t)).toBe("landed");
     clearLanding(ledger, "T3");
     expect(workState(ledger, t)).toBe("built");

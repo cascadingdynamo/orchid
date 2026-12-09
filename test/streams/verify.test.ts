@@ -4,7 +4,8 @@ import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { checkMove } from "../../src/ledger/gates.js";
-import { recordLanding, recordVerification } from "../../src/streams/work-state.js";
+import { recordLanding } from "../../src/streams/work-state.js";
+import { recordVerification } from "../../src/streams/verify.js";
 import {
   bindChecker,
   CANT_REPRODUCE_LABEL,
@@ -65,8 +66,8 @@ describe("intake: reproduce before planning", () => {
     const mine = ledger.addTask({ id: "GH-9", title: "Odd", status: "planned", issue: 9 });
     expect(ownerFiled(ledger, 8)).toBe(false);
     expect(ownerFiled(ledger, 9)).toBe(true);
-    expect(recordCantReproduce(ledger, theirs, "Startup takes 0.2s on a clean checkout.", "v1", false)).toEqual({ dropped: true });
-    const asked = recordCantReproduce(ledger, mine, "No crash with the given file.", "v1", true);
+    expect(recordCantReproduce(ledger, theirs, "Startup takes 0.2s on a clean checkout.", "v1", false, { id: "owner", kind: "owner" })).toEqual({ dropped: true });
+    const asked = recordCantReproduce(ledger, mine, "No crash with the given file.", "v1", true, { id: "owner", kind: "owner" });
     expect(asked.dropped).toBe(false);
     expect(ledger.getTask("GH-9")!.status).toBe("blocked");
     expect(ledger.getQuestion(asked.question!)!.text).toMatch(/could not reproduce issue #9/);
@@ -101,7 +102,7 @@ describe("close: every point checked on the default branch", () => {
     expect(report.proof).toBe("npm test -- lex => 3 passed");
     expect(report.points.map((p) => p.ok)).toEqual([true, false, false]);
     recordLanding(ledger, "GH-7", { commit: "c1" });
-    recordVerification(ledger, "GH-7", { commit: "c1", proof: report.proof, points: report.points, actor: "v1" });
+    recordVerification(ledger, ledger.getTask("GH-7")!, { commit: "c1", proof: report.proof, points: report.points, actor: "v1" }, { id: "owner", kind: "owner" });
     expect(uncheckedPoints(ledger, t, taskChecklist(ledger, t))).toEqual(["2. errors name the column", '`lex("\\t")` returns one token']);
   });
 });
