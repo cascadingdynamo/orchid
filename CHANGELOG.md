@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 - 2026-12-09
+
+### Fixed
+
+- **git:** Keep agent-controlled git config out of Orchid's git (#228, #239, #240) (#283) (9a2b0d5)
+- **review:** Every area that feeds a security decision is held before merge (#340) (#349) (636a2b2)
+- **authority:** Identity and lane come from Orchid's records, not the caller (#318, #309, #315) (#351) (407e044)
+- **git:** The daemon never acts through what agents control (#201, #237, #273, #306, #333, #341) (#352) (7279dd6)
+- **tests:** The isolation guard covers the main checkout from any worktree (#358) (af96e57)
+
 ## 0.5.0 - 2026-12-09
 
 ### Added
