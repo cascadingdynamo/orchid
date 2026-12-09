@@ -28,7 +28,7 @@ Agents planning work apply this when choosing what to start; an item that doesn'
 
 The owner asked that Orchid decide it is done and stop. No new mechanism: when `orchid next`
 finds nothing left, nothing is open and the forge confirms every ROADMAP task's issue is closed,
-Orchid enters Idle as the `roadmap done` variant ([guide](../guide/actors.md#when-the-roadmap-is-done)).
+Orchid enters Idle as the `roadmap done` variant ([guide](../guide/actors.md#maintenance-when-the-roadmap-is-done)).
 It applies this policy in code: fix-lane work (bug and security fixes, critical tasks) still
 starts, open PRs still land and release, and everything else is refused. Choices made building it:
 

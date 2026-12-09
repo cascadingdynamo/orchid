@@ -46,8 +46,8 @@ agent says ([the decision](../decisions/2026-12-09-identity-from-orchids-records
 `orchestrator` or `worker`. An agent row whose id is reserved or isn't a plain name
 (`[A-Za-z0-9._-]`, at most 64 characters) still names a worker. That worker runs as `worker`, and
 the command prints a note and logs `authority.reserved_id_declined`. The hook also holds an Agent
-spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
-`[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
+spawn while Orchid is idle; in Maintenance (the roadmap-done Idle) it lets one through when the worker its
+`[orchid:<id>]` tag names has a reproduced bug or security task ([Maintenance](actors.md#maintenance-when-the-roadmap-is-done)). Only an agent whose
 `ORCHID_ROLE` is exactly `orchestrator` is the orchestrator, and only from the main checkout or the
 orchestrator's own place; an agent with no role, any other role, or anywhere else is a worker,
 never more. Independence checks (a verifier

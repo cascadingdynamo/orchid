@@ -42,7 +42,7 @@ actors.
 - `actors.discordSync` (Discord sync; plumbing; 2 seconds): Mirrors the ledger to Discord: questions, polls, tags, archiving, Waiting on you, change windows. Off: Discord shows no new ledger changes; commands and chat still work.
 - `actors.hooks` (hooks; plumbing; each tool call): Claude Code hooks: refusals and guards (landing, delete, skill writes, Discord, source edits), the sandbox rewrite of Bash, agent and task status. Always on: these are safety rules.
 - `actors.usagePacing` (usage pacing; plumbing; 5 minutes): Lowers the stream cap when usage runs ahead of pace. Off: Streams use maxStreams until the hard limit.
-- `actors.idleTrigger` (idle trigger; plumbing; 5 minutes): Turns on Idle once the release in idle.after exists. Off: idle.after is ignored.
+- `actors.idleTrigger` (idle trigger; plumbing; 5 minutes; working hours every minute): Turns on Idle once the release in idle.after exists, and outside idle.hours; ends only the Idle the working hours began. Off: idle.after and idle.hours are ignored.
 <!-- /orchid:generated -->
 
 ## Idle
@@ -70,22 +70,60 @@ shows one notice in #alerts when Idle begins, edited when it ends, and the bot's
 says Idle (beside the Waiting on you count when something waits). Idle is not `/orchid pause`
 (or `orchid pause` in your terminal), which stops all Claude use.
 
-### When the roadmap is done
+### Working hours
+
+`idle.hours` sets when Orchid develops on its own (#415); outside those hours it is in this same
+Idle, entered by the schedule, so it saves usage while the orchestrator stays on for chat:
+
+```json
+"idle": { "hours": ["weekdays 09:00-18:00", "sat 10:00-13:00", "fri 22:00-02:00"] }
+```
+
+- Each window is a set of days and a start-end time, read in `timeZone`. The days use the words
+  scheduled jobs use: `daily`, `weekdays`, `weekends`, `mon` to `sun`, and lists such as `mon,wed`.
+- An end at or before the start runs overnight: `fri 22:00-02:00` is Friday 22:00 to Saturday
+  02:00, named by the day it starts. Overlapping or touching windows merge. Daylight-saving changes
+  behave as they do for scheduled jobs.
+- Without `hours`, Orchid works all day. A bad entry stops Orchid with an error naming it.
+- The daemon checks the hours every minute, so a change takes effect within a minute. Going idle and
+  starting again are quiet: no Discord notice, only the status line. If the start of working hours
+  does not bring Orchid back, it says so once in #alerts.
+- The schedule only ends the Idle it began. Your own Idle, `idle.after`, Maintenance and Pause stay
+  until you end them; choosing Idle during the schedule's Idle makes it yours. Maintenance replaces
+  the schedule's Idle, and the start of working hours never ends it.
+- Your Resume outside working hours (`/orchid resume`, the dashboard's state button, `orchid idle
+  off`) lasts until the next window starts; from then on the working hours apply again.
+- The schedule's Idle holds what your Idle holds. To let already-approved work land meanwhile, write
+  `"hours": { "windows": [...], "landing": true }`: only auto-land runs, with every review, check,
+  approval and merge rule it always has.
+- Working hours only decide when new work may start. Usage pacing, limits and the account's shared
+  slots still decide every start inside them.
+
+`orchid idle status`, the Discord status line, `/orchid status` and the dashboard's state button
+show the reason and the next change, for example "Idle outside working hours; work starts again
+Mon 09:00" or "Working; working hours end 18:00".
+
+### Maintenance: when the roadmap is done
 
 Orchid also goes idle by itself when the roadmap is done (#130), as the `roadmap done` variant of
-the same Idle. It enters when the project has a ROADMAP file with at least one ROADMAP task (no
+the same Idle. Everywhere you see the state it is called **Maintenance**: the roadmap is done, so
+Orchid keeps fixing reproduced bugs and security issues and starts no feature work nobody asked
+for. The stored state and its settings keep their names (`idle.roadmapDone.fired`). It enters when the project has a ROADMAP file with at least one ROADMAP task (no
 roadmap means nothing was planned, not that it is done), `orchid next` finds nothing left ("the
 roadmap may be done"), no stream or task is open, and the forge confirms every ROADMAP task's issue is closed (a task of a
 roadmap phase or section; fix-lane tasks are not roadmap work). If the forge can't be reached, or
 no forge is set up while a ROADMAP task has an issue, it does not enter and says so once. The
 check runs where Orchid already looks, never on a timer of its own: `orchid next` and each issue
-sync pass. You get the usual one Idle notice in #alerts, with the **Resume work** button, and the
+sync pass. You get one Maintenance notice in #alerts, with the **Resume work** button, and the
 terminal says it when it enters and at each start while it lasts.
 
 Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after-the-roadmap.md),
 this variant still lets fixes through:
 
-- Reproduced bug and security fixes (the fix lane, and critical tasks) run: `orchid next` offers
+- Reproduced bug and security fixes run: a task with a recorded reproduction or an evidenced bug
+  (`--serves bug:<proof>`), and a bug or security issue from the forge, which its verifier must
+  reproduce before work starts. A fix-lane task with no issue and no proof, or one marked
+  critical without either, waits (#415). `orchid next` offers
   them, and their streams, workers, task starts and fresh agents are allowed. A stream counts as
   a fix only when every task it names is one (its `--lane` does not decide), and a worker only
   when its `--task` is one. The same rule holds where the worker starts: `orchid agent start`
