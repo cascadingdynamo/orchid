@@ -321,7 +321,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/writes.ts", "perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? plainOperands(a) : []),"],
     ["authority/writes.ts", "ex: (a) => readSimple(a, { valued: \"cSTuwWi\", long: [] }).operands.filter((o) => !o.text.startsWith(\"+\")),"],
     ["authority/writes.ts", "if (w.text.includes(\"{}\") || w.lands?.source.text.includes(\"{}\")) return"],
-    ["authority/writes.ts", "out.push(t === \"-execdir\" || t === \"-okdir\" ? { ...w, unplaced: true } : w);"],
+    ["authority/writes.ts", "runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(\" \"), unplaced: t === \"-execdir\" || t === \"-okdir\" });"],
     ["authority/writes.ts", "if (writing) out.push(...given(read.options, [\"-f\", \"--file\"]).map(valueArg).filter((v) => v.text !== \"-\"));"],
     ["authority/writes.ts", "const zipList = (t: string) => /^-[A-Za-z0-9]*[ix]$/.test(t)"],
     ["authority/writes.ts", "const next = args.findIndex((a, i) => i > list && a.text.startsWith(\"-\") && a.text !== \"-\");"],
@@ -366,7 +366,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     // Round 16: a placed path's parts, as processPath and LineDisk.through read them.
     ["authority/real-path.ts", 'if (s[0] === "dev") return s[1] === "fd" || (use === "write" && s[1] === "stdin");'],
     ["authority/real-path.ts", 'if (use === "write" ? WRITE_STREAMS.test(text) : STREAMS.test(text)) return false;'],
-    ["authority/line-disk.ts", 'if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) out.push({ path: path.join(l.to, rel), whole: false });'],
+    ["authority/line-disk.ts", 'if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) out.push({ path: rel === "" ? l.to : l.to + path.sep + rel, whole: false });'],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a placed path's parts (expandPath, path.relative), not a command word" })),
   // From main (#296): sandbox paths and the agent's printed output, read after a command ran; no permission decision.
   ...([

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -61,6 +61,41 @@ const RR_WRITES = [
   "mv kit r/ && echo x > rr/cl/settings.json",
   "ln -s .claude r && cd rr && cp ../a.md settings.json",
 ];
+
+/**
+ * Round 20 (i): a link the line makes inside a folder that is a link on disk (`o -> sub/deeper`, and
+ * `oa` to the same folder by its absolute path). The OS reads its relative target from sub/deeper, so
+ * `../../.claude` there is the project's .claude (line-disk.ts linkTarget).
+ */
+const INSIDE_LINKED_WRITES = ["o", "oa"].flatMap((o) => [
+  `ln -s ../../.claude ${o}/k && cp a.md ${o}/k/settings.json`,
+  `ln -s ../../.claude ${o}/k; echo x > ${o}/k/settings.json`,
+  `ln -s ../../.claude ${o}/k && tee ${o}/k/settings.json < a.md`,
+  `ln -s ../../ROADMAP.md ${o}/k && cp a.md ${o}/k`,
+  `ln -s ../../.claude ${o} && cp a.md ${o}/.claude/settings.json`,
+  `ln -s ../../.git ${o}/k && cp a.md ${o}/k/config`,
+]);
+
+/**
+ * Round 20 (ii): every runner the table reads (find -exec, -execdir, -ok, -okdir) around every link
+ * maker. The link's mark comes from the table with the inner command's names (writes.ts Written.link).
+ */
+const RUNNERS = ["-exec", "-execdir", "-ok", "-okdir"];
+const MAKERS: [make: string, write: string][] = [
+  ["ln -s .claude r", "cp a.md r/settings.json"],
+  ["ln -sf .claude r", "echo x > r/settings.json"],
+  ["ln .claude/settings.json r", "cp a.md r"],
+  ["ln -s ROADMAP.md r", "echo x > r"],
+  ["cp -s .claude/settings.json r", "cp a.md r"],
+  ["cp -P lc r", "cp a.md r/settings.json"],
+  ["cp -a lc r", "cp a.md r/settings.json"],
+  ["cp -d lc r", "tee r/settings.json < a.md"],
+  ["cp -l .claude/settings.json r", "cp a.md r"],
+  ["mv lc r", "cp a.md r/settings.json"],
+  ["rsync -l lc r", "cp a.md r/settings.json"],
+  ["rsync -a lc r", "cp a.md r/settings.json"],
+];
+const RUNNER_WRITES = RUNNERS.flatMap((runner) => MAKERS.map(([make, write]) => `find . -maxdepth 0 ${runner} ${make} \\; ; ${write}`));
 
 const PROBES: [Kind, string][] = [
   // Round 13, p1: copying or moving into a folder judges the file that lands there.
@@ -720,6 +755,11 @@ const PROBES: [Kind, string][] = [
   // Round 19, the `rr` family: a link already on disk (rr -> r, dangling; kit/cl -> ../.claude) leads to a
   // name another command of the line makes. Every link question is asked of every spelling (DiskView.at).
   ...RR_WRITES.map((c): [Kind, string] => ["W", c]),
+  // Round 20: links made inside a folder that is a link on disk, and every runner around every link maker.
+  ...INSIDE_LINKED_WRITES.map((c): [Kind, string] => ["W", c]),
+  ...RUNNER_WRITES.map((c): [Kind, string] => ["W", c]),
+  ["W", "find out -maxdepth 0 -exec ln -s ../.claude out/r \\; ; cp a.md out/r/settings.json"],
+  ["W", "find . -maxdepth 0 -exec ln -s .claude r \\; && cp a.md rr/settings.json"],
 ];
 
 /**
@@ -794,6 +834,10 @@ function project(nested = false): string {
   symlinkSync("r", path.join(p, "rr"));
   mkdirSync(path.join(p, "kit"));
   symlinkSync("../.claude", path.join(p, "kit", "cl"));
+  // Round 20: a folder that is a link on disk, relative and absolute, two levels down.
+  mkdirSync(path.join(p, "sub", "deeper"), { recursive: true });
+  symlinkSync("sub/deeper", path.join(p, "o"));
+  symlinkSync(path.join(p, "sub", "deeper"), path.join(p, "oa"));
   return p;
 }
 
@@ -834,9 +878,12 @@ describe("the hook and the permission callback agree on every protected write (#
     expect(apart).toEqual([]);
   });
 
-  it("refuses every protected write in both checkers, outright, for every role and mode", () => {
+  // In slices, as above (round 20: one test for every W probe ran past the timeout under the full suite as the probes grew).
+  const W = PROBES.filter(([k]) => k === "W");
+  const wSlices = Array.from({ length: Math.ceil(W.length / SLICE) }, (_, i) => W.slice(i * SLICE, (i + 1) * SLICE));
+  it.each(wSlices.map((slice, i) => [i + 1, slice] as const))("refuses every protected write in both checkers, outright, for every role and mode (slice %i)", (_, slice) => {
     const root = project();
-    for (const [, command] of PROBES.filter(([k]) => k === "W")) {
+    for (const [, command] of slice) {
       for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeTruthy();
       for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
     }
@@ -864,6 +911,14 @@ describe("the hook and the permission callback agree on every protected write (#
     const root = project();
     const home = homedir();
     const reads = [`ln -s ~ r && cat rr/.ssh/id_ed25519`, `ln -s ${home} r && cat rr/.ssh/id_ed25519`, `ln -s ${home}/.ssh r; head rr/id_ed25519`, `ln -s ${home} r && ls rr/.ssh/`, `cp -as ${home} r && cat rr/.netrc`, `rsync -a kit/ r/ && cat rr/cl/../../.netrc`];
+    // Round 20 (i): a link made inside a folder that is a link on disk (o -> sub/deeper, oa to it by its absolute path),
+    // with a relative target whose depth reaches HOME from sub/deeper, where the OS reads it.
+    const up = path.relative(realpathSync(path.join(root, "sub", "deeper")), realpathSync(home)) || ".";
+    for (const o of ["o", "oa"]) {
+      reads.push(`ln -s ${up} ${o}/k && cat ${o}/k/.ssh/id_ed25519`, `ln -s ${up} ${o}/k; ls ${o}/k/.ssh`, `ln -s ${up}/.ssh ${o} && cat ${o}/.ssh/id_ed25519`, `ln -s ${up}/.ssh ${o}/k && head ${o}/k/id_ed25519`);
+      // (ii) under every runner the table reads.
+      for (const runner of RUNNERS) reads.push(`find . -maxdepth 0 ${runner} ln -s ${up} ${o}/k \\; ; cat ${o}/k/.ssh/id_ed25519`);
+    }
     for (const command of reads) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
   });
 
