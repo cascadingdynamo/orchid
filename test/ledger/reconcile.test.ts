@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { GitWorktreeSource } from "../../src/git/worktrees.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { PidSessionProbe, reconcile } from "../../src/ledger/reconcile.js";
-import { addWorktree, FakeSessionProbe, tempRepo } from "../helpers.js";
+import { addWorktree, FakeSessionProbe, NO_SUCH_PID, tempRepo } from "../helpers.js";
 
 function setup() {
   const repo = tempRepo();
@@ -96,7 +96,7 @@ describe("PidSessionProbe", () => {
 
   it("is live for this process, dead for a pid that does not exist, unknown without a pid", () => {
     expect(probe.liveness(agent(process.pid))).toBe("live");
-    expect(probe.liveness(agent(2 ** 22 + 12345))).toBe("dead");
+    expect(probe.liveness(agent(NO_SUCH_PID))).toBe("dead");
     expect(probe.liveness(agent(null))).toBe("unknown");
   });
 });

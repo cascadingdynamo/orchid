@@ -76,7 +76,7 @@ Code's lines) and `orchid` (a "via Orchid" line); see [Credit lines](attribution
 - `checks`: {"patterns":[],"boundaries":[],"streamBoundaries":true,"duplicateMi...
 - `pools`: {"test":2,"heavy":1}
 - `updates`: {"pluginReload":"idle"}
-- `skillBash`: ["node","npx","python3","python","ls","cat","head","tail","wc","jq"...
+- `skillBash`: ["node","npx","python3","python"]
 - `requiredPlugins`: []
 - `attribution`: {"claude":true,"orchid":true}
 - `discord`: {"showAgentImages":true}

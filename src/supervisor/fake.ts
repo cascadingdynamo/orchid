@@ -29,6 +29,8 @@ export class FakeSession implements OrchestratorSession {
   readonly reloads: { refuseIfBusy?: boolean; holdOnCacheImpact?: boolean }[] = [];
   /** The Claude Code version the init event reports. */
   static claudeVersion: string | undefined;
+  /** What the init event says the session loaded (#266). */
+  static loaded: Extract<SessionEvent, { type: "init" }>["loaded"];
   private inbox: string[] = [];
   private busy = false;
   private turnEnded = false;
@@ -37,7 +39,7 @@ export class FakeSession implements OrchestratorSession {
     readonly options: StartOptions,
     private readonly script: FakeScript,
   ) {
-    this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
+    this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}), ...(FakeSession.loaded ? { loaded: FakeSession.loaded } : {}) });
     this.inbox.push(options.firstMessage);
     queueMicrotask(() => void this.pump());
   }
@@ -64,6 +66,16 @@ export class FakeSession implements OrchestratorSession {
   endTurn(ok = true, error?: string): void {
     this.turnEnded = true;
     this.emit({ type: "turn_end", ok, error, ...this.costField() });
+  }
+
+  /** Claude Code running the Skill tool: its PreToolUse hook fires, canUseTool is not asked (#263). */
+  useSkill(name: string, agentId?: string): void {
+    this.options.onSkill?.(name, agentId ? { agentId } : {});
+  }
+
+  /** A Bash call finished with this output (`failed`: it failed): what Orchid's PostToolUse hook adds to the agent's context. */
+  bashResult(command: string, output: string, agentId?: string, failed = true): string | undefined {
+    return this.options.afterBash?.(command, output, agentId ? { agentId, failed } : { failed });
   }
 
   /** Simulate the process dying. */

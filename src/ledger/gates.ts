@@ -1,6 +1,7 @@
 import { isYes, latestOwnerDecision } from "./answers.js";
+import type { GateName } from "./gate-names.js";
 import { identityGate } from "../identity/identity.js";
-import { acceptanceGate, specGate } from "./spec.js";
+import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
 import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
@@ -19,7 +20,7 @@ import { regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import type { Enforcement, OrchidConfig } from "../config.js";
 import { gitState, type GitState } from "../git/worktrees.js";
-import type { Ledger, Task } from "./ledger.js";
+import { UNREADABLE_DEPENDENCY, type Ledger, type Task } from "./ledger.js";
 import type { Risk, TaskStatus } from "./schema.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 
@@ -55,13 +56,24 @@ export function checkPlan(text: string): PlanCheck {
     }
   }
   const missing: string[] = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
-  const riskText = (sections.get("risk") ?? "").toLowerCase();
+  // The definition of high risk sits in a comment in drafts and the template; only the plan's own words set the tier.
+  const riskText = (sections.get("risk") ?? "").replace(/<!--[\s\S]*?-->/g, "").toLowerCase();
   const risk = (["high", "medium", "low"] as const).find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
   if (!missing.includes("Risk") && !risk) missing.push("Risk (say low, medium or high)");
   // Orchid's own draft (see plans.ts) needs reading first; the marker line is the proof.
   if (text.includes("<!-- draft:")) missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
   return { ok: missing.length === 0, missing, risk };
 }
+
+/**
+ * What high risk means, proportionately (#286 D4): the plan template, the drafted plan and the
+ * gates use this one definition. High risk is strict and waits for the owner's plan approval.
+ */
+export const HIGH_RISK_MEANS =
+  "High risk means it touches security, permissions or sandboxing; spending; publishing; the owner's config or protected files; " +
+  "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
+  "or a compatibility break or data migration that is hard to undo for users or their data. " +
+  "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
 
 export const PLAN_TEMPLATE = `# <task id>: <title>
 
@@ -70,6 +82,7 @@ What changes, and what is deliberately left out.
 
 ## Risk
 low | medium | high, and why. High-risk plans wait for the owner's approval.
+<!-- ${HIGH_RISK_MEANS} -->
 
 ## Test plan
 Which tests prove it works, run with \`orchid run test --task <id> -- <command>\`.
@@ -100,13 +113,14 @@ export interface GateResult {
   /** Fields the move sets as a side effect (plan path, risk). */
   patch?: Partial<Pick<Task, "plan_path" | "risk">>;
   /** Which gate refused: promote, plan, approval, order, deps, evidence or regression. Each can have its own enforcement mode. */
-  gate?: string;
+  gate?: GateName;
+  /** The fix for a warning raised from this result, where the gate's usual one (GATE_FIX) would mislead. */
+  fix?: string;
 }
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
 
-/** The plan-approval question for a task is tagged so it can be found again. */
-export const approvalTag = (taskId: string) => `plan:${taskId}`;
+export { approvalTag };
 /** The planned-regression approval question for a task. */
 export const regressionTag = (taskId: string) => `regression:${taskId}`;
 
@@ -127,8 +141,8 @@ export function taskWorktree(ctx: GateContext, task: Task): string {
 /** The latest adversarial review recorded for a task (`orchid task review --adversarial`). */
 export function adversarialReview(ledger: Ledger, taskId: string): { verdict: string; commit: string | null } | undefined {
   const e = ledger
-    .listEvents({ kind: "task.reviewed", limit: 100_000 })
-    .filter((x) => x.payload.task === taskId && x.payload.adversarial)
+    .listEvents({ kind: "task.reviewed", task: taskId, limit: 100_000 })
+    .filter((x) => x.payload.adversarial)
     .at(-1);
   return e ? { verdict: String(e.payload.verdict), commit: (e.payload.commit as string | null) ?? null } : undefined;
 }
@@ -176,13 +190,18 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       const plan = checkPlan(readText(file));
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
+      const text = readText(file);
       if (plan.risk === "high") {
-        const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
-        if (!q || !isYes(q) || !/^approved?$/i.test(q.answer ?? "")) {
-          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+        // Where the spec gate holds the task, its spec is written first, so the one approval the
+        // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
+        const holds = ctx.config && RANK[effectiveMode(ctx.ledger, ctx.config, "spec", { ...task, risk: "high" })] >= RANK.block;
+        const spec = holds && !planApproval(ctx.ledger, task.id) ? specGate(ctx.ledger, ctx.config!, task, file, text, plan.risk) : undefined;
+        if (spec && !/approves its spec/.test(spec.reason)) return { ...spec, patch };
+        if (!planApproval(ctx.ledger, task.id)) {
+          const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
+          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}. ${HIGH_RISK_MEANS}`, patch, gate: "approval" };
         }
       }
-      const text = readText(file);
       // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
       if (plannedRegressions(text).length) {
         const q = latestOwnerDecision(ctx.ledger, regressionTag(task.id));
@@ -211,6 +230,9 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       if (fromRank !== undefined && fromRank < ORDER.ready!) {
         return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
+      }
+      if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
+        return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps", fix: `set depends_on again (orchid task update ${task.id} --depends <ids>), then move it.` };
       }
       const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
       if (waiting.length) return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.`, gate: "deps" };
@@ -331,7 +353,7 @@ export function enforce(
   options: { force?: boolean; actor?: string; reason?: string; requireReason?: boolean; hookCommand?: string } = {},
 ): GateOutcome {
   const rule = result.gate ?? "gate";
-  const input: WarningInput | undefined = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+  const input: WarningInput | undefined = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: result.fix ?? GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
   settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
   if (result.ok || mode === "off" || !input) return { ...result, applied: true };
   const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };

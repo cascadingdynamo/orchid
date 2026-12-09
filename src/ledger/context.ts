@@ -1,5 +1,4 @@
 import type { Ledger, Task, TaskRow } from "./ledger.js";
-import { taskFromRow } from "./ledger.js";
 import { STREAM_STATUSES, TASK_STATUSES } from "./schema.js";
 import { taskOrder } from "./rank.js";
 
@@ -102,7 +101,7 @@ export function contextTasks(ledger: Ledger, options: { cap?: number; recent?: n
   const rows = ledger.db.prepare(SELECTION_SQL).all(options.recent ?? RECENT_FINISHED) as (TaskRow & { grp: number })[];
   const picked = rows.map((r) => {
     const { grp, ...row } = r;
-    return { grp, task: taskFromRow(row) };
+    return { grp, task: ledger.taskFromRow(row) };
   });
   // Every unfinished task, inbox ideas too, so priority inheritance sees all of them.
   const order = taskOrder(picked.filter((p) => p.grp === ACTIVE || p.grp === INBOX).map((p) => p.task));
@@ -189,7 +188,7 @@ export function listTaskPage(ledger: Ledger, q: TaskListQuery): { tasks: Task[];
   const total = Number((ledger.db.prepare(`SELECT COUNT(*) AS n FROM tasks ${clause}`).get(...params) as { n: number }).n);
   const limit = q.limit ?? -1;
   const rows = ledger.db.prepare(`SELECT * FROM tasks ${clause} ORDER BY seq, id LIMIT ? OFFSET ?`).all(...params, limit, q.offset ?? 0) as TaskRow[];
-  return { tasks: rows.map(taskFromRow), total };
+  return { tasks: rows.map((r) => ledger.taskFromRow(r)), total };
 }
 
 /**

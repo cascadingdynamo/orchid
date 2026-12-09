@@ -9,7 +9,7 @@ afterEach(() => {
 
 describe("everyTick", () => {
   it("knows SQLite's closed-database errors and nothing else", () => {
-    const db = new Database(":memory:");
+    const db = new Database(":memory:", { busyTimeoutMs: 5000 });
     db.close();
     let err: unknown;
     try {
@@ -55,7 +55,7 @@ describe("everyTick", () => {
 
   it("stops itself instead of throwing when the database closed under a tick", () => {
     vi.useFakeTimers();
-    const db = new Database(":memory:");
+    const db = new Database(":memory:", { busyTimeoutMs: 5000 });
     const t = everyTick("db", () => db.prepare("SELECT 1").get(), 10);
     vi.advanceTimersByTime(10);
     db.close();

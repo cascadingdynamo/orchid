@@ -1,22 +1,24 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { worktreesRoot } from "../../src/authority/index.js";
-import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { saveLoaded } from "../../src/skills/skills.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { monthOf } from "../../src/streams/spend.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
-import { bashPath, tempRepo, testProject } from "../helpers.js";
+import { bashPath, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
-async function setup(workerScript: (message: string, s: FakeSession) => void | Promise<void> = () => {}) {
+async function setup(workerScript: (message: string, s: FakeSession) => void | Promise<void> = () => {}, config: OrchidConfig = DEFAULT_CONFIG) {
   const repo = tempRepo();
   const project = testProject(repo);
   const runner = new FakeSessionRunner((m, s) => (isWorker(s) ? workerScript(m, s) : undefined));
-  const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
+  const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
   const place = path.join(worktreesRoot(repo), "s1");
   mkdirSync(place, { recursive: true });
   project.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
@@ -101,6 +103,36 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     expect(t.supervisor.state).toBe("limited");
     expect(t.workers()[0]!.closed).toBe(true);
     expect(t.ledger.getAgent("w1")!.status).toBe("paused");
+  });
+
+  // #317: since #234 a worker runs in its own session; what #296 wired into the orchestrator's must reach it too.
+  it("wires a worker's session as the orchestrator's: its skill gets skillBash, and its sandbox reads the plugin and skill folders", async () => {
+    const t = await setup(() => new Promise(() => {}), { ...DEFAULT_CONFIG, skillBash: ["python3"], workerBash: ["git"] });
+    const plugin = path.join(homedir(), ".claude", "plugins", "cache", "o", "pdf", "1.0.0");
+    const skills = path.join(homedir(), ".claude", "skills");
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(skills, { recursive: true });
+    saveLoaded(t.ledger, { session: "s0", at: new Date().toISOString(), skills: ["pdf:fill"], plugins: [{ name: "pdf", path: plugin }], mcpServers: [], pluginErrors: [] });
+    await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
+    const w = t.workers()[0]!;
+    // The worker's sandbox shows commands the plugin's and the skills' folders, read-only.
+    expect(w.options.sandbox!.filesystem.allowRead).toEqual(expect.arrayContaining([realpathSync(plugin), skills]));
+    const can = w.options.canUseTool!;
+    expect((await can("Bash", { command: "python3 x.py" }, {})).allow).toBe(false);
+    // Claude Code tells only the Skill PreToolUse hook (onSkill), never canUseTool.
+    w.useSkill("pdf:fill");
+    expect(await can("Bash", { command: "python3 x.py" }, {})).toMatchObject({ allow: true });
+    const refused = await can("Bash", { command: "ruby x.rb" }, {});
+    expect(!refused.allow && refused.message).toMatch(/pdf:fill skill/);
+    expect(t.ledger.eventsSince(0, "permission.denied").at(-1)!.payload).toMatchObject({ skill: "pdf:fill", agent: "w1" });
+    // The orchestrator is not under the worker's skill.
+    expect((await t.orchestrator.options.canUseTool!("Bash", { command: "python3 x.py" }, {})).allow).toBe(false);
+    // A worker's command that the sandbox hid is noted as the orchestrator's are, with the worker named.
+    // Only where the sandbox can run: its paths are POSIX, and native Windows never has one (SANDBOX_HOST).
+    if (!SANDBOX_HOST) return;
+    const hidden = path.join(homedir(), ".claude", "plugins", "data", "pdf", "p.py");
+    expect(w.bashResult(`cat ${hidden}`, `cat: ${hidden}: No such file or directory`)).toContain("may exist");
+    expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: hidden, agent: "w1" });
   });
 
   it("closes worker sessions on stop", async () => {

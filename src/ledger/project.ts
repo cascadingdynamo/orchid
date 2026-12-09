@@ -47,6 +47,7 @@ export class Project {
   }
 
   reconcile(): ReconcileResult {
+    this.ledger.flushMalformed();
     return reconcile(this.ledger, this.worktrees, this.sessions);
   }
 

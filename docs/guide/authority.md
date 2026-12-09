@@ -12,8 +12,9 @@ write asks it ([the decision](../decisions/2026-12-05-one-authority-check.md)).
 You, when the shell has none of the variables Orchid gives its agents (ORCHID_ROLE,
 ORCHID_SESSION_ID, ORCHID_SUPERVISED) and Orchid is not running agents for the project. While the
 daemon supervises the project (it keeps `.orchid/supervisor.json` with its process id and a copy
-in the ledger, and puts either back within seconds if it is deleted or changed, with an alert), a
-shell without those variables could be an agent that dropped them, so Orchid does not take it for
+in the ledger, and puts either back within seconds if it is deleted or changed, with an alert; a
+copy that cannot be read, because the ledger stayed busy or is from a newer Orchid, counts as a
+running daemon), a shell without those variables could be an agent that dropped them, so Orchid does not take it for
 you: see [While Orchid runs agents](#while-orchid-runs-agents). In Discord only `DISCORD_OWNER_ID`
 is you.
 
@@ -158,7 +159,14 @@ and `env cd` are programs that move nothing (#180).
 - Reading your logins and Orchid's own folder (the secrets file, the dashboard's link file and its setting with the access key's hash):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
-  `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)).
+  `%APPDATA%\orchid`, and so does the secrets file where `ORCHID_ENV_FILE` puts it: with its
+  folder when that is the file's own, else alone. The sandbox
+  denies the same list ([The agent sandbox](sandbox.md)). A
+  sandboxed command that fails on one of these paths is recorded in the ledger and posted to
+  #alerts once per folder, across restarts; a skill's own scripts in `~/.claude` stay readable.
+- Writing Orchid's own folder (wherever it is, and the one the running Orchid recorded) or the
+  secrets file, through Write, Edit or a Bash command that names it, whatever
+  `agentSandbox.extraWrite` says.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),
   where the dashboard's entry lives, through Write, Edit or a Bash command that names it: an
   entry's command runs as you when you click it.
@@ -299,7 +307,14 @@ variables or loop in a separate command.
   keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
   outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
   `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
-  diff summary and Reject recommended. It lands only on your yes.
+  diff summary and Reject recommended. It lands only on your yes. Landing reads the diff against
+  the forge's head of the base, not the local refs an agent can move. When Orchid can't tell what
+  the branch changes (no base, no branch point, or git fails to list the files), the PR waits and
+  says why, with no question. A branch's file names are judged as Windows and macOS would read
+  them, whatever OS Orchid runs on, since you may check it out on either: a lower-case roadmap.md,
+  .Claude/Settings.json and a settings.json with a trailing dot count as the protected files. A symlink or
+  submodule link the branch puts at a folder a protected file could be in (`.claude`, `.orchid`,
+  `.config/git`) waits for you too, since the file behind it is out of Orchid's sight.
 
 ## Where main really is
 

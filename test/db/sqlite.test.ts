@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "../../src/db/sqlite.js";
 
 let dir: string;
@@ -9,7 +9,7 @@ let db: Database;
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(os.tmpdir(), "orchid-sqlite-"));
-  db = new Database(path.join(dir, "t.db"));
+  db = new Database(path.join(dir, "t.db"), { busyTimeoutMs: 5000 });
   db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
 });
 
@@ -21,11 +21,61 @@ afterEach(() => {
 const count = () => (db.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: number }).n;
 
 describe("sqlite wrapper", () => {
+  it("prepares each SQL text once and reuses the statement (#248)", () => {
+    const spy = vi.spyOn(db.raw, "prepare");
+    for (let i = 0; i < 5; i++) db.prepare("INSERT INTO t (v) VALUES (?)").run(String(i));
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(count()).toBe(5);
+    // A statement only ever runs to completion (no iterate), so a reused one can't be caught mid-read.
+    expect("iterate" in db.prepare("SELECT v FROM t")).toBe(false);
+    spy.mockRestore();
+  });
+
+  it("keeps the statement cache bounded, and a closed database drops it", () => {
+    for (let i = 0; i < 1000; i++) expect(db.prepare(`SELECT ${i} AS n`).get()).toEqual({ n: i });
+    expect(db.cachedStatements).toBeLessThanOrEqual(256);
+    db.close();
+    expect(db.cachedStatements).toBe(0);
+  });
+
+  it("has no bare open: the shared options are a required argument (#174)", () => {
+    // @ts-expect-error a bare open skips the busy timeout and WAL, so it does not compile
+    expect(() => new Database(path.join(dir, "bare.db"))).toThrow();
+  });
+
   it("binds positional and bare named parameters", () => {
     db.prepare("INSERT INTO t (v) VALUES (?)").run("a");
     db.prepare("INSERT INTO t (v) VALUES (@v)").run({ v: "b" });
     expect((db.prepare("SELECT v FROM t ORDER BY id").all() as { v: string }[]).map((r) => r.v)).toEqual(["a", "b"]);
     expect(db.prepare("SELECT v FROM t WHERE id = ?").get(99)).toBeUndefined();
+  });
+
+  it("takes the write lock when a transaction begins, so a read then a write never meets a stale snapshot (#317)", () => {
+    // Two openers of one file, as two orchid processes are. A deferred BEGIN would read first, let
+    // the other writer commit, then fail at once with "database is locked" (no busy wait helps).
+    const file = path.join(dir, "shared.db");
+    const a = new Database(file, { busyTimeoutMs: 50 });
+    const b = new Database(file, { busyTimeoutMs: 50 });
+    try {
+      a.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+      const blocked: string[] = [];
+      a.transaction(() => {
+        a.prepare("SELECT COUNT(*) FROM t").get();
+        try {
+          b.prepare("INSERT INTO t (v) VALUES ('b')").run();
+        } catch (err) {
+          blocked.push((err as Error).message);
+        }
+        a.prepare("INSERT INTO t (v) VALUES ('a')").run();
+      })();
+      // The other writer waited (and here, single-threaded, gave up); this transaction's write went in.
+      expect(blocked).toHaveLength(1);
+      expect(blocked[0]).toMatch(/locked|busy/i);
+      expect((a.prepare("SELECT v FROM t").all() as { v: string }[]).map((r) => r.v)).toEqual(["a"]);
+    } finally {
+      a.close();
+      b.close();
+    }
   });
 
   it("commits a transaction and returns its value", () => {
@@ -88,7 +138,7 @@ describe("sqlite wrapper", () => {
   });
 
   it("immediate takes the write lock up front", () => {
-    const other = new Database(path.join(dir, "t.db"));
+    const other = new Database(path.join(dir, "t.db"), { busyTimeoutMs: 5000 });
     other.pragma("busy_timeout = 0");
     try {
       db.transaction(() => {

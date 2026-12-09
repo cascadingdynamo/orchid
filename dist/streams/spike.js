@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { archiveBranch } from "../git/branches.js";
 import { ConfirmInDiscord, requireOwner } from "../authority/owner-only.js";
+import { admittedLock } from "../direction/record.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Spikes (#136): short exploration tasks whose code is thrown away. A stream holding a spike task
@@ -15,7 +16,7 @@ export function isSpikeTask(ledger, taskId) {
 }
 /** The spike tasks in a stream, done or not. */
 export function spikeTasks(ledger, stream) {
-    return ledger.listTasks().filter((t) => t.stream_id === stream && isSpikeTask(ledger, t.id));
+    return ledger.streamTasks(stream).filter((t) => isSpikeTask(ledger, t.id));
 }
 /** Whether the stream holds a spike task: then it never lands on main. */
 export function isSpikeStream(ledger, stream) {
@@ -63,7 +64,7 @@ export function finishSpikeStream(ledger, place, stream) {
     const s = ledger.getStream(stream);
     if (!s || s.status === "merged" || s.status === "dropped" || !isSpikeStream(ledger, stream))
         return undefined;
-    const tasks = ledger.listTasks().filter((t) => t.stream_id === stream);
+    const tasks = ledger.streamTasks(stream);
     if (tasks.some((t) => t.status !== "done" && t.status !== "dropped"))
         return undefined;
     ledger.updateStream(stream, { status: "dropped" });
@@ -84,7 +85,7 @@ export function finishSpikeStream(ledger, place, stream) {
  * stream. `change` is what the caller is about to do (a task joining, or a task's kind changing).
  */
 export function kindMix(ledger, stream, change) {
-    const kinds = new Map(ledger.listTasks().filter((t) => t.stream_id === stream).map((t) => [t.id, isSpikeTask(ledger, t.id)]));
+    const kinds = new Map(ledger.streamTasks(stream).map((t) => [t.id, isSpikeTask(ledger, t.id)]));
     for (const c of change)
         kinds.set(c.task, c.spike);
     const spikes = [...kinds].filter(([, s]) => s).map(([id]) => id);
@@ -128,11 +129,16 @@ export function countSpikeCall(ledger, budget, agent, cmd = "orchid", now = Date
  * Why a task's kind is locked, or undefined. A kind is locked once the task has left
  * inbox/planned/ready, once a spike has its finding, or once its spike stream was finished:
  * flipping it then would let work skip gates (a spike done with a finding turned normal and
- * landed, #136 review). One rule for every path that changes a kind.
+ * landed, #136 review), and once the task was admitted to planned work on proof of a failure
+ * (#286 D2). One rule for every path that changes a kind.
  */
 export function kindLockReason(ledger, task) {
     if (!["inbox", "planned", "ready"].includes(task.status))
         return `it is ${task.status}`;
+    // Admission read the kind (#286 D2): changing it after would admit what admission refused.
+    const admitted = admittedLock(ledger, task.id);
+    if (admitted)
+        return admitted;
     if (ledger.eventsSince(0, SPIKE_FINDING).some((e) => e.payload.task === task.id))
         return "it has a recorded spike finding";
     if (ledger.eventsSince(0, SPIKE_FINISHED).some((e) => (e.payload.tasks ?? []).includes(task.id)))

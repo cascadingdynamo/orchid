@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
-import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, tempSpaceProblem } from "../global-setup.js";
+import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
@@ -40,6 +40,13 @@ describe("isolateEnv and protectedPaths", () => {
     isolateEnv(env, sandbox);
     for (const k of ["TMPDIR", "TMP", "TEMP"]) expect(env[k], k).toBe(path.join(sandbox, SANDBOX_TEMP));
     expect(existsSync(env.TMPDIR!)).toBe(true);
+  });
+
+  it("gives each vitest worker slot its own temp folder, and the run's main process the plain one (#317)", () => {
+    expect(suiteTempFolder("/s", { VITEST_POOL_ID: "3" })).toBe(path.join("/s", `${SANDBOX_TEMP}3`));
+    expect(suiteTempFolder("/s", { VITEST_POOL_ID: "12" })).toBe(path.join("/s", `${SANDBOX_TEMP}12`));
+    expect(suiteTempFolder("/s", {})).toBe(path.join("/s", SANDBOX_TEMP));
+    expect(suiteTempFolder("/s", { VITEST_POOL_ID: "../x" })).toBe(path.join("/s", SANDBOX_TEMP));
   });
 
   it("turns off git's background maintenance in the suite's repositories (#218, #259)", () => {
@@ -148,9 +155,9 @@ describe("socket paths under the suite's temp layout", () => {
     expect(suiteTemp(longest + "d", "darwin")).toBe("/tmp");
   });
 
-  it("keeps a Linux TMPDIR of up to 50 characters, and Windows's always (named pipes, not files)", () => {
-    expect(longestTemp("linux")).toBe(50);
-    expect(Buffer.byteLength(deepestSocket("/" + "d".repeat(49)))).toBe(107);
+  it("keeps a Linux TMPDIR of up to 48 characters, and Windows's always (named pipes, not files)", () => {
+    expect(longestTemp("linux")).toBe(48);
+    expect(Buffer.byteLength(deepestSocket("/" + "d".repeat(47)))).toBe(107);
     expect(suiteTemp("C:\\Users\\" + "d".repeat(200), "win32")).toBe("C:\\Users\\" + "d".repeat(200));
   });
 
@@ -225,3 +232,14 @@ describe("user-level config in tests", () => {
   });
 });
 
+// #317 (tests that depend on the host): os.homedir() reads USERPROFILE on Windows, so a test that
+// stubs HOME alone passes on Linux and fails on Windows. stubHome (test/helpers.ts) stubs both.
+describe("stubbing the home folder", () => {
+  it("goes through stubHome, never HOME alone", () => {
+    const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith(".ts") ? [path.join(dir, e.name)] : []));
+    const stray = files(path.join(repoRoot, "test"))
+      .filter((f) => path.basename(f) !== "helpers.ts")
+      .filter((f) => /stubEnv\(\s*["'`]HOME["'`]/.test(readFileSync(f, "utf8")));
+    expect(stray.map((f) => path.relative(repoRoot, f))).toEqual([]);
+  });
+});

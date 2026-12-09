@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } from "../git/scratch.js";
 import { localRunRefused } from "../jobs/exec.js";
@@ -11,9 +11,10 @@ import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
  * release's version files and changelog written in. release.checks run there and the release PR's
  * commit is made there, so the owner's checkout (which a running Orchid reads its own version
  * from) never holds an unreleased version, whatever happens to the run. A killed run leaves only
- * its scratch folder, named for its process (orchid-release-<pid>-XXXXXX), which the next run removes
- * once that process is gone. Git Orchid runs in the tree is pinned to the checkout's repository, so
- * an agent cannot point the tree's `.git` at a git folder whose config runs a program.
+ * its scratch folder, named for its process (orchid-release-<pid>-XXXXXX), which the next release of
+ * the same repository removes once that process is gone. Git Orchid runs in the tree is pinned to
+ * the checkout's repository, so an agent cannot point the tree's `.git` at a git folder whose config
+ * runs a program.
  */
 
 const PREFIX = "orchid-release-";
@@ -49,15 +50,103 @@ export function removeReleaseTree(parent: string): void {
 }
 
 /**
- * Remove the release trees of runs whose process is gone, then drop their worktree records. Only
- * folders of the release tree's exact shape are looked at, and only a dead pid in the name removes
- * one: a live run's tree, or anything else in the temp folder, is never touched.
+ * One spelling of a path for comparing: symlinks resolved, case folded where the file system
+ * ignores case. A path that is gone (a pruned worktree record) is resolved through its nearest
+ * folder that is there, so a record written through a link still compares equal (#303 review).
+ */
+function canonical(p: string): string {
+  let at = path.resolve(p);
+  const rest: string[] = [];
+  let out = at;
+  for (;;) {
+    try {
+      out = path.join(realpathSync.native(at), ...rest);
+      break;
+    } catch {
+      const up = path.dirname(at);
+      if (up === at) break; // Nothing of it is there: compared as written.
+      rest.unshift(path.basename(at));
+      at = up;
+    }
+  }
+  return process.platform === "win32" || process.platform === "darwin" ? out.toLowerCase() : out;
+}
+
+/** True when `child` is inside `parent`. */
+function inside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/**
+ * True when the release tree in `parent` is a worktree of the repository whose git folder is
+ * `commonDir`: its wt/.git file points into that folder's worktrees/. A tree with no such file
+ * (still being made, or not a worktree) belongs to no one we know, so it is never ours.
+ */
+function treeOf(parent: string, commonDir: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(path.join(parent, "wt", ".git"), "utf8");
+  } catch {
+    return false;
+  }
+  const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+  if (!gitdir) return false;
+  return inside(canonical(path.resolve(parent, "wt", gitdir)), path.join(commonDir, "worktrees"));
+}
+
+/** True when `p` is a folder itself, not a link to one: the sweep never follows a link out of the scratch folder. */
+function realFolder(p: string): boolean {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** How old a dead run's folder with no tree in it must be before the sweep takes it: no `git worktree add` runs that long. */
+const EMPTY_AFTER_MS = 60 * 60_000;
+
+/**
+ * True when a dead run's folder holds no `wt` at all and was last changed over an hour ago: the run
+ * was killed before its `git worktree add` made anything, so the folder belongs to no repository
+ * and would otherwise stay forever.
+ */
+function leftEmpty(parent: string): boolean {
+  try {
+    lstatSync(path.join(parent, "wt"));
+    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  try {
+    return Date.now() - lstatSync(parent).mtimeMs > EMPTY_AFTER_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove this repository's release trees whose run is gone, then drop their worktree records. Only
+ * folders of the release tree's exact shape are looked at; only a dead pid in the name and a tree
+ * that is a worktree of `root`'s repository removes one. Every release on the machine shares the
+ * scratch folder: a live run's tree, another repository's (#292: removing one under a `git worktree
+ * add` in progress broke it), a folder whose tree is not there yet, a link of the tree's shape,
+ * and anything else in the scratch folder are never touched. A dead run's folder with no `wt` in it at
+ * all goes once it is over an hour old (leftEmpty), whichever repository's it was.
  */
 export function sweepReleaseTrees(shell: Shell, root: string): void {
-  const scratch = scratchRoot();
-  for (const name of readdirSync(scratch)) {
-    const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
-    if (pid > 0 && !alive(pid)) removeReleaseTree(path.join(scratch, name));
+  const common = shell.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
+  if (common.code === 0 && common.stdout.trim()) {
+    const commonDir = canonical(common.stdout.trim());
+    const scratch = scratchRoot();
+    for (const name of readdirSync(scratch)) {
+      const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
+      const parent = path.join(scratch, name);
+      if (!(pid > 0) || alive(pid) || !realFolder(parent)) continue;
+      if (treeOf(parent, commonDir) || leftEmpty(parent)) removeReleaseTree(parent);
+    }
   }
   shell.run("git", ["worktree", "prune"], root);
 }

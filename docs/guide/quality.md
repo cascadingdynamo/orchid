@@ -14,7 +14,11 @@ New gates start in warn mode. Modes come in layers:
   once. Loosening asked for by an agent becomes a yes/no question for you.
 - **Task:** strict only, for one task: block, plus no ratchet exceptions, a clean adversarial
   review of the final commit, and evidence on that commit. A high-risk task is strict and a
-  medium one is at least block.
+  medium one is at least block. High risk means the work touches security, permissions or
+  sandboxing; spending; publishing; your config or protected files; or it can lose data; or it
+  is a consequential architecture change that is hard to reverse, or a compatibility break or
+  data migration that is hard to undo for users or their data. Ordinary engineering (refactors, internal changes, tests) is not high risk. The
+  plan template, drafted plans and the gate's message carry this definition.
 
 Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfcheck` (the worker's
 self-check at done, checked last), `repro` (a bug from an issue is reproduced by a fresh verifier before its
@@ -160,7 +164,8 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
   touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
-  (the note covers that commit's files only, not the rest of the branch). Workers get
+  (the note covers that commit's files only, not the rest of the branch). When git can't list the
+  branch's files or read its commits, the check says it can't tell instead of finding nothing. Workers get
   a nudge before they edit covered code, and the done gate warns.
   An area in `docs/doc-map.json` may also carry `"review": "before-merge"`: a stream PR that
   touches its code merges only after a blind review passes it

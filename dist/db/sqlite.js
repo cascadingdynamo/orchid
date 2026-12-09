@@ -19,40 +19,74 @@ function loadSqlite() {
     }
 }
 const { DatabaseSync } = loadSqlite();
+/**
+ * How many prepared statements one database keeps. Orchid's SQL texts are a few hundred fixed
+ * strings; the bound only matters for text built per call, and then the oldest goes first.
+ */
+const STATEMENT_CACHE = 256;
 export default class Database {
     raw;
     savepoints = 0;
+    /** Prepared statements by SQL text, oldest first (#248: preparing dominated per-row lookups). */
+    statements = new Map();
     /**
-     * With `shared` (a file several processes open at once), the busy timeout is set first, then WAL
-     * is turned on. Switching a file to WAL needs an exclusive lock, and SQLite answers "database is
-     * locked" at once, without its busy wait, when two openers each hold a read lock and want it; so
-     * the switch is retried until the timeout, as the busy wait would have.
+     * `shared` is required, so a bare open is a type error (#174): every Orchid file is one several
+     * processes open at once. Only the files listed in test/authority/supervised-ledger.test.ts may
+     * construct this; a ledger is opened through `openLedgerDb` (src/ledger/open.ts).
+     *
+     * The busy timeout is set first, then WAL is turned on. Switching a file to WAL needs an exclusive
+     * lock, and SQLite answers "database is locked" at once, without its busy wait, when two openers
+     * each hold a read lock and want it; so the switch is retried until the timeout, as the busy wait
+     * would have.
      */
     constructor(file, shared) {
+        const { busyTimeoutMs } = shared; // read before opening, so a bare open leaves no handle behind
         this.raw = new DatabaseSync(file);
-        if (shared) {
-            this.pragma(`busy_timeout = ${shared.busyTimeoutMs}`);
-            const deadline = Date.now() + shared.busyTimeoutMs;
-            for (;;) {
-                try {
-                    this.pragma("journal_mode = WAL");
-                    break;
-                }
-                catch (err) {
-                    if (!/database is locked|busy/i.test(err.message) || Date.now() >= deadline)
-                        throw err;
-                    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + Math.random() * 40);
-                }
+        this.pragma(`busy_timeout = ${busyTimeoutMs}`);
+        const deadline = Date.now() + busyTimeoutMs;
+        for (;;) {
+            try {
+                this.pragma("journal_mode = WAL");
+                break;
+            }
+            catch (err) {
+                if (!/database is locked|busy/i.test(err.message) || Date.now() >= deadline)
+                    throw err;
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + Math.random() * 40);
             }
         }
     }
+    /**
+     * The statement for `sql`, prepared once per database and reused. A statement only runs to
+     * completion (run, get, all; there is no iterate), so a reused one is never caught half-read.
+     */
     prepare(sql) {
-        return this.raw.prepare(sql);
+        const hit = this.statements.get(sql);
+        if (hit) {
+            this.statements.delete(sql);
+            this.statements.set(sql, hit);
+            return hit;
+        }
+        const st = this.raw.prepare(sql);
+        const out = {
+            run: (...p) => st.run(...p),
+            get: (...p) => st.get(...p),
+            all: (...p) => st.all(...p),
+        };
+        this.statements.set(sql, out);
+        if (this.statements.size > STATEMENT_CACHE)
+            this.statements.delete(this.statements.keys().next().value);
+        return out;
+    }
+    /** How many prepared statements are kept (for tests). */
+    get cachedStatements() {
+        return this.statements.size;
     }
     exec(sql) {
         this.raw.exec(sql);
     }
     close() {
+        this.statements.clear();
         if (this.raw.isOpen)
             this.raw.close();
     }
@@ -71,8 +105,14 @@ export default class Database {
         return first ? Object.values(first)[0] : undefined;
     }
     /**
-     * Wrap `fn` so each call runs in one transaction: BEGIN (DEFERRED by default) on the outside,
+     * Wrap `fn` so each call runs in one transaction: BEGIN IMMEDIATE by default on the outside,
      * a SAVEPOINT when already inside one, so transactions nest. A throw rolls back and rethrows.
+     *
+     * Immediate, because nearly every transaction reads, then writes (does the task exist? then
+     * insert it). A deferred one takes the write lock only at its first write; if another process
+     * wrote in between, SQLite cannot upgrade the stale read and answers "database is locked" at
+     * once, with no busy wait (#317: parallel `task add`). Taking the lock at BEGIN waits out the
+     * other writer instead. `.deferred` stays for a caller that only reads.
      */
     transaction(fn) {
         const run = (mode) => (...args) => {
@@ -120,7 +160,7 @@ export default class Database {
                 throw err;
             }
         };
-        return Object.assign(run("deferred"), {
+        return Object.assign(run("immediate"), {
             deferred: run("deferred"),
             immediate: run("immediate"),
             exclusive: run("exclusive"),

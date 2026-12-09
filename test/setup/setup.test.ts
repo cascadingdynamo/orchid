@@ -10,7 +10,8 @@ import { formatChecks, runDoctor } from "../../src/setup/doctor.js";
 import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/setup/env.js";
 import { detectTemplate } from "../../src/setup/wizard.js";
 import type { Shell } from "../../src/update/update.js";
-import { expectMode, tempDir, tempRepo } from "../helpers.js";
+import { expectMode, tempDir, tempRepo, testProject } from "../helpers.js";
+import { fileIdentity } from "../../src/fs/identity.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh. */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell & { calls: string[] } {
@@ -62,6 +63,18 @@ describe("orchid doctor", () => {
     expect(text).toContain("✗ Discord: missing DISCORD_OWNER_ID, DISCORD_GUILD_ID");
     expect(text).toContain("✗ Project: no orchid.config.json");
     expect(text).not.toContain("super-secret-token");
+  });
+
+  it("lists live streams that share a branch, from a ledger before #317", () => {
+    const repo = tempRepo();
+    initProject({ root: repo, template: "default" });
+    const doctor = () => runDoctor({ root: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: fakeShell(), home: tempDir() }).find((c) => c.name === "Stream branches");
+    const { ledger } = testProject(repo);
+    ledger.addStream({ id: "a", branch: "orchid/x" });
+    ledger.addStream({ id: "b", branch: "orchid/y" });
+    expect(doctor()).toBeUndefined();
+    ledger.db.prepare("UPDATE streams SET branch = 'refs/heads/orchid/x' WHERE id = 'b'").run();
+    expect(doctor()).toMatchObject({ level: "warn", detail: expect.stringContaining("streams a and b share branch orchid/x") });
   });
 
   it("refuses an API-key login", () => {
@@ -252,5 +265,33 @@ describe("configs Orchid writes", () => {
         expect(() => loadConfig(repo), `${key} ${JSON.stringify(bad)}`).toThrow(new RegExp(`docs\\.${key} must be a list of paths or globs`));
       }
     }
+  });
+});
+
+// #303 review, round 4: values are cleared with `orchid setup --clear`, in place, never by deleting the file.
+describe("orchid setup --clear", () => {
+  it("removes the named values from the secrets file in place, and keeps the rest", async () => {
+    const { readFileSync, statSync, writeFileSync: write, mkdirSync: mkdir } = await import("node:fs");
+    const dir = path.join(tempDir(), "orchid");
+    mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, ".env");
+    write(file, "DISCORD_TOKEN=t\nORCHID_GITHUB_TOKEN=g\n", { mode: 0o600 });
+    const inode = fileIdentity(file);
+    const out: string[] = [];
+    const code = await runCli(["setup", "--clear", "ORCHID_GITHUB_TOKEN,NTFY_URL"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: file }, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(code).toBe(0);
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("DISCORD_TOKEN=t");
+    expect(text).not.toContain("ORCHID_GITHUB_TOKEN");
+    expect(fileIdentity(file)).toBe(inode);
+    expect(out.join("\n")).toContain(`Cleared ORCHID_GITHUB_TOKEN in ${file}`);
+    expect(out.join("\n")).toContain("NTFY_URL was not set");
+  });
+
+  it("refuses a name that is not a variable name", async () => {
+    const out: string[] = [];
+    const code = await runCli(["setup", "--clear", "A=b"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(code).toBe(1);
+    expect(out.join("\n")).toContain("not a variable name");
   });
 });

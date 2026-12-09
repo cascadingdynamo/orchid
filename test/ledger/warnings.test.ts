@@ -53,7 +53,7 @@ describe("warnings settle when their check runs again", () => {
     const { describeWarningCounts, warningCounts, settleWarnings } = await import("../../src/ledger/warnings.js");
     const l = new Ledger(path.join(tempDir(), "orchid.db"));
     const task = l.addTask({ id: "T1", title: "t" });
-    const fail = (sha: string) => ({ ok: false as const, gate: "evidence", reason: `T1 has no passing run on ${sha} from a clean tree.` });
+    const fail = (sha: string) => ({ ok: false as const, gate: "evidence" as const, reason: `T1 has no passing run on ${sha} from a clean tree.` });
     enforce(l, "warn", task, "done", fail("abcdef1234"));
     enforce(l, "warn", task, "done", fail("0123456789"));
     expect(openWarnings(l, "T1")).toHaveLength(1);

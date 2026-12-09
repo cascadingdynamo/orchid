@@ -208,7 +208,7 @@ export function afterRevertLanded(ledger: Ledger, revertStream: string): string[
   }
   if (!r) return [];
   const reopened: string[] = [];
-  for (const t of ledger.listTasks().filter((x) => x.stream_id === r!.of && x.status === "done")) {
+  for (const t of ledger.streamTasks(r!.of).filter((x) => x.status === "done")) {
     ledger.setSetting(`task.reverted:${t.id}`, JSON.stringify({ pr: r.pr, url: r.url, stream: r.of }));
     ledger.updateTask(t.id, { status: "planned", stream_id: null });
     clearLanding(ledger, t.id);

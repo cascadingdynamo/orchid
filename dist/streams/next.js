@@ -23,7 +23,7 @@ const HOLDS_SLOT = new Set(["open", "review"]);
 export function holdsSlot(ledger, stream) {
     if (!HOLDS_SLOT.has(stream.status))
         return false;
-    const tasks = ledger.listTasks().filter((t) => t.stream_id === stream.id);
+    const tasks = ledger.streamTasks(stream.id);
     if (!tasks.length)
         return true; // just opened
     return tasks.some((t) => t.status !== "done" && t.status !== "dropped") || !!activeEditor(ledger, stream.id);
@@ -48,9 +48,7 @@ export function streamNotesPath(orchidDir, streamId) {
 }
 /** The stream's one editor, if it has one working now. */
 export function activeEditor(ledger, streamId, except) {
-    return ledger
-        .listAgents()
-        .find((a) => a.stream_id === streamId && a.kind === "implementer" && a.status === "running" && a.id !== except);
+    return ledger.runningEditor(streamId, except);
 }
 /** Whether a new stream may open in `lane` now, and why not. */
 /** This project's claim on the account's slots, saved so other projects see it. */
@@ -132,7 +130,7 @@ function depsDone(ledger, t) {
     return t.depends_on.every((id) => ledger.getTask(id)?.status === "done");
 }
 function unstreamedReady(ledger) {
-    return ledger.listTasks().filter((t) => !t.stream_id && t.status === "ready" && depsDone(ledger, t));
+    return ledger.tasksWithStatus(["ready"]).filter((t) => !t.stream_id && depsDone(ledger, t));
 }
 const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
 /** The folder a plan's files share, as a name ("src/math/sum.js" gives "math"). */

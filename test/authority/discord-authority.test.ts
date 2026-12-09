@@ -10,7 +10,7 @@ import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { NO_SUCH_PID, tempDir, tempRepo } from "../helpers.js";
 
 const RUNNING: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
 const NO_DISCORD: Supervision = { ...RUNNING, discord: false };
@@ -24,7 +24,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
 const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
 /** A write straight to the database file, as a program an agent runs could make. */
 function rawWrite(repo: string, sql: string, ...args: (string | number | null)[]) {
-  const db = new Database(path.join(repo, ".orchid", "orchid.db"));
+  const db = new Database(path.join(repo, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 });
   db.prepare(sql).run(...args);
   db.close();
 }
@@ -35,7 +35,7 @@ describe("A: owner authority comes from Discord while a supervisor runs", () => 
     expect(supervision(dir).running).toBe(false);
     writeSupervisorLock(dir, { discord: true });
     expect(supervision(dir)).toMatchObject({ running: true, pid: process.pid, discord: true });
-    writeFileSync(path.join(dir, "supervisor.json"), JSON.stringify({ pid: 2 ** 22 + 1, token: null, discord: true, at: "" }));
+    writeFileSync(path.join(dir, "supervisor.json"), JSON.stringify({ pid: NO_SUCH_PID, token: null, discord: true, at: "" }));
     expect(supervision(dir).running).toBe(false);
   });
 

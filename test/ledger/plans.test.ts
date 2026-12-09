@@ -2,7 +2,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { checkPlan } from "../../src/ledger/gates.js";
+import { checkMove, checkPlan, HIGH_RISK_MEANS, PLAN_TEMPLATE } from "../../src/ledger/gates.js";
+import { draftPlanText } from "../../src/ledger/plans.js";
+import { mkdirSync } from "node:fs";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { tempDir } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { roadmapGaps, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
@@ -241,5 +245,47 @@ describe("roadmap references match issue numbers as whole tokens (#113)", () => 
   it("a task for #9 does not cover #94's section in the gaps", () => {
     const gaps = roadmapGaps(roadmap, [{ roadmap_ref: "#9", title: "x" }, { roadmap_ref: "#1", title: "y" }]);
     expect(gaps).toEqual(["Task 1: Ninety-four (#94)", "Task 2: Ten (#10)"]);
+  });
+});
+
+describe("what high risk means (#286 D4)", () => {
+  const flat = (t: string) => t.replace(/\s+/g, " ");
+  it("names the boundaries and, proportionately, only the changes that are hard to undo, and says ordinary engineering is not high risk", () => {
+    for (const area of [
+      "security, permissions or sandboxing",
+      "spending",
+      "publishing",
+      "the owner's config or protected files",
+      "it can lose data",
+      "a consequential architecture change that is hard to reverse",
+      "a compatibility break or data migration that is hard to undo for users or their data",
+    ])
+      expect(HIGH_RISK_MEANS).toContain(area);
+    // Not every compatibility change or migration: only one that can't easily be undone.
+    expect(HIGH_RISK_MEANS).not.toMatch(/a compatibility break or a data migration\./);
+    expect(HIGH_RISK_MEANS).toContain("Ordinary engineering (refactors, internal changes, tests) is not high risk.");
+  });
+
+  it("the plan template, a drafted plan, the plan skill and the gate's refusal use the one definition", () => {
+    expect(PLAN_TEMPLATE).toContain(HIGH_RISK_MEANS);
+    const draft = draftPlanText({ id: "T1", title: "x" } as never);
+    expect(draft).toContain(HIGH_RISK_MEANS);
+    // The definition is a comment: it never makes a plan read as high risk.
+    expect(checkPlan(draft).risk).toBe("medium");
+    const skill = readFileSync(path.join(__dirname, "../../plugin/skills/orchid-plan/SKILL.md"), "utf8");
+    expect(flat(skill)).toContain(HIGH_RISK_MEANS);
+    const root = tempDir();
+    const orchidDir = path.join(root, ".orchid");
+    mkdirSync(path.join(orchidDir, "plans"), { recursive: true });
+    writeFileSync(path.join(orchidDir, "plans", "T1.md"), "# T1\n\n## Scope\nx\n\n## Risk\nhigh: it changes the sandbox.\n\n## Test plan\nnpm test\n\n## Files\nsrc/x.ts\n");
+    const ledger = new Ledger(path.join(root, "orchid.db"));
+    try {
+      ledger.addTask({ id: "T1", title: "x", status: "planned" });
+      const r = checkMove({ ledger, orchidDir, root, config: DEFAULT_CONFIG }, ledger.getTask("T1")!, "ready");
+      expect(r).toMatchObject({ ok: false, gate: "approval" });
+      expect(r.reason).toContain(HIGH_RISK_MEANS);
+    } finally {
+      ledger.close();
+    }
   });
 });

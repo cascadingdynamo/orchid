@@ -1,6 +1,6 @@
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
-import { acceptanceGate, specGate } from "./spec.js";
+import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
 import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
@@ -18,6 +18,7 @@ import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import { gitState } from "../git/worktrees.js";
+import { UNREADABLE_DEPENDENCY } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Task gates (design doc, "Task states and gates"). A task moves forward only when the
@@ -43,7 +44,8 @@ export function checkPlan(text) {
         }
     }
     const missing = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
-    const riskText = (sections.get("risk") ?? "").toLowerCase();
+    // The definition of high risk sits in a comment in drafts and the template; only the plan's own words set the tier.
+    const riskText = (sections.get("risk") ?? "").replace(/<!--[\s\S]*?-->/g, "").toLowerCase();
     const risk = ["high", "medium", "low"].find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
     if (!missing.includes("Risk") && !risk)
         missing.push("Risk (say low, medium or high)");
@@ -52,6 +54,14 @@ export function checkPlan(text) {
         missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
     return { ok: missing.length === 0, missing, risk };
 }
+/**
+ * What high risk means, proportionately (#286 D4): the plan template, the drafted plan and the
+ * gates use this one definition. High risk is strict and waits for the owner's plan approval.
+ */
+export const HIGH_RISK_MEANS = "High risk means it touches security, permissions or sandboxing; spending; publishing; the owner's config or protected files; " +
+    "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
+    "or a compatibility break or data migration that is hard to undo for users or their data. " +
+    "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
 export const PLAN_TEMPLATE = `# <task id>: <title>
 
 ## Scope
@@ -59,6 +69,7 @@ What changes, and what is deliberately left out.
 
 ## Risk
 low | medium | high, and why. High-risk plans wait for the owner's approval.
+<!-- ${HIGH_RISK_MEANS} -->
 
 ## Test plan
 Which tests prove it works, run with \`orchid run test --task <id> -- <command>\`.
@@ -72,8 +83,7 @@ better, each with its cost, its benefit and a decision (now, later as an \`orchi
 or never).
 `;
 const ORDER = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
-/** The plan-approval question for a task is tagged so it can be found again. */
-export const approvalTag = (taskId) => `plan:${taskId}`;
+export { approvalTag };
 /** The planned-regression approval question for a task. */
 export const regressionTag = (taskId) => `regression:${taskId}`;
 /** Where the task's code is: its owner's worktree, else its stream's, else the main worktree. */
@@ -95,8 +105,8 @@ export function taskWorktree(ctx, task) {
 /** The latest adversarial review recorded for a task (`orchid task review --adversarial`). */
 export function adversarialReview(ledger, taskId) {
     const e = ledger
-        .listEvents({ kind: "task.reviewed", limit: 100_000 })
-        .filter((x) => x.payload.task === taskId && x.payload.adversarial)
+        .listEvents({ kind: "task.reviewed", task: taskId, limit: 100_000 })
+        .filter((x) => x.payload.adversarial)
         .at(-1);
     return e ? { verdict: String(e.payload.verdict), commit: e.payload.commit ?? null } : undefined;
 }
@@ -149,13 +159,19 @@ export function checkMove(ctx, task, to, options = {}) {
             if (!plan.ok)
                 return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
             const patch = { plan_path: file, risk: plan.risk };
+            const text = readText(file);
             if (plan.risk === "high") {
-                const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
-                if (!q || !isYes(q) || !/^approved?$/i.test(q.answer ?? "")) {
-                    return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+                // Where the spec gate holds the task, its spec is written first, so the one approval the
+                // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
+                const holds = ctx.config && RANK[effectiveMode(ctx.ledger, ctx.config, "spec", { ...task, risk: "high" })] >= RANK.block;
+                const spec = holds && !planApproval(ctx.ledger, task.id) ? specGate(ctx.ledger, ctx.config, task, file, text, plan.risk) : undefined;
+                if (spec && !/approves its spec/.test(spec.reason))
+                    return { ...spec, patch };
+                if (!planApproval(ctx.ledger, task.id)) {
+                    const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
+                    return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}. ${HIGH_RISK_MEANS}`, patch, gate: "approval" };
                 }
             }
-            const text = readText(file);
             // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
             if (plannedRegressions(text).length) {
                 const q = latestOwnerDecision(ctx.ledger, regressionTag(task.id));
@@ -185,6 +201,9 @@ export function checkMove(ctx, task, to, options = {}) {
             }
             if (fromRank !== undefined && fromRank < ORDER.ready) {
                 return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
+            }
+            if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
+                return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps", fix: `set depends_on again (orchid task update ${task.id} --depends <ids>), then move it.` };
             }
             const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
             if (waiting.length)
@@ -296,7 +315,7 @@ const stableSpot = (reason) => reason.replace(/\b[0-9a-f]{7,40}\b/g, "<commit>")
  */
 export function enforce(ledger, mode, task, to, result, options = {}) {
     const rule = result.gate ?? "gate";
-    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: result.fix ?? GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
     settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
     if (result.ok || mode === "off" || !input)
         return { ...result, applied: true };

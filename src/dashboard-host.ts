@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import type { Server } from "node:http";
 import type { StoredKey } from "./dashboard-access.js";
-import { listenAddress, readDashboardSettings, servedHosts, type DashboardSettings } from "./dashboard-settings.js";
+import { DEFAULT_SETTINGS, listenAddress, loadDashboardSettings, servedHosts, type DashboardSettings } from "./dashboard-settings.js";
 
 /**
  * `orchid supervise` without `--dashboard` follows the dashboard setting
@@ -49,12 +49,18 @@ export function closeNow(server: Server): Promise<void> {
   });
 }
 
+/** Looks in a row that find the setting unreadable before the follower says it ignores it: one is most often a read during a write. */
+export const UNREADABLE_LOOKS = 3;
+
 export function followDashboardSetting(o: FollowOptions): Follower {
   let server: Server | undefined;
   /** The plan the running page was started with ("null": none runs). Set only once a start worked. */
   let applied = "null";
   let seen = "";
   let lastError = "";
+  /** Looks in a row that found the setting unreadable, and whether that was said. */
+  let unreadable = 0;
+  let saidIgnored = false;
   let chain = Promise.resolve();
   let stopped = false;
 
@@ -68,7 +74,21 @@ export function followDashboardSetting(o: FollowOptions): Follower {
     }
     if (!force && stamp === seen) return;
     seen = stamp;
-    const plan = hostPlan(readDashboardSettings(o.settingsFile));
+    const read = loadDashboardSettings(o.settingsFile);
+    if (read.state === "unreadable") {
+      // A file that is there but does not parse (most often a read while it is being rewritten in
+      // place) never turns the page off: the plan stays, and the next look reads it again. One that
+      // stays so is said once, with why, until it reads cleanly again.
+      seen = "";
+      if (++unreadable >= UNREADABLE_LOOKS && !saidIgnored) {
+        saidIgnored = true;
+        o.log(`Orchid is ignoring the dashboard setting: ${read.reason}. The dashboard stays ${server ? "on" : "off"} until the file reads cleanly; \`orchid dashboard on\` or \`orchid dashboard off\` writes it again.`);
+      }
+      return;
+    }
+    unreadable = 0;
+    saidIgnored = false;
+    const plan = hostPlan(read.state === "ok" ? read.settings : { ...DEFAULT_SETTINGS });
     const want = JSON.stringify(plan ?? null);
     if (want === applied) return;
     if (server) {

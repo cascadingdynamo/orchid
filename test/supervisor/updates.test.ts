@@ -5,7 +5,8 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { startDaemon } from "../../src/daemon.js";
 import { FakeSession, FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { sdkOptions } from "../../src/supervisor/sdk.js";
+import { loadedFromInit, sdkOptions } from "../../src/supervisor/sdk.js";
+import { readLoaded } from "../../src/skills/skills.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
 import { readUpdateState, writeUpdateState } from "../../src/update/update.js";
 import { tempDir, tempRepo, testProject } from "../helpers.js";
@@ -40,6 +41,7 @@ function setup(config: Partial<OrchidConfig> = {}, extra: Partial<ConstructorPar
 
 afterEach(() => {
   FakeSession.claudeVersion = undefined;
+  FakeSession.loaded = undefined;
 });
 
 describe("live updates in the supervisor", () => {
@@ -181,7 +183,8 @@ describe("skills in supervised sessions", () => {
 
   it("a supervised worker can use a project skill, and a refusal inside it names the skill", async () => {
     const t = setup({ skillBash: ["python3"] }, { pluginDir: false });
-    mkdirSync(path.join(t.repo, ".claude", "skills", "release-notes"), { recursive: true });
+    mkdirSync(path.join(t.repo, ".claude", "skills", "release-notes", "scripts"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "release-notes", "scripts", "notes.py"), "print(1)\n");
     writeFileSync(path.join(t.repo, ".claude", "skills", "release-notes", "SKILL.md"), "---\nname: release-notes\ndescription: Write release notes\n---\nRun python3 scripts/notes.py\n");
     await t.supervisor.start();
     const s = t.runner.current!;
@@ -194,5 +197,167 @@ describe("skills in supervised sessions", () => {
     expect(t.alerts.some((a) => a.includes("While running the release-notes skill") && a.includes("skillBash"))).toBe(true);
     expect(t.ledger.eventsSince(0, "permission.denied").at(-1)!.payload).toMatchObject({ skill: "release-notes", agent: "w1" });
     await t.supervisor.stop();
+  });
+
+  // #263: Claude Code allows the Skill tool itself and never asks canUseTool about it; only its PreToolUse hook fires.
+  it("learns the active skill from the Skill PreToolUse hook, with no canUseTool call for it", async () => {
+    const t = setup({ skillBash: ["python3"], orchestratorBash: ["git"], workerBash: ["git"] }, { pluginDir: false });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const can = s.options.canUseTool!;
+    // Without a skill, python3 is not on either role's list.
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(false);
+    s.useSkill("release-notes", "w1");
+    expect(await can("Bash", { command: "python3 x.py" }, { agentId: "w1" })).toMatchObject({ allow: true });
+    // Another agent is not under that skill.
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(false);
+    // A refusal while the skill runs names the skill and skillBash, to the agent and in #alerts.
+    const refused = await can("Bash", { command: "ruby notes.rb" }, { agentId: "w1" });
+    expect(!refused.allow && refused.message).toMatch(/release-notes skill/);
+    expect(!refused.allow && refused.message).toContain("skillBash");
+    expect(t.alerts.some((a) => a.includes("While running the release-notes skill") && a.includes("skillBash"))).toBe(true);
+    await t.supervisor.stop();
+  });
+
+  it("gives skillBash only to a skill that bundles code; one with only instructions keeps the role's list", async () => {
+    const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
+    mkdirSync(path.join(t.repo, ".claude", "skills", "style"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "style", "SKILL.md"), "---\nname: style\ndescription: Write in the house style\n---\nUse short sentences.\n");
+    mkdirSync(path.join(t.repo, ".claude", "skills", "notes"), { recursive: true });
+    writeFileSync(path.join(t.repo, ".claude", "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nRun python3 make.py\n");
+    writeFileSync(path.join(t.repo, ".claude", "skills", "notes", "make.py"), "print(1)\n");
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const can = s.options.canUseTool!;
+    s.useSkill("style", "w1");
+    const refused = await can("Bash", { command: "python3 x.py" }, { agentId: "w1" });
+    expect(refused.allow).toBe(false);
+    // The refusal names the skill, but does not suggest skillBash for a skill that runs no code.
+    expect(!refused.allow && refused.message).toMatch(/style skill/);
+    expect(!refused.allow && refused.message).not.toContain("skillBash");
+    s.useSkill("notes", "w2");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(true);
+    await t.supervisor.stop();
+  });
+
+  it("gives no skillBash to a skill the session did not report loading, such as a name that climbs out of a plugin (#296)", async () => {
+    FakeSession.loaded = { skills: ["notes"], plugins: [], mcpServers: [], pluginErrors: [] };
+    const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
+    for (const name of ["notes", "other"]) {
+      mkdirSync(path.join(t.repo, ".claude", "skills", name), { recursive: true });
+      writeFileSync(path.join(t.repo, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\nRun python3 make.py\n`);
+      writeFileSync(path.join(t.repo, ".claude", "skills", name, "make.py"), "print(1)\n");
+    }
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const can = s.options.canUseTool!;
+    s.useSkill("notes", "w1");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(true);
+    s.useSkill("other", "w2");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(false);
+    s.useSkill("p:../../.claude/skills/notes", "w3");
+    expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w3" })).allow).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("forgets every active skill when a new session starts", async () => {
+    const t = setup({ skillBash: ["python3"], workerBash: ["git"] }, { pluginDir: false });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.runner.current!.useSkill("release-notes", "w1");
+    expect((await t.runner.current!.options.canUseTool!("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(true);
+    await t.supervisor.clear("manual");
+    await waitFor(() => t.runner.sessions.length === 2 && !t.supervisor.status().turnActive, "second session");
+    expect((await t.runner.current!.options.canUseTool!("Bash", { command: "python3 x.py" }, { agentId: "w1" })).allow).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("ends the orchestrator's skill with its turn", async () => {
+    let skillTurn = false;
+    const t = setup({ skillBash: ["python3"], orchestratorBash: ["git"] }, { pluginDir: false });
+    t.runner.script = async (message, session) => {
+      if (!message.includes("use the skill")) return;
+      session.useSkill("release-notes");
+      skillTurn = (await session.options.canUseTool!("Bash", { command: "python3 x.py" }, {})).allow;
+    };
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.runner.current!.send("use the skill");
+    await waitFor(() => skillTurn, "the skill's turn");
+    await waitFor(() => !t.supervisor.status().turnActive, "the turn's end");
+    expect((await t.runner.current!.options.canUseTool!("Bash", { command: "python3 x.py" }, {})).allow).toBe(false);
+    await t.supervisor.stop();
+  });
+
+  it("passes a PreToolUse hook for the Skill tool to the SDK, which reports the skill", async () => {
+    const seen: [string, string | undefined][] = [];
+    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, onSkill: (name, ctx) => seen.push([name, ctx.agentId]) });
+    const matchers = opts.hooks?.PreToolUse ?? [];
+    expect(matchers.map((m) => m.matcher)).toEqual(["Skill"]);
+    const base = { session_id: "s", transcript_path: "/t", cwd: "/r", hook_event_name: "PreToolUse" as const, tool_use_id: "u1" };
+    const signal = new AbortController().signal;
+    expect(await matchers[0]!.hooks[0]!({ ...base, tool_name: "Skill", tool_input: { skill: "probe-proj", args: "x" }, agent_id: "a1" }, "u1", { signal })).toEqual({ continue: true });
+    await matchers[0]!.hooks[0]!({ ...base, tool_name: "Skill", tool_input: { skill: "/superpowers:brainstorming now" } }, "u2", { signal });
+    await matchers[0]!.hooks[0]!({ ...base, tool_name: "Bash", tool_input: { command: "ls" } }, "u3", { signal });
+    expect(seen).toEqual([["probe-proj", "a1"], ["superpowers:brainstorming", undefined]]);
+  });
+
+  it("passes Bash PostToolUse and PostToolUseFailure hooks that add Orchid's note to the agent's context (#264)", async () => {
+    const seen: string[] = [];
+    const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, afterBash: (command, output, ctx) => (seen.push(`${command} => ${output} (${ctx.failed ? "failed" : "ok"})`), output.includes("No such") ? "hidden" : undefined) });
+    const base = { session_id: "s", transcript_path: "/t", cwd: "/r", tool_use_id: "u1", tool_name: "Bash", tool_input: { command: "python3 p.py" } };
+    const signal = new AbortController().signal;
+    const failed = await opts.hooks!.PostToolUseFailure![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUseFailure", error: "No such file" }, "u1", { signal });
+    expect(failed).toEqual({ continue: true, hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: "hidden" } });
+    const ok = await opts.hooks!.PostToolUse![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUse", tool_response: { stdout: "hi", stderr: "" } }, "u1", { signal });
+    expect(ok).toEqual({ continue: true });
+    // A result that reached PostToolUse with a non-zero exit code still counts as failed.
+    await opts.hooks!.PostToolUse![0]!.hooks[0]!({ ...base, hook_event_name: "PostToolUse", tool_response: { stdout: "x", stderr: "", exitCode: 2 } }, "u1", { signal });
+    expect(seen).toEqual(["python3 p.py => No such file (failed)", "python3 p.py => hi\n (ok)", "python3 p.py => x\n (failed)"]);
+  });
+});
+
+describe("what a session loads (#266)", () => {
+  const loaded = (mcp: string, error?: string) => ({
+    skills: ["release-notes", "pdf:pdf"],
+    plugins: [{ name: "pdf", path: "/home/u/.claude/plugins/cache/o/pdf/1.0.0" }],
+    mcpServers: [{ name: mcp, status: "failed" }, { name: "docs", status: "connected" }],
+    pluginErrors: error ? [{ plugin: "broken@o", type: "path-not-found", message: error }] : [],
+  });
+
+  it("saves each session's list in the ledger, and records failed MCP servers and plugin errors once per change, with no alert", async () => {
+    FakeSession.loaded = loaded("tracker", "folder missing");
+    const t = setup({}, { pluginDir: false });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    const first = t.runner.current!.options.sessionId;
+    expect(readLoaded(t.ledger)).toMatchObject({ session: first, skills: ["release-notes", "pdf:pdf"], mcpServers: [{ name: "tracker", status: "failed" }, { name: "docs", status: "connected" }] });
+    const recorded = () => t.ledger.eventsSince(0, "session.load_problems");
+    expect(recorded()).toHaveLength(1);
+    expect(recorded()[0]!.payload).toMatchObject({ mcp: ["tracker:failed"], plugins: ["broken@o:path-not-found"] });
+    // Doctor lists them; #alerts says nothing.
+    expect(t.alerts.filter((a) => a.includes("tracker") || a.includes("broken@o"))).toHaveLength(0);
+    // A new session with the same problems, in another order or with other message text, records nothing new.
+    FakeSession.loaded = { ...loaded("tracker", "folder missing at /tmp/other"), mcpServers: [{ name: "docs", status: "connected" }, { name: "tracker", status: "failed" }] };
+    await t.supervisor.clear("manual");
+    await waitFor(() => t.runner.sessions.length === 2 && !t.supervisor.status().turnActive, "second session");
+    expect(readLoaded(t.ledger)!.session).not.toBe(first);
+    expect(recorded()).toHaveLength(1);
+    // A changed problem is recorded once.
+    FakeSession.loaded = loaded("billing");
+    await t.supervisor.clear("manual");
+    await waitFor(() => t.runner.sessions.length === 3 && !t.supervisor.status().turnActive, "third session");
+    expect(recorded()).toHaveLength(2);
+    expect(recorded()[1]!.payload).toMatchObject({ mcp: ["billing:failed"], plugins: [] });
+    expect(t.alerts.filter((a) => a.includes("billing"))).toHaveLength(0);
+    await t.supervisor.stop();
+  });
+
+  it("reads the init message's lists, with display text cleaned", () => {
+    const l = loadedFromInit({ skills: ["a", "p:b"], plugins: [{ name: "p", path: "/x/p", version: "1" }], mcp_servers: [{ name: "m", status: "failed", source: "user" }], plugin_errors: [{ plugin: "q@m\u001b[31m", type: "generic-error", message: "bad\u0007 thing" }] });
+    expect(l).toEqual({ skills: ["a", "p:b"], plugins: [{ name: "p", path: "/x/p" }], mcpServers: [{ name: "m", status: "failed" }], pluginErrors: [{ plugin: "q@m[31m", type: "generic-error", message: "bad thing" }] });
   });
 });

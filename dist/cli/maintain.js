@@ -123,14 +123,17 @@ export function registerMaintenanceCommands(program, ctx) {
         .option("--off", "make it a normal task again")
         .action((id, opts) => {
         const p = ctx.open();
-        const t = p.ledger.getTask(id);
-        if (!t)
-            throw new Error(`No task with id ${id}`);
-        requireKindChange(p.ledger, callerOf(deps.env), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
-        const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
-        if (mixed)
-            throw new Error(`Refused: ${mixed}`);
-        setSpike(p.ledger, id, !opts.off);
+        // The lock is read in the write's own transaction, so an admission cannot land between them (#317).
+        p.ledger.transaction(() => {
+            const t = p.ledger.getTask(id);
+            if (!t)
+                throw new Error(`No task with id ${id}`);
+            requireKindChange(p.ledger, callerOf(deps.env), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
+            const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
+            if (mixed)
+                throw new Error(`Refused: ${mixed}`);
+            setSpike(p.ledger, id, !opts.off);
+        });
         ctx.refresh();
         deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets, and its stream never lands on main.`);
     });

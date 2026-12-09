@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import type { GateName } from "../ledger/gate-names.js";
 import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
@@ -389,7 +390,7 @@ export function ratchetFailures(ledger: Ledger, taskId: string): number {
  * The done gate's ratchet check: a health record for the task's head commit, with nothing open.
  * Behavioural findings use the "ratchet" gate; vanity ones "ratchet_vanity" (warn by default).
  */
-export function ratchetGate(ledger: Ledger, config: OrchidConfig, task: Task, head: string): { ok: false; reason: string; gate: string } | undefined {
+export function ratchetGate(ledger: Ledger, config: OrchidConfig, task: Task, head: string): { ok: false; reason: string; gate: GateName } | undefined {
   if (!healthOn(config) || isSpike(ledger, task.id)) return undefined;
   const behaviouralOn = (["lintErrors", "typeErrors"] as MetricName[]).some((m) => config.health.metrics[m].on);
   const record = healthRecord(ledger, task.id);

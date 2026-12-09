@@ -58,6 +58,10 @@ The settings are built in `src/authority/sandbox.ts`:
     writes an empty one. The project's tracked Claude Code files are the worker's to change;
   - the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`), where the
     dashboard's entry lives, even when `agentSandbox.extraWrite` names it;
+  - Orchid's own folder (`~/.config/orchid`, `$XDG_CONFIG_HOME/orchid`, `%APPDATA%\orchid`, and
+    the folder the running Orchid recorded) and the secrets file, even when
+    `agentSandbox.extraWrite` names a folder above them (`~/.config`). An agent that wrote there
+    could point your `orchid dashboard` commands at a folder it reads;
   - Orchid's machine state (below). It holds the empty folder git takes hooks from on Windows and
     that Orchid runs its own checks in (doctor, the release-tag lookup), so nothing an agent
     leaves there runs as you. Orchid checks that folder before each use and empties it if needed.
@@ -65,9 +69,29 @@ The settings are built in `src/authority/sandbox.ts`:
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own folder with its secrets and the
     dashboard's link file (`~/.config/orchid`, and `$XDG_CONFIG_HOME/orchid` or
-    `%APPDATA%\orchid` when set);
+    `%APPDATA%\orchid` when set to an absolute path). Where `ORCHID_ENV_FILE` puts the secrets
+    file elsewhere, its folder is refused when the folder is the file's own; in a folder it shares
+    (your home, `/etc`, a folder holding the project or the temp folder) only the file is refused,
+    so the rest stays readable, and
+    `orchid doctor` warns you to give the file a folder of its own (a folder holding anything else, a
+    populated `~/.config` too, is shared). It also warns when the file is inside the worktrees, the
+    temp folder or an `extraWrite` entry, where an agent could rename a folder above it.
+    On Linux a single file is hidden by mounting an empty file over it when the sandbox starts.
+    For a denied path that is not there then, nothing is mounted, so a file made there later is
+    readable in that sandbox (the runtime makes a stand-in only for a missing write-denied path
+    inside a write area). So `orchid supervise` makes the secrets file, empty and private, before
+    every session and command when it is not there yet, and Orchid always saves it in place, so a
+    running sandbox keeps it hidden. Never delete the secrets file while Orchid runs: the next one
+    is a new file, which sandboxes already running can read. To remove a value, run
+    `orchid setup --clear <name>` (such as `ORCHID_GITHUB_TOKEN`), which rewrites it in place. Edit
+    it by hand only with Orchid stopped: many editors save by writing a new file and renaming it
+    over the old one, which the running sandboxes don't mask either. The same limits apply to
+    other denied files and folders made or replaced while a sandbox runs
+    ([#328](https://github.com/cascadingdynamo/orchid/issues/328));
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
-    Claude Code itself needs;
+    Claude Code itself needs, and, read-only, `~/.claude/skills` and the folders of the plugins the
+    session loads (only inside `plugins/cache`, `plugins/marketplaces` or `plugins/synced`), so
+    skills' bundled scripts run. Plugin data, the plugin lists and every other part stay hidden;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
     `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
@@ -77,7 +101,18 @@ The settings are built in `src/authority/sandbox.ts`:
   - your `agentSandbox.extraDenyRead` paths.
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder.
+  write there seems to work but never reaches the real folder. When a command fails with "No such
+  file" on a hidden path, the ledger records it (`sandbox.hidden_read`). The path is taken from the
+  error line itself when it names one, so a failure elsewhere is not blamed on a hidden path the
+  command only wrote to. The record says whether the hit is confirmed: the command itself names
+  the path (or a folder above it inside the hidden one), the command failed, and its error line
+  names that path. A path that only appears in what a command printed (a file it showed, a web
+  page, a log) is text the agent does not control, so it is recorded and nothing more. A path in
+  `~/.claude` that the command names gets the agent a note that the file may exist, so a skill's
+  hidden script does not read as "not installed". A confirmed hit in a credential folder is posted
+  to #alerts once per folder, remembered in the ledger across restarts, and says whether the
+  command tried to read or to write there (a redirect or `tee` target is a write). Other hidden
+  paths are only recorded.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a
