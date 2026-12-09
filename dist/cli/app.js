@@ -2,6 +2,7 @@ import { apiStatusLines } from "../streams/spend.js";
 import { isGateName, GATE_NAMES } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
+import { readPlace } from "../ledger/stream-place.js";
 import { baseNames, haveCommit, realBase, verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
@@ -771,15 +772,19 @@ export async function runCli(argv, deps) {
         return r.path;
     };
     /** Moving a task out of the stream it was admitted to is the owner's (record.ts streamLock): asked with the reason it is fixed. */
-    const ownerMovesStream = (taskId) => (frozen) => {
-        try {
-            requireOwner(who(), "task.admitted");
-        }
-        catch (err) {
-            if (err instanceof ConfirmInDiscord)
-                throw err;
-            throw new Error(`Refused: ${taskId}'s stream is fixed, since ${frozen}. ${err.message}`);
-        }
+    const ownerMovesStream = (taskId) => {
+        // The caller is resolved here, before assignStream's write transaction: it may ask git.
+        const me = who();
+        return (frozen) => {
+            try {
+                requireOwner(me, "task.admitted");
+            }
+            catch (err) {
+                if (err instanceof ConfirmInDiscord)
+                    throw err;
+                throw new Error(`Refused: ${taskId}'s stream is fixed, since ${frozen}. ${err.message}`);
+            }
+        };
     };
     /** Refuse early, before anything is made, what assignStream would refuse. */
     const requireStreamKept = (ledger, taskId, to) => {
@@ -1501,6 +1506,12 @@ export async function runCli(argv, deps) {
                 addStreamWorktree(p.paths.root, path.basename(worktree), opts.branch, from);
                 madePlace = path.basename(worktree);
             }
+            // The place as git has it now, read before the write transaction: git never runs under the
+            // ledger's write lock (#332). The rule judges it again inside addStream's write.
+            const place = worktree && opts.branch ? readPlace(worktree) : undefined;
+            // Who is calling, resolved now: working it out asks git (src/authority/actor.ts), which must
+            // not run under the write lock either (an owner-only stream move asks it inside).
+            who();
             // The stream and its tasks in one write transaction, each task's stream checked again with
             // the write (an admission may have landed meanwhile, #317): a refusal leaves no stream behind.
             created = p.ledger.transaction(() => {
@@ -1514,7 +1525,7 @@ export async function runCli(argv, deps) {
                     owned_paths: opts.owns,
                     depends_on: opts.depends,
                     milestone: opts.milestone,
-                });
+                }, { place });
                 for (const t of tasks)
                     assignStream(p.ledger, t, name, ownerMovesStream(t));
                 return s;

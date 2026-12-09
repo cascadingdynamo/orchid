@@ -1,4 +1,7 @@
 import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 /**
  * Load node:sqlite without its one-time "SQLite is an experimental feature" warning, which
  * Node 22 prints to stderr on first load (24 and later do not). Every other warning still shows.
@@ -24,6 +27,28 @@ const { DatabaseSync } = loadSqlite();
  * strings; the bound only matters for text built per call, and then the oldest goes first.
  */
 const STATEMENT_CACHE = 256;
+/**
+ * What a read-only open opens. With no `-wal` or `-shm` beside the file, nothing has it open and
+ * all of it is in the file: it is opened immutable, so SQLite makes no side files (a read run as
+ * another user, `sudo orchid doctor`, leaves none it owns). Otherwise the side files are already
+ * there and a plain read-only open uses them, making nothing new.
+ */
+function readOnlyTarget(file) {
+    if (file === ":memory:" || existsSync(`${file}-wal`) || existsSync(`${file}-shm`))
+        return file;
+    const url = pathToFileURL(path.resolve(file));
+    url.searchParams.set("immutable", "1");
+    return url;
+}
+/** Write transactions open in this process, across every Database (inWriteTransaction). */
+let writeTransactions = 0;
+/**
+ * Whether this process holds a write transaction on any Orchid database now: code that must never
+ * run under the write lock (a git read, src/ledger/stream-place.ts readPlace) checks it and refuses.
+ */
+export function inWriteTransaction() {
+    return writeTransactions > 0;
+}
 export default class Database {
     raw;
     savepoints = 0;
@@ -44,7 +69,7 @@ export default class Database {
      */
     constructor(file, shared) {
         const { busyTimeoutMs, readOnly } = shared; // read before opening, so a bare open leaves no handle behind
-        this.raw = new DatabaseSync(file, { readOnly: readOnly === true });
+        this.raw = new DatabaseSync(readOnly ? readOnlyTarget(file) : file, { readOnly: readOnly === true });
         this.pragma(`busy_timeout = ${busyTimeoutMs}`);
         if (readOnly)
             return;
@@ -148,6 +173,9 @@ export default class Database {
                 }
             }
             this.raw.exec(`BEGIN ${mode.toUpperCase()}`);
+            const writes = mode !== "deferred";
+            if (writes)
+                writeTransactions++;
             try {
                 const out = fn(...args);
                 this.raw.exec("COMMIT");
@@ -163,6 +191,10 @@ export default class Database {
                     }
                 }
                 throw err;
+            }
+            finally {
+                if (writes)
+                    writeTransactions--;
             }
         };
         return Object.assign(run("immediate"), {

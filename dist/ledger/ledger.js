@@ -1,5 +1,5 @@
 import { openLedgerDb } from "./open.js";
-import { branchKey, placeClaimProblem, samePlaceOrInside } from "./stream-place.js";
+import { branchKey, placeClaimProblem, readPlace, samePlaceOrInside } from "./stream-place.js";
 import { hostname } from "node:os";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
@@ -32,6 +32,35 @@ const READ_ONLY = Symbol("read-only ledger");
 const CLAIM_PREFIX = "stream.claim:";
 /** A reservation older than this, or held by a process that is gone, is taken to be left behind. */
 const CLAIM_STALE_MS = 60 * 60_000;
+/** How far ahead of this clock a reservation may be dated (clocks between processes on one host agree). */
+const CLAIM_FUTURE_MS = 60_000;
+/** The fields `patch` changes on `before` (undefined values left out, as updateStream writes them). */
+function streamChanges(before, patch) {
+    const changes = {};
+    for (const [field, value] of Object.entries(patch)) {
+        if (value === undefined)
+            continue;
+        if (JSON.stringify(before[field]) !== JSON.stringify(value))
+            changes[field] = value;
+    }
+    return changes;
+}
+/**
+ * The branch and place `patch` makes stream `before` claim, or undefined when it claims nothing new:
+ * only when it stays or comes alive and its branch or place changes, or it comes back to life.
+ */
+function streamClaimOf(before, patch) {
+    const changes = streamChanges(before, patch);
+    const dead = (st) => st === "merged" || st === "dropped";
+    const status = changes.status ?? before.status;
+    if (dead(status) || !("branch" in changes || "worktree" in changes || dead(before.status)))
+        return undefined;
+    return {
+        id: before.id,
+        branch: "branch" in changes ? changes.branch : before.branch,
+        worktree: "worktree" in changes ? changes.worktree : before.worktree,
+    };
+}
 /** Whether process `pid` (on this host) is running: a process we may not signal still runs. */
 function processRuns(pid) {
     if (!(pid > 0))
@@ -540,17 +569,24 @@ export class Ledger {
         return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all();
     }
     // ---- streams ------------------------------------------------------------
-    addStream(input) {
+    /**
+     * `options.place`: the stream's place as readPlace found it. Read here when not given; inside an
+     * outer write transaction it must be given, read before that transaction opened (git never runs
+     * under the write lock).
+     */
+    addStream(input, options = {}) {
         if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(input.id)) {
             throw new Error(`Stream name "${input.id}" must be a short slug: lowercase letters, digits and dashes.`);
         }
         const status = input.status ?? "open";
         assertOneOf(status, STREAM_STATUSES, "stream status");
+        const live = status !== "merged" && status !== "dropped";
+        const place = live ? (options.place ?? this.placeFor({ id: input.id, branch: input.branch, worktree: input.worktree })) : undefined;
         return this.db.transaction(() => {
             if (this.getStream(input.id))
                 throw new Error(`Stream ${input.id} already exists`);
-            if (status !== "merged" && status !== "dropped")
-                this.requireClaim({ id: input.id, branch: input.branch, worktree: input.worktree });
+            if (live)
+                this.requireClaim({ id: input.id, branch: input.branch, worktree: input.worktree }, place);
             this.takeOwnReservation(input.id);
             if (input.depends_on)
                 this.assertStreamDependencies(input.id, input.depends_on);
@@ -564,37 +600,31 @@ export class Ledger {
             return stream;
         })();
     }
-    updateStream(id, patch) {
+    /** `options.place` as for addStream: read before any write transaction when the update claims a place. */
+    updateStream(id, patch, options = {}) {
         if (patch.status !== undefined)
             assertOneOf(patch.status, STREAM_STATUSES, "stream status");
+        // What git says about the place is read now, before the transaction (never under the write lock).
+        const first = this.getStream(id);
+        const ahead = first ? streamClaimOf(first, patch) : undefined;
+        const place = options.place ?? (ahead ? this.placeFor(ahead) : undefined);
         return this.db.transaction(() => {
             const before = this.getStream(id);
             if (!before)
                 throw new Error(`No stream with id ${id}`);
             if (patch.depends_on)
                 this.assertStreamDependencies(id, patch.depends_on);
-            const changes = {};
-            for (const [field, value] of Object.entries(patch)) {
-                if (value === undefined)
-                    continue;
-                if (JSON.stringify(before[field]) !== JSON.stringify(value))
-                    changes[field] = value;
-            }
+            const changes = streamChanges(before, patch);
             if (Object.keys(changes).length === 0)
                 return before;
-            const status = changes.status ?? before.status;
             // A branch and place are claimed when either changes, or when a merged or dropped stream comes
             // back to life: the one rule (src/ledger/stream-place.ts) judges the pair as it will stand.
             // A live stream moving between live states (waiting to open, open to blocked) claims nothing
             // new: refusing it would wedge a ledger from before #317 (sharedBranches, orchid doctor).
-            const dead = (st) => st === "merged" || st === "dropped";
-            if (!dead(status) && ("branch" in changes || "worktree" in changes || dead(before.status))) {
-                this.requireClaim({
-                    id,
-                    branch: "branch" in changes ? changes.branch : before.branch,
-                    worktree: "worktree" in changes ? changes.worktree : before.worktree,
-                });
-            }
+            // The place read before the transaction must be the one the claim names now (the rule checks).
+            const claim = streamClaimOf(before, patch);
+            if (claim)
+                this.requireClaim(claim, place);
             const params = { ...changes, updated_at: this.ts(), id };
             for (const f of ["owned_paths", "depends_on"])
                 if (params[f])
@@ -605,20 +635,28 @@ export class Ledger {
             return this.getStream(id);
         })();
     }
+    /** The place a claim needs read (one with a branch and a place), read now; undefined when it needs none. */
+    placeFor(claim, make = false) {
+        return !make && claim.branch && claim.worktree ? readPlace(claim.worktree) : undefined;
+    }
     /**
      * One branch belongs to one live stream (#317), and a stream's place holds the branch it records
      * (#332): the rule is src/ledger/stream-place.ts, asked here inside addStream's and updateStream's
      * own transactions (the authority), and by callers before they make anything on disk
      * (streamPlaceProblem). A merged or dropped stream's branch and place are free again.
      */
-    requireClaim(claim) {
-        const problem = this.streamPlaceProblem(claim);
+    requireClaim(claim, place, make = false) {
+        const problem = placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make, place });
         if (problem)
             throw new Error(problem);
     }
-    /** Why stream `claim.id` may not have this branch and place, or undefined when it may (src/ledger/stream-place.ts). */
+    /**
+     * Why stream `claim.id` may not have this branch and place, or undefined when it may
+     * (src/ledger/stream-place.ts). Reads the place with git: never inside a write transaction.
+     */
     streamPlaceProblem(claim, options = {}) {
-        return placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make: options.make });
+        const place = this.placeFor(claim, options.make);
+        return placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make: options.make, place });
     }
     /** Why stream `id` may not have `branch` (another live stream's, or one being opened), or undefined when it may. */
     branchProblem(id, branch) {
@@ -654,14 +692,13 @@ export class Ledger {
     reservePlace(claim, options = {}) {
         const key = CLAIM_PREFIX + claim.id;
         const token = `${process.pid} ${hostname()} ${Math.random().toString(36).slice(2)}`;
+        const place = this.placeFor(claim, options.make);
         this.transaction(() => {
             if (this.getStream(claim.id))
                 throw new Error(`Stream ${claim.id} already exists`);
             if (this.liveReservations().some((r) => r.id === claim.id))
                 throw new Error(`Stream ${claim.id} is being opened by another orchid process.`);
-            const problem = this.streamPlaceProblem(claim, options);
-            if (problem)
-                throw new Error(problem);
+            this.requireClaim(claim, place, options.make);
             const value = JSON.stringify({ branch: claim.branch ?? null, worktree: claim.worktree ?? null, token, at: Date.now() });
             this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
         });
@@ -694,7 +731,8 @@ export class Ledger {
             catch {
                 continue;
             }
-            if (typeof r.token !== "string" || typeof r.at !== "number" || Date.now() - r.at > CLAIM_STALE_MS)
+            // Over an hour old, or dated ahead of now (a clock set back, or a forged row): it does not count.
+            if (typeof r.token !== "string" || typeof r.at !== "number" || Date.now() - r.at > CLAIM_STALE_MS || r.at > Date.now() + CLAIM_FUTURE_MS)
                 continue;
             const [pid, host] = r.token.split(" ");
             if (host === hostname() && !processRuns(Number(pid)))
