@@ -1,6 +1,6 @@
 import path from "node:path";
-// The TypeScript parser the test runner's bundler carries: an AST, so formatting, comments and strings
-// cannot hide a declaration. A test-only use of a dev dependency's own parser; nothing in src uses it.
+// The TypeScript parser the test runner's bundler carries, declared in devDependencies at the same
+// version: an AST, so formatting, comments and strings cannot hide a declaration. Nothing in src uses it.
 import { parseAst } from "rolldown/parseAst";
 
 /**
