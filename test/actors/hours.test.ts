@@ -257,7 +257,7 @@ describe("a failed change is reported, the routine ones are not", () => {
     const set = l.setSetting.bind(l);
     // The daemon's write is refused: the idle setting does not change.
     l.setSetting = (k: string, v: string | undefined) => (k === "idle" ? undefined : set(k, v));
-    expect(() => workingHours(l, WEEKDAYS, at(mon(9, 1)))).toThrow("working hours started, but Idle is still on");
+    expect(() => workingHours(l, WEEKDAYS, at(mon(9, 1)))).toThrow("Idle was still on after Orchid left it");
   });
 
   it("the daemon says a failed resume once in #alerts, says nothing for routine changes, and tries again", async () => {
@@ -282,9 +282,10 @@ describe("a failed change is reported, the routine ones are not", () => {
       daemon.workingHours(at(mon(9, 2)));
       daemon.workingHours(at(mon(9, 2, 1)));
       await new Promise((r) => setTimeout(r, 20));
-      const alerts = client.inChannel("alerts").filter((m) => m.content.startsWith("Working hours didn't change Idle"));
+      const alerts = client.inChannel("alerts").filter((m) => m.content.startsWith("Orchid stayed idle when working hours started: Idle was still on after Orchid left it."));
       expect(alerts).toHaveLength(1);
-      expect(alerts[0]!.content).toContain("working hours started, but Idle is still on");
+      expect(alerts[0]!.content).toContain("To work now, send /orchid resume.");
+      expect(alerts[0]!.content).not.toContain("orchid idle off");
       l.setSetting = set;
       daemon.workingHours(at(mon(9, 2, 2)));
       expect(idleState(l)).toBeUndefined();

@@ -1,7 +1,8 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { actorRuns, idleState, isIdle, leaveIdle, ROADMAP_DONE } from "../../src/actors/index.js";
+import { actorRuns, enterIdle, HOURS, idleState, isIdle, leaveIdle, maintenanceWork, ROADMAP_DONE, workerStartRefusal, workingHours } from "../../src/actors/index.js";
+import { hoursConfig } from "../../src/actors/hours.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
@@ -321,5 +322,51 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     expect(fix.decision).not.toBe("deny");
     expect(t.ledger.getTask("BUG-1")!.status).toBe("running");
     expect(t.ledger.getTask("F1")!.status).toBe("ready");
+  });
+});
+
+describe("Maintenance and working hours (#415)", () => {
+  it("replaces the schedule's Idle on the real path: checkRoadmapDone judges through it", async () => {
+    const t = doneProject();
+    enterIdle(t.ledger, HOURS);
+    expect(await t.check()).toEqual({ changed: "entered" });
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+    expect(t.ledger.listEvents({ kind: "idle.entered" }).at(-1)!.payload).toEqual({ by: ROADMAP_DONE, replaced: HOURS });
+    // The start of working hours leaves Maintenance alone.
+    const hours = { idle: { hours: hoursConfig(["daily 00:00-00:00"], "orchid.config.json")! }, timeZone: "UTC" };
+    expect(workingHours(t.ledger, hours)).toBeUndefined();
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+  });
+
+  it("the owner's critical security task with no issue gets its reproduction, then its fix; it never ends Maintenance", async () => {
+    const t = doneProject();
+    await t.check();
+    expect((await orchid(t.repo, {}, undefined, "task", "add", "SEC-1", "Token leaks into the logs", "--severity", "critical")).code).toBe(0);
+    const sec = t.ledger.getTask("SEC-1")!;
+    expect(sec.issue).toBeNull();
+    // Kept by Maintenance: queuing it does not end it.
+    expect(await t.check()).toEqual({});
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+    // Step 1: a checking agent may start; the fix may not, unreproduced.
+    expect(workerStartRefusal(t.ledger, "SEC-1", DEFAULT_CONFIG, "reviewer")).toBeUndefined();
+    expect(workerStartRefusal(t.ledger, "SEC-1", DEFAULT_CONFIG, "implementer")).toMatch(/Orchid is in Maintenance/);
+    expect(maintenanceWork(t.ledger, sec)).toBe(false);
+    // The checker records its proof, issue or not.
+    const repro = await orchid(t.repo, {}, undefined, "task", "repro", "SEC-1", "--command", "grep token app.log", "--output", "the token in plain text");
+    expect(repro.out).toBe("SEC-1: the problem reproduced with `grep token app.log`.");
+    // Step 2: the fix runs.
+    expect(workerStartRefusal(t.ledger, "SEC-1", DEFAULT_CONFIG, "implementer")).toBeUndefined();
+    expect(nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo)).toMatchObject({ action: "open", task: { id: "SEC-1" } });
+  });
+
+  it("an unreproduced fix-lane task still cannot start its fix, and a feature has nothing to reproduce", async () => {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "FIX-9", title: "Fix the crash on save", lane: "fix", status: "ready" });
+    expect(workerStartRefusal(t.ledger, "FIX-9", DEFAULT_CONFIG, "implementer")).toMatch(/Orchid is in Maintenance/);
+    expect(nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo).action).toBe("wait");
+    t.ledger.addTask({ id: "F-9", title: "Dark mode", status: "inbox" });
+    expect((await orchid(t.repo, {}, undefined, "task", "repro", "F-9", "--command", "x", "--output", "y")).err).toMatch(/is not a bug or security fix; there is nothing to reproduce/);
+    expect(workerStartRefusal(t.ledger, "F-9", DEFAULT_CONFIG, "reviewer")).toMatch(/Orchid is in Maintenance/);
   });
 });

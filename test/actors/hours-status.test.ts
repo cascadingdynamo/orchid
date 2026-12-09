@@ -5,8 +5,8 @@ import { enterIdle, HOURS, HOURS_OVERRIDE_KEY, idleRefusalNow, idleStatus, maint
 import { hoursConfig } from "../../src/actors/hours.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { renderPage } from "../../src/dashboard-page.js";
-import { projectView, type SupervisorLike } from "../../src/dashboard-view.js";
+import { PAGE_SCRIPT, renderPage, renderRegions } from "../../src/dashboard-page.js";
+import { projectView, type ProjectView, type SupervisorLike } from "../../src/dashboard-view.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { idleNotice } from "../../src/discord/idle-notice.js";
@@ -46,7 +46,7 @@ describe("one formatter: the reason and the next change", () => {
     expect(idleStatus(l, WEEKDAYS, mon(19))).toMatchObject({ state: "idle", until: mon(9, 1), untilText: "Tue 09:00", line: "Idle outside working hours; work starts again Tue 09:00." });
     l.setSetting("idle", undefined);
     l.setSetting(HOURS_OVERRIDE_KEY, new Date(mon(9, 1)).toISOString());
-    expect(idleStatus(l, WEEKDAYS, mon(20)).line).toBe("Working outside working hours because you resumed; the working hours apply again from Tue 09:00.");
+    expect(idleStatus(l, WEEKDAYS, mon(20)).line).toBe("Working outside working hours because you resumed, until Tue 09:00.");
     enterIdle(l, ROADMAP_DONE);
     expect(idleStatus(l, WEEKDAYS, mon(20))).toMatchObject({ state: "maintenance", line: "Maintenance: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features." });
     l.setSetting("idle", undefined);
@@ -94,7 +94,7 @@ describe("each display shows the reason and the next change", () => {
     enterIdle(p.ledger, HOURS);
     expect((await orchid(repo, "idle", "off")).out).toBe("Idle is off; development continues.");
     expect(p.ledger.getSetting(HOURS_OVERRIDE_KEY)).toBeDefined();
-    expect((await orchid(repo, "idle", "status")).out).toMatch(new RegExp(`^Working outside working hours because you resumed; the working hours apply again from ${NEXT.source}\\.$`));
+    expect((await orchid(repo, "idle", "status")).out).toMatch(new RegExp(`^Working outside working hours because you resumed, until ${NEXT.source}\\.$`));
   });
 
   it("Discord: the status line and /orchid status, with no notice for the schedule's Idle; Maintenance by name", async () => {
@@ -109,7 +109,7 @@ describe("each display shows the reason and the next change", () => {
       enterIdle(project.ledger, HOURS);
       await bot.sync();
       expect(client.statuses.at(-1)).toMatch(new RegExp(`^Idle until ${NEXT.source}$`));
-      expect((await client.command("status", "owner-1"))[0]).toMatch(new RegExp(`\\*\\*Idle\\*\\* outside working hours; work starts again ${NEXT.source}\\. /orchid resume starts work now, and the working hours apply again from ${NEXT.source}\\.`));
+      expect((await client.command("status", "owner-1"))[0]).toMatch(new RegExp(`\\*\\*Idle\\*\\* outside working hours; work starts again ${NEXT.source}\\. /orchid resume starts work now\\.`));
       expect(client.inChannel("alerts").filter((m) => m.content.includes("Idle"))).toEqual([]);
       // The owner's Resume ends it quietly too: no notice began that period.
       expect(await client.command("resume", "owner-1")).toBeDefined();
@@ -139,21 +139,42 @@ describe("each display shows the reason and the next change", () => {
     expect(client.inChannel("alerts")).toHaveLength(1);
   });
 
-  it("the dashboard's state button: maintenance as a state, the reason on the button, no second place", () => {
+  it("the dashboard: maintenance as a state, the reason in the button's label, the next change as the last health badge", () => {
     const ledger = testProject(tempRepo()).ledger;
     const sup: SupervisorLike = { state: "running", status: () => ({ context: { fraction: 0.1 }, limit: null }) };
     const config: OrchidConfig = { ...DEFAULT_CONFIG, ...WEEKDAYS, idle: WEEKDAYS.idle! };
+    const view = (now: number) => projectView({ name: "app", ledger, config, supervisor: sup }, now);
+    const page = (v: ProjectView, access: "act" | "read-only") => renderPage({ projects: [v], queue: null, title: "app" } as never, { access, canStop: false });
+    // Working inside the hours.
+    expect(view(mon(10)).health.at(-1)).toEqual({ text: "Hours end 18:00", tone: "plain" });
     enterIdle(ledger, HOURS);
-    const v = projectView({ name: "app", ledger, config, supervisor: sup }, mon(19));
+    const v = view(mon(19));
     expect(v).toMatchObject({ control: "idle", reason: "Idle outside working hours; work starts again Tue 09:00.", until: mon(9, 1) });
-    const html = renderPage({ projects: [v], queue: null, title: "app" } as never, { access: "act", canStop: false });
-    expect(html).toContain('data-state="idle" aria-label="Idle: switch to Active. Idle outside working hours; work starts again Tue 09:00." title="Idle outside working hours; work starts again Tue 09:00."');
-    expect(html.split("work starts again Tue 09:00").length - 1).toBe(2);
+    expect(v.health.at(-1)).toEqual({ text: "Back Tue 09:00", tone: "plain" });
+    const html = page(v, "act");
+    expect(html).toContain('data-state="idle" aria-label="Idle: switch to Active. Idle outside working hours; work starts again Tue 09:00."><span');
+    // Visible, not hover-only: no tooltip on the button; the badge is the last one in the health row.
+    expect(html).not.toMatch(/class="state"[^>]*title=/);
+    expect(html).toMatch(/<div class="health" data-region="health">.*<span class="b plain">Back Tue 09:00<\/span><\/div>/);
+    // Read-only pages show it and swap it on every update, like the rest of the health row.
+    expect(page(v, "read-only")).toContain('<span class="b plain">Back Tue 09:00</span></div>');
+    expect(renderRegions({ projects: [v], queue: null, title: "app" } as never).projects[0]!.health).toContain("Back Tue 09:00");
+    expect(PAGE_SCRIPT).toContain("swap(sec.querySelector('[data-region=health]'),p.health)");
+    expect(PAGE_SCRIPT.slice(PAGE_SCRIPT.indexOf("function apply"), PAGE_SCRIPT.indexOf("swap(sec.querySelector('[data-region=health]')"))).not.toContain("disabled");
+    // After a Resume outside the hours.
     ledger.setSetting("idle", undefined);
+    ledger.setSetting(HOURS_OVERRIDE_KEY, new Date(mon(9, 1)).toISOString());
+    expect(view(mon(20)).health.at(-1)!.text).toBe("Resumed until Tue 09:00");
+    // None for Maintenance or the plain Idle.
+    ledger.setSetting(HOURS_OVERRIDE_KEY, undefined);
     enterIdle(ledger, ROADMAP_DONE);
-    const m = projectView({ name: "app", ledger, config, supervisor: sup }, mon(19));
+    const m = view(mon(19));
     expect(m.control).toBe("maintenance");
-    expect(renderPage({ projects: [m], queue: null, title: "app" } as never, { access: "act", canStop: false })).toMatch(/data-state="maintenance"[^>]*><span class="lamp"><\/span><span class="lbl">Maintenance<\/span>/);
+    expect(m.health.map((b) => b.text).join()).not.toMatch(/Back|Hours end|Resumed/);
+    expect(page(m, "act")).toMatch(/data-state="maintenance"[^>]*><span class="lamp"><\/span><span class="lbl">Maintenance<\/span>/);
+    ledger.setSetting("idle", undefined);
+    enterIdle(ledger, "owner");
+    expect(view(mon(19)).health.map((b) => b.text).join()).not.toMatch(/Back|Hours end|Resumed/);
     // One fixed width for every state, so a longer word moves nothing.
     expect(html).toContain(".sb .state{width:136px}");
   });
