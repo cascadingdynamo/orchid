@@ -987,7 +987,8 @@ function commandProblem(words, at, scope, dynamic, sources) {
     // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
     const remote = remoteWords(name, argWords);
     for (const written of writes) {
-        if (remote.has(written.text) || (written.lands && remote.has(written.lands.target.text)))
+        // A source on another host (`rsync host:.netrc .`) lands under a name the remote side picks: refused or asked as remote by the callback.
+        if (remote.has(written.text) || (written.lands && (remote.has(written.lands.target.text) || remote.has(written.lands.source.text))))
             continue;
         // A move is written whole where what it moves may be a folder (writes.ts treeIf).
         const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;

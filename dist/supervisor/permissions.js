@@ -16,7 +16,7 @@ import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { expandAdvice, optionFiles, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
 import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
-import { rsyncRemote, tarRemote } from "../authority/remote.js";
+import { remoteWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { parseShell } from "../shell/shell.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 /** Tools that read or plan and never need asking. */
@@ -226,8 +226,11 @@ export function unplacedInCommand(command, cwd) {
             hit ??= named;
     };
     walkCommands(command, cwd, (words) => {
+        // A word that names another host is no path here, drive letter or not (remote.ts remoteWords, #317).
+        const remote = remoteWords(words[0] ?? "", words.slice(1));
         for (const word of words.slice(1))
-            check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
+            if (!remote.has(word))
+                check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
         return undefined;
     }, () => undefined, 0, (r) => {
         check(r.target.text);
@@ -720,8 +723,10 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             else if (option !== undefined)
                 found(`${words[0]} ${option} (it may expand to an option)`, "reach", expandAdvice(words[0], option, "option"));
             let operands = false;
+            // A word that names another host (rsync's `host:path`) is read there, not here: refused or asked as remote, never judged as a path (remote.ts, #317).
+            const remote = remoteWords(words[0] ?? "", optionWords(words, srcs));
             for (const [k, word] of words.entries()) {
-                if (k === 0 || skip.has(k))
+                if (k === 0 || skip.has(k) || remote.has(word))
                     continue;
                 const w = expandDirs(sources[k] ?? globEscape(word));
                 if (!operands && word === "--") {
