@@ -8,13 +8,22 @@ import { defaultJobsDbPath } from "../jobs/queue.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { programPath } from "../fs/program.js";
+/**
+ * Whether `cmd` names git, however it is spelled: by name or path (`/usr/bin/git`, `C:\\Git\\git.exe`),
+ * in any case, with or without `.exe`. Every such run goes through the git runner (#382 review), so
+ * no spelling of git gets past its budget, its kill or its write-lock refusal.
+ */
+export function isGitProgram(cmd) {
+    const base = cmd.split(/[\\/]/).pop().toLowerCase();
+    return base === "git" || base === "git.exe";
+}
 /** How long one shell step may take: an npm install, a smoke test, a fetch. */
 const STEP_BUDGET_MS = 15 * 60_000;
 export const realShell = {
     run(cmd, args, cwd, env) {
         // git goes through the one git runner (src/git/daemon-git.ts), like every git Orchid starts;
         // anything else by its absolute path (src/fs/program.ts), never one found in `cwd` (#237).
-        if (cmd === "git") {
+        if (isGitProgram(cmd)) {
             // git's own default budget (src/git/process.ts), not a shell step's: a git that hangs is stopped sooner.
             const r = spawnGit(args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
             // An exit of git's own is handed back as it is; shellGit decides which are answers.
@@ -93,7 +102,7 @@ export function writeUpdateState(state, env = process.env) {
     renameSync(file + ".tmp", file);
 }
 function must(shell, cmd, args, cwd, what) {
-    if (cmd === "git") {
+    if (isGitProgram(cmd)) {
         const g = shellGit(shell, args, cwd, { what });
         if (!g.ok)
             throw new Error(g.why);
