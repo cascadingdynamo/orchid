@@ -224,12 +224,13 @@ describe("review before merge for critical areas (#110)", () => {
 
     // The next round's notice names the class the plan gives.
     for (const t of [early, late]) env.ledger.updateTask(t.id, { status: "done" });
-    writeFileSync(path.join(w.repo, ".orchid", "plans", "T1.md"), "# T1\n\n## Class and foundation\n- Class: 1, re-implementing another program's parser.\n");
+    writeFileSync(path.join(w.repo, ".orchid", "plans", "T1.md"), "# T1\n\n## Class and foundation\n- Class: 1, re-implementing\u200b another `program`'s\u0007 parser.\n");
     w.commitOnBranch("fix: round four");
     expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
     w.ci.set(w.head(), "success");
     const told = (await landReady(env))[0]!.lines.join(" ");
     expect(told).toContain("this is pre-merge review round 4 for parser");
-    expect(told).toContain("Its plan names the class: 1, re-implementing another program's parser.");
+    // The plan's words, quoted as code with control and format characters gone.
+    expect(told).toContain("Its plan says the class is ``1, re-implementing another `program`'s parser.`` (the plan's words).");
   });
 });

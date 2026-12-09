@@ -352,9 +352,45 @@ describe("specs", () => {
     expect(held.err).toMatch(/T1's plan Files fall in a before-merge area \(authority\), so its plan needs: Class and foundation\./);
     plan(r, "T1", BASE.replace("export.js", "src/authority/grant.ts") + CLASS);
     expect((await orchid(r, ["task", "ready", "T1"])).out).toBe("T1: ready");
+    // A path read as the one Files parser reads it: annotated lines and two paths on a line count too.
+    for (const [id, files] of [["T3", "- src/authority/grant.ts (owner check)"], ["T4", "- `src/authority/grant.ts`: the owner check"], ["T5", "- export.js, src/authority/grant.ts"]]) {
+      await orchid(r, ["task", "add", id!, "Grant check", "--status", "planned"]);
+      plan(r, id!, BASE.replace("export.js", files!));
+      expect((await orchid(r, ["task", "ready", id!])).err).toContain(`${id}'s plan Files fall in a before-merge area (authority)`);
+    }
+    // A large plan with a spec names the area too when only the section is missing.
+    await orchid(r, ["task", "add", "T6", "Large", "--status", "planned"]);
+    plan(r, "T6", BASE.replace("export.js", "a.js\nb.js\nc.js\nd.js\nsrc/authority/grant.ts") + SPEC);
+    expect((await orchid(r, ["task", "ready", "T6"])).err).toContain("so its plan needs a spec: Class and foundation (its Files fall in a before-merge area: authority).");
     // Files outside every before-merge area: no section asked.
     await orchid(r, ["task", "add", "T2", "Export", "--status", "planned"]);
     plan(r, "T2", BASE);
     expect((await orchid(r, ["task", "ready", "T2"])).out).toBe("T2: ready");
+  });
+
+  it("a high-risk plan the owner approved as written before Class and foundation existed is not asked again; an edit is (#339 P1)", async () => {
+    const r = repo({ spec: "block", acceptance: "block", selfcheck: "off", approval: "block" });
+    await orchid(r, ["task", "add", "H2", "Rotate the signing keys", "--status", "planned"]);
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
+    plan(r, "H2", HIGH);
+    let l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    const q = l.askQuestion({ agent_id: approvalTag("H2"), text: "Approve the high-risk plan for H2?", options: ["Approve", "Reject"], recommend: "Approve", why: "test" });
+    recordPlanAsked(l, DEFAULT_CONFIG, "H2", q.id, HIGH);
+    l.answerQuestion(q.id, "Approve", OWNER);
+    l.close();
+    expect((await orchid(r, ["task", "ready", "H2"])).out).toBe("H2: ready");
+    l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    expect(l.listQuestions().map((x) => x.id)).toEqual([q.id]);
+    l.close();
+    // Edited after the approval, it answers the section like any new high-risk plan.
+    await orchid(r, ["task", "add", "H3", "Rotate the signing keys", "--status", "planned"]);
+    plan(r, "H3", HIGH);
+    l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    const q3 = l.askQuestion({ agent_id: approvalTag("H3"), text: "Approve the high-risk plan for H3?", options: ["Approve", "Reject"], recommend: "Approve", why: "test" });
+    recordPlanAsked(l, DEFAULT_CONFIG, "H3", q3.id, HIGH);
+    l.answerQuestion(q3.id, "Approve", OWNER);
+    l.close();
+    plan(r, "H3", HIGH.replace("CSV export.", "CSV export, and key storage."));
+    expect((await orchid(r, ["task", "ready", "H3"])).err).toMatch(/H3 is high risk, so its plan needs a spec: Class and foundation\./);
   });
 });
