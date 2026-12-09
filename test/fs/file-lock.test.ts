@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { holderGone, processStart, withFileLock } from "../../src/fs/file-lock.js";
+import { holderGone, processStart, PS_ENV, withFileLock } from "../../src/fs/file-lock.js";
 import { NO_SUCH_PID, tempDir } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
@@ -67,8 +67,9 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
     expect(readFileSync(path.join(lock, "holder"), "utf8")).toBe(held);
     // Another host's lock, an unreadable one, or a live pid with no recorded start: never taken.
     for (const text of [holder(NO_SUCH_PID, { host: "another-host" }), "", holder(process.pid, { start: "" })]) {
-      plant(lock, text);
-      expect(() => withFileLock(lock, () => 1, { waitMs: 50 })).toThrow(/waited/);
+      const other = path.join(tempDir(), "x.lock");
+      plant(other, text);
+      expect(() => withFileLock(other, () => 1, { waitMs: 50 })).toThrow(/waited/);
     }
   });
 
@@ -107,15 +108,132 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
     budget(20_000, "two child processes start tsx and hold the lock a moment each"),
   );
 
-  it("judges holders with no clock: file-lock never reads the time to tell who holds a lock", () => {
+  it("judges holders with no clock: who holds a lock is never told by the time", () => {
     const text = readFileSync(LOCK_MODULE, "utf8");
     expect(text).not.toMatch(/uptime\(/);
-    // Date.now appears only in the wait's own deadline, inside withFileLock.
-    const uses = [...text.matchAll(/Date\.now\(\)/g)].map((m) => m.index!);
-    const wait = text.indexOf("export function withFileLock");
-    expect(uses.length).toBeGreaterThan(0);
-    for (const at of uses) expect(at).toBeGreaterThan(wait);
-    expect(text.slice(text.indexOf("export function holderGone"), text.indexOf("function exclusiveCreate"))).not.toMatch(/Date|uptime|mtime|statSync/);
+    const body = (name: string) => {
+      const at = text.indexOf(`export function ${name}`);
+      return text.slice(at, text.indexOf("\n}\n", at));
+    };
+    for (const name of ["processStart", "holderGone"]) expect(body(name)).not.toMatch(/Date|uptime|mtime|stat/);
+    // The time is read only for the wait's limit, the release's retries, the sweep, and how old a
+    // lock that names no holder is: judge() looks at the clock only when parse() found no holder.
+    const judge = text.slice(text.indexOf("function judge("), text.indexOf("\n}\n", text.indexOf("function judge(")));
+    expect(judge).toMatch(/if \(h\) return holderGone\(h\);\n\s+return Date\.now\(\) - seen\.mtimeMs/);
+  });
+
+  // #369 re-review: ps prints lstart in its caller's locale and time zone.
+  it("reads a macOS start in one fixed environment, whatever the caller's locale or time zone", () => {
+    const calls: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
+    // A ps that prints in the environment it is given, as the real one does.
+    const ps = (args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      calls.push({ args, env: options.env });
+      return `Mon Dec  9 01:02:03 2026 ${options.env.TZ ?? process.env.TZ} ${options.env.LC_ALL ?? process.env.LANG}\n`;
+    };
+    const saved = { TZ: process.env.TZ, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL };
+    try {
+      Object.assign(process.env, { TZ: "Asia/Tokyo", LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8" });
+      const a = processStart(4242, "darwin", ps);
+      Object.assign(process.env, { TZ: "America/New_York", LANG: "fr_FR.UTF-8", LC_ALL: "fr_FR.UTF-8" });
+      const b = processStart(4242, "darwin", ps);
+      expect(a).toBe(b);
+      expect(a).toBe("darwin:Mon Dec  9 01:02:03 2026 UTC0 C");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    expect(calls.map((c) => [c.args, c.env])).toEqual([
+      [["-o", "lstart=", "-p", "4242"], PS_ENV],
+      [["-o", "lstart=", "-p", "4242"], PS_ENV],
+    ]);
+    expect(PS_ENV).toMatchObject({ LC_ALL: "C", TZ: "UTC0" });
+  });
+
+  // #369 re-review: Windows refuses to rename a folder while a file in it is open.
+  it("retries a release the OS refuses for a moment, and says so when it keeps refusing", async () => {
+    const busy = (times: number) => {
+      let left = times;
+      return (from: string, to: string) => {
+        if (to.endsWith(".gone") && left-- > 0) throw Object.assign(new Error("EPERM: busy"), { code: "EPERM" });
+        renameSync(from, to);
+      };
+    };
+    const lock = path.join(tempDir(), "x.lock");
+    expect(withFileLock(lock, () => 1, { rename: busy(3) })).toBe(1);
+    expect(existsSync(lock)).toBe(false);
+    const started = Date.now();
+    expect(() => withFileLock(lock, () => 1, { rename: busy(Infinity), releaseMs: 200 })).toThrow(/could not remove the lock .*EPERM/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(190);
+    // The work's own error wins; the lock's is told as a warning, never dropped.
+    const warned: string[] = [];
+    const onWarning = (w: Error) => warned.push(w.message);
+    process.on("warning", onWarning);
+    const other = path.join(tempDir(), "y.lock");
+    expect(() =>
+      withFileLock(
+        other,
+        () => {
+          throw new Error("the work failed");
+        },
+        { rename: busy(Infinity), releaseMs: 50 },
+      ),
+    ).toThrow("the work failed");
+    // Warnings are emitted on the next tick.
+    await new Promise((resolve) => setImmediate(resolve));
+    process.off("warning", onWarning);
+    expect(warned.join("\n")).toMatch(/could not remove the lock/);
+  });
+
+  /** A rename that refuses to replace anything at its target, as Windows does. */
+  const windowsRename = (from: string, to: string) => {
+    if (existsSync(to)) throw Object.assign(new Error("EPERM: exists"), { code: "EPERM" });
+    renameSync(from, to);
+  };
+  const aged = (p: string) => {
+    const old = new Date(Date.now() - 5 * 60_000);
+    utimesSync(p, old, old);
+  };
+
+  it("takes a lock that names no holder once it is older than the grace: an empty folder, an unreadable holder", () => {
+    for (const text of [undefined, "not a holder"]) {
+      const lock = path.join(tempDir(), "x.lock");
+      mkdirSync(lock);
+      if (text !== undefined) writeFileSync(path.join(lock, "holder"), text);
+      // Within the grace: waited for.
+      expect(() => withFileLock(lock, () => 1, { waitMs: 80, rename: windowsRename })).toThrow(/waited/);
+      aged(lock);
+      expect(withFileLock(lock, () => 2, { waitMs: 2000, rename: windowsRename })).toBe(2);
+      expect(existsSync(lock)).toBe(false);
+    }
+  });
+
+  it("handles a file at the lock's name (an earlier form): judged by its holder, or by its age when it names none", () => {
+    const dir = tempDir();
+    const lock = path.join(dir, "x.lock");
+    // An earlier form's record of a live holder: waited for.
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), boot: 0, start: processStart(process.pid) ?? "", token: "cd34" }));
+    aged(lock);
+    expect(() => withFileLock(lock, () => 1, { waitMs: 80 })).toThrow(/waited/);
+    // A gone one, or text that names none once old: taken.
+    writeFileSync(lock, JSON.stringify({ pid: NO_SUCH_PID, host: os.hostname(), start: "ms:1", token: "ef56" }));
+    expect(withFileLock(lock, () => 2, { waitMs: 2000 })).toBe(2);
+    writeFileSync(lock, `${process.pid} ${os.hostname()} other`);
+    expect(() => withFileLock(lock, () => 1, { waitMs: 80 })).toThrow(/waited/);
+    aged(lock);
+    expect(withFileLock(lock, () => 3, { waitMs: 2000 })).toBe(3);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("sweeps temporary and moved-aside folders a crash left, once they are a minute old", () => {
+    const dir = tempDir();
+    const lock = path.join(dir, "x.lock");
+    for (const n of ["x.lock.aa.tmp", "x.lock.bb.gone", "x.lock.cc.tmp"]) mkdirSync(path.join(dir, n));
+    aged(path.join(dir, "x.lock.aa.tmp"));
+    aged(path.join(dir, "x.lock.bb.gone"));
+    withFileLock(lock, () => 1);
+    expect(readdirSync(dir)).toEqual(["x.lock.cc.tmp"]);
   });
 
   /**

@@ -85,17 +85,29 @@ again until its branch moved. Both now run whole under one lock file in backup.g
   version linked a file into place and, where links are missing, fell back to create-then-write,
   which could leave an empty lock that blocked for ever.)
 - It names its holder: process id, host, the process's start and a random token. The start is
-  read with the same reader that later checks it, never worked out from the wall clock: Linux the
-  boot id and the start ticks from /proc, macOS the start `ps -o lstart` prints (read once per
-  process). A clock step (a time sync after resume, a VM resume, a manual change) cannot make a live
-  holder look gone. The first version compared a boot time and a start worked out from Date.now
-  against values the kernel keeps, so a step of a few seconds made a live daemon lose the lock
-  (#369 review). Windows has no cheap reader, so there the start is not recorded.
-- It is never taken from a live holder, however long it holds (a long gc), nor from another host,
-  a holder whose start cannot be read, or a lock that cannot be read. It is taken over only when
-  its holder is provably gone: not running, or its process id now names a process with another
-  start. On Windows a lock left by a crashed process whose id was then reused waits for that
-  process to end; each save meanwhile fails after its wait, and deletes ask.
+  read by one function for the holder and every checker, never worked out from the wall clock:
+  Linux the boot id and the start ticks from /proc; macOS `ps -o lstart`, run in a fixed
+  environment (LC_ALL=C, TZ=UTC0, a minimal PATH), because ps prints that time in its caller's
+  locale and time zone, so a hook started from the owner's shell would read another text than the
+  daemon wrote. A clock step or a different caller cannot make a live holder look gone. (Earlier
+  forms compared a start worked out from Date.now, then ps text in the caller's environment, and
+  both could take a live lock; #369 reviews.) Windows has no cheap reader, so there no start is
+  recorded.
+- It is never taken from a live holder, however long it holds (a long gc), nor from another host or
+  a live holder whose start cannot be read. It is taken over when its holder is provably gone: not
+  running (Windows too), or its process id now names a process with another start. On Windows a
+  lock left by a crashed process whose id was then reused waits for that process to end; each save
+  meanwhile fails after its wait, and deletes ask.
+- What names no holder (a lock folder with no holder file, which Windows refuses to rename onto; a
+  holder that cannot be read; a file at the lock's name left by an earlier form of this lock) is
+  gone once it is older than ten seconds by its own mtime. Locks are built under another name and
+  renamed whole, so none is ever seen at the lock's name while being built.
+- Release is never silent. Windows refuses to rename a folder while a file in it is open (a
+  waiter's read, an antivirus scan), so the release's rename is retried with backoff for two
+  seconds, then throws; when the work itself failed, its error is thrown and the lock's is raised
+  as a process warning. Waiters read the holder a few times a second, not on every sleep.
+- Temporary and moved-aside folders a crash left are swept once they are a minute old, and
+  takeover markers whose taker is gone are taken over, when the lock is next taken.
 - Who removes a gone holder's lock is decided by an exclusive create of a marker named for that
   lock's token. The winner checks the lock is still that one, moves it aside under its own name and
   deletes it, then removes its marker; the lock can change meanwhile only through the same marker.
