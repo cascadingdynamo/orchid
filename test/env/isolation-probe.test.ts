@@ -55,17 +55,17 @@ describe("test environment isolation", () => {
     expect(realHome).toBeTruthy();
     expect(realHome).not.toBe(os.homedir());
     expect(guarded).toContain(canonical(path.join(realState, "orchid")));
-    expect(() => new Database(path.join(realState, "orchid", "account.db"))).toThrow(/Test isolation/);
-    expect(() => new Database(path.join(realState, "orchid", "jobs.db"))).toThrow(/Test isolation/);
+    expect(() => new Database(path.join(realState, "orchid", "account.db"), { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
+    expect(() => new Database(path.join(realState, "orchid", "jobs.db"), { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
     const project = mainCheckout(process.cwd());
-    if (project) expect(() => new Database(path.join(project, ".orchid", "orchid.db"))).toThrow(/Test isolation/);
+    if (project) expect(() => new Database(path.join(project, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
   });
 
   it.runIf(process.env.VITEST_PROBE_POISON)("refuses the account database the parent named", () => {
     const poison = process.env.VITEST_PROBE_POISON!;
     const holding = Object.entries(process.env).filter(([k, v]) => v === poison && k !== "VITEST_PROBE_POISON");
     expect(holding).toEqual([]);
-    expect(() => new Database(poison)).toThrow(/Test isolation/);
+    expect(() => new Database(poison, { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
     // Tells isolation.test.ts this check ran rather than being skipped, and where this run's sandbox was.
     if (process.env.VITEST_PROBE_MARKER) writeFileSync(process.env.VITEST_PROBE_MARKER, process.env[SANDBOX_VAR]!);
   });
