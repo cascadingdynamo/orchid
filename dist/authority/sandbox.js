@@ -279,6 +279,12 @@ const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
 /** A `tee` and its arguments, up to the end of its command. */
 const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
 /**
+ * Path functions for judging what the sandbox sees. The OS sandbox exists only on Linux and macOS
+ * (sandboxSupport), so its paths and the commands inside it are POSIX on every host: judging them with
+ * the host's `path` would turn `/home/u/x` into `C:\\home\\u\\x` on Windows and match nothing (#317, class 4).
+ */
+const posix = path.posix;
+/**
  * Whether a failed command's "No such file" was the sandbox hiding a path, not a missing file (#264):
  * a path that a denied folder covers and no allowed read does. The path comes from the error lines
  * themselves when they name any, so a failure elsewhere is never blamed on a hidden path the command
@@ -289,7 +295,7 @@ export function hiddenRead(command, output, fs, home = os.homedir()) {
     const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
     if (!errors.length)
         return undefined;
-    const expand = (word) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+    const expand = (word) => posix.resolve(word.startsWith("~") ? posix.join(home, word.slice(1)) : word);
     // $HOME and ${HOME}, bare or in quotes, become `~/`, never the home path itself: a home with a space,
     // quote or other path-word break would lose the read. expand() joins the real home later. Plain text,
     // no quote tracking: it may over-match, which only alerts more (#321 tracks reading quoting properly).
@@ -299,7 +305,7 @@ export function hiddenRead(command, output, fs, home = os.homedir()) {
     const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
     const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
     const inError = inErrors.length > 0;
-    const under = (p, dir) => p === dir || p.startsWith(dir + path.sep);
+    const under = (p, dir) => p === dir || p.startsWith(dir + posix.sep);
     const hits = [];
     for (const p of inError ? inErrors : reads) {
         const folder = fs.denyRead.find((d) => under(p, d));
