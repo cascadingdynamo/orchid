@@ -89,7 +89,9 @@ The settings are built in `src/authority/sandbox.ts`:
     other denied files and folders made or replaced while a sandbox runs
     ([#328](https://github.com/cascadingdynamo/orchid/issues/328));
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
-    Claude Code itself needs;
+    Claude Code itself needs, and, read-only, `~/.claude/skills` and the folders of the plugins the
+    session loads (only inside `plugins/cache`, `plugins/marketplaces` or `plugins/synced`), so
+    skills' bundled scripts run. Plugin data, the plugin lists and every other part stay hidden;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
     `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
@@ -99,7 +101,18 @@ The settings are built in `src/authority/sandbox.ts`:
   - your `agentSandbox.extraDenyRead` paths.
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder.
+  write there seems to work but never reaches the real folder. When a command fails with "No such
+  file" on a hidden path, the ledger records it (`sandbox.hidden_read`). The path is taken from the
+  error line itself when it names one, so a failure elsewhere is not blamed on a hidden path the
+  command only wrote to. The record says whether the hit is confirmed: the command itself names
+  the path (or a folder above it inside the hidden one), the command failed, and its error line
+  names that path. A path that only appears in what a command printed (a file it showed, a web
+  page, a log) is text the agent does not control, so it is recorded and nothing more. A path in
+  `~/.claude` that the command names gets the agent a note that the file may exist, so a skill's
+  hidden script does not read as "not installed". A confirmed hit in a credential folder is posted
+  to #alerts once per folder, remembered in the ledger across restarts, and says whether the
+  command tried to read or to write there (a redirect or `tee` target is a write). Other hidden
+  paths are only recorded.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
     `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a

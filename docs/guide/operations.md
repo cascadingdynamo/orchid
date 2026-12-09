@@ -144,7 +144,12 @@ like every command `orchid run` runs for an agent. `orchid sandbox show <name> <
 The supervisor answers each Bash call itself. Allowed, for the orchestrator and workers alike:
 
 - Orchid itself, and the programs in `orchestratorBash` or `workerBash` (and `skillBash` while
-  a skill runs), with any arguments.
+  a skill that bundles code runs: a scripts or bin folder, or a script or executable beside its
+  SKILL.md; a skill whose folder Orchid cannot find keeps `skillBash`, and one the session did not
+  report loading gets none), with any arguments. A bare skill name is the user's skill before the
+  project's, as in Claude Code; Orchid's and plugins' skills go by `<plugin>:<skill>` only. A skill runs from its Skill call until the orchestrator's
+  turn ends, or for 10 minutes in a worker. Keep read-only programs out of these lists: listed,
+  they lose the argument checks below.
 - Read-only programs, with the arguments that keep them read-only: grep, rg (not `--pre`),
   head, tail, wc, cat, ls, find (not `-exec`, `-ok`, `-delete`, `-fprint`), diff, cmp, comm, jq,
   sort (ordering options only), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`),
@@ -186,10 +191,20 @@ place of an installed skill such as Superpowers.
   `.claude/skills/` directly is refused.
 - A project keeps at most `skills.cap` (default 10) of its own skills. Past that, merge
   (`orchid skill merge <from> <into>`) or retire one first.
+- `orchid skills` (and `/orchid skills`) lists the skills and plugins the last supervised session
+  loaded, as its init message reported them. With no session yet it reads the disk and says the list
+  is a guess. A skill turned off with `skillOverrides` is not listed. MCP servers that failed to start
+  and plugins that did not load cleanly get one alert when they change, and a line each in
+  `orchid doctor`.
 - `orchid skills --usage` lists every skill with its source and how often agents used it. A
   skill you type as `/name` yourself is not counted (Claude Code does not run hooks for it).
-- A project skill or plugin nobody used for `skills.retireAfterDays` (default 30) gets one
-  question: retire it?
+- A skill Orchid added through an approved proposal gets one question when Orchid has seen no sign
+  of use for `skills.retireAfterDays` (default 30). Signs of use are Skill calls, files written
+  under it, or an update. The question shows what the skill is for, what Orchid saw, what is recalled
+  about it, and what Orchid cannot see (a `/name` you type). Orchid recommends keeping it, and once
+  you answer it never asks about that skill again. Plugins, your own skills (in `~/.claude/skills`
+  or written into the project by you, `orchid-` name or not) and Orchid's bundled skills are never
+  offered: retire one yourself with `orchid skill retire`.
 - `orchid skill retire <name> --reason "..."` asks first. Approved, a project skill's folder and
   its residue move to the archive; a plugin is turned off for the project (`enabledPlugins`),
   its own files untouched. Residue is what the skill left: its usual output folders (such as

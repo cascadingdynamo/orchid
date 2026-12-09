@@ -41,7 +41,7 @@ describe("1a: agents are told apart by the OS, not the environment or the lock",
 
 const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
 function rawWrite(repo: string, sql: string, ...args: (string | number | null)[]) {
-  const db = new Database(path.join(repo, ".orchid", "orchid.db"));
+  const db = new Database(path.join(repo, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 });
   db.prepare(sql).run(...args);
   db.close();
 }

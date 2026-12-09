@@ -11,6 +11,7 @@ import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES, type UsageConfig } from "./streams/usage-config.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
+import type { GateName } from "./ledger/gate-names.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/index.js";
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } from "./authority/sandbox.js";
@@ -236,7 +237,9 @@ export interface OrchidConfig {
   };
   /**
    * Programs a session may run with Bash while it is using a skill (up to 10 minutes after the
-   * Skill call), on top of its role's list. Projects add the commands their own skills run.
+   * Skill call), on top of its role's list. Projects add the commands their own skills run. A
+   * listed program runs with any arguments, so a read-only program (ls, grep, find...) belongs
+   * here only if a skill needs arguments the read-only check refuses.
    */
   skillBash: string[];
   /** Code health: budgets per metric, and ratchets for code already outside them (src/maintenance/health.ts). */
@@ -323,7 +326,9 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   hookCommand: "orchid",
   boundaryMinFraction: 0.15,
   orchestratorBash: ["git"],
-  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
+  // No read-only program (ls, cat, grep, find...) in these lists: every agent already runs them with
+  // safe arguments, and a listed program runs with any arguments, which drops that check (#279).
+  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make"],
   allowedTools: [],
   allowApiBilling: false,
   apiBudget: { monthlyUsd: 0 },
@@ -333,7 +338,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   checks: DEFAULT_CHECKS,
   pools: { test: 2, heavy: 1 },
   updates: { pluginReload: "idle" },
-  skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
+  skillBash: ["node", "npx", "python3", "python"],
   requiredPlugins: [],
   attribution: DEFAULT_ATTRIBUTION,
   discord: { showAgentImages: true },
@@ -629,7 +634,7 @@ export function configPaths(config: OrchidConfig): [string, string][] {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution", "evidence_command"]);
+export const WARN_BY_DEFAULT: ReadonlySet<GateName> = new Set<GateName>(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution", "evidence_command"]);
 
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
@@ -637,13 +642,13 @@ export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "
  * points the verifier has not checked (the first self-run went past 1,199 warn-mode warnings).
  * Past these, only the owner decides, through a question; an agent's reason does not count.
  */
-export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete", "selfcheck", "close_verify"]);
+export const BLOCK_BY_DEFAULT: ReadonlySet<GateName> = new Set<GateName>(["delete", "selfcheck", "close_verify"]);
 
 /** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). Checked before WARN_BY_DEFAULT, so one a project turns on still stays advisory. */
-export const OFF_BY_DEFAULT: ReadonlySet<string> = new Set(["redo_better"]);
+export const OFF_BY_DEFAULT: ReadonlySet<GateName> = new Set<GateName>(["redo_better"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
-export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
+export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: GateName): Enforcement {
   const own = gate && config.gates?.[gate];
   if (own) return own;
   if (gate && BLOCK_BY_DEFAULT.has(gate)) return "block";

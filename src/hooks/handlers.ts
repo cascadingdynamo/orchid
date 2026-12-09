@@ -1,5 +1,6 @@
 import { HOOK_EVENTS, type HookName } from "./hook-set.js";
 import { execGit } from "../git/daemon-git.js";
+import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
 import { workerStartRefusal } from "../actors/index.js";
@@ -11,6 +12,7 @@ import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, den
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
+import { skillNameOf } from "../skills/skills.js";
 import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
@@ -359,7 +361,7 @@ function docReadGuard(payload: HookPayload, ctx: HookContext): HookResult | unde
   const root = checkoutRoot(file, ctx.project.paths.root);
   const advice = readAdvice(root, ctx.config.docs, file);
   if (!advice) return undefined;
-  const event = { gate: "doc_read", file: relPath(file, root), lines: advice.lines, agent: agent?.id ?? null };
+  const event = { gate: "doc_read", file: relPath(file, root), lines: advice.lines, agent: agent?.id ?? null } satisfies GateEventPayload;
   const how = `Read only the section you need with offset and limit, or run \`${ctx.config.hookCommand} docs find <topic>\`.`;
   if (mode === "block" || mode === "strict") {
     ctx.project.ledger.logEvent("gate.blocked", event, "hook");
@@ -526,7 +528,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
 
   // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
   if (tool === "Skill") {
-    const name = String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0];
+    const name = skillNameOf(input);
     if (name) recordSkillUse(ctx.project.ledger, name, payload.agent_id ?? payload.session_id);
   }
   if ((tool === "Write" || tool === "Edit" || tool === "MultiEdit") && input.file_path) {
@@ -659,7 +661,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const kind = unwrappedKind(command, ctx.config);
     if (kind) {
       const agent = hookAgent(payload, ctx);
-      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
+      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null } satisfies GateEventPayload;
       if (gateMode(ctx.config, "unwrapped_run") === "block") {
         ctx.project.ledger.logEvent("gate.blocked", event, "hook");
         return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));

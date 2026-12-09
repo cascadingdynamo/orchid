@@ -34,6 +34,7 @@ export class Project {
         this.ledger.close();
     }
     reconcile() {
+        this.ledger.flushMalformed();
         return reconcile(this.ledger, this.worktrees, this.sessions);
     }
     /** Read the ledger, optionally reconciling first, and refresh STATE.md. */

@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { prepareSecretsFile } from "../setup/env.js";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { agentReach, projectWritable, type PlanInput } from "../authority/sandbox.js";
 import { latestSnapshots } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
@@ -12,6 +12,7 @@ import { lastVerified } from "../authority/real-base.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
+import { readLoaded } from "../skills/skills.js";
 
 /**
  * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
@@ -21,29 +22,31 @@ import { orchidRoot } from "../update/update.js";
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
 /**
- * The sandbox plan for the project, made the one way every session and command gets it: the
- * secrets file is made first when it is not there (prepareSecretsFile, #303 review B3), so the
- * sandbox has a real file to mask: for a read-deny path that is not there it mounts nothing.
- * Nothing else in src/ asks for a plan: a guard in test/setup/secrets-file-ready.test.ts.
- * `opts` go to the plan as they are, such as the plugin folders a session loads (#296).
+ * What every session's sandbox plan is made from (#317): the project, its config, and the plugin folders
+ * the last session reported loading, shown to commands so a skill's scripts run (#264, #266).
  */
-export function planSandbox(root: string, config: OrchidConfig, support: SandboxSupport, env: NodeJS.ProcessEnv = process.env, opts: PlanOptions = {}): SandboxPlan {
-  const extraWrite = config.agentSandbox.extraWrite ?? [];
-  prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
-  return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, ...opts });
+export function sandboxInput(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env): PlanInput {
+  const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
+  return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins };
 }
 
-/** What a caller of planSandbox adds to the plan. */
-export interface PlanOptions {
-  /** The plugin folders the session loads (its init message), read-only to agents (#296). */
-  plugins?: string[];
-  /** A worker session's own place, cache, temp folder and socket (#106): workerSandbox. */
-  session?: SessionSandbox;
+/**
+ * The sandbox plan for the project, made the one way every session and command gets it: the
+ * orchestrator's plan, its refresh and each worker's (with its own `session`). The secrets file is
+ * made first when it is not there (prepareSecretsFile, #303 review B3), so the sandbox has a real
+ * file to mask: for a read-deny path that is not there it mounts nothing. The plan is built from
+ * sandboxInput, so none of them drops the loaded plugins (#296). Nothing else in src/ asks for a
+ * plan: guards in test/setup/secrets-file-ready.test.ts and test/supervisor/session-start.test.ts.
+ */
+export function planSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env, session?: SessionSandbox): SandboxPlan {
+  const extraWrite = config.agentSandbox.extraWrite ?? [];
+  prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
+  return sandboxPlan({ ...sandboxInput(root, config, support, ledger, env), session });
 }
 
 /** Set the project up for a sandboxed session and say how agents will run. */
-export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger?: Ledger, env: NodeJS.ProcessEnv = process.env, opts: PlanOptions = {}): SandboxPlan {
-  const plan = planSandbox(root, config, support, env, opts);
+export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger?: Ledger, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
+  const plan = planSandbox(root, config, support, ledger, env);
   if (plan.mode !== "sandboxed") return plan;
   for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   // With a forge, the place starts from main as last verified with it (#89); the daemon verifies
@@ -51,7 +54,7 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
   ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-  return planSandbox(root, config, support, env, opts);
+  return planSandbox(root, config, support, ledger, env);
 }
 
 /**
@@ -59,9 +62,9 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
  * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
  * ignores a missing allowWrite path).
  */
-export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
+export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
   // Through planSandbox like every other plan, so the secrets file is there before each worker's sandbox too.
-  const plan = planSandbox(root, config, support, env, { session });
+  const plan = planSandbox(root, config, support, ledger, env, session);
   if (plan.mode !== "refused") for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   if (plan.mode === "restricted") mkdirSync(session.tmp, { recursive: true });
   return hideOtherCaches(plan, root, session.cache);

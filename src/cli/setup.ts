@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import type { Command } from "commander";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
+import { lastLoaded } from "../skills/last-loaded.js";
 import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
 import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
@@ -218,7 +219,8 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
       } catch {
         // runDoctor reports it (the "Secrets file" check).
       }
-      const checks = runDoctor({ root: gitRoot(deps.cwd), env, shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin") });
+      const root = gitRoot(deps.cwd);
+      const checks = runDoctor({ root, env, shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"), loaded: root ? lastLoaded(root, deps.env) : undefined });
       deps.out(opts.json ? JSON.stringify(checks, null, 2) : formatChecks(checks));
       if (checks.some((c) => c.level === "fail")) setExit(1);
     });

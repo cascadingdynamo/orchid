@@ -1,4 +1,3 @@
-import { taskFromRow } from "./ledger.js";
 import { STREAM_STATUSES, TASK_STATUSES } from "./schema.js";
 import { taskOrder } from "./rank.js";
 /**
@@ -67,7 +66,7 @@ export function contextTasks(ledger, options = {}) {
     const rows = ledger.db.prepare(SELECTION_SQL).all(options.recent ?? RECENT_FINISHED);
     const picked = rows.map((r) => {
         const { grp, ...row } = r;
-        return { grp, task: taskFromRow(row) };
+        return { grp, task: ledger.taskFromRow(row) };
     });
     // Every unfinished task, inbox ideas too, so priority inheritance sees all of them.
     const order = taskOrder(picked.filter((p) => p.grp === ACTIVE || p.grp === INBOX).map((p) => p.task));
@@ -145,7 +144,7 @@ export function listTaskPage(ledger, q) {
     const total = Number(ledger.db.prepare(`SELECT COUNT(*) AS n FROM tasks ${clause}`).get(...params).n);
     const limit = q.limit ?? -1;
     const rows = ledger.db.prepare(`SELECT * FROM tasks ${clause} ORDER BY seq, id LIMIT ? OFFSET ?`).all(...params, limit, q.offset ?? 0);
-    return { tasks: rows.map(taskFromRow), total };
+    return { tasks: rows.map((r) => ledger.taskFromRow(r)), total };
 }
 /**
  * Every roadmap reference any task ever had, once each: roadmap gaps are judged against all of

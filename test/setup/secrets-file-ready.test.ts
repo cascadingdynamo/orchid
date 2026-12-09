@@ -79,7 +79,7 @@ describe("every sandbox plan is made after the secrets file is there", () => {
     stubHome(home);
     const file = path.join(tempDir(), "secrets", "orchid.env");
     const root = tempDir();
-    planSandbox(root, DEFAULT_CONFIG, { supported: false, missing: ["bwrap"], reason: "no bwrap" }, { HOME: home, ORCHID_ENV_FILE: file });
+    planSandbox(root, DEFAULT_CONFIG, { supported: false, missing: ["bwrap"], reason: "no bwrap" }, undefined, { HOME: home, ORCHID_ENV_FILE: file });
     expect(existsSync(file)).toBe(true);
   });
 
@@ -91,7 +91,7 @@ describe("every sandbox plan is made after the secrets file is there", () => {
     const root = tempDir();
     const w = tempDir();
     const session = { place: path.join(w, "place"), socket: path.join(w, "s.sock"), cache: path.join(w, "cache"), tmp: path.join(w, "tmp") };
-    workerSandbox(root, DEFAULT_CONFIG, { supported: false, missing: ["bwrap"], reason: "no bwrap" }, session, { HOME: home, ORCHID_ENV_FILE: file });
+    workerSandbox(root, DEFAULT_CONFIG, { supported: false, missing: ["bwrap"], reason: "no bwrap" }, session, undefined, { HOME: home, ORCHID_ENV_FILE: file });
     expect(existsSync(file)).toBe(true);
   });
 

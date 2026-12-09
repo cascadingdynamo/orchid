@@ -5,7 +5,7 @@ import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../conf
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
-import { listSkills } from "../skills/skills.js";
+import { listSkills, type SessionLoaded } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
 import { modeText } from "../streams/usage-hold.js";
@@ -17,6 +17,7 @@ import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
 import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -57,6 +58,8 @@ export interface DoctorOptions {
   orchidPlugin?: string;
   /** The platform the sandbox check reads (default this one). */
   platform?: NodeJS.Platform;
+  /** What the last supervised session loaded (readLoaded): its failed MCP servers and plugin errors get a line each (#266). */
+  loaded?: SessionLoaded;
   /** CPU threads (os.cpus().length) and total memory in MB the test-slot recommendation reads (default this machine's). */
   threads?: number;
   totalMb?: number;
@@ -465,11 +468,24 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };
     }),
+    withConfig("Last session", () => loadedChecks(o.loaded)),
   ];
 }
 
 export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
   return runSteps(projectSteps(o));
+}
+
+/** One line per MCP server that failed and per plugin that did not load cleanly in the last session (#266). */
+export function loadedChecks(loaded: SessionLoaded | undefined): Check[] {
+  if (!loaded) return [];
+  const when = `${loaded.at.slice(0, 16).replace("T", " ")} UTC`;
+  return [
+    ...loaded.mcpServers
+      .filter((m) => m.status === "failed")
+      .map((m): Check => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with \`claude mcp get ${quote(m.name)}\`, or \`/mcp\` in a claude session.` })),
+    ...loaded.pluginErrors.map((e): Check => ({ name: `Plugin ${e.plugin}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${e.message || e.type}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
+  ];
 }
 
 /**
