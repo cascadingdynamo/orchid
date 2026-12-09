@@ -87,24 +87,24 @@ const DISABLED_TITLE: Record<Exclude<PageAccess, "act">, string> = {
 };
 
 /**
- * The state button. Read-only it still shows the state, disabled. The reason and the next change
- * (#415: "Idle outside working hours; work starts again Mon 09:00.") are the button's own tooltip
- * and part of its label, so no second place on the page repeats the state.
+ * The state button. Read-only it still shows the state, disabled. The reason (#415: "Idle outside
+ * working hours; work starts again Mon 09:00.") is part of its accessible label; the next change
+ * shows as the last badge of the health row (dashboard-view.ts hoursBadge), so it is visible on
+ * any screen and updates on read-only pages too.
  */
 function controlHtml(p: ProjectView, canStop: boolean, access: PageAccess): string {
   if (!p.control) return "";
   const s = STATE_TEXT[p.control];
   const reason = p.reason ? escape(p.reason) : "";
   if (access !== "act") {
-    const title = reason ? `${reason} ${DISABLED_TITLE[access]}.` : DISABLED_TITLE[access];
-    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="${title}"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
+    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="${DISABLED_TITLE[access]}"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
   }
   const menu = canStop
     ? `<button class="car" type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${CARET}</button></div>` +
       '<div class="menu" role="menu" hidden><button role="menuitem" type="button" data-action="stop">Stop Orchid…<small>Stops agents, saves their work, and exits. Asks first.</small></button></div>'
     : "</div>";
   // The notice for a refused action lies over the page under the button, so showing it moves nothing.
-  return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" aria-label="${s.label}${reason ? `. ${reason}` : ""}"${reason ? ` title="${reason}"` : ""}><span class="lamp"></span><span class="lbl">${s.text}</span></button>${menu}<p class="note" role="status" hidden></p></div>`;
+  return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" aria-label="${s.label}${reason ? `. ${reason}` : ""}"><span class="lamp"></span><span class="lbl">${s.text}</span></button>${menu}<p class="note" role="status" hidden></p></div>`;
 }
 
 /** What one update swaps in: the regions, as HTML, plus what the page sets itself. */
@@ -263,9 +263,8 @@ function apply(v){
     swap(sec.querySelector('[data-region=waiting]'),p.waiting);
     swap(sec.querySelector('[data-region=streams]'),p.streams);
     const st=sec.querySelector('.state');
-    const why=p.reason||'';
-    if(st&&p.control&&(st.dataset.state!==p.control||(st.getAttribute('title')||'')!==why)&&!st.disabled){st.dataset.state=p.control;st.querySelector('.lbl').textContent=STATE[p.control][0];st.setAttribute('aria-label',STATE[p.control][1]+(why?'. '+why:''));if(why)st.setAttribute('title',why);else st.removeAttribute('title')}
-    else if(st&&p.control&&st.disabled&&st.dataset.state!==p.control){st.dataset.state=p.control;st.querySelector('.lbl').textContent=STATE[p.control][0]}
+    const label=p.control?STATE[p.control][1]+(p.reason?'. '+p.reason:''):'';
+    if(st&&p.control&&(st.dataset.state!==p.control||(!st.disabled&&st.getAttribute('aria-label')!==label))){st.dataset.state=p.control;st.querySelector('.lbl').textContent=STATE[p.control][0];if(!st.disabled)st.setAttribute('aria-label',label)}
   }
   const q=document.querySelector('[data-region=queue]');if(q&&v.queue!==null&&q.textContent!==v.queue)q.textContent=v.queue;
   document.querySelectorAll('.st').forEach(r=>{const k=keyOf(r);if(opened.has(k))setOpen(r,true);if(k===refocus&&document.activeElement!==r)r.focus()});

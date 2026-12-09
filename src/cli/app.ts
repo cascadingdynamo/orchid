@@ -521,7 +521,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         opts.task ??= opts.verify ?? opts.reproduce;
       }
       // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root)) : undefined;
+      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root), opts.kind) : undefined;
       if (idle) {
         p.ledger.logEvent("idle.refused", { what: "starting a worker" });
         deps.err(idle);

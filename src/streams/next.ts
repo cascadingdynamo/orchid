@@ -206,12 +206,18 @@ export function suggestName(ledger: Ledger, task: Pick<Task, "title" | "roadmap_
 /** The wait reason when nothing is left: where src/streams/roadmap-done.ts checks whether the roadmap is done. */
 export const ROADMAP_MAY_BE_DONE = "Nothing is ready. The roadmap may be done.";
 
-export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string): NextResult {
+/**
+ * `throughHours`: judge as if a working-hours Idle were not on. Only checkRoadmapDone asks this, to
+ * see whether the roadmap is done while the schedule's Idle holds (#415): Maintenance replaces
+ * that Idle, and the Idle's own "wait" would otherwise hide that the roadmap is done. nextWork
+ * writes nothing, so asking starts nothing.
+ */
+export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string, options: { throughHours?: boolean } = {}): NextResult {
   // Idle (src/actors/idle.ts): nothing new starts, so there is nothing next until the owner resumes.
   // In Maintenance, the roadmap-done Idle (#130, #415), reproduced bug and security fixes still come next; everything else waits.
   const fixOnly = fixesAllowed(ledger);
   const idle = fixOnly ? undefined : idleStatus(ledger, config);
-  if (idle?.idle) {
+  if (idle?.idle && !(options.throughHours && idle.idle.by === HOURS)) {
     const until = idle.idle.by === HOURS && idle.untilText ? `until working hours start at ${idle.untilText}, or the owner resumes` : "until the owner resumes";
     return { action: "wait", reason: `Orchid is idle${idle.idle.by === HOURS ? " outside working hours" : ""}: no new development ${until}. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
   }
