@@ -372,6 +372,13 @@ const REDIRECT = /[0-9&]?>>?\|?\s*\S+/g;
 /** A `tee` and its arguments, up to the end of its command. */
 const TEE = /(?<![\w.\-/])tee\b[^|;&<>\n]*/g;
 
+/**
+ * Path functions for judging what the sandbox sees. The OS sandbox exists only on Linux and macOS
+ * (sandboxSupport), so its paths and the commands inside it are POSIX on every host: judging them with
+ * the host's `path` would turn `/home/u/x` into `C:\\home\\u\\x` on Windows and match nothing (#317, class 4).
+ */
+const posix = path.posix;
+
 /** A path the sandbox hid from a command (hiddenRead). */
 export interface HiddenHit {
   path: string;
@@ -399,7 +406,7 @@ export interface HiddenHit {
 export function hiddenRead(command: string, output: string, fs: { denyRead: string[]; allowRead: string[] }, home = os.homedir()): HiddenHit | undefined {
   const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
   if (!errors.length) return undefined;
-  const expand = (word: string) => path.resolve(word.startsWith("~") ? path.join(home, word.slice(1)) : word);
+  const expand = (word: string) => posix.resolve(word.startsWith("~") ? posix.join(home, word.slice(1)) : word);
   // $HOME and ${HOME}, bare or in quotes, become `~/`, never the home path itself: a home with a space,
   // quote or other path-word break would lose the read. expand() joins the real home later. Plain text,
   // no quote tracking: it may over-match, which only alerts more (#321 tracks reading quoting properly).
@@ -409,7 +416,7 @@ export function hiddenRead(command: string, output: string, fs: { denyRead: stri
   const reads = (cmd.replace(REDIRECT, " ").replace(TEE, " ").match(PATH_WORDS) ?? []).map(expand);
   const inErrors = errors.flatMap((l) => l.match(PATH_WORDS) ?? []).map(expand);
   const inError = inErrors.length > 0;
-  const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
+  const under = (p: string, dir: string) => p === dir || p.startsWith(dir + posix.sep);
   const hits: HiddenHit[] = [];
   for (const p of inError ? inErrors : reads) {
     const folder = fs.denyRead.find((d) => under(p, d));

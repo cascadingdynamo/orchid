@@ -832,7 +832,7 @@ export class Supervisor {
     if (!hit) return undefined;
     const confirmed = hit.named && hit.inError && ctx.failed;
     this.ledger.logEvent("sandbox.hidden_read", { path: hit.path, folder: hit.folder, agent: ctx.agent, access: hit.access, confirmed }, "supervisor");
-    const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.sep);
+    const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.posix.sep); // hit.path is a sandbox (POSIX) path
     const credential = credentialPaths(this.ownEnv()).find((c) => under(hit.path, c));
     if (credential) {
       const key = HIDDEN_CREDENTIAL_KEY + credential;
