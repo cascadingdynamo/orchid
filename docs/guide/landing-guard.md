@@ -44,7 +44,9 @@ and git aliases (from `-c alias.x=...` or the repository's config, `!` aliases t
 is known as the OS finds it: `git.exe` and `GIT` are git, `orchid.cmd` is Orchid (#180). Git's own
 options are read as git reads them (src/authority/git-args.ts): one that takes a value, like
 `--attr-source <tree>`, takes the next word, and a relative `--git-dir` or `--work-tree` is read
-from the last `-C`, as git does (#164).
+from the last `-C`, as git does (#164). Git the hook runs to read a command (its remote's URL, its
+config, its HEAD) takes only where the command works, never its `-c` or variables, and never
+fetches a missing object from a promisor remote the repository names (#240, PR #283).
 
 It follows where each command runs: `cd`, `cd -`, `pushd` and `popd`, and a subshell's or a
 pipeline part's `cd` stays inside it. Only bash's own `cd` moves it: `/usr/bin/cd`, `CD` and

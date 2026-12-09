@@ -95,13 +95,15 @@ describe("git processes per session launch and per judged command (#284, #193)",
     places.forEach((p, i) => t.ledger.registerAgent({ id: `w${i}`, role: "worker", session_id: `sub-${i}`, worktree_path: p }));
     const ask = t.runner.current!.options.canUseTool!;
     await ask("Bash", { command: "ls" }, { agentId: "sub-0" });
-    // Three places (two streams and the orchestrator's), none changed: was 28 git.
+    // Three places (two streams and the orchestrator's), none changed: was 28 git. Until an index
+    // settles (the last write-tree rewrote it), each place also reads it once for gitlinks
+    // (dropGitlinks, PR #283): three git each.
     const worker = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
-    expect(worker.length, worker.join("\n")).toBeLessThanOrEqual(2 * 3 + 3);
+    expect(worker.length, worker.join("\n")).toBeLessThanOrEqual(3 * 3 + 3);
     // The head the destructive-command checks judge against is asked of git every time, never cached.
     expect(worker.filter((c) => c.endsWith("rev-parse --verify -q HEAD^{commit}"))).toHaveLength(1);
     const orchestrator = await gitsOf(() => ask("Bash", { command: "ls" }, {}));
-    expect(orchestrator.length, orchestrator.join("\n")).toBeLessThanOrEqual(2 * 3 + 3);
+    expect(orchestrator.length, orchestrator.join("\n")).toBeLessThanOrEqual(3 * 3 + 3);
     // Once the indexes have settled, an unchanged place is one git (ls-files): no add, no write-tree,
     // on every git version (racily clean entries made git 2.56 rewrite the index on each add).
     const steady = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
@@ -142,9 +144,11 @@ describe("git processes per session launch and per judged command (#284, #193)",
     await t.supervisor.start();
     const ask = t.runner.current!.options.canUseTool!;
     await ask("Bash", { command: "git status" }, {});
-    // Was 11 git.
+    // Was 11 git; one more (the gitlink read) until the index settles, and none of the snapshot's once it has.
     const again = await gitsOf(() => ask("Bash", { command: "git status" }, {}));
-    expect(again.length, again.join("\n")).toBeLessThanOrEqual(5);
+    expect(again.length, again.join("\n")).toBeLessThanOrEqual(6);
+    const steady = await gitsOf(() => ask("Bash", { command: "git status" }, {}));
+    expect(steady.filter((c) => /ls-files -z --stage|write-tree/.test(c)), steady.join("\n")).toEqual([]);
     await t.supervisor.stop();
   });
 });

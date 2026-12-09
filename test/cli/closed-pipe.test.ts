@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -29,13 +30,13 @@ describe("orchid with an output pipe that closes early", () => {
     expect(r.other).not.toContain("EPIPE");
     expect(r.other).toBe("");
     expect(r.code).toBe(141);
-  }, 30_000);
+  }, budget(30_000, "starts the orchid CLI as a child process through tsx"));
 
   it("exits quietly when stderr closes", async () => {
     const r = await runWithClosedPipe("stderr", "no-such-command");
     expect(r.other).not.toContain("EPIPE");
     expect(r.code).not.toBeNull();
-  }, 30_000);
+  }, budget(30_000, "starts the orchid CLI as a child process through tsx"));
 });
 
 /**
@@ -79,5 +80,5 @@ describe("orchid supervise with a closed stdout", () => {
     child.kill("SIGTERM");
     await new Promise((r) => child.on("close", r));
     expect(err).not.toContain("EPIPE");
-  }, 40_000);
+  }, budget(40_000, "starts orchid supervise as a child process and waits for its log"));
 });

@@ -1,5 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -14,6 +14,7 @@ import { loadConfig } from "../config.js";
 import { askIntent, foundInRepo } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
+import { fromGit } from "../git/reported-path.js";
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk = (question, options) => new Promise((resolve) => {
     let muted = false;
@@ -55,7 +56,7 @@ function askOwnerIntent(root, deps, input) {
 }
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     }
     catch {
         return undefined;
@@ -180,7 +181,7 @@ export function registerSetupCommands(program, deps, setExit) {
             return;
         }
         if (opts.apply) {
-            requireOwner(callerOf(deps.env), "adopt.apply");
+            requireOwner(callerOf(deps), "adopt.apply");
             const r = applyAdopt(root);
             if (r.copied.length)
                 deps.out(`Applied: ${r.copied.join(", ")}.`);

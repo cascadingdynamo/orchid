@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { measureRework } from "../streams/rework.js";
 import type { MeasureTask } from "./task.js";
+import { programPath } from "../fs/program.js";
+import { windowsProgram } from "../shell/system-program.js";
 
 /**
  * Grade a finished run the same way for every arm (#107). The run's working tree is copied to a
@@ -67,7 +69,7 @@ export function gradeEnv(parent: NodeJS.ProcessEnv, home: string, tmp: string): 
 function killGroup(pid: number | undefined): void {
   if (!pid) return;
   try {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+    if (process.platform === "win32") spawnSync(windowsProgram("System32\\taskkill.exe"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
     else process.kill(-pid, "SIGKILL");
   } catch {
     // Already gone.
@@ -81,7 +83,7 @@ export function runTest(command: string[], cwd: string, env: NodeJS.ProcessEnv, 
     let out = "";
     let timedOut = false;
     let settled = false;
-    const child = spawn(cmd === "node" ? process.execPath : cmd!, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(cmd === "node" ? process.execPath : programPath(cmd!), args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const finish = (exit: number | null) => {
       if (settled) return;
       settled = true;

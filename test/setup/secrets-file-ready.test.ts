@@ -6,7 +6,7 @@ import { orchidEnvFile } from "../../src/setup/user-paths.js";
 import { prepareSecretsFile } from "../../src/setup/env.js";
 import { planSandbox, workerSandbox } from "../../src/supervisor/sandboxing.js";
 import { stubHome, tempDir } from "../helpers.js";
-import { fileIdentity } from "../../src/fs/identity.js";
+import { expectSameFile, knownIdentity } from "../same-file.js";
 
 /**
  * #303 review (round 3, B3's creation half): the secrets file is there before any sandbox starts.
@@ -40,10 +40,10 @@ describe("prepareSecretsFile", () => {
     const file = orchidEnvFile(env, process.platform, home);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, "DISCORD_TOKEN=kept\n", { mode: 0o600 });
-    const ino = fileIdentity(file);
+    const ino = knownIdentity(file);
     prepareSecretsFile(env, home);
     expect(readFileSync(file, "utf8")).toBe("DISCORD_TOKEN=kept\n");
-    expect(fileIdentity(file)).toBe(ino);
+    expectSameFile(ino, file);
   });
 
   it("makes ORCHID_ENV_FILE's own folder when it is Orchid's", () => {

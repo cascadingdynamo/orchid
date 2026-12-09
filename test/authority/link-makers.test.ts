@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkS
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { programHardLinks, programWrites, WRITERS, type Arg } from "../../src/authority/writes.js";
-import { fileIdentity } from "../../src/fs/identity.js";
+import { knownIdentity } from "../same-file.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -79,7 +79,7 @@ function links(dir: string): Set<string> {
     const st = lstatSync(path.join(dir, rel));
     if (st.isSymbolicLink()) out.add(`${rel} -> ${readlinkSync(path.join(dir, rel))}`);
     else if (st.isDirectory()) for (const name of readdirSync(path.join(dir, rel))) visit(path.join(rel, name));
-    else if (st.nlink > 1) out.add(`${rel} #${fileIdentity(path.join(dir, rel), { lstat: true }) ?? "?"}`);
+    else if (st.nlink > 1) out.add(`${rel} #${knownIdentity(path.join(dir, rel), { lstat: true })}`);
   };
   for (const name of readdirSync(dir)) visit(name);
   return out;
@@ -110,6 +110,7 @@ const CASES: Record<string, string[][]> = {
   shred: [["f2"]],
   truncate: [["-s0", "f2"]],
   touch: [["r"]],
+  mkdir: [["r"], ["-p", "out/r"]],
   dd: [["if=f", "of=r"]],
   sed: [["-i", "s/f/g/", "f2"]],
   perl: [["-i", "-pe", "s/f/g/", "f2"]],
@@ -145,7 +146,7 @@ const RELOCATE: Record<string, string[][]> = {
 
 /** The rest of the table, and why none puts a link's text in another folder. */
 const NO_RELOCATION: Record<string, string> = {
-  tee: "writes content", rm: "removes", unlink: "removes", shred: "writes content", truncate: "writes content", touch: "makes an empty file",
+  tee: "writes content", rm: "removes", unlink: "removes", shred: "writes content", truncate: "writes content", touch: "makes an empty file", mkdir: "makes a folder",
   dd: "writes content", sed: "writes content", perl: "writes content", ed: "writes content", ex: "writes content", sort: "writes content",
   uniq: "writes content", find: "a runner: its commands' marks are checked through RUNNERS", fd: "a runner: its command's marks come through the same reading (writes.ts fdRead)", fdfind: "fd, by its Debian name", tree: "writes content", zip: "writes an archive",
   xxd: "writes content",

@@ -6,6 +6,7 @@ import { JobQueue } from "../../src/jobs/queue.js";
 import { checkPlan } from "../../src/ledger/gates.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
   const out: string[] = [];
@@ -104,7 +105,7 @@ describe("task gates in block mode", () => {
     l = ledger();
     expect(l.listEvents({ kind: "gate.blocked" }).length).toBeGreaterThanOrEqual(4);
     l.close();
-  });
+  }, budget(30_000, "walks one task through every gate: 20 orchid commands, about 300 git processes (20 s p95, 54 s once on Windows CI)"));
 
   it("records a self-check but says it can't tell it is complete when git can't list the branch's docs (#308)", async () => {
     const repo = repoWith("block");

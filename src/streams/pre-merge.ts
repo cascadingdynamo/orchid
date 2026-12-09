@@ -1,5 +1,4 @@
-import { execGit } from "../git/daemon-git.js";
-import { changedFiles, REFETCH } from "../git/gate-read.js";
+import { blobAt, changedFiles, commitAt, mergeBase, REFETCH } from "../git/gate-read.js";
 import type { OrchidConfig } from "../config.js";
 import type { DocArea } from "../docs/docs-config.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -15,14 +14,6 @@ import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
  * (land.ts); ordinary PRs are unchanged, and every stream still gets the post-merge review.
  */
 
-function gitOut(root: string, args: string[]): string | undefined {
-  try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The base ref (the remote's first), where the branch at `headSha` left it, and the files it
  * changes since. With `baseSha` (the forge's head of the base, verifiedBase in
@@ -32,8 +23,22 @@ function gitOut(root: string, args: string[]): string | undefined {
  * and what to do. The names are read by the one gate reader (changedFiles, src/git/gate-read.ts).
  */
 export function changedAgainstBase(root: string, config: OrchidConfig, headSha: string, baseSha?: string): { base?: string; from?: string; names: string[]; unlisted?: { why: string; fix: string } } {
-  const base = baseSha ?? [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`].find((r) => gitOut(root, ["rev-parse", "--verify", "-q", r]) !== undefined);
-  const from = base ? gitOut(root, ["merge-base", base, headSha])?.trim() || undefined : undefined;
+  let base = baseSha;
+  if (!base) {
+    for (const ref of [`refs/remotes/${remoteOf(config)}/${baseOf(config)}`, `refs/heads/${baseOf(config)}`]) {
+      const at = commitAt(root, ref);
+      // A base ref git can't read is not "no base": the hold says why (#322).
+      if (!at.ok) return { base: ref, names: [], unlisted: { why: at.why, fix: at.fix } };
+      if (at.out) {
+        base = ref;
+        break;
+      }
+    }
+  }
+  if (!base) return { base, names: [] };
+  const left = mergeBase(root, [base], headSha);
+  if (!left.ok) return { base, names: [], unlisted: { why: left.why, fix: left.fix } };
+  const from = left.out;
   if (!from) return { base, from, names: [] };
   const changed = changedFiles(root, from, headSha);
   return changed.ok ? { base, from, names: changed.out } : { base, from, names: [], unlisted: { why: changed.why, fix: changed.fix } };
@@ -48,9 +53,10 @@ export { REFETCH };
  */
 export function unknownChanges(config: OrchidConfig, headSha: string, c: ReturnType<typeof changedAgainstBase>): { why: string; fix: string } | undefined {
   const base = baseOf(config);
+  // A read git couldn't make first: it says why, where "no base" or "no branch point" would guess.
+  if (c.unlisted) return c.unlisted;
   if (!c.base) return { why: `there is no ${base} to compare it with`, fix: `Fetch ${base} from ${remoteOf(config)}; Orchid tries again on its own.` };
   if (!c.from) return { why: `where ${headSha.slice(0, 7)} left ${base} can't be found`, fix: `Fetch ${base} and the branch again, or merge ${base} into the branch; Orchid tries again on its own.` };
-  if (c.unlisted) return c.unlisted;
   return undefined;
 }
 
@@ -60,13 +66,13 @@ const MAP = "docs/doc-map.json";
  * The doc map's areas at `rev`: none only when git confirms `rev` has no map; a problem when the
  * map can't be read (any other git failure) or won't parse. It fails closed.
  */
-function mapAt(root: string, rev: string): { areas: DocArea[]; problem?: string; broken?: true } {
+function mapAt(root: string, rev: string): { areas: DocArea[]; problem?: string; broken?: true; fix?: string } {
   const at = rev.slice(0, 10);
-  const listed = gitOut(root, ["ls-tree", "--name-only", `${rev}^{commit}`, "--", MAP]);
-  if (listed === undefined) return { areas: [], problem: `${MAP} at ${at} can't be read (git could not list ${at})` };
-  if (!listed.trim()) return { areas: [] };
-  const text = gitOut(root, ["cat-file", "blob", `${rev}:${MAP}`]);
-  if (text === undefined) return { areas: [], problem: `${MAP} at ${at} can't be read (git could not show it)` };
+  const entry = blobAt(root, rev, MAP);
+  if (!entry.ok) return { areas: [], problem: `${MAP} at ${at} can't be read (${entry.why})`, fix: entry.fix };
+  if (entry.out.kind === "absent") return { areas: [] };
+  if (entry.out.kind === "other") return { areas: [], problem: `${MAP} at ${at} is ${entry.out.what}, not a file`, broken: true };
+  const text = entry.out.text;
   try {
     const areas = (JSON.parse(text) as { areas?: unknown }).areas ?? [];
     if (!Array.isArray(areas)) return { areas: [], problem: `${MAP} at ${at} has no list of areas`, broken: true };
@@ -95,7 +101,7 @@ export function criticalAreasTouched(root: string, config: OrchidConfig, headSha
   const unknown = unknownChanges(config, headSha, changed);
   if (unknown || !base || !from) return { from, areas: [], problem: unknown?.why, fix: unknown?.fix };
   const map = mapAt(root, base);
-  if (map.problem) return { from, areas: [], problem: map.problem, fix: map.broken ? `Fix ${MAP} on ${baseOf(config)}; Orchid tries again on its own.` : REFETCH };
+  if (map.problem) return { from, areas: [], problem: map.problem, fix: map.broken ? `Fix ${MAP} on ${baseOf(config)}; Orchid tries again on its own.` : map.fix ?? REFETCH };
   const areas = map.areas.filter((a) => a.review === "before-merge" && names.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
   if (names.includes(MAP)) {
     const before = mapAt(root, from);

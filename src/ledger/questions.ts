@@ -1,5 +1,6 @@
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { isReservedTag } from "../authority/actor.js";
 
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
@@ -500,9 +501,9 @@ function answeredRepeat(q: Pick<NormalizedQuestion, "text" | "subject" | "kind" 
   );
 }
 
-/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already. */
+/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already: the one rule, isReservedTag (#318). */
 function isTagged(agentId: string | null | undefined): boolean {
-  return !!agentId && (agentId.includes(":") || agentId === "supervisor");
+  return !!agentId && isReservedTag(agentId);
 }
 
 /**

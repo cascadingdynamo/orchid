@@ -268,6 +268,45 @@ export function credentialJudge(extra: string[] = [], home = os.homedir(), allow
   return judgeAgainst([...credentialPaths(env, home, places), ...extra], home, allowed);
 }
 
+/**
+ * Other processes' memory and environment under /proc: `environ` holds a session's key
+ * (ORCHID_SESSION_KEY) and any secret a process started with, `cmdline`, `mem` and the maps what it
+ * runs. The Read, Grep and Glob tools are not sandboxed, so they refuse /proc itself (a recursive
+ * Grep would read every process) and every process folder in it (/proc/<pid>, self, thread-self,
+ * and a glob standing for one), whatever file inside. System-wide files (/proc/cpuinfo) stay
+ * readable. The OS sandbox hides other processes from Bash (its own process namespace).
+ */
+export function processSecretPath(file: string): string | undefined {
+  if (!file) return undefined;
+  const candidates = [path.posix.normalize(file.replace(/\\/g, "/"))];
+  const real = tryReal(file);
+  if (real) candidates.push(path.posix.normalize(real.replace(/\\/g, "/")));
+  for (const c of candidates) {
+    const m = /^\/proc(?:\/+([^/]*))?/.exec(c);
+    if (!m) continue;
+    const first = m[1] ?? "";
+    if (!first || /^\d+$/.test(first) || first === "self" || first === "thread-self" || /[*?[\]{}]/.test(first)) return "another process's memory, command line or environment (/proc)";
+  }
+  return undefined;
+}
+
+/** The tools that read files outside the OS sandbox: the permission callback and the PreToolUse hook check the same set. */
+export const READ_TOOLS: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
+
+/**
+ * Why a read tool's call reaches another process's memory or environment (processSecretPath), by
+ * any path it names, Glob's pattern included; else undefined. Relative paths count from `base`.
+ */
+export function readToolProcessProblem(tool: string, input: Record<string, unknown>, base: string): string | undefined {
+  if (!READ_TOOLS.has(tool)) return undefined;
+  for (const named of [input.file_path, input.path, input.notebook_path, tool === "Glob" ? input.pattern : undefined]) {
+    if (typeof named !== "string" || !named) continue;
+    const proc = processSecretPath(path.isAbsolute(named) ? named : path.join(base, named));
+    if (proc) return `Orchid denied this: ${named} is ${proc}, which no agent reads.`;
+  }
+  return undefined;
+}
+
 /** Whether `file` is in a folder no agent writes (writeDeniedPaths), for the Write/Edit tools and Bash. */
 export function writeDeniedPath(file: string, env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = []): string | undefined {
   // An unresolvable path is refused by the edit and shell checks, with their own reason.

@@ -4,12 +4,14 @@ import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
 import { workerStartRefusal } from "../actors/index.js";
-import { actor, checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal, type EditRequest } from "../authority/index.js";
+import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal, type Actor, type EditRequest } from "../authority/index.js";
 import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
+import { readToolProcessProblem } from "../authority/sandbox.js";
 import { destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
+import { BACKUP_FAILED } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { skillNameOf } from "../skills/skills.js";
@@ -17,7 +19,6 @@ import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
@@ -35,7 +36,7 @@ import type { Project } from "../ledger/project.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
-import { hookAgent } from "./hook-agent.js";
+import { hookAgent, hookCaller } from "./hook-agent.js";
 
 /**
  * Claude Code hook handlers. Payload shapes follow code.claude.com/docs/en/hooks as
@@ -77,6 +78,8 @@ export interface HookContext {
   env: NodeJS.ProcessEnv;
   /** Where the hook process runs (not the payload's cwd, which the caller writes). */
   cwd?: string;
+  /** Who calls, as the CLI resolved it (src/authority/actor.ts); hookCaller resolves it when unset. */
+  caller?: () => Actor;
 }
 
 export { HOOK_EVENTS, type HookName };
@@ -86,16 +89,15 @@ const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const SPAWN_TOOLS = new Set(["Agent", "Task"]);
 
 /**
- * Who this hook is running for. ORCHID_ROLE (set by the supervisor) wins, and an unknown one is
- * a worker. With none, a hook inside a subagent is a worker, a session in the main worktree is
- * the orchestrator, and a session in a linked worktree is a worker.
+ * Who this hook is running for: a hook inside a subagent is a worker; otherwise the caller as the
+ * authority function names it (hookCaller: the session record, never the role variable alone). With
+ * no agent's variables (a plain Claude Code session), a session in the main worktree is the
+ * orchestrator and one in a linked worktree is a worker.
  */
 export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator" | "worker" {
   if (payload.agent_id) return "worker";
-  const fromEnv = ctx.env.ORCHID_ROLE;
-  if (fromEnv === "orchestrator" || fromEnv === "worker") return fromEnv;
-  // Any other role is a worker's, never more (#105); only a missing one is told by the folder.
-  if (fromEnv) return "worker";
+  const who = hookCaller(ctx).kind;
+  if (who === "orchestrator" || who === "worker") return who;
   const cwd = payload.cwd ?? process.cwd();
   try {
     const top = execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
@@ -106,6 +108,11 @@ export function hookRole(payload: HookPayload, ctx: HookContext): "orchestrator"
 }
 
 /** The linked worktree `cwd` is in, when it is not the main checkout. */
+/** How a hook tells the owner a snapshot failed: a ledger event chat posts in #alerts (the hook has no chat of its own). */
+function snapshotAlert(ctx: HookContext): (text: string) => void {
+  return (text) => ctx.project.ledger.logEvent(BACKUP_FAILED, { text }, "hook");
+}
+
 function linkedWorktree(cwd: string | undefined, root: string): string | undefined {
   if (!cwd) return undefined;
   try {
@@ -259,7 +266,7 @@ export function subagentStart(payload: HookPayload, ctx: HookContext): HookResul
   // every variable while a supervisor runs is unconfirmed. Neither is it. One that names the
   // orchestrator but keeps its own session, or runs from its own worktree, is placed as the worker
   // it is (#182), as every CLI path places its caller.
-  const who = actor(ctx.env, { agents: () => ledger.listAgents(), root: ctx.project.paths.root, cwd: ctx.cwd ?? process.cwd() }).kind;
+  const who = hookCaller(ctx).kind;
   const mayBindReviewer = who === "orchestrator" || who === "owner";
   for (const agent of pending) {
     if (rowKind(ledger, agent) === "bound-reviewer" && !mayBindReviewer) {
@@ -566,7 +573,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   // the owner without waiting (the hook has a time limit): run the same command again once answered.
   if (WRITING_TOOLS.includes(tool) && tool !== "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
     // A file tool can empty or overwrite work too: the places are snapshotted first.
-    before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, () => undefined);
+    before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
   }
   if (tool === "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
     const root = ctx.project.paths.root;
@@ -575,7 +582,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, root)) : undefined;
     const place = worktree ?? root;
     const command = String(input.command ?? "");
-    const watched = before(root, place, ctx.config, () => undefined);
+    const watched = before(root, place, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
     const d = destructiveCommand(command, { root, worktree, cwd: payload.cwd ?? place, base: baseOf(ctx.config), state: watched.state });
     if (d?.class === "never") {
       ctx.project.ledger.logEvent("guard.denied", { tool, rule: "destructive", command: command.slice(0, 300) }, "hook");
@@ -599,6 +606,15 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       if (state.status === "pending") return deny(`Orchid: ${waitingMessage(ask, state.question)}`);
       if (state.status === "denied") return deny(`Orchid: ${deniedMessage(ask, state.question)}`);
       saveUndoPoint(ctx.project.ledger, root, { id: state.question.id, command, cwd: ask.cwd, agent: ask.agent, place });
+    }
+  }
+
+  // Every agent: other processes' environments (session keys) and memory are no read tool's (src/authority/sandbox.ts).
+  if (isAgentEnv(ctx.env) || payload.agent_id) {
+    const proc = readToolProcessProblem(tool, input, payload.cwd ?? ctx.cwd ?? process.cwd());
+    if (proc) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "process_secret" }, "hook");
+      return deny(proc);
     }
   }
 

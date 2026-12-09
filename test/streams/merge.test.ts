@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { OWNER } from "../../src/authority/index.js";
+import { OWNER, recordSession } from "../../src/authority/index.js";
 import { protectedUnder, shellWriteProblem } from "../../src/authority/paths.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
@@ -18,6 +18,25 @@ import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendi
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
+/**
+ * The host's own platform, for Orchid's git while a test fakes another (onPlatform below): the
+ * fake is for how Orchid judges names, and git still runs on this host, where a Windows-only rule
+ * (a cwd must be a drive path, #283) would refuse every POSIX folder.
+ */
+const realPlatform = vi.hoisted(() => Object.getOwnPropertyDescriptor(process, "platform")!);
+vi.mock("../../src/git/daemon-git.js", async (actual) => {
+  const real = await actual<typeof import("../../src/git/daemon-git.js")>();
+  const onHost = <T,>(run: () => T): T => {
+    const faked = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", realPlatform);
+    try {
+      return run();
+    } finally {
+      Object.defineProperty(process, "platform", faked);
+    }
+  };
+  return { ...real, execGit: ((...a: Parameters<typeof real.execGit>) => onHost(() => real.execGit(...a))) as typeof real.execGit };
+});
 import { commitTree, dropObject, git, tempDir, tempRepo, testProject, treeNames, type TreeEntry } from "../helpers.js";
 
 /**
@@ -785,6 +804,18 @@ describe("protected files on a branch", () => {
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude", why: ".claude is a submodule link on the branch, so .claude/settings.json could be anything." }]);
     });
 
+    // After #283's `--ignore-submodules=all` on Orchid's `git diff`: the hold still sees the link, and
+    // its digest names the commit linked, so a yes to one target never covers another.
+    it("digests which commit a gitlink at .claude names", () => {
+      const { repo, base, head } = branch((b) => ({ ".claude": { gitlink: b } }));
+      const other = commitTree(repo, { ".claude": { gitlink: head } }, { parent: base, ref: "refs/heads/c", message: "other" });
+      const one = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      const two = protectedFilesChanged(repo, DEFAULT_CONFIG, other, base);
+      expect([one.files.length, two.files.length]).toEqual([1, 1]);
+      expect(one.stat).toContain(".claude");
+      expect(one.digest).not.toBe(two.digest);
+    });
+
     it("lets a symlink elsewhere through", () => {
       const { repo, base, head } = branch(() => ({ "docs/x": { symlink: "y" } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
@@ -1236,8 +1267,14 @@ describe("review before merge for critical areas (#110)", () => {
     expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
     expect(env.ledger.listEvents({ kind: "subagent.claim_refused" })).toHaveLength(4);
     expect(await rev.done("forged")).toMatchObject({ code: 1 });
-    // Claude Code runs the hook with the orchestrator's environment.
-    await subagentStart(w, ORCH, { agent_id: "sub-1", agent_type: BLIND }, { supervision: () => RUNNING });
+    // While a supervisor runs, the orchestrator's role and session alone are not enough: without the
+    // session's key from the supervisor's record, it names no one (#309).
+    await subagentStart(w, ORCH, forged, { supervision: () => RUNNING });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    // Claude Code runs the hook with the orchestrator's environment, which holds its session's key.
+    env.ledger.startSession("orch-s", "startup");
+    const key = recordSession(env.ledger, { session: "orch-s", role: "orchestrator" });
+    await subagentStart(w, { ...ORCH, ORCHID_SESSION_KEY: key }, { agent_id: "sub-1", agent_type: BLIND }, { supervision: () => RUNNING });
     expect((await rev.done("sub-1")).code).toBe(0);
   });
 
@@ -1336,7 +1373,8 @@ describe("review before merge for critical areas (#110)", () => {
     w.ci.set(w.head(), "success");
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
-    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* can't be read \(git could not show it\)/);
+    // The gate reader names what is there instead of a file (#322): a link, never a map with no areas.
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* is a submodule link, not a file/);
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
@@ -1511,9 +1549,11 @@ describe("landing rules at their edges", () => {
   it("refuses a caller whose session id is a worker's agent id", async () => {
     const w = await world();
     const { mergeCallerProblem } = await import("../../src/streams/merge.js");
+    const { actor } = await import("../../src/authority/actor.js");
     w.ledger().registerAgent({ id: "w7", role: "worker" });
-    expect(mergeCallerProblem(w.ledger(), w.repo, { ORCHID_SESSION_ID: "w7" }, w.repo)).toBe("workers do not merge streams");
-    expect(mergeCallerProblem(w.ledger(), w.repo, {}, w.repo)).toBeUndefined();
+    const where = { agents: () => w.ledger().listAgents() };
+    expect(mergeCallerProblem(w.repo, actor({ env: { ORCHID_SESSION_ID: "w7" } }, where), false, w.repo)).toBe("workers do not merge streams");
+    expect(mergeCallerProblem(w.repo, actor({ env: {} }, where), false, w.repo)).toBeUndefined();
   });
 
   it("leaves a dirty main checkout alone after a merge", async () => {

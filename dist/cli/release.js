@@ -1,6 +1,6 @@
 import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
@@ -12,9 +12,10 @@ import { loadCatalog } from "../reuse/catalog.js";
 import { realShell } from "../update/update.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
 import { userOmitList } from "../release/omit.js";
+import { fromGit } from "../git/reported-path.js";
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     }
     catch {
         return cwd;
@@ -77,7 +78,7 @@ export function registerReleaseCommands(program, ctx) {
         .option("--no-push", "commit and tag locally only (no push, no GitHub release)")
         .action(async (opts) => {
         if (!opts.dryRun)
-            requireOwner(callerOf(deps.env), "release");
+            requireOwner(callerOf(deps), "release");
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
         if (!config.release.enabled)

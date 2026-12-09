@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS history (
   peak_mb     INTEGER
 );
 CREATE INDEX IF NOT EXISTS history_kind ON history (kind, id);
+-- One project's jobs in one state, in id order (memoryWaits, read by \`orchid status\`): a search, not a scan (#354).
+CREATE INDEX IF NOT EXISTS jobs_project_state ON jobs (project, state);
 `;
 /**
  * Columns added after the first release, for a jobs.db made before them. Additive and nullable,

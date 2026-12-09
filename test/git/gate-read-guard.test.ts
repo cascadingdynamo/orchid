@@ -1,0 +1,82 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Guard (#317, a hardening flag changes what a comparison means): Orchid's `git diff`, `git show`
+ * of a commit and `git log -p` run with `--ignore-submodules=all` (NO_PROGRAMS in src/git/safe.ts),
+ * so they leave a submodule link out of a listing and `git diff --quiet` calls a tree plus a
+ * gitlink at `.claude` equal. Code that decides (a release takeover, a hold, a gate, a landing, the
+ * blind reviewer's file list) compares tree entries instead: sameTree, changedFiles or blobAt in
+ * src/git/gate-read.ts, or `diff-tree`. A porcelain reader anywhere else in src is listed below,
+ * by name, with why it decides nothing (#341): a new one fails until someone looks at it.
+ */
+const ROOT = path.resolve(__dirname, "../..");
+const DECIDERS = [
+  "src/release",
+  "src/streams/land.ts",
+  "src/streams/pre-merge.ts",
+  "src/streams/blind-review.ts",
+  "src/git/gate-read.ts",
+  // The done gates and checks that read a branch's changes through gate-read (#322).
+  "src/bugs/bugs.ts",
+  "src/checks/checks.ts",
+  "src/docs/docs.ts",
+  "src/ledger/spec.ts",
+  "src/maintenance/ratchet.ts",
+  "src/maintenance/diff.ts",
+  "src/identity/identity.ts",
+  "src/attribution",
+];
+/** `<file>` -> why its porcelain reads decide nothing. */
+const ADVISORY: Record<string, string> = {
+  "src/streams/rework.ts": "measures how much of a commit later work rewrote, a number in reports",
+  "src/update/update.ts": "Orchid's own checkout's update notes; no agent writes that repository",
+};
+/** Files that name these subcommands without running them: readers of agents' words (bash.ts, permissions.ts gitReadsTree), CLI command names, and the hardening itself. */
+const NOT_READERS = new Set(["src/authority/git-line.ts", "src/authority/bash.ts", "src/supervisor/restricted.ts", "src/git/daemon-git.ts", "src/cli/app.ts", "src/cli/direction.ts", "src/supervisor/permissions.ts"]);
+
+const files = (rel: string): string[] => {
+  const full = path.join(ROOT, rel);
+  if (!statSync(full).isDirectory()) return [rel];
+  return readdirSync(full).flatMap((n) => files(path.posix.join(rel, n)));
+};
+
+/** A git argument `"diff"`, a `"show"` that is not of a blob (`rev:path`), or `"log"` with `-p`/`--patch` on the line; not `diff-tree`, not in a comment line. */
+const PORCELAIN = /["'`](diff)["'`]|["'`]show["'`](?!\s*,\s*`[^`]*:)|["'`]log["'`].*["'`](-p|--patch)["'`]/;
+export const porcelainDiffs = (text: string): string[] =>
+  text
+    .split("\n")
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && PORCELAIN.test(l))
+    .map((l) => l.trim());
+
+describe("decisions compare tree entries, never Orchid's porcelain git diff (#317)", () => {
+  it("knows a porcelain read when it sees one", () => {
+    expect(porcelainDiffs(`run(shell, root, ["diff", "--quiet", a, b]);`)).toHaveLength(1);
+    expect(porcelainDiffs(`gitOut(root, ["--literal-pathspecs", 'diff', a]);`)).toHaveLength(1);
+    expect(porcelainDiffs(`git(root, "show", head);`)).toHaveLength(1);
+    expect(porcelainDiffs(`git(root, ["log", "-p", a]);`)).toHaveLength(1);
+    expect(porcelainDiffs(`git(root, ["log", "--patch", a]);`)).toHaveLength(1);
+    expect(porcelainDiffs(`run(root, ["diff-tree", "-r", a, b]);`)).toEqual([]);
+    expect(porcelainDiffs(`git(root, "show", \`\${base}:\${doc}\`);`)).toEqual([]);
+    expect(porcelainDiffs(`git(root, ["log", "--oneline", a]);`)).toEqual([]);
+    expect(porcelainDiffs(`  // git diff --quiet would call these equal: "diff"`)).toEqual([]);
+  });
+
+  it("runs no porcelain diff, show or log -p in release, landing, pre-merge, the blind review, the gate reader or the gates that read through it", () => {
+    const found = DECIDERS.flatMap(files)
+      .filter((f) => f.endsWith(".ts"))
+      .flatMap((f) => porcelainDiffs(readFileSync(path.join(ROOT, f), "utf8")).map((l) => `${f}: ${l}`));
+    expect(found).toEqual([]);
+  });
+
+  it("runs one anywhere else in src only where it is listed with why it decides nothing (#341)", () => {
+    const deciders = new Set(DECIDERS.flatMap(files));
+    const found = files("src")
+      .filter((f) => f.endsWith(".ts") && !deciders.has(f) && !NOT_READERS.has(f) && !(f in ADVISORY))
+      .flatMap((f) => porcelainDiffs(readFileSync(path.join(ROOT, f), "utf8")).map((l) => `${f}: ${l}`));
+    expect(found).toEqual([]);
+    // A listed file that no longer reads that way is taken off the list.
+    expect(Object.keys(ADVISORY).filter((f) => !porcelainDiffs(readFileSync(path.join(ROOT, f), "utf8")).length)).toEqual([]);
+  });
+});

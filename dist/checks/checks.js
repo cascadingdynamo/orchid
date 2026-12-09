@@ -1,5 +1,5 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { addedLines as gateAddedLines, mergeBase as gateMergeBase, WORKTREE } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -9,45 +9,29 @@ import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
 import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { fileLines, LINE_BREAK, readText } from "../text/lines.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
-/** Added lines per file between the merge base and the working tree. */
+/**
+ * Added lines per file between the merge base and the working tree. A `problem` when git can't
+ * find the merge base or show the diff: never an empty map in its place (#307).
+ */
 export function addedLines(cwd, base) {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
-    let mergeBase;
-    for (const b of baseRefs(base)) {
-        try {
-            mergeBase = git("merge-base", "HEAD", b).trim();
-            break;
-        }
-        catch {
-            // Next.
-        }
-    }
     const added = new Map();
+    const from = gateMergeBase(cwd, baseRefs(base));
+    if (!from.ok)
+        return { added, problem: { why: from.why, fix: from.fix } };
+    const mergeBase = from.out;
     if (!mergeBase)
         return { added };
-    const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", mergeBase);
-    let file;
-    let lineNo = 0;
-    for (const l of diff.split(GIT_LINE)) {
-        if (l.startsWith("+++ ")) {
-            file = l.startsWith("+++ b/") ? l.slice(6) : undefined;
-            continue;
-        }
-        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
-        if (hunk) {
-            lineNo = Number(hunk[1]);
-            continue;
-        }
-        if (!file || l.startsWith("---"))
-            continue;
-        if (l.startsWith("+")) {
-            const list = added.get(file) ?? [];
-            list.push({ line: lineNo, text: l.slice(1) });
+    const diff = gateAddedLines(cwd, mergeBase, WORKTREE);
+    if (!diff.ok)
+        return { base: mergeBase, added, problem: { why: diff.why, fix: diff.fix } };
+    for (const [file, lines] of diff.out) {
+        // The `+` line is the file's text, read as LINE_BREAK reads it in the edit hook: no CRLF's CR,
+        // and a lone CR breaks it there too (#165, #341). Git counts it as one line.
+        const list = lines.flatMap((l) => fileLines(l.raw).map((text) => ({ line: l.line, text })));
+        if (list.length)
             added.set(file, list);
-            lineNo++;
-        }
     }
     return { base: mergeBase, added };
 }
@@ -184,7 +168,9 @@ export function duplicateFindings(root, config, added, before = () => undefined)
 }
 /** Run every check on what the branch in `cwd` adds. */
 export function runChecks(cwd, config, streams, base) {
-    const { base: mergeBase, added: all } = addedLines(cwd, base);
+    const { base: mergeBase, added: all, problem } = addedLines(cwd, base);
+    if (problem)
+        return { findings: [], stale: [], files: [], base: mergeBase, problem };
     // Build output (Orchid commits its own dist/) mirrors the source; checking it repeats every finding.
     const added = new Map([...all].filter(([file]) => !generated(file)));
     const used = new Set();
@@ -195,7 +181,13 @@ export function runChecks(cwd, config, streams, base) {
         findings.push(...patternFindings(config.checks.patterns, file, lines, used));
         findings.push(...boundaryFindings(config.checks.boundaries, streams, file, lines, used));
     }
-    findings.push(...duplicateFindings(cwd, config, added, (file) => (mergeBase ? fileAt(cwd, mergeBase, file) : undefined)));
+    findings.push(...duplicateFindings(cwd, config, added, (file) => {
+        if (!mergeBase)
+            return undefined;
+        const was = fileAt(cwd, mergeBase, file);
+        // A file git can't show at the base is judged as new: every copy in it is reported, none hidden.
+        return was.ok ? was.out : undefined;
+    }));
     // Opt-outs only shrink: one that matches nothing any more is reported.
     const stale = [];
     for (const rule of [...config.checks.patterns, ...config.checks.boundaries]) {

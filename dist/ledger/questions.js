@@ -1,5 +1,6 @@
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { isReservedTag } from "../authority/actor.js";
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
  * respond to every question"). The asker says only what kind of answer it needs. Orchid alone
@@ -396,9 +397,9 @@ function answeredRepeat(q, tagged, existing) {
         !changed.includes(x.id) &&
         nearIdentical(x.text, q.text));
 }
-/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already. */
+/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already: the one rule, isReservedTag (#318). */
 function isTagged(agentId) {
-    return !!agentId && (agentId.includes(":") || agentId === "supervisor");
+    return !!agentId && isReservedTag(agentId);
 }
 /**
  * The rule for one question per decision, applied by the ledger to every new question:

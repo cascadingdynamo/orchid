@@ -1,13 +1,12 @@
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { trackedFiles } from "../git/gate-read.js";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DocArea } from "../docs/docs.js";
 import { ownsPath } from "../streams/next.js";
-import { branchChanges, CODE_FILE, commentText, TEST_FILE, type FileChange } from "./diff.js";
+import { branchChanges, CODE_FILE, commentText, TEST_FILE, unreadableFinding, type FileChange } from "./diff.js";
 import { importSpecifiers, resolveImport } from "./imports.js";
 import { GENERATED_OUTPUT } from "./health-config.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 const generated = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
 
@@ -23,7 +22,7 @@ const generated = (file: string) => ownsPath([...GENERATED_OUTPUT], file);
  */
 
 export interface ModularityFinding {
-  kind: "duplicate" | "third-copy" | "cross-area" | "interface";
+  kind: "duplicate" | "third-copy" | "cross-area" | "interface" | "unreadable";
   file: string;
   line: number;
   message: string;
@@ -42,25 +41,17 @@ function meaningful(text: string[], file: string): { line: number; text: string 
   return text.map((t, i) => ({ line: i + 1, text: normal(t) })).filter((x, i) => !trivial(text[i]!, file));
 }
 
-function trackedCode(cwd: string): string[] {
-  try {
-    return execGit(["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-      .split(GIT_LINE)
-      .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
-      .slice(0, 5000);
-  } catch {
-    return [];
-  }
-}
+/** The code files git tracks, tests and build output aside: the files a copy or an entry point is looked for in. */
+const trackedCode = (tracked: string[]) => tracked.filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f)).slice(0, 5000);
 
 /**
  * Windows of `size` meaningful lines that the branch added and that appear elsewhere. A window
  * the same file already had at the merge base is not new duplication (a re-indented or moved
  * block shows up as added lines), so only copies the branch makes are flagged.
  */
-export function duplicates(cwd: string, changes: FileChange[], size: number): ModularityFinding[] {
+export function duplicates(cwd: string, changes: FileChange[], size: number, tracked: string[]): ModularityFinding[] {
   const index = new Map<string, { file: string; line: number }[]>();
-  for (const file of trackedCode(cwd)) {
+  for (const file of trackedCode(tracked)) {
     const full = path.join(cwd, file);
     if (!existsSync(full) || statSync(full).size > 400_000) continue;
     const m = meaningful(readText(full).split(LINE_BREAK), file);
@@ -103,13 +94,13 @@ export function duplicates(cwd: string, changes: FileChange[], size: number): Mo
 const ENTRY = /(^|\/)(index|mod|__init__|main|public|api)\.[a-z]+$/;
 
 /** The area's public entry files, if it has any. */
-function entries(cwd: string, area: DocArea): string[] {
-  return trackedCode(cwd).filter((f) => ownsPath(area.code, f) && ENTRY.test(f));
+function entries(tracked: string[], area: DocArea): string[] {
+  return trackedCode(tracked).filter((f) => ownsPath(area.code, f) && ENTRY.test(f));
 }
 
 const isFile = (cwd: string) => (f: string) => existsSync(path.join(cwd, f)) && statSync(path.join(cwd, f)).isFile();
 
-export function crossAreaImports(cwd: string, changes: FileChange[], areas: DocArea[]): ModularityFinding[] {
+export function crossAreaImports(cwd: string, changes: FileChange[], areas: DocArea[], tracked: string[]): ModularityFinding[] {
   const out: ModularityFinding[] = [];
   const entryCache = new Map<string, string[]>();
   for (const c of changes) {
@@ -121,7 +112,7 @@ export function crossAreaImports(cwd: string, changes: FileChange[], areas: DocA
       if (!target) continue;
       const theirs = areas.find((a) => ownsPath(a.code, target));
       if (!theirs || theirs === mine || theirs.name === mine?.name) continue;
-      if (!entryCache.has(theirs.name)) entryCache.set(theirs.name, entries(cwd, theirs));
+      if (!entryCache.has(theirs.name)) entryCache.set(theirs.name, entries(tracked, theirs));
       const pub = entryCache.get(theirs.name)!;
       if (!pub.length || pub.includes(target)) continue;
       out.push({
@@ -172,7 +163,13 @@ export function undocumentedInterfaces(changes: FileChange[], decided: (name: st
 
 /** Every modularity finding on a branch. `decided(name)` says whether a decision names the interface. */
 export function modularityFindings(cwd: string, options: { areas: DocArea[]; window: number; decided: (name: string) => boolean; base?: string }): ModularityFinding[] {
-  const changes = branchChanges(cwd, options.base)?.filter((c) => !generated(c.file));
-  if (!changes?.length) return [];
-  return [...duplicates(cwd, changes, options.window), ...crossAreaImports(cwd, changes, options.areas), ...undocumentedInterfaces(changes, options.decided)];
+  const read = branchChanges(cwd, options.base);
+  if (!read) return [];
+  if (!read.ok) return [unreadableFinding("Orchid can't check this branch for duplicates and boundaries", read)];
+  const changes = read.out.filter((c) => !generated(c.file));
+  if (!changes.length) return [];
+  // Not "no other copies": without the list of tracked files the check can't look (#322).
+  const tracked = trackedFiles(cwd);
+  if (!tracked.ok) return [unreadableFinding("Orchid can't check this branch for duplicates and boundaries", tracked)];
+  return [...duplicates(cwd, changes, options.window, tracked.out), ...crossAreaImports(cwd, changes, options.areas, tracked.out), ...undocumentedInterfaces(changes, options.decided)];
 }

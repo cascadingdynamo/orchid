@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
 import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 import { outsideProjects } from "../setup/empty-dir.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
+import { programPath } from "../fs/program.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
@@ -32,8 +33,19 @@ export interface Shell {
 export const realShell: Shell = {
   run(cmd, args, cwd, env) {
     const options = { cwd, env, encoding: "utf8" as const, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
-    // git goes through the one safe runner (src/git/daemon-git.ts), like every git Orchid starts.
-    const r = cmd === "git" ? spawnGit(args, options) : spawnSync(cmd, args, options);
+    // git goes through the one safe runner (src/git/daemon-git.ts), like every git Orchid starts;
+    // anything else by its absolute path (src/fs/program.ts), never one found in `cwd` (#237).
+    if (cmd === "git") {
+      const r = spawnGit(args, options);
+      return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
+    }
+    let program: string;
+    try {
+      program = programPath(cmd);
+    } catch (err) {
+      return { code: 1, stdout: "", stderr: (err as Error).message };
+    }
+    const r = spawnSync(program, args, options);
     return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
   },
 };
@@ -114,7 +126,7 @@ export interface UpdatePlan {
 
 function must(shell: Shell, cmd: string, args: string[], cwd: string, what: string): string {
   const r = shell.run(cmd, args, cwd);
-  if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(GIT_LINE).slice(-5).join("\n")}`);
+  if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(GIT_OUTPUT).slice(-5).join("\n")}`);
   return r.stdout.trim();
 }
 
@@ -138,8 +150,8 @@ export function planUpdate(shell: Shell, root: string, ref = "origin/main"): Upd
   if (shell.run("git", ["merge-base", "--is-ancestor", from, to], root).code !== 0) {
     throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
   }
-  const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_LINE).filter(Boolean);
-  const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(GIT_LINE).filter(Boolean);
+  const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_OUTPUT).filter(Boolean);
+  const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(GIT_OUTPUT).filter(Boolean);
   return {
     kind: "checkout",
     tag,
@@ -311,9 +323,9 @@ export function remoteReleaseTags(shell: Shell, root: string): string[] {
   // An install is not a repository: ls-remote runs outside every project (#184), so no config planted above the temp folder (a credential helper, core.sshCommand) runs.
   const outside = kind === "checkout" ? undefined : outsideProjects();
   const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
-  if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}).`);
+  if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(GIT_OUTPUT)[0]}).`);
   return r.stdout
-    .split(GIT_LINE)
+    .split(GIT_OUTPUT)
     .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
     .filter((t) => SEMVER.test(t))
     .sort(compareTags);

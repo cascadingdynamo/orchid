@@ -214,6 +214,8 @@ export const WRITERS: Record<string, (args: Arg[]) => Writes> = {
   // touch only makes an empty file or changes a file's times, never its content: an empty protected
   // file holds no settings, rules or roadmap an agent could use, so touch writes nothing Orchid judges.
   touch: () => [],
+  // A `.git` folder made by hand is one git may pass by or open (#283 review): judged as a write there.
+  mkdir: (a) => readSimple(a, { valued: "m", long: ["--mode"], optional: ["--context"], flags: ["--parents", "--verbose", "--help", "--version"] }).operands,
   dd: (a) => ddWrites(a),
   sed: (a) => sedWrites(a),
   perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? plainOperands(a) : []),

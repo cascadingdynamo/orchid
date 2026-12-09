@@ -3,6 +3,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { agentGitEnv } from "../git/safe.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
+import { SESSION_KEY_VAR } from "../authority/actor.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { sessionPath } from "../shell/command-name.js";
 import { API_KEY_VARS } from "./auth.js";
@@ -22,7 +23,7 @@ export interface SessionEnvInput {
   /** The supervisor's extra environment (the account database, say). */
   extra?: Record<string, string | undefined>;
   /** Who the session is: its role, session id, agent and the socket the daemon serves it on. */
-  identity: { role: "orchestrator" | "worker"; session: string; agent?: string; task?: string; socket?: string };
+  identity: { role: "orchestrator" | "worker"; session: string; agent?: string; task?: string; socket?: string; key?: string };
   /** The Orchid plugin this session loads. */
   pluginDir?: string;
 }
@@ -52,6 +53,8 @@ export function sessionEnv(input: SessionEnvInput): Record<string, string | unde
     ORCHID_SESSION_ID: id.session,
     ORCHID_AGENT_ID: id.agent,
     ORCHID_TASK_ID: id.task,
+    // The key that proves this session's processes (its hooks) are this session (src/authority/session-record.ts).
+    [SESSION_KEY_VAR]: id.key,
     ORCHID_ROOT: input.root,
     // The plugin copy this session loads; hooks from any other copy stand down.
     ...(input.pluginDir ? { ORCHID_PLUGIN_DIR: input.pluginDir } : {}),

@@ -1,11 +1,10 @@
-import { spawnGit } from "../git/daemon-git.js";
+import { changedFiles, commitAt } from "../git/gate-read.js";
 import { runsIn } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
-import { GIT_LINE } from "../text/lines.js";
 const key = (stream) => `review.blind:${stream}`;
 const preKey = (stream) => `review.premerge:${stream}`;
 export const evidenceKey = (task) => `task.evidence:${task}`;
@@ -142,7 +141,9 @@ export function requestBlindReview(ledger, stream, root) {
     if (existing)
         return existing;
     const branch = ledger.getStream(stream)?.branch;
-    const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+    // Unpinned when git can't read the branch: the review then reads the branch by name.
+    const read = root && branch ? commitAt(root, `refs/heads/${branch}`) : undefined;
+    const head = read?.ok ? read.out : undefined;
     const r = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
     save(ledger, r);
     ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });
@@ -155,14 +156,15 @@ export function pendingBlindReviews(ledger) {
     const post = streams.map((s) => blindReview(ledger, s.id)).filter((r) => r?.status === "pending");
     return [...pre, ...post];
 }
-/** The files the diff under review changes: from where the stream began to its pinned head (or its branch). */
+/** The files the diff under review changes, gitlinks included: from where the stream began to its pinned head (or its branch). */
 export function reviewedFiles(ledger, stream, root) {
     const r = activeReview(ledger, stream);
     const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
     if (!r?.start || !to)
         return [];
-    const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
-    return out.status === 0 ? (out.stdout ?? "").split(GIT_LINE).filter(Boolean) : [];
+    // Every changed tree entry, a submodule link included (#341): diff-tree, not Orchid's porcelain diff.
+    const out = changedFiles(root, r.start, to);
+    return out.ok ? out.out : [];
 }
 /**
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.

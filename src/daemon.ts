@@ -19,11 +19,12 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
 import { makeProcessGitSafe } from "./git/safe.js";
+import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
 import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
@@ -209,15 +210,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
 
   // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
-  makeProcessGitSafe();
+  makeProcessGitSafe(ownerGlobalConfig());
   const checks: (() => void)[] = [];
   /** Resume advice for halts, on the surface the owner uses. */
   const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
+    // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
+    const forgotten = forgetAllSessions(project.ledger);
+    if (forgotten) log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
     const config = loadConfig(project.paths.root);
     // Agents' orchid commands come here, over a socket only the owner's user can reach; their
-    // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts).
+    // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have
+    // sockets of their own, so every call on this one is the orchestrator session the supervisor
+    // runs now; with none running, a nameless worker's.
     let agents: AgentServer | undefined;
     // `orchid agent start` reaches the supervisor made below; a worker's own socket has no way to start workers (#106).
     let starts: Supervisor | undefined;
@@ -225,7 +231,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const agentLog = (t: string) => log(`[${entry.name}] ${t}`);
     if (entry.supervise !== false) {
       try {
-        agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, sharedClaims: true });
+        agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, bound: () => starts?.orchestratorCaller() });
       } catch (err) {
         log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${(err as Error).message}`);
       }
@@ -775,8 +781,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
  */
 export async function runAsOwner(root: string, argv: string[]): Promise<{ code: number; output: string }> {
   const { runCli } = await import("./cli/app.js");
-  const env: NodeJS.ProcessEnv = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
-  for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"]) delete env[k];
+  const env: NodeJS.ProcessEnv = { ...process.env, [OWNER_LABEL_VAR]: "owner (Discord)" };
+  for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", SESSION_KEY_VAR, "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"]) delete env[k];
   const lines: string[] = [];
   try {
     // The grant lives only in this process: no shell can claim it, so the command acts as the owner while agents run.

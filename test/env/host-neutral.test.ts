@@ -40,6 +40,13 @@ describe("host-dependent patterns (#317 class 4)", () => {
     expect(hits(/\b2 \*\* 2[0-9]\b/, ["test/env/host-neutral.test.ts"])).toEqual([]);
   });
 
+  it("checks a file's identity in tests only through test/same-file.ts, which fails when it is unknown (#344)", () => {
+    // On a file system with no inodes every identity is undefined: before === after held for a
+    // replaced file, and "not the same file" held for one file named twice.
+    const raw = hits(/\b(fileIdentity|identityOf|fdIdentity|sameFile|sameIdentity)\(/, ["test/same-file.ts", "test/fs/identity.test.ts", "test/env/host-neutral.test.ts"]);
+    expect(raw.filter((h) => h.startsWith("test/"))).toEqual([]);
+  });
+
   it("gives this worker a temp folder of its own, so another file's sweep of the temp folder never reaches this one's", () => {
     // A release test's stale tree was removed mid-creation by another worker's release sweep (PR #296 run 48206433743).
     const pool = process.env.VITEST_POOL_ID;

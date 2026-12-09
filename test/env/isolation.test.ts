@@ -1,15 +1,20 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { budget } from "../time-budget.js";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
-import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
+import { canonical, checkoutFromGitFiles, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, machineStateFolder, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
 import { tempDir, tempRepo } from "../helpers.js";
+import { mainRepoRoot } from "../../src/git/worktrees.js";
+import { orchidScratchDir } from "../../src/setup/user-paths.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+/** The nested run's budget: a second vitest, with its own startup, global setup and two test files (91 s once on Windows CI). */
+const NESTED_RUN = budget(120_000, "starts a nested vitest run of two test files under a poisoned environment");
 const temps: string[] = [];
 afterEach(() => {
   for (const t of temps.splice(0)) rmSync(t, { recursive: true, force: true });
@@ -49,6 +54,26 @@ describe("isolateEnv and protectedPaths", () => {
     expect(suiteTempFolder("/s", { VITEST_POOL_ID: "../x" })).toBe(path.join("/s", SANDBOX_TEMP));
   });
 
+  it("gives each worker slot an empty machine of its own for every file, so no file sees another's queue or account (#354)", () => {
+    expect(machineStateFolder("/s", { VITEST_POOL_ID: "3" })).toBe(path.join("/s", "h3"));
+    expect(machineStateFolder("/s", {})).toBe("/s");
+    expect(machineStateFolder("/s", { VITEST_POOL_ID: "../x" })).toBe("/s");
+    const sandbox = temp();
+    const env: NodeJS.ProcessEnv = { HOME: "/home/u", VITEST_POOL_ID: "4" };
+    isolateEnv(env, sandbox);
+    expect(env.HOME).toBe(path.join(sandbox, "h4", "home"));
+    expect(env.XDG_STATE_HOME).toBe(path.join(sandbox, "h4", "state"));
+    const left = path.join(env.XDG_STATE_HOME!, "orchid", "jobs.db");
+    mkdirSync(path.dirname(left), { recursive: true });
+    writeFileSync(left, "");
+    // The next file in the slot starts without what this one left.
+    isolateEnv({ HOME: "/home/u", VITEST_POOL_ID: "4" }, sandbox);
+    expect(existsSync(left)).toBe(false);
+    expect(existsSync(path.join(sandbox, "h4", "home", ".gitconfig"))).toBe(true);
+    // And this file has one now.
+    expect(os.homedir().startsWith(machineStateFolder(process.env[SANDBOX_VAR]!, process.env) + path.sep)).toBe(true);
+  });
+
   it("turns off git's background maintenance in the suite's repositories (#218, #259)", () => {
     const sandbox = temp();
     const env: NodeJS.ProcessEnv = { HOME: "/home/u", GIT_CONFIG_GLOBAL: "/home/u/elsewhere.gitconfig" };
@@ -85,6 +110,35 @@ describe("isolateEnv and protectedPaths", () => {
     expect(project).toBeTruthy();
     const guarded = protectedPaths({}, "/home/u", repoRoot);
     expect(isProtected(path.join(project!, ".orchid", "orchid.db"), guarded)).toBe(true);
+  });
+
+  it("guards the main checkout's ledger from a worktree in Orchid's scratch folder, as a release tree is (#317 class 4)", () => {
+    // A release runs the suite in a detached worktree in Orchid's scratch folder (src/release/tree.ts).
+    // Orchid refuses git there unless this process pinned the tree, so its own lookup finds nothing.
+    const main = tempRepo();
+    mkdirSync(orchidScratchDir(), { recursive: true });
+    const holder = mkdtempSync(path.join(orchidScratchDir(), "orchid-release-1-"));
+    temps.push(holder);
+    const wt = path.join(holder, "wt");
+    execFileSync("git", ["worktree", "add", "-q", "--detach", wt, "HEAD"], { cwd: main });
+    mkdirSync(path.join(wt, "deep", "er"), { recursive: true });
+    expect(() => mainRepoRoot(wt)).toThrow(/scratch folder/);
+    const real = realpathSync.native(main);
+    for (const at of [wt, path.join(wt, "deep", "er")]) {
+      expect(mainCheckout(at)).toBe(real);
+      expect(isProtected(path.join(main, ".orchid", "orchid.db"), protectedPaths({}, "/home/u", at)), at).toBe(true);
+    }
+    expect(checkoutFromGitFiles(path.join(main, ".orchid", "x"))).toBe(real);
+  });
+
+  it("adds the project's ledger as the tests find it, whatever the real environment found (#317 class 4)", () => {
+    const sandbox = temp();
+    // A guard list made where Orchid's lookup failed: no project in it.
+    const env: NodeJS.ProcessEnv = { HOME: "/real-home", [SANDBOX_VAR]: sandbox, [PROTECTED_VAR]: JSON.stringify([canonical("/real-home/.local/state/orchid")]) };
+    prepare(env);
+    const guarded = JSON.parse(env[PROTECTED_VAR]!) as string[];
+    expect(guarded).toContain(canonical("/real-home/.local/state/orchid"));
+    expect(guarded).toContain(canonical(path.join(mainCheckout(process.cwd())!, ".orchid")));
   });
 
   it("sees through a symlink to a guarded folder", () => {
@@ -203,7 +257,8 @@ describe("a run started from a supervised session", () => {
       cwd: repoRoot,
       env,
       encoding: "utf8",
-      timeout: 110_000,
+      // Killed before the test's own budget ends, so a stuck nested run reports its output.
+      timeout: NESTED_RUN - 10_000,
     });
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(existsSync(marker)).toBe(true);
@@ -219,14 +274,15 @@ describe("a run started from a supervised session", () => {
     // Vitest itself keeps a token in ~/.local/share/vitest before any setup runs; only Orchid's folders matter.
     const written = readdirSync(realHome, { recursive: true }).map(String);
     expect(written.filter((p) => p.split(path.sep).includes("orchid"))).toEqual([]);
-  }, 120_000);
+  }, NESTED_RUN);
 });
 
 describe("user-level config in tests", () => {
   it("resolves Orchid's user folder, and the release omit list, inside the test sandbox", () => {
     const sandbox = process.env[SANDBOX_VAR]!;
     expect(sandbox).toBeTruthy();
-    const folder = process.platform === "win32" ? path.join(sandbox, "appdata") : path.join(sandbox, "config");
+    const state = machineStateFolder(sandbox, process.env);
+    const folder = process.platform === "win32" ? path.join(state, "appdata") : path.join(state, "config");
     expect(canonical(userReleaseFile())).toBe(canonical(path.join(folder, "orchid", "release.json")));
     expect(canonical(orchidEnvFile()).startsWith(canonical(sandbox) + path.sep)).toBe(true);
   });

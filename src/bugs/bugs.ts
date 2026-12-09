@@ -1,12 +1,11 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { changes, mergeBase } from "../git/gate-read.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -265,23 +264,13 @@ function rootCauseTask(ledger: Ledger, bug: Bug, seenIn: string[], why: string):
  * files (#293), which a gate reading them fails closed on.
  */
 export function branchFiles(cwd: string, base = "main"): { files?: string[]; problem?: string } {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  let mergeBase: string | undefined;
-  for (const b of baseRefs(base === "main" ? undefined : base)) {
-    try {
-      mergeBase = git("merge-base", "HEAD", b);
-      break;
-    } catch {
-      // Try the next name.
-    }
-  }
-  if (!mergeBase) return {};
-  try {
-    const out = git("diff", "--name-only", mergeBase, "HEAD");
-    return { files: out ? out.split(GIT_LINE) : [] };
-  } catch {
-    return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };
-  }
+  const from = mergeBase(cwd, baseRefs(base === "main" ? undefined : base));
+  // A base git can't read is not "no main line": the gate reading this fails closed on it (#322).
+  if (!from.ok) return { problem: from.why };
+  if (!from.out) return {};
+  // Every changed tree entry, a submodule link included: diff-tree, not Orchid's porcelain diff.
+  const listed = changes(cwd, from.out, "HEAD");
+  return listed.ok ? { files: listed.out } : { problem: listed.why };
 }
 
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */

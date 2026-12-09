@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { NO_LINK_OPTIONS, onlyNoLinkOptions } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { fileIdentity } from "../../src/fs/identity.js";
+import { knownIdentity } from "../same-file.js";
 import { optionTable } from "../../src/shell/options.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { tempDir } from "../helpers.js";
@@ -64,7 +64,7 @@ function links(root: string): Set<string> {
     const st = lstatSync(path.join(root, rel));
     if (st.isSymbolicLink()) out.add(`${rel} -> ${readlinkSync(path.join(root, rel))}`);
     else if (st.isDirectory()) for (const name of readdirSync(path.join(root, rel))) visit(path.join(rel, name));
-    else if (st.nlink > 1) out.add(`${rel} #${fileIdentity(path.join(root, rel), { lstat: true }) ?? "?"}`);
+    else if (st.nlink > 1) out.add(`${rel} #${knownIdentity(path.join(root, rel), { lstat: true })}`);
   };
   for (const name of readdirSync(root)) visit(name);
   return out;

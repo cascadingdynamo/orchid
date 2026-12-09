@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
+import { fromGit } from "./reported-path.js";
 /**
  * `p` (from `base`) where it really leads, links followed as the OS walks them (src/authority/
  * real-path.ts), so /var and /private/var compare equal and what is stored is what was checked:
@@ -132,7 +133,7 @@ export function mainRepoRoot(cwd) {
         return normalizePath(place.root);
     let commonDir;
     try {
-        commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+        commonDir = fromGit(execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim());
     }
     catch (err) {
         const stderr = String(err.stderr ?? "").trim();
@@ -145,24 +146,6 @@ export function mainRepoRoot(cwd) {
         throw err;
     }
     return normalizePath(path.dirname(commonDir));
-}
-/** Branch, head commit and cleanliness of the tree at `cwd`. Fields are missing outside a repository. */
-export function gitState(cwd) {
-    const git = (args) => {
-        try {
-            return execGit(args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-        }
-        catch {
-            return undefined;
-        }
-    };
-    const commit = git(["rev-parse", "HEAD"]);
-    if (commit === undefined)
-        return {};
-    const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
-    // Orchid's own folder never makes a tree dirty, even where it is not gitignored.
-    const status = git(["status", "--porcelain", "--", ":(top)", ":(top,exclude).orchid"]);
-    return { commit, branch: branch === "HEAD" ? undefined : branch, clean: status === undefined ? undefined : status === "" };
 }
 /**
  * `file` relative to `root`, with `/` on every OS: how a repository names its files (git

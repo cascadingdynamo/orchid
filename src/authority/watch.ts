@@ -1,6 +1,5 @@
 import { repoRelative } from "../git/worktrees.js";
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
@@ -8,7 +7,7 @@ import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applie
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
-import { GIT_LINE, readText } from "../text/lines.js";
+import { readText } from "../text/lines.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -125,12 +124,10 @@ export class OwnerWatch {
     this.claudeDir = path.join(root, ".claude");
   }
 
-  private git(args: string[]): string | undefined {
-    try {
-      return execGit(["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      return undefined;
-    }
+  /** The main checkout's HEAD, or undefined when git can't read it (no baseline moves then). */
+  private headNow(): string | undefined {
+    const r = commitAt(this.root, "HEAD");
+    return r.ok ? r.out : undefined;
   }
 
   /**
@@ -139,23 +136,27 @@ export class OwnerWatch {
    * baseline: a fast-forward of main is not a forgery, and what is put back is that tree's text.
    */
   private followLanded(base: Snapshot): void {
-    const head = this.git(["rev-parse", "-q", "--verify", "HEAD"])?.trim();
+    // Every read here that git can't answer keeps the old baseline, the stricter one: a failure
+    // never reads as "landed" or as a file with no text (#322).
+    const head = this.headNow();
     if (!head || head === this.head) return;
     this.head = head;
     const landed = `refs/remotes/${this.landedOn.remote}/${this.landedOn.base}`;
-    if (this.git(["merge-base", "--is-ancestor", head, landed]) === undefined) return;
-    const config = this.git(["show", `${head}:orchid.config.json`]);
-    if (config !== undefined) {
+    const on = isAncestor(this.root, head, landed);
+    if (!on.ok || !on.out) return;
+    const config = blobAt(this.root, head, "orchid.config.json");
+    if (config.ok && config.out.kind === "file") {
       try {
-        base.config = JSON.parse(config) as Record<string, unknown>;
+        base.config = JSON.parse(config.out.text) as Record<string, unknown>;
       } catch {
         // An unreadable config in the tree: keep the old baseline.
       }
     }
-    const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split(GIT_LINE).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
+    const listed = treeFiles(this.root, head, ".claude");
+    const names = listed.ok ? listed.out.filter((n) => n.split("/").length === 2).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n)) : [];
     for (const n of names) {
-      const text = this.git(["show", `${head}:.claude/${n}`]);
-      if (text !== undefined) base.claude.set(n, text);
+      const text = blobAt(this.root, head, `.claude/${n}`);
+      if (text.ok && text.out.kind === "file") base.claude.set(n, text.out.text);
     }
   }
 
@@ -168,7 +169,7 @@ export class OwnerWatch {
 
   start(): void {
     watching(this.ledger.file, true);
-    this.head = this.git(["rev-parse", "-q", "--verify", "HEAD"])?.trim();
+    this.head = this.headNow();
     this.base = this.snapshot(this.ledger.ownerState(this.ledger.lastEventId() ?? 0));
     this.granted.clear();
     for (const q of this.base.questions.values()) if (OWNED(q)) this.granted.add(q.id);

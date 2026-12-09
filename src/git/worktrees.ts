@@ -1,8 +1,8 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { agentPlaceOf, execGit } from "./daemon-git.js";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
+import { fromGit } from "./reported-path.js";
 
 export interface Worktree {
   path: string;
@@ -146,7 +146,7 @@ export function mainRepoRoot(cwd: string): string {
   if (place) return normalizePath(place.root);
   let commonDir: string;
   try {
-    commonDir = execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+    commonDir = fromGit(execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim());
   } catch (err) {
     const stderr = String((err as { stderr?: unknown }).stderr ?? "").trim();
     // Outside a repository: say so plainly. Anything else (dubious ownership, a broken repository,
@@ -156,30 +156,6 @@ export function mainRepoRoot(cwd: string): string {
     throw err;
   }
   return normalizePath(path.dirname(commonDir));
-}
-
-export interface GitState {
-  branch?: string;
-  commit?: string;
-  /** No uncommitted changes to tracked or untracked (not ignored) files, outside `.orchid/`. */
-  clean?: boolean;
-}
-
-/** Branch, head commit and cleanliness of the tree at `cwd`. Fields are missing outside a repository. */
-export function gitState(cwd: string): GitState {
-  const git = (args: string[]) => {
-    try {
-      return execGit(args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch {
-      return undefined;
-    }
-  };
-  const commit = git(["rev-parse", "HEAD"]);
-  if (commit === undefined) return {};
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
-  // Orchid's own folder never makes a tree dirty, even where it is not gitignored.
-  const status = git(["status", "--porcelain", "--", ":(top)", ":(top,exclude).orchid"]);
-  return { commit, branch: branch === "HEAD" ? undefined : branch, clean: status === undefined ? undefined : status === "" };
 }
 
 /**

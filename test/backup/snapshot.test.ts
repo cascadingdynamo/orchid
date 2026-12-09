@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { backupDir, backupNow, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
-import { identityOf } from "../../src/fs/identity.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
+import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { knownIdentityOf } from "../same-file.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -76,7 +76,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     // Replaced, not overwritten: Git for Windows marks .git hidden, and Windows refuses to open a
     // hidden file for overwriting (EPERM).
     rmSync(path.join(wt, ".git"));
-    writeFileSync(path.join(wt, ".git"), `gitdir: ${bashPath(evil)}\n`);
+    writeGitFile(path.join(wt, ".git"), `gitdir: ${bashPath(evil)}\n`);
     backupNow(repo, wt);
     expect(existsSync(path.join(wt, "PWNED"))).toBe(false);
   });
@@ -113,8 +113,8 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     const edited = backupNow(repo, wt, { now: new Date(Date.now() + 6000) })!;
     expect(edited.stored).toBe(true);
-    // Only a.txt: under core.autocrlf on Windows every converted tracked file also counts as M (#320).
-    expect(snapshotChanges(repo, edited.commit).filter((c) => c.path === "a.txt")).toEqual([{ path: "a.txt", status: "M" }]);
+    // Only a.txt: a tracked file core.autocrlf converted on checkout (Windows) is not a change (#320).
+    expect(snapshotChanges(repo, edited.commit)).toEqual([{ path: "a.txt", status: "M" }]);
     // Rewritten with the same bytes: the same tree, nothing stored.
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     expect(backupNow(repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
@@ -146,6 +146,33 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     expect(snapshotChanges(repo, orphan)).toEqual([{ path: "new.md", status: "A" }]);
   });
 
+  it("counts a change of line ends alone as no change, and a binary file's or a mode's as one (#320)", () => {
+    const repo = tempRepo();
+    const w = addWorktree(repo, "w13");
+    writeFileSync(path.join(w, "bin.dat"), Buffer.from([0, 1, 10, 122, 10]));
+    writeFileSync(path.join(w, "edit.txt"), "x\n");
+    writeFileSync(path.join(w, "mixed.txt"), "m\nn\n");
+    git(w, "add", ".");
+    git(w, "-c", "core.autocrlf=false", "commit", "-qm", "files");
+    writeFileSync(path.join(w, "README.md"), "test\r\n");
+    writeFileSync(path.join(w, "bin.dat"), Buffer.from([0, 1, 13, 10, 122, 13, 10]));
+    writeFileSync(path.join(w, "edit.txt"), "y\r\n");
+    writeFileSync(path.join(w, "mixed.txt"), "m\r\nn2\r\n");
+    const snap = backupNow(repo, w)!;
+    // What is stored is the bytes on disk, CRs and all.
+    expect(execFileSync("git", ["--git-dir", backupDir(repo), "cat-file", "-p", `${snap.commit}:README.md`], { encoding: "utf8" })).toBe("test\r\n");
+    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: "bin.dat", status: "M" },
+      { path: "edit.txt", status: "M" },
+      { path: "mixed.txt", status: "M" },
+    ]);
+    // A mode change with line ends changed too is still a change (no executable bit on Windows).
+    if (process.platform === "win32") return;
+    chmodSync(path.join(w, "README.md"), 0o755);
+    const moded = backupNow(repo, w, { now: new Date(Date.now() + 2000) })!;
+    expect(snapshotChanges(repo, moded.commit).filter((c) => c.path === "README.md")).toEqual([{ path: "README.md", status: "M" }]);
+  });
+
   it("snapshots again after a prune deleted every object the worktree's snapshot index named", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "w10");
@@ -173,7 +200,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const before = statSync(index, { bigint: true });
     expect(snapshotWorktree(repo, wt)!.stored).toBe(false);
     const after = statSync(index, { bigint: true });
-    expect([identityOf(after), after.mtimeNs, after.size]).toEqual([identityOf(before), before.mtimeNs, before.size]);
+    expect([knownIdentityOf(after, index), after.mtimeNs, after.size]).toEqual([knownIdentityOf(before, index), before.mtimeNs, before.size]);
     // A change is still seen.
     writeFileSync(path.join(wt, "a.txt"), "b\n");
     utimesSync(path.join(wt, "a.txt"), future, future);
@@ -250,5 +277,91 @@ exec "${realGit}" "$@"
     expect(savedTips(repo, "refs/heads/main").map((t) => t.commit)).toEqual([tip]);
     // Unchanged since: nothing saved again.
     expect(saveTips(repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
+  });
+
+  // The index is only a stat cache: one naming an object backup.git lost is made again from the
+  // files. Any other failure is not mended by that, and must not rehash every file on every command.
+  it("makes the snapshot index again only when it names a missing object", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w13");
+    const old = new Date(Date.now() - 120_000);
+    writeFileSync(path.join(wt, "keep.txt"), "kept\n");
+    utimesSync(path.join(wt, "keep.txt"), old, old);
+    snapshotWorktree(repo, wt);
+    const index = path.join(backupDir(repo), "orchid-index", "w13");
+    // The blob the index names goes (a failed snapshot's, say): the next one still works.
+    const blob = git(repo, "--git-dir", backupDir(repo), "rev-parse", "HEAD:keep.txt".replace("HEAD", latestSnapshot(repo, "w13")!.commit));
+    rmSync(path.join(backupDir(repo), "objects", blob.slice(0, 2), blob.slice(2)));
+    writeFileSync(path.join(wt, "new.txt"), "new\n");
+    const again = snapshotWorktree(repo, wt)!;
+    expect(again.stored).toBe(true);
+    expect(git(repo, "--git-dir", backupDir(repo), "cat-file", "-t", blob)).toBe("blob");
+    // A file git cannot read fails every time: the index stays as it was.
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const locked = path.join(wt, "locked.txt");
+    writeFileSync(locked, "secret\n", { mode: 0o000 });
+    const before = statSync(index, { bigint: true });
+    expect(() => snapshotWorktree(repo, wt)).toThrow(/locked\.txt/);
+    const after = statSync(index, { bigint: true });
+    expect([knownIdentityOf(after, index), after.mtimeNs]).toEqual([knownIdentityOf(before, index), before.mtimeNs]);
+  });
+
+  // PR #283 review: the listing that decided `add` came from the broken index; after the index is
+  // removed nothing read before may be reused.
+  it("stores the files of an unchanged place whose snapshot objects went missing", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w14");
+    const old = new Date(Date.now() - 120_000);
+    writeFileSync(path.join(wt, "keep.txt"), "kept\n");
+    for (const f of ["keep.txt", "README.md"]) if (existsSync(path.join(wt, f))) utimesSync(path.join(wt, f), old, old);
+    const first = snapshotWorktree(repo, wt)!;
+    const bd = backupDir(repo);
+    const blob = git(repo, "--git-dir", bd, "rev-parse", `${first.commit}:keep.txt`);
+    for (const o of [blob, first.tree]) rmSync(path.join(bd, "objects", o.slice(0, 2), o.slice(2)));
+    forgetGitCaches();
+    const again = snapshotWorktree(repo, wt)!;
+    // The same files, so the same tree: the latest snapshot stands, and its lost objects are written again.
+    expect(again.tree).toBe(first.tree);
+    expect(git(repo, "--git-dir", bd, "cat-file", "-t", blob)).toBe("blob");
+    expect(git(repo, "--git-dir", bd, "ls-tree", "-r", "--name-only", again.commit).split("\n")).toContain("keep.txt");
+    expect(latestSnapshot(repo, "w14")!.commit).toBe(again.commit);
+  });
+
+  it("refuses an empty tree for a place that has files", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w15");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    snapshotWorktree(repo, wt);
+    // An index that holds nothing while a.txt is there and not ignored: its tree must not be stored.
+    const lost = path.join(backupDir(repo), "orchid-index", "lost");
+    expect(() => refuseEmptySnapshot(repo, wt, { GIT_WORK_TREE: wt, GIT_INDEX_FILE: lost }, [], [])).toThrow(/came out empty/);
+    expect(failureCategory(new Error("Orchid's snapshot of x came out empty, but 1 file is there; it was not stored."))).toBe("gate-refusal");
+    // Nothing there to keep (only what is left out on purpose): not a refusal.
+    const bare = addWorktree(repo, "w17");
+    expect(() => refuseEmptySnapshot(repo, bare, { GIT_WORK_TREE: bare, GIT_INDEX_FILE: lost }, ["README.md"], [])).not.toThrow();
+  });
+
+  it("makes the index again after repeated write-tree failures that are not a missing object, and says so", () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w16");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    const first = snapshotWorktree(repo, wt)!;
+    const bd = backupDir(repo);
+    const dir = path.join(bd, "objects", first.tree.slice(0, 2));
+    const notes: string[] = [];
+    rmSync(path.join(dir, first.tree.slice(2)));
+    chmodSync(dir, 0o555);
+    try {
+      for (let i = 1; i <= WRITE_TREE_RETRIES; i++) {
+        forgetGitCaches();
+        expect(() => snapshotWorktree(repo, wt, { onRebuild: (w) => notes.push(w) })).toThrow();
+        expect(notes).toHaveLength(i < WRITE_TREE_RETRIES ? 0 : 1);
+      }
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+    expect(notes[0]).toMatch(/made again/);
+    expect(snapshotWorktree(repo, wt)!.tree).toBe(first.tree);
   });
 });

@@ -1,6 +1,5 @@
-import { execGit } from "../git/daemon-git.js";
+import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
 import { worktreesRoot } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
@@ -8,7 +7,7 @@ import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
-import { GIT_LINE } from "../text/lines.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -344,20 +343,33 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
 
 /** WorkState from the main repository and a snapshot diff (src/backup), without running git in the worktree. */
 export function gitWorkState(root: string, input: { head?: string; branch?: string; changed: WorkState["changed"] }): WorkState {
-  const git = (args: string[]) => {
-    try {
-      return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch {
-      return "";
-    }
-  };
+  // A read git can't answer never says "nothing to lose" (#322): the path counts as tracked (so it
+  // is archived), the range as holding commits (so the owner is asked), and a stash as there.
   const head = input.head;
   return {
     changed: input.changed,
     branch: input.branch,
-    tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_LINE).filter(Boolean) : []),
-    commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_LINE).filter(Boolean) : []),
-    headPushed: () => (head ? git(["branch", "-r", "--contains", head]) !== "" : false),
-    hasStash: () => git(["rev-parse", "-q", "--verify", "refs/stash"]) !== "",
+    tracked: (rel) => {
+      if (!head) return [];
+      const r = treeFiles(root, head, rel === "." ? "." : rel);
+      return r.ok ? r.out : [rel];
+    },
+    commits: (range) => {
+      // No HEAD read (none yet, or git couldn't read it): a history edit can't be shown harmless, so it asks.
+      if (!head) return ["(Orchid can't read HEAD here, so it can't tell which commits this drops)"];
+      const [from, to = "HEAD"] = range.replace(/HEAD/g, head).split("..");
+      if (!from) return [];
+      const r = commits(root, from, to, { max: 20 });
+      return r.ok ? r.out.map((c) => `${c.sha.slice(0, 7)} ${c.body.split(LINE_BREAK)[0]}`) : [`(Orchid can't list them: ${r.why})`];
+    },
+    headPushed: () => {
+      if (!head) return false;
+      const r = remoteBranchesWith(root, head);
+      return r.ok && r.out.length > 0;
+    },
+    hasStash: () => {
+      const r = commitAt(root, "refs/stash");
+      return !r.ok || r.out !== undefined;
+    },
   };
 }

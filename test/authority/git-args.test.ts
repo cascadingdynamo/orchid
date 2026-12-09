@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -210,7 +211,7 @@ describe.skipIf(!hasGit)("git's own options and commands match the installed git
       expect(head.unknown, `git ${option} is read`).toEqual([]);
       if (!stops.has(option)) expect(head.end, `git ${option} ${valued ? "takes" : "takes no"} value`).toBe(valued ? 2 : 1);
     }
-  }, 60_000);
+  }, budget(60_000, "asks the installed git about every option it takes, one git per option"));
 
   // Each git release (and Git for Windows: `git survey`) adds built-ins. The check fails closed on
   // one it does not know (#210), so a new built-in is refused until it is read, not let through.

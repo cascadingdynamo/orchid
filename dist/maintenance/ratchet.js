@@ -1,5 +1,5 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { blobAt, changes, commitAt, firstParentOnly, mergeBase, topLevel, WORKTREE } from "../git/gate-read.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { isSpikeTask } from "../streams/spike.js";
@@ -8,7 +8,7 @@ import path from "node:path";
 import { ownerAnswered } from "../authority/index.js";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
-import { GIT_LINE, readText } from "../text/lines.js";
+import { readText } from "../text/lines.js";
 const recordKey = (task) => `health:${task}`;
 const SPIKE_KEY = (task) => `task.kind:${task}`;
 const EXCEPTIONS = "ratchet.exceptions";
@@ -28,62 +28,58 @@ export function healthRecord(ledger, taskId) {
 export function healthOn(config) {
     return METRICS.some((m) => config.health.metrics[m].on);
 }
-const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+/**
+ * A gate read that failed, as the one-line error the health check stops with (#307): never git's
+ * raw "Command failed", and never an empty answer that lets the ratchet pass.
+ */
+export class HealthReadError extends Error {
+}
+const must = (r, what) => {
+    if (!r.ok)
+        throw new HealthReadError(`Orchid can't ${what}: ${r.why}. ${r.fix}`);
+    return r.out;
+};
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd, base) {
-    const git = gitIn(cwd);
-    for (const b of baseRefs(base)) {
-        try {
-            return git("merge-base", "HEAD", b).trim();
-        }
-        catch {
-            // Next.
-        }
-    }
-    return undefined;
+    return mergeBase(cwd, baseRefs(base));
 }
 /**
  * The commit the branch at `cwd` started from: the parent of its oldest own commit on its
  * first-parent line. Unlike the merge base, it stays put when main is merged into the branch,
  * which Orchid does to every open stream after each merge. Undefined on main itself or before
- * the branch has a commit of its own.
+ * the branch has a commit of its own; not ok when git can't say.
  */
 export function branchStart(cwd, base) {
-    const git = gitIn(cwd);
     for (const b of baseRefs(base)) {
-        try {
-            git("rev-parse", "--verify", "-q", `${b}^{commit}`);
-        }
-        catch {
+        const at = commitAt(cwd, b);
+        if (!at.ok)
+            return at;
+        if (!at.out)
             continue;
-        }
-        try {
-            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
-            return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
-        }
-        catch {
-            return undefined;
-        }
+        const own = firstParentOnly(cwd, "HEAD", at.out);
+        if (!own.ok)
+            return own;
+        return own.out.length ? commitAt(cwd, `${own.out.at(-1)}^1`) : { ok: true, out: undefined };
     }
-    return undefined;
+    return { ok: true, out: undefined };
 }
-/** Files and areas a branch changed since it left `base` (main or master by default). */
+/**
+ * Files and areas a branch changed since it left `base` (main or master by default), against the
+ * checkout as it is. Throws HealthReadError, one plain line, when git can't say (#307).
+ */
 export function touchedScopes(cwd, areas, base) {
-    const git = gitIn(cwd);
-    const mergeBase = branchPoint(cwd, base);
-    if (!mergeBase)
+    const point = must(branchPoint(cwd, base), "tell where this branch left the base");
+    if (!point)
         return undefined;
-    const files = new Set();
+    const what = "tell which files this branch changes";
+    const deleted = must(changes(cwd, point, WORKTREE, "D"), what);
+    const kept = must(changes(cwd, point, WORKTREE, "d"), what);
+    const files = new Set(kept);
     const changed = new Map(); // area → any change other than a deletion
-    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
-        const [status, file] = line.split("\t");
-        if (!status || !file)
-            continue;
-        const area = areaOf(file, areas);
-        if (status !== "D")
-            files.add(file);
-        changed.set(area, (changed.get(area) ?? false) || status !== "D");
-    }
+    for (const file of deleted)
+        changed.set(areaOf(file, areas), changed.get(areaOf(file, areas)) ?? false);
+    for (const file of kept)
+        changed.set(areaOf(file, areas), true);
     return { files, areas: new Set(changed.keys()), deletedOnly: new Set([...changed].filter(([, any]) => !any).map(([a]) => a)) };
 }
 /** Whether a metric can block a merge: type and lint errors, or every metric with health.blockVanity. */
@@ -227,17 +223,21 @@ function grantedNotes(ledger) {
  */
 export function branchBaseline(cwd, file, base) {
     const own = readBaseline(file);
-    const point = branchStart(cwd, base);
+    const point = must(branchStart(cwd, base), "tell where this branch started");
     if (!point)
+        return own;
+    const rel = path.relative(must(topLevel(cwd), "find this checkout's top folder"), file).split(path.sep).join("/");
+    const entry = must(blobAt(cwd, point, rel, "base"), `read the health baseline where this branch started`);
+    // Main had no baseline when the branch started: the branch's own (a first baseline) applies.
+    if (entry.kind !== "file")
         return own;
     let atPoint;
     try {
-        const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
-        const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`));
+        const raw = JSON.parse(entry.text);
         atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
     }
     catch {
-        // Main had no baseline when the branch started: the branch's own (a first baseline) applies.
+        // A baseline main had but that doesn't parse sets no bars: the branch's own applies, as before.
         return own;
     }
     const notes = [...atPoint.notes, ...(own?.notes ?? []).filter((n) => !atPoint.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))];
@@ -269,13 +269,9 @@ export function runHealthCheck(input) {
             writeBaseline(file, next.baseline);
     }
     if (input.task) {
-        let commit = null;
-        try {
-            commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-        }
-        catch {
-            commit = null;
-        }
+        // No commit when git can't read HEAD: the record then matches no commit, so the ratchet gate asks for a new run.
+        const head = commitAt(input.cwd, "HEAD");
+        const commit = head.ok ? head.out ?? null : null;
         const record = { commit, at: new Date().toISOString(), findings: judgement.findings, improved: judgement.improved.length };
         ledger.setSetting(recordKey(input.task.id), JSON.stringify(record));
         ledger.logEvent("health.checked", { task: input.task.id, commit, open: open.length, allowed: judgement.findings.length - open.length, improved: judgement.improved.length });

@@ -1,0 +1,55 @@
+import { randomBytes } from "node:crypto";
+import { SESSION_KEY_VAR, sessionKeyHash } from "./actor.js";
+const PREFIX = "session.record:";
+const keyOf = (session) => `${PREFIX}${session}`;
+/** Record a session the supervisor is starting, and return the key for its environment (SESSION_KEY_VAR). */
+export function recordSession(store, rec) {
+    const key = randomBytes(32).toString("hex");
+    const value = { session: rec.session, role: rec.role, ...(rec.agent ? { agent: rec.agent } : {}), keyHash: sessionKeyHash(key) };
+    store.setSetting(keyOf(rec.session), JSON.stringify(value));
+    return key;
+}
+/** Forget a session's record once it has ended: its key proves nothing more. */
+export function forgetSession(store, session) {
+    store.setSetting(keyOf(session), undefined);
+}
+/**
+ * Forget every record: the daemon does this as it starts, since no session of a previous daemon
+ * still runs under it. Returns how many were forgotten.
+ */
+export function forgetAllSessions(store) {
+    const all = store.settingsWithPrefix(PREFIX);
+    for (const r of all)
+        store.setSetting(r.key, undefined);
+    return all.length;
+}
+/**
+ * Whether the recorded session still runs, by the supervisor's own rows: the orchestrator's session
+ * row has not ended; a worker's agent row still holds this session and is running. A record whose
+ * session has ended authenticates no one, even if a teardown path missed forgetting it.
+ */
+function live(store, rec) {
+    if (rec.role === "orchestrator") {
+        const row = store.getSession(rec.session);
+        return !!row && !row.ended_at;
+    }
+    const agent = rec.agent ? store.getAgent(rec.agent) : undefined;
+    return !!agent && agent.session_id === rec.session && agent.status === "running";
+}
+/** The record of `session` while that session runs, or undefined. A record that does not parse is none (its key could prove nothing). */
+export function sessionRecord(store, session) {
+    const raw = store.getSetting(keyOf(session));
+    if (!raw)
+        return undefined;
+    try {
+        const r = JSON.parse(raw);
+        if (r.session !== session || (r.role !== "orchestrator" && r.role !== "worker") || typeof r.keyHash !== "string")
+            return undefined;
+        const rec = { session, role: r.role, keyHash: r.keyHash, ...(typeof r.agent === "string" ? { agent: r.agent } : {}) };
+        return live(store, rec) ? rec : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+export { SESSION_KEY_VAR };

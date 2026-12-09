@@ -13,7 +13,7 @@ import type { OrchidConfig } from "../config.js";
 import { effectiveUsage, LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFor, type Account } from "../streams/account.js";
 import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
-import { spentKey } from "../ledger/ledger.js";
+import { spentKey, type Ledger } from "../ledger/ledger.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
@@ -25,7 +25,7 @@ import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type 
 import { SOCKET_VAR, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
-import { tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
+import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand, type BoundCaller } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -405,6 +405,21 @@ export class Supervisor {
    * Start a registered worker in a session of its own (`orchid agent start`, #106). Refused while
    * Orchid is paused, stopped for a limit or halted: nothing new runs then.
    */
+  /**
+   * Who a call on the shared agent.sock is: the orchestrator session this supervisor runs now, as it
+   * recorded it (#318, #309). Workers have sockets of their own, so nothing else calls there; with no
+   * session running, undefined, and the call is a nameless worker's.
+   */
+  /** End an orchestrator session in the ledger and forget its record, so its key names no one any more. */
+  private endRecordedSession(id: string, reason: Parameters<Ledger["endSession"]>[1], tokens?: number): void {
+    this.ledger.endSession(id, reason, tokens);
+    forgetSession(this.ledger, id);
+  }
+
+  orchestratorCaller(): BoundCaller | undefined {
+    return this.session && this.sessionId ? { role: "orchestrator", session: this.sessionId } : undefined;
+  }
+
   async startWorker(req: WorkerStart): Promise<WorkerSessionInfo> {
     if (this._state !== "running" && this._state !== "clearing") throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
     return this.workers.start(req);
@@ -597,7 +612,7 @@ export class Supervisor {
       this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
     }
     const stale = this.ledger.openSessions();
-    for (const s of stale) this.ledger.endSession(s.id, "crash");
+    for (const s of stale) this.endRecordedSession(s.id, "crash");
     if (stale.length) {
       this.emit("alert", `Found ${stale.length} orchestrator session(s) that never ended cleanly; marked them crashed.`);
     }
@@ -693,6 +708,8 @@ export class Supervisor {
     this.pluginHeldNoted = false;
 
     const id = randomUUID();
+    // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
+    const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
     const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions" });
     const session = runner.start(
       sessionStartOptions({
@@ -708,7 +725,7 @@ export class Supervisor {
             ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
             : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
         plan,
-        env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR] } },
+        env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR], key } },
         pluginDir,
         claudeExecutable: this.options.claudeExecutable,
         // The orchestrator's plan is refreshed before its commands (refreshSandbox): judged against the current one.
@@ -786,7 +803,7 @@ export class Supervisor {
       const cwd = (worker || ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
       if (tool === "Bash" && !worker) await this.refreshSandbox();
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-      const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, (err) => this.alertOnce("snapshot", `Orchid could not snapshot ${cwd} before an agent's command: ${err.message}. Every delete asks you until it can.`)) : undefined;
+      const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.emit("alert", text)) : undefined;
       // The policy tells a worker by its agentId: a worker session's is its own session.
       const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
@@ -1053,7 +1070,7 @@ export class Supervisor {
   }
 
   private async onCrash(error?: string): Promise<void> {
-    if (this.sessionId) this.ledger.endSession(this.sessionId, "crash");
+    if (this.sessionId) this.endRecordedSession(this.sessionId, "crash");
     this.session = undefined;
     // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
     if (isPaused(this.ledger)) {
@@ -1224,7 +1241,7 @@ export class Supervisor {
     const usage = (await session.contextUsage()) ?? this.lastUsage;
     this.intentionalClose.add(session);
     session.close();
-    this.ledger.endSession(from, "clear", usage?.totalTokens);
+    this.endRecordedSession(from, "clear", usage?.totalTokens);
     this.launch("clear");
     this.emit("cleared", { reason, from, to: this.sessionId!, checkpoint });
     // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
@@ -1540,7 +1557,7 @@ export class Supervisor {
     const weekly = info.window?.startsWith("seven_day") ?? false;
     if (weekly) {
       const q = this.ledger.askQuestion({
-        agent_id: "supervisor",
+        agent_id: ORCHID_SUPERVISOR_ASKER,
         text: `The weekly usage limit is reached. Orchid will resume at ${formatResetTime(resumeAt)}. Wait, or resume now?`,
         options: [WAIT_FOR_RESET, RESUME_NOW],
         recommend: WAIT_FOR_RESET,
@@ -1627,7 +1644,7 @@ export class Supervisor {
             (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
           next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
         });
-        this.ledger.endSession(from, end, usage?.totalTokens);
+        this.endRecordedSession(from, end, usage?.totalTokens);
       }
       record();
     });
@@ -1752,7 +1769,7 @@ export class Supervisor {
     if (!minutes || this._state !== "running" || this.turnActive) return;
     const cutoff = this.now() - minutes * 60_000;
     for (const q of this.ledger.listQuestions("open")) {
-      if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff) continue;
+      if (this.reminded.has(q.id) || q.agent_id === ORCHID_SUPERVISOR_ASKER || Date.parse(q.created_at) > cutoff) continue;
       // Weighed on every look, not once: a question whose work becomes urgent later still pings.
       const taskId = questionTaskId(q, (a) => this.ledger.getAgent(a)?.task_id);
       if (!reminderPings(q, taskId ? this.ledger.getTask(taskId) : undefined)) continue;
@@ -1884,7 +1901,7 @@ export class Supervisor {
       session.close();
       const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
       // Closed already (a shutdown out of order, a test's teardown): nothing to record it in.
-      if (this.ledger.isOpen) this.ledger.endSession(this.sessionId, "stop", usage?.totalTokens);
+      if (this.ledger.isOpen) this.endRecordedSession(this.sessionId, "stop", usage?.totalTokens);
     }
     this.session = undefined;
   }

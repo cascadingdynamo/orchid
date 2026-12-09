@@ -154,6 +154,8 @@ Orchid makes every clone:
 
 Agents commit in their clone. They can fetch from the main repository, which they can read.
 
+#### Orchid's own git in agents' clones
+
 **Orchid's own git never reads a clone's git folder.** An agent can write that folder: its config can
 name a filter, a textconv or an fsmonitor program, and its `.git` can point anywhere. So:
 
@@ -174,6 +176,85 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   the base. This happens before every `orchid` command an agent runs and before each landing pass.
 - Older linked worktrees are read through the admin folder the main repository records. Under the
   sandbox agents cannot commit in them; make streams with `orchid stream open`.
+- Orchid's own scratch worktrees (a revert's branch, a release tree) and scratch copies are made in
+  its state folder (a `scratch` folder there, owner-only), not the temp folder, and git there is pinned the same
+  way: to the admin folder the main repository records, whatever the worktree's `.git` file says by
+  then. Git in a scratch folder Orchid did not pin runs not at all (#239). This holds on native
+  Windows, where nothing keeps an agent out of those folders.
+#### Config an agent could write
+
+- Every git Orchid runs carries overrides for each config key that is one value and runs a program,
+  as `-c` right before the subcommand, where they beat any other `-c` and `GIT_CONFIG_*` entry:
+  hooks, fsmonitor, `ext::`, the pager, editors, askpass, the alternate-refs command, and signing
+  and its programs (kept as the owner's global config sets them, as is `core.sshCommand`). Its
+  diffs, logs, shows and blames run with `--no-ext-diff --no-textconv`. Keys that take a name (filters,
+  diff drivers, `remote.<n>.uploadpack`, `url.<base>.insteadOf`, aliases, credential helpers,
+  includes) cannot be overridden, so they are kept away from every place where they would run
+  (src/git/safe.ts):
+  - git aimed at an agent's place reads Orchid's mirror of it, never the clone's git folder;
+  - with a place as its work tree it runs only subcommands checked to start no git in a nested
+    repository or submodule, whose git folder an agent can write. `--ignore-submodules=all`,
+    `diff.ignoreSubmodules=all` and `submodule.recurse=false` keep most out, but `git add`,
+    `stash` and `describe --dirty` read none of them and start `git status` in every nested
+    repository the index records. So `add` leaves out every such path, and anything not on the
+    checked list (`IN_PLACE` in src/git/safe.ts) is refused there;
+  - a fetch, pull or push whose remote, however it is named (a path, a remote's name, `-c
+    remote.<n>.url`, insteadOf, the remote git picks when none is named), leads into an agents'
+    area is refused unless it goes through the hardened entry below, and every transport to a
+    repository on this machine runs its other side hardened. A push with any `pushInsteadOf`
+    that leads to this machine is refused: git applies it where Orchid cannot ask git for the URL.
+    One judge reads every remote URL (src/git/remote-url.ts): a URL with a control character
+    (CR, LF, tab, NUL, DEL) is refused, since git prints a rewritten URL raw and an LF would split
+    it into two harmless-looking lines; only an ssh, https, http, git or ftp URL counts as another
+    machine, and anything else is treated as this machine and hardened. A transport whose URLs lead
+    both to this machine and to another is refused, as no one invocation can harden both;
+  - git uses only the https, http, ssh, git and file transports (`protocol.allow=never`); a remote
+    helper for another scheme is a program. Allow one you use with `protocol.<scheme>.allow=always`
+    in your global config.
+  Known limit: this is narrower than "Orchid's git never reads config an agent wrote". The other
+  side of a hardened fetch from or push into a clone still reads that clone's config; it runs
+  nothing from it, because no filter, diff driver, alias or URL rewrite is used there and gc, hooks
+  and lazy fetch are off.
+#### Your global config, and agents' commands
+
+- The owner's global config is read as data with every file it includes, `includeIf` too, as git
+  would read it where the command works: the landing check sees an owner alias or `push.default`
+  kept in an included file, and the overrides keep the owner's `core.sshCommand` and signing from one.
+- Git Orchid runs to read an agent's command (the landing check) takes only where that command
+  works (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). Its `-c` settings are read
+  as data, never passed to git, and its other options and variables are dropped (#240,
+  src/git/agent-git.ts).
+- The shell check refuses git that would open a repository an agent made (a `.git` file or link
+  leading elsewhere, `--git-dir` naming a folder that is not a `.git` folder), finding it as git
+  does (docs/guide/authority.md). Known limit: any program the check doesn't read (python, node,
+  tar, unzip...), at any time, can plant a repository; the OS sandbox is what confines the agent's
+  own git.
+#### Repositories an agent could have written
+
+- Git Orchid aims at a repository an agent could have written never fetches a missing object
+  "lazily" (`GIT_NO_LAZY_FETCH=1`): a promisor remote in its config would run its `uploadpack`. That
+  covers the mirrors, the other side of every fetch from or push into a clone, the probes of
+  agents' commands, and all git with a place as its work tree, the snapshots' included. Your main repository is left out, since it may really be a partial clone.
+  Git honours this from 2.45.1; `orchid doctor` warns on an older git.
+- All of that git goes through one hardened entry point (`agentRepoGit`, #317): no system or
+  global config, no hooks, every program-valued key overridden, and no automatic gc or maintenance,
+  which would run the repository's `gc.recentObjectsHook`. A push into a clone (putting a saved
+  branch back) and a fetch from one run the other side the same way. Git that would reach an
+  agent's repository any other way is refused.
+- Collecting a measured run (scripts/measure.ts collect) reads the arm's history (its rework) from a copy Orchid makes in its
+  scratch folder by the same hardened fetch, never from the arm's own git folder.
+
+#### What this changes for you
+
+In git Orchid runs:
+
+- Signing that only a repository's own config turns on (`commit.gpgSign`, `tag.gpgSign`) is not
+  used: Orchid's commits and tags there are unsigned. Signing set in your global config is kept.
+- Textconv and external diff programs are off in Orchid's diffs, logs, shows and blames, so a diff
+  Orchid shows or reads is git's plain one.
+- Your global `core.askPass` is not used. `GIT_ASKPASS` in Orchid's environment still is.
+- Orchid reads your global ssh and signing settings again whenever your global config, or a file
+  it includes, changes.
 
 ### Platforms
 
@@ -236,8 +317,9 @@ there is. So more of it needs you:
   `orchid doctor` for as long as this lasts.
 - **Workers are not kept apart.** Each worker still gets a session and a socket of its own, but
   nothing at the operating system level stops one from writing another's clone, reading its temp
-  folder, or calling the daemon on the shared socket while claiming to be the orchestrator. Only
-  Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
+  folder, or calling the daemon on the shared socket, which is bound to the orchestrator's session,
+  and so acting as the orchestrator. It can also read another session's environment, key
+  included. Only Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
   named pipes are not a security boundary either.
 
 ## Destructive commands
@@ -317,10 +399,17 @@ They are kept in `<project>/.orchid/backup.git`:
 - objects copied in, not borrowed, so a gc in the project cannot remove them;
 - unchanged snapshots are skipped;
 - files over `backups.maxFileMb` (20) are skipped and noted;
+- a repository nested in the worktree (a submodule too) is skipped: its files are its own
+  repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.
 
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
+
+If a snapshot fails, you get one alert in #alerts (or the terminal) for that place and cause. It
+names the cause and says that every delete an agent makes there asks you until a snapshot works
+again. Orchid tries again before each command; a later, different failure is told again. The same
+failure in the same place is told at most once an hour, even if snapshots work in between.
 
 `orchid restore --worktree <name> --at <time> [--ref <branch>]` puts a worktree's files back as
 they were at a time. `<time>` is an ISO time or an age such as `30m`. With `--ref`, it also moves a

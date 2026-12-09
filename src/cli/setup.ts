@@ -1,6 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -18,6 +17,7 @@ import { loadConfig } from "../config.js";
 import { askIntent, foundInRepo, type IntentKind } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
+import { fromGit } from "../git/reported-path.js";
 
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk: Ask = (question, options) =>
@@ -60,7 +60,7 @@ function askOwnerIntent(root: string, deps: CliDeps, input: { name: string; desc
 
 function gitRoot(cwd: string): string | undefined {
   try {
-    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     return undefined;
   }
@@ -180,7 +180,7 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         return;
       }
       if (opts.apply) {
-        requireOwner(callerOf(deps.env), "adopt.apply");
+        requireOwner(callerOf(deps), "adopt.apply");
         const r = applyAdopt(root);
         if (r.copied.length) deps.out(`Applied: ${r.copied.join(", ")}.`);
         if (r.kept.length) deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);

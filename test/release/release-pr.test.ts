@@ -220,6 +220,29 @@ describe("a release through a PR where main is protected", () => {
     expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tampered);
   });
 
+  // #317: Orchid's `git diff --quiet` skips submodule links, so this branch once compared equal and
+  // would have been merged with no protected-files hold.
+  it("refuses to take over a release branch that is Orchid's tree plus a submodule link at .claude", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    git(w.repo, "fetch", "-q", "origin", "release/v0.1.0");
+    const t = path.join(tempDir(), "t");
+    git(w.repo, "worktree", "add", "-q", "--detach", t, tip);
+    git(t, "update-index", "--add", "--cacheinfo", `160000,${tip},.claude`);
+    git(t, "commit", "-q", "--amend", "--no-edit");
+    git(t, "push", "-q", "-f", "origin", "HEAD:refs/heads/release/v0.1.0");
+    git(w.repo, "worktree", "remove", "--force", t);
+    const linked = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    expect(git(w.remote, "ls-tree", linked, ".claude")).toMatch(/^160000 commit /);
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${linked.slice(0, 7)}, has different files from the release commit Orchid would make now on main (`);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(linked);
+  });
+
   it("refuses a takeover when main moved on since the PR was opened, naming the older main (#195)", async () => {
     const w = world();
     const old = git(w.repo, "rev-parse", "HEAD");

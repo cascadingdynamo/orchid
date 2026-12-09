@@ -34,6 +34,11 @@ bare repository" message. Orchid's test setup takes the setting off for its own 
 
 ## Not decided here
 
+Update 2026-12-08: decided in [Git config an agent controls](2026-12-08-git-config-agents-control.md)
+(#228): agents may not name a repository that is not a `.git` folder, by `--git-dir` or `--bare`,
+nor make one with `--separate-git-dir`. A local push into a planted repository is still left to the
+sandbox.
+
 A bare repository named explicitly still opens: `git --git-dir=plant ...`, and a local push or
 fetch into `plant` (git runs receive-pack there, with its hooks). Refusing those would mean
 refusing `--git-dir` and local remotes for any folder that is not a `.git`, which also blocks an

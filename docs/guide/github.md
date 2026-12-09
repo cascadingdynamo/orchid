@@ -81,7 +81,8 @@ those headings count as work.
 
 On a repository that already has issues, start with `"dryRun": true` in `github` (or
 `orchid issues sync --dry-run`): the sync prints every issue, milestone, label and comment
-it would write and changes nothing, and the daemon does not sync. Then `--apply` once, or
+it would write and changes nothing, and the daemon does not sync. It works on a copy of the
+ledger in Orchid's scratch folder, never the temp folder. Then `--apply` once, or
 set `dryRun` to false.
 
 It degrades step by step. Without write access only the intake runs, and without the
@@ -114,7 +115,12 @@ Orchid reads the token from that file each time it uses GitHub, so it needs no r
 and `git fetch` to a remote at `https://github.com` use it through a credential helper that
 reads it from git's environment (an ssh remote keeps your ssh key). It never goes on a command line or into a log, and agents never get it: their
 sessions start without `ORCHID_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. Without the token,
-Orchid uses your `gh` login as before.
+Orchid uses your `gh` login as before. Git gets the token only for the remote it will use, read as
+git reads the command's options, and never when the command names `--repo`, `--upload-pack` or
+`--receive-pack`.
+
+Agents' own shells have no `gh` login and no token. An agent acts on GitHub through Orchid's
+commands (`orchid stream pr`, `orchid pr show`, `orchid issues show` and the rest), which run with Orchid's login.
 
 `orchid doctor` asks GitHub what the login in use may do in the repository. If it is an admin,
 doctor warns that the login can change repo settings and delete the repo, and names the file to

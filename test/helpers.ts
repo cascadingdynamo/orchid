@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
@@ -9,12 +9,25 @@ import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
 import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
+import { hookBudget, withinBudget } from "./time-budget.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import { parseShell, type Command } from "../src/shell/shell.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(() => runCleanups(cleanups));
+// Timed against the test's own budget (hookBudget), not vitest's per-hook timeout, which cannot
+// follow a test's stated budget: a test that builds a large tree may take as long to remove it.
+afterEach((ctx) => runOwnCleanups(cleanups, hookBudget(ctx.task.timeout)), 0);
+
+/**
+ * Run this test's cleanups within `limit` ms. The list is taken and emptied first, so each hook owns
+ * only its own cleanups: a timeout does not cancel a slow cleanup, and one that finishes late must
+ * never pop the shared list and remove the next test's folders while that test runs.
+ */
+export function runOwnCleanups(list: (() => void | Promise<void>)[], limit: number): Promise<void> {
+  const mine = list.splice(0);
+  return withinBudget(() => runCleanups(mine), limit, "The cleanup after this test");
+}
 
 /**
  * Run and empty `list`, last registered first. Every cleanup runs even when one throws, so one
@@ -293,4 +306,28 @@ export function deal<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = Array.from({ length: n }, () => []);
   items.forEach((item, i) => out[i % n]!.push(item));
   return out;
+}
+
+/**
+ * Write `text` as the whole of a `.git` file, in place when it is there. Git for Windows makes
+ * every `.git` it creates hidden (core.hideDotFiles=dotGitOnly), and Windows refuses to replace a
+ * hidden file (Node's writeFileSync opens with CREATE_ALWAYS: EPERM), so a test that rewrites a
+ * worktree's `.git` failed on Windows alone. Opening the file that is there and truncating it keeps
+ * its attributes. The one way tests write a `.git` file (guard in test/env/git-file-writes.test.ts).
+ */
+export function writeGitFile(file: string, text: string): void {
+  let fd: number;
+  try {
+    fd = openSync(file, "r+");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    writeFileSync(file, text);
+    return;
+  }
+  try {
+    ftruncateSync(fd);
+    writeSync(fd, text, 0);
+  } finally {
+    closeSync(fd);
+  }
 }

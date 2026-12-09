@@ -1,8 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig, type OrchidConfig } from "../config.js";
@@ -16,6 +15,7 @@ import { realShell, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
 import { userOmitList } from "../release/omit.js";
+import { fromGit } from "../git/reported-path.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -26,7 +26,7 @@ interface Ctx {
 
 function gitRoot(cwd: string): string {
   try {
-    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     return cwd;
   }
@@ -88,7 +88,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
     .option("--dry-run", "compute and run the checks; change nothing")
     .option("--no-push", "commit and tag locally only (no push, no GitHub release)")
     .action(async (opts: { version?: string; bump?: string; pre?: string; dryRun?: boolean; push: boolean }) => {
-      if (!opts.dryRun) requireOwner(callerOf(deps.env), "release");
+      if (!opts.dryRun) requireOwner(callerOf(deps), "release");
       const root = gitRoot(deps.cwd);
       const config = loadConfig(root);
       if (!config.release.enabled) throw new Error("Versioning is off for this project (release.enabled is false). Set it to true in orchid.config.json to cut releases; orchid release next previews what one would be.");

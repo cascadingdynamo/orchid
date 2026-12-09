@@ -181,12 +181,13 @@ describe("Idle when the roadmap is done (#130)", () => {
     t.ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
     const laneOnly = await orchid(t.repo, AGENT, undefined, "stream", "open", "dark", "--lane", "fix", "--task", "F1");
     expect(laneOnly.code).toBe(1);
-    expect(laneOnly.err).toMatch(/^Refused: the roadmap is done/);
+    // The lane is F1's own, so --lane fix is refused before anything else (#315).
+    expect(laneOnly.err).toMatch(/Refused: --lane fix does not match the lane of F1, which is feature/);
     const noTask = await orchid(t.repo, AGENT, undefined, "stream", "open", "empty", "--lane", "fix");
     expect(noTask.code).toBe(1);
     const mixed = await orchid(t.repo, AGENT, undefined, "stream", "open", "both", "--lane", "fix", "--task", "BUG-1,F1");
     expect(mixed.code).toBe(1);
-    expect(mixed.err).toMatch(/^Refused: the roadmap is done/);
+    expect(mixed.err).toMatch(/Refused: BUG-1 \(fix\) and F1 \(feature\) are in different lanes/);
     const worker = await orchid(t.repo, AGENT, undefined, "agent", "register", "--role", "worker", "--task", "F1");
     expect(worker.code).toBe(1);
     expect(worker.err).toMatch(/starting a worker waits/);

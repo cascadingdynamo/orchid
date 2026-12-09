@@ -19,8 +19,8 @@ import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode } from "../config.js";
 import { roadmapPhase } from "../ledger/plans.js";
 import { getGoal } from "../direction/goals.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
+import { scratchDir } from "../git/scratch.js";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
 import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues } from "./issues.js";
 /**
@@ -115,7 +115,7 @@ function lastPassingRun(ledger, taskId) {
 export async function syncGitHub(ledger, config, source, options = {}) {
     const gh = config.github;
     const label = gh.label ?? "orchid";
-    const pulled = await syncIssues(ledger, source, label);
+    const pulled = await syncIssues(ledger, source, label, config.lanes);
     const links = options.links ?? forgeLinks("github", gh.repo);
     const r = { ...pulled, created: [], linked: [], unverified: [], waiting: [], unchecked: [], regressed: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
     // Degrade, don't fail: without write access only the intake runs, and without the project
@@ -656,7 +656,7 @@ export class DryRunBoard {
  * `orchid issues sync` would do. The real ledger and GitHub are left as they are.
  */
 export async function previewGitHub(ledger, config, source, options = {}) {
-    const dir = mkdtempSync(path.join(tmpdir(), "orchid-dry-"));
+    const dir = scratchDir("orchid-dry-");
     const file = path.join(dir, "orchid.db");
     try {
         ledger.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);

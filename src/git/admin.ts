@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
@@ -75,7 +75,8 @@ export function ensureOrchestratorPlace(root: string, base: string, remote: stri
   if (excludeSkipped) console.warn(`orchid: ${excludeSkipped}`);
   // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
   // denied path that does not exist yet could be created).
-  for (const [f, empty] of [["CLAUDE.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!existsSync(path.join(dir, f))) writeFileSync(path.join(dir, f), empty);
+  // Through the one no-follow writer (src/fs/daemon-write.ts): a link left at either name is replaced, never written through.
+  for (const [f, empty] of [["CLAUDE.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!lstatSync(path.join(dir, f), { throwIfNoEntry: false })?.isFile()) replaceFile(path.join(dir, f), empty, dir);
   return dir;
 }
 
@@ -92,9 +93,10 @@ const OWNER_FILE_EMPTY: Record<string, string> = { [OWNER_SESSION_FILES[0]!]: "{
  * never keeps an older copy and the sandbox has a file to keep read-only. The copies are excluded
  * from git in the place, so a worker's commit never takes them.
  *
- * An agent writes its place, so nothing there is trusted: each file is replaced (written beside it,
- * then renamed over it), never written through a link an agent left, and a folder on the way that
- * is a link is refused. Only these two files are copied, and their contents are never logged.
+ * An agent writes its place, so nothing there is trusted: each file goes through the one no-follow
+ * writer (src/fs/daemon-write.ts), replaced (written beside it, then renamed over it), never written
+ * through a link an agent left, and a folder on the way that is a link is refused, checked again
+ * right before the rename (#273). Only these two files are copied, and their contents are never logged.
  *
  * Throws one message that names what to remove when the place is in the way. Returns why the git
  * exclude step was skipped, when it was: a `.git` file points at a git folder outside the place,
@@ -117,10 +119,11 @@ function placeProblem(err: unknown): string {
 }
 
 function copyInto(root: string, dir: string): { excludeSkipped?: string } {
-  realFolder(path.join(dir, ".claude"));
   for (const f of OWNER_SESSION_FILES) {
     const from = path.join(root, f);
-    replaceFile(path.join(dir, f), (tmp) => (existsSync(from) ? copyFileSync(from, tmp, fsConstants.COPYFILE_EXCL) : writeFileSync(tmp, OWNER_FILE_EMPTY[f]!, { flag: "wx" })));
+    // The owner's own file, in the main checkout (read-only to agents), read as it is, with its own permissions.
+    if (existsSync(from)) replaceFile(path.join(dir, f), readFileSync(from), dir, { mode: statSync(from).mode & 0o777 });
+    else replaceFile(path.join(dir, f), OWNER_FILE_EMPTY[f]!, dir);
   }
   // Orchid's places are clones with a .git folder of their own. A .git file (a linked worktree or a
   // submodule) points at a git folder outside the place, which Orchid never writes: said, not silent.
@@ -133,7 +136,7 @@ function copyInto(root: string, dir: string): { excludeSkipped?: string } {
   }
   if (!git?.isDirectory()) return {};
   const info = path.join(dir, ".git", "info");
-  realFolder(info);
+  safeFolder(info, dir);
   const exclude = path.join(info, "exclude");
   // Read only a plain file of the place's own: never a link's or a hard link's target.
   const st = lstatSync(exclude, { throwIfNoEntry: false });
@@ -141,29 +144,8 @@ function copyInto(root: string, dir: string): { excludeSkipped?: string } {
   const lines = new Set(have.split(GIT_LINE));
   const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
   if (!add.length && st?.isFile() && st.nlink === 1) return {};
-  replaceFile(exclude, (tmp) => writeFileSync(tmp, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}${add.length ? "\n" : ""}`, { flag: "wx" }));
+  replaceFile(exclude, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}${add.length ? "\n" : ""}`, dir);
   return {};
-}
-
-/** Make `dir` a folder if it is missing; refuse one that is a link or a file. */
-function realFolder(dir: string): void {
-  const st = lstatSync(dir, { throwIfNoEntry: false });
-  if (st?.isSymbolicLink()) throw new Error(`${dir} is a link; remove it.`);
-  if (st && !st.isDirectory()) throw new Error(`${dir} is a file where a folder belongs; remove it.`);
-  if (!st) mkdirSync(dir, { recursive: true });
-}
-
-/** Replace `file` with what `write` puts in a new file beside it: a link or hard link at `file` is replaced, not followed. */
-function replaceFile(file: string, write: (tmp: string) => void): void {
-  // A rename never replaces a folder: say so before writing anything.
-  if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${file} is a folder; remove it.`);
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.orchid-${process.pid}-${randomBytes(4).toString("hex")}`);
-  try {
-    write(tmp);
-    renameSync(tmp, file);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
 }
 
 /**

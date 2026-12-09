@@ -1,9 +1,9 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { changes, mergeBase } from "../git/gate-read.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { LINE_BREAK } from "../text/lines.js";
 export { DEFAULT_BUGS } from "./bugs-config.js";
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE = /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
@@ -200,26 +200,15 @@ function rootCauseTask(ledger, bug, seenIn, why) {
  * files (#293), which a gate reading them fails closed on.
  */
 export function branchFiles(cwd, base = "main") {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    let mergeBase;
-    for (const b of baseRefs(base === "main" ? undefined : base)) {
-        try {
-            mergeBase = git("merge-base", "HEAD", b);
-            break;
-        }
-        catch {
-            // Try the next name.
-        }
-    }
-    if (!mergeBase)
+    const from = mergeBase(cwd, baseRefs(base === "main" ? undefined : base));
+    // A base git can't read is not "no main line": the gate reading this fails closed on it (#322).
+    if (!from.ok)
+        return { problem: from.why };
+    if (!from.out)
         return {};
-    try {
-        const out = git("diff", "--name-only", mergeBase, "HEAD");
-        return { files: out ? out.split(GIT_LINE) : [] };
-    }
-    catch {
-        return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };
-    }
+    // Every changed tree entry, a submodule link included: diff-tree, not Orchid's porcelain diff.
+    const listed = changes(cwd, from.out, "HEAD");
+    return listed.ok ? { files: listed.out } : { problem: listed.why };
 }
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
 export function regressionTestCheck(ledger, config, task, cwd) {

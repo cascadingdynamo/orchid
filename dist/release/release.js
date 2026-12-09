@@ -7,7 +7,7 @@ import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
-import { GIT_LINE, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 /**
  * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
  * and the consistency check that `orchid release check` and the "versioning" standard run.
@@ -15,7 +15,7 @@ import { GIT_LINE, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 function git(shell, root, args) {
     const r = shell.run("git", args, root);
     if (r.code !== 0)
-        throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}`);
+        throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().split(GIT_OUTPUT)[0]}`);
     return r.stdout;
 }
 function gitTry(shell, root, args) {
@@ -117,7 +117,8 @@ export function writeFileVersion(root, f, version) {
 /** Release tags reachable from HEAD that fit the scheme, oldest first. */
 export function releaseTags(shell, root, config) {
     const out = [];
-    const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split(GIT_LINE).map((t) => t.trim()).filter(Boolean);
+    // A tag list git can't give is not "no releases yet": that would number the next one from scratch (#322).
+    const list = git(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]).split(GIT_OUTPUT).map((t) => t.trim()).filter(Boolean);
     for (const tag of list) {
         const version = tag.slice(config.tagPrefix.length);
         const split = splitVersion(config.scheme, version);
@@ -138,7 +139,8 @@ export function latestRelease(tags) {
 }
 export function commitsSince(shell, root, tag) {
     const range = tag ? [`${tag}..HEAD`] : ["HEAD"];
-    const raw = gitTry(shell, root, ["log", "--no-merges", "--format=%H%x00%B%x01", ...range]) ?? "";
+    // A log git can't read is not "no commits since the last release" (#322).
+    const raw = git(shell, root, ["log", "--no-merges", "--format=%H%x00%B%x01", ...range]);
     const parsed = [];
     const skipped = [];
     for (const entry of raw.split("\x01")) {
@@ -456,7 +458,7 @@ export async function runRelease(o) {
             return { plan, released: false, steps };
         }
         if (pushed.code !== 0) {
-            step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split(GIT_LINE)[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
+            step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split(GIT_OUTPUT)[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
             return { plan, released: false, steps };
         }
         step(o.landsThroughPr ? `Pushed ${plan.tag} to ${config.remote}.` : `Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);

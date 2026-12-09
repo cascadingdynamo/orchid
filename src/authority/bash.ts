@@ -4,10 +4,11 @@ import { commandName } from "../shell/command-name.js";
 import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
 import { parseShell } from "../shell/shell.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
-import { AGENT_MARKERS } from "./actor.js";
+import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
+import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { LineDisk, STEADY, type DiskView } from "./line-disk.js";
 import { pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
@@ -45,7 +46,8 @@ export interface ShellScope {
 
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
- * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
+ * lower case; `*` is one dotted part. A subsection may hold a CR or LF, which git keeps in the key,
+ * so a `.` that spans one carries the `s` flag (#317, class 5). `git -c` with one of these, or `git config` writing one,
  * runs a program Orchid never saw.
  */
 const EXEC_KEYS = [
@@ -56,23 +58,25 @@ const EXEC_KEYS = [
   /\.textconv$/,
   /^filter\./,
   /^merge\.[^.]+\.driver$/,
-  /^credential\.(.+\.)?helper$/,
+  /^credential\.(.+\.)?helper$/s,
   /^sequence\.editor$/,
-  /^gpg\.(.+\.)?program$/,
+  /^gpg\.(.+\.)?program$/s,
   /^include\.|^includeif\./,
   /^remote\.[^.]+\.(uploadpack|receivepack|proxy)$/,
   /^protocol\./,
   /^uploadpack\.packobjectshook$/,
+  // Run by gc, repack and prune to name objects to keep; a list, so no value can override it.
+  /^gc\.recentobjectshook$/,
   /\.(program|command|cmd|tool|path)$/,
   /^(difftool|mergetool|sendemail|web|browser|man)\./,
   // A template folder's hooks are copied into every repository init or clone makes.
   /^init\.templatedir$/,
   // `submodule.<name>.update = !cmd` runs the command on `git submodule update`.
-  /^submodule\..*\.update$/,
+  /^submodule\..*\.update$/s,
   /^lfs\.(extension|customtransfer|standalonetransferagent)/,
   /^help\.browser$/,
   // Not a program, but a file git writes the cookies to.
-  /^http\.(.+\.)?cookiefile$/,
+  /^http\.(.+\.)?cookiefile$/s,
   // `git imap-send` runs the tunnel as a shell command.
   /^imap\.tunnel$/,
   // Not programs, but a file (or socket) git writes its trace to, wherever the value names.
@@ -320,6 +324,27 @@ function gitTargetProblem(target: string, scope: ShellScope, repository: boolean
   return problem ? `git would work in ${target} and write there: ${problem.replace("/_ ", " ")}` : undefined;
 }
 
+/**
+ * Why git may not open `target` as its repository (#228): `--git-dir` or `--bare` naming a folder
+ * that is not a `.git` folder (or inside one), followed through a `.git` file or link as git does
+ * (git-repo.ts). Agents cannot write in a `.git` folder (the protected paths), but they can make a
+ * bare repository anywhere else and write its config by any means: `url.<base>.insteadOf` sends a
+ * push to a place the check never saw, and `core.fsmonitor`, `remote.<name>.uploadpack` and hooks
+ * run programs it never saw. Git discovers no bare repository for agents
+ * (safe.bareRepository=explicit, #164); naming one is refused here, and a `.git` file or link that
+ * leads to one is refused where git would find it (discoveredRepoProblem).
+ */
+function plantedRepoProblem(word: string, at: string, scope: ShellScope): string | undefined {
+  if (at !== UNKNOWN) return namedRepoProblem(at, word, ownPlaces(scope));
+  if (word.split(/[\\/]/).some((c) => pathKey(c) === ".git")) return undefined;
+  return `\`${word}\` is not a .git folder, so its config may be one an agent wrote, and git would follow it (a URL rewrite, a program to run). ${PLANTED_ADVICE}`;
+}
+
+/** Where a `.git` file or link of the agent's may lead (git-repo.ts): its own worktree, or the main checkout for the orchestrator. */
+function ownPlaces(scope: ShellScope): string[] {
+  return ownGitPlaces(scope.kind === "worker" && scope.worktree ? scope.worktree : scope.root, scope.root);
+}
+
 /** gitTargetProblem for a word as written: a place Orchid cannot locate (`cd -` before it) is judged by its name. */
 function repoProblem(word: string, dir: string, scope: ShellScope, repository: boolean): string | undefined {
   const unplaced = unplaceable(word);
@@ -369,7 +394,7 @@ function localRepo(word: string, dir: string): LocalRepo {
 
 /** The repository a config key and value point a remote at: `remote.<n>.url`'s value. */
 function remoteOfConfig(key: string, value: string): string | undefined {
-  return /^remote\..+\.(url|pushurl)$/i.test(key) ? value : undefined;
+  return /^remote\..+\.(url|pushurl)$/is.test(key) ? value : undefined;
 }
 
 /**
@@ -377,7 +402,7 @@ function remoteOfConfig(key: string, value: string): string | undefined {
  * prefix (#183 review): `url./.insteadOf=https://x/` turns `https://x/<path>` into a local path,
  * which the check read as a URL. No agent sets them, for any base, wherever config is set.
  */
-const rewriteKey = (key: string) => /^url\..*\.(insteadof|pushinsteadof)$/i.test(key);
+const rewriteKey = (key: string) => /^url\..*\.(insteadof|pushinsteadof)$/is.test(key);
 const REWRITE_KEY = "`url.<base>.insteadOf` and `pushInsteadOf` rewrite the URLs git opens, so Orchid could not tell which repository a git command works in. Name the repository's URL in full.";
 
 /**
@@ -515,6 +540,8 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       if (out) return out;
       dir = expandPath(dir, o.value ?? "");
     } else if (o.name === "--bare") {
+      const planted = plantedRepoProblem(dir === UNKNOWN ? "." : dir, dir, scope);
+      if (planted) return `\`git --bare\`: ${planted}`;
       targets.push({ at: dir, repository: true });
     }
   }
@@ -529,6 +556,8 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
       const out = leaves(scope, dir, v);
       if (out) return out;
       const p = expandPath(dir, v);
+      const planted = o.name === "--git-dir" ? plantedRepoProblem(v, p, scope) : undefined;
+      if (planted) return `\`git --git-dir\`: ${planted}`;
       trees.push(o.name === "--git-dir" && p !== UNKNOWN ? path.dirname(p) : p);
       targets.push({ at: p, repository: o.name === "--git-dir" });
     } else if (o.name === "--shallow-file") {
@@ -543,6 +572,11 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   }
   let sub = gitSubcommand(words[1 + head.end]);
   if (sub === undefined) return undefined;
+  // Without --git-dir or --bare, git finds its repository from where it runs: a `.git` file or link there may lead anywhere.
+  if (sub !== "version" && sub !== "help" && dir !== UNKNOWN && !head.options.some((o) => o.name === "--git-dir" || o.name === "--bare")) {
+    const found = discoveredRepoProblem(dir, dir, ownPlaces(scope));
+    if (found) return `\`git ${sub}\` in ${dir}: ${found}`;
+  }
   let words2 = words.slice(2 + head.end);
   if (sub === "lfs") {
     // git-lfs's own subcommands, judged as `lfs <name>` (git-args.ts).
@@ -568,6 +602,8 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   for (const o of read.options) {
     const v = o.value ?? "";
     if (execOption(o.name)) return `\`git ${sub} ${o.name}\` runs a program Orchid never saw. Run git without it.`;
+    // #228: the new repository's git folder would be an ordinary folder, its config writable by agents.
+    if (o.name === "--separate-git-dir") return `\`git ${sub} --separate-git-dir\` puts the repository's git folder outside a .git folder, where its config could be one an agent wrote. Run git ${sub} without it.`;
     if (o.name === "--config" && sub === "clone") {
       const problem = setting(`${sub} ${o.name}`, ...pair(v));
       if (problem) return problem;
@@ -841,7 +877,7 @@ const DECLARES = new Set(["declare", "typeset", "local"]);
 /** One command as the walk sees it; `dynamic` marks the words that hold an expansion, `sources` are their glob sources. */
 function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?: boolean[], sources?: string[]): string | undefined {
   const env = Object.keys(at.env);
-  const marker = env.find((k) => (AGENT_MARKERS as readonly string[]).includes(k) || k === "ORCHID_ACTOR");
+  const marker = env.find((k) => (AGENT_MARKERS as readonly string[]).includes(k) || k === OWNER_LABEL_VAR || k === SESSION_KEY_VAR);
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
   const name = commandName(words[0] ?? "");
   const args = words.slice(1);

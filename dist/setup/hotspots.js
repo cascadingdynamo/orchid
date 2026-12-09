@@ -4,10 +4,10 @@ import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
 import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 import { sizeTier } from "../maintenance/file-size.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 const git = (root, ...args) => {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
     }
     catch {
         return "";
@@ -22,11 +22,11 @@ const copied = (shared) => shared >= 3;
 const forSize = (h) => sizeAlone(h.lines) || largeHotUntested(h.lines, h.churn, h.tested);
 const norm = (l) => l.trim().replace(/\s+/g, " ");
 export function hotspots(root, max = 5) {
-    const files = git(root, "ls-files").split(GIT_LINE).filter((f) => CODE_FILE.test(f));
+    const files = git(root, "ls-files").split(GIT_OUTPUT).filter((f) => CODE_FILE.test(f));
     const tests = files.filter((f) => TEST_FILE.test(f));
     const code = files.filter((f) => !TEST_FILE.test(f) && !/(^|\/)(vendor|third_party|generated|dist|build)\//.test(f)).slice(0, 5000);
     const churn = new Map();
-    for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split(GIT_LINE))
+    for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split(GIT_OUTPUT))
         if (f)
             churn.set(f, (churn.get(f) ?? 0) + 1);
     const texts = new Map();

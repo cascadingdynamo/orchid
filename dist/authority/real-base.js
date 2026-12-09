@@ -1,19 +1,23 @@
 import { forgeNamingProblem } from "../forge/forge.js";
-import { execGit } from "../git/daemon-git.js";
+import { spawnGit } from "../git/daemon-git.js";
+import { commitAt, commits, isAncestor } from "../git/gate-read.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { LINE_BREAK } from "../text/lines.js";
 export const baseNames = (config) => ({ base: baseOf(config), remote: remoteOf(config) });
 const VERIFIED = "base.verified";
 const PROBLEM = "base.problem";
-function git(root, args, timeout) {
-    try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
-    }
-    catch {
-        return undefined;
-    }
+/**
+ * A fetch of the base. Its outcome is judged by whether the commit is here afterwards (hasCommit),
+ * never by how git ended, so its exit is not read.
+ */
+function fetch(root, args) {
+    spawnGit(["-C", root, "fetch", ...args], { cwd: root, stdio: "ignore", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 }
-const hasCommit = (root, sha) => git(root, ["cat-file", "-e", `${sha}^{commit}`]) !== undefined;
+/** Whether the commit `sha` is here, by its own name. A commit git can't read counts as not here, which the callers report. */
+const hasCommit = (root, sha) => {
+    const at = commitAt(root, sha);
+    return at.ok && at.out === sha;
+};
 /** The base branch's head on the forge, or why it cannot be known. */
 export async function realBase(root, config, pulls) {
     const { base } = baseNames(config);
@@ -39,18 +43,17 @@ export async function realBase(root, config, pulls) {
 export function haveCommit(root, names, sha) {
     if (hasCommit(root, sha))
         return undefined;
-    git(root, ["fetch", "-q", "--no-tags", "--refmap=", names.remote, `refs/heads/${names.base}`], 60_000);
+    fetch(root, ["-q", "--no-tags", "--refmap=", names.remote, `refs/heads/${names.base}`]);
     if (!hasCommit(root, sha))
-        git(root, ["fetch", "-q", "--no-tags", "--refmap=", names.remote, sha], 60_000);
-    if (!hasCommit(root, sha) || git(root, ["rev-parse", "--verify", "-q", `${sha}^{commit}`]) !== sha)
+        fetch(root, ["-q", "--no-tags", "--refmap=", names.remote, sha]);
+    if (!hasCommit(root, sha))
         return `the forge says ${names.base} is at ${sha.slice(0, 7)}, and fetching that commit from ${names.remote} did not bring it here`;
     return undefined;
 }
-/** A ref's commit, or undefined when it does not exist. Symbolic refs are followed: what they show is what counts. */
-const refCommit = (root, ref) => git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
-/** One line per commit in `from..to`, newest first, at most `max`. */
+/** One line per commit in `from..to`, newest first, at most `max`. Only words in a refusal: none when git can't list them. */
 function commitsBetween(root, from, to, max = 5) {
-    const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_LINE).filter(Boolean);
+    const listed = commits(root, from, to, { max: max + 1 });
+    const lines = listed.ok ? listed.out.map((c) => `${c.sha.slice(0, 7)} ${c.body.split(LINE_BREAK)[0]}`) : [];
     return lines.length > max ? [...lines.slice(0, max), "..."] : lines;
 }
 /**
@@ -62,8 +65,21 @@ export function baseProblem(root, names, real, o = {}) {
         return `Orchid doesn't have the commit the forge says ${names.base} is at (${real.slice(0, 7)}), so it can't tell whether ${names.base} here is on it`;
     const out = [];
     for (const ref of [`refs/heads/${names.base}`, `refs/remotes/${names.remote}/${names.base}`]) {
-        const at = refCommit(root, ref);
-        if (!at || at === real || git(root, ["merge-base", "--is-ancestor", at, real]) !== undefined)
+        // A ref is fine only when git confirms it is absent, the real head, or behind it: one git can't read is a problem (#322).
+        const read = commitAt(root, ref);
+        if (!read.ok) {
+            out.push(`${ref} can't be read (${read.why})`);
+            continue;
+        }
+        const at = read.out;
+        if (!at || at === real)
+            continue;
+        const behind = isAncestor(root, at, real);
+        if (!behind.ok) {
+            out.push(`Orchid can't tell whether ${ref} (${at.slice(0, 7)}) is on the forge's ${names.base} (${behind.why})`);
+            continue;
+        }
+        if (behind.out)
             continue;
         const ahead = commitsBetween(root, real, at);
         out.push(`${ref} is at ${at.slice(0, 7)}, which is not on the forge's ${names.base} (${real.slice(0, 7)})${ahead.length ? `; it has ${ahead.join("; ")}` : ""}`);

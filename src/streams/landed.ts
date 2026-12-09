@@ -1,5 +1,5 @@
-import { execGit, spawnGit } from "../git/daemon-git.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnGit } from "../git/daemon-git.js";
+import { commitAt, isAncestor as gateIsAncestor, mergeBase } from "../git/gate-read.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { clearLanding } from "./work-state.js";
 
@@ -22,14 +22,16 @@ export interface WorkProbe {
   ahead?(sha: string, start: string): boolean | undefined;
 }
 
+/** 0 yes, 1 no; undefined when git can't say (a commit or ref this checkout doesn't have, or git failing), which the probe's callers read as unknown. */
 function isAncestor(root: string, sha: string, ref: string): boolean | undefined {
-  const r = spawnGit(["-C", root, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
-  // 0 yes, 1 no; anything else means a commit or ref this checkout doesn't have.
-  return r.status === 0 ? true : r.status === 1 ? false : undefined;
+  const r = gateIsAncestor(root, sha, ref);
+  return r.ok ? r.out : undefined;
 }
 
-function refExists(root: string, ref: string): boolean {
-  return spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { stdio: "ignore" }).status === 0;
+/** Whether `ref` names a commit: undefined when git can't say. */
+function refExists(root: string, ref: string): boolean | undefined {
+  const r = commitAt(root, ref);
+  return r.ok ? r.out !== undefined : undefined;
 }
 
 /**
@@ -38,28 +40,31 @@ function refExists(root: string, ref: string): boolean {
  */
 export function gitWorkProbe(root: string, remote: string, base: string): WorkProbe {
   let baseRef: string | null | undefined;
+  let fetched = false;
   const resolveBase = () => {
     if (baseRef !== undefined) return baseRef;
-    try {
-      execGit(["-C", root, "fetch", "-q", remote, base], { stdio: "ignore", timeout: 60_000 });
-    } catch {
-      // Offline or no such remote: the last fetched copy, else the local branch, stands in.
-    }
+    // Offline or no such remote: the last fetched copy, else the local branch, stands in. The
+    // fetch's exit isn't read; the refs are, after it.
+    if (!fetched) spawnGit(["-C", root, "fetch", "-q", remote, base], { cwd: root, stdio: "ignore", timeout: 60_000 });
+    fetched = true;
     const remoteRef = `refs/remotes/${remote}/${base}`;
-    baseRef = refExists(root, remoteRef) ? remoteRef : refExists(root, `refs/heads/${base}`) ? `refs/heads/${base}` : null;
+    const [atRemote, atLocal] = [refExists(root, remoteRef), refExists(root, `refs/heads/${base}`)];
+    // A base ref git can't read leaves the base unknown for this pass (null is "no base"): not kept, so the next pass asks again.
+    if (atRemote === undefined || (!atRemote && atLocal === undefined)) return undefined;
+    baseRef = atRemote ? remoteRef : atLocal ? `refs/heads/${base}` : null;
     return baseRef;
   };
   return {
-    onBranch: (sha, branch) => (refExists(root, `refs/heads/${branch}`) ? isAncestor(root, sha, `refs/heads/${branch}`) : undefined),
+    onBranch: (sha, branch) => (refExists(root, `refs/heads/${branch}`) === true ? isAncestor(root, sha, `refs/heads/${branch}`) : undefined),
     onBase: (sha) => {
       const ref = resolveBase();
       return ref ? isAncestor(root, sha, ref) : undefined;
     },
     forkPoint: (branch) => {
       const ref = resolveBase();
-      if (!ref || !refExists(root, `refs/heads/${branch}`)) return undefined;
-      const r = spawnGit(["-C", root, "merge-base", ref, `refs/heads/${branch}`], { encoding: "utf8" });
-      return r.status === 0 ? r.stdout.trim() || undefined : undefined;
+      if (!ref || refExists(root, `refs/heads/${branch}`) !== true) return undefined;
+      const r = mergeBase(root, [ref], `refs/heads/${branch}`);
+      return r.ok ? r.out : undefined;
     },
     ahead: (sha, start) => {
       if (sha === start) return false;
@@ -86,8 +91,10 @@ export const baseOf = (config: { merge?: { base?: string }; release?: { branch?:
 export function baseHead(root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): string | undefined {
   const base = baseOf(config);
   for (const ref of [`refs/remotes/${remoteOf(config)}/${base}`, `refs/heads/${base}`]) {
-    const r = spawnGit(["-C", root, "rev-parse", "--verify", "-q", ref], { encoding: "utf8" });
-    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+    const r = commitAt(root, ref);
+    // A ref git can't read is not skipped for the next: unknown, as no base is.
+    if (!r.ok) return undefined;
+    if (r.out) return r.out;
   }
   return undefined;
 }

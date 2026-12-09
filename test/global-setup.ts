@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
@@ -38,12 +38,57 @@ export function homeOf(env: NodeJS.ProcessEnv): string {
   return (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
 }
 
-/** The project the suite runs in: its main checkout's root, as projectPaths(cwd, {}) finds it. */
+/**
+ * The project the suite runs in: its main checkout's root, as projectPaths(cwd, {}) finds it, from
+ * any linked worktree. Orchid's own lookup (mainRepoRoot) runs git through Orchid's location rules,
+ * and those depend on where `cwd` is and on the environment: the global setup runs under the real
+ * home, where a release tree (a worktree in Orchid's real scratch folder, src/release/tree.ts) is
+ * not one this process pinned, so git there is refused and the lookup found nothing. The tests run
+ * under the sandbox's home, where the same lookup finds the main checkout, so the guard missed the
+ * very ledger the tests reached (#317 class 4). When that lookup fails, git's own files answer.
+ */
 export function mainCheckout(cwd: string): string | undefined {
   try {
     return mainRepoRoot(cwd);
   } catch {
-    return undefined;
+    return checkoutFromGitFiles(cwd);
+  }
+}
+
+/**
+ * The main checkout of the repository holding `cwd`, read from git's files without running git, so
+ * neither the location nor the environment changes the answer: the nearest `.git` folder's parent,
+ * or for a linked worktree's `.git` file, the parent of its `gitdir`'s `commondir`.
+ */
+export function checkoutFromGitFiles(cwd: string): string | undefined {
+  const real = (p: string) => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  for (let dir = real(cwd); ; dir = path.dirname(dir)) {
+    const dotgit = path.join(dir, ".git");
+    try {
+      const st = statSync(dotgit);
+      if (st.isDirectory()) return dir;
+      if (st.isFile()) {
+        const gitdir = /^gitdir:[ \t]*(.+?)[ \t]*\r?$/m.exec(readFileSync(dotgit, "utf8"))?.[1];
+        if (!gitdir) return undefined;
+        const admin = path.resolve(dir, gitdir);
+        let common = admin;
+        try {
+          common = path.resolve(admin, readFileSync(path.join(admin, "commondir"), "utf8").trim());
+        } catch {
+          // No commondir: the git folder is the repository's own.
+        }
+        return path.dirname(real(common));
+      }
+    } catch {
+      // No .git here: look further up.
+    }
+    if (path.dirname(dir) === dir) return undefined;
   }
 }
 
@@ -99,8 +144,25 @@ export function isProtected(file: string, guarded: string[]): boolean {
 }
 
 /**
- * Remove every ORCHID_* variable and send state, config and home lookups to `sandbox`, so even a
- * call given a bare env object ({} or {PATH}) resolves os.homedir() inside it. Changes `env`.
+ * Where a test file's machine-wide state lives (the job queue, the account database, the user
+ * config, the home folder): `<sandbox>/h<pool id>` in a vitest worker, made empty for each file,
+ * and the sandbox itself outside a worker. With one home for the whole run, whether a file saw a
+ * jobs.db depended on whether another file, earlier or alongside, had made one: `orchid status`
+ * reads the queue only when it exists, so the history-scale plan check saw the queue's query in
+ * some runs and not others (#354, #317 class 4). Files in one worker slot run one after another,
+ * never together, so each file starts from the same empty machine.
+ */
+export function machineStateFolder(sandbox: string, env: NodeJS.ProcessEnv): string {
+  const pool = env.VITEST_POOL_ID;
+  return pool && /^\d+$/.test(pool) ? path.join(sandbox, MACHINE_STATE + pool) : sandbox;
+}
+/** The prefix of a worker slot's machine-state folder in the sandbox (machineStateFolder). */
+export const MACHINE_STATE = "h";
+
+/**
+ * Remove every ORCHID_* variable and send state, config and home lookups into the sandbox (a
+ * worker's own folder there, emptied for each file: machineStateFolder), so even a call given a
+ * bare env object ({} or {PATH}) resolves os.homedir() inside it. Changes `env`.
  */
 export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.ProcessEnv {
   // Run by an agent, git carries safe.bareRepository=explicit (#164); the fixtures run git inside bare remotes.
@@ -108,11 +170,13 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   for (const key of Object.keys(env)) if (!(key in plain)) delete env[key];
   Object.assign(env, plain);
   for (const key of Object.keys(env)) if (key.startsWith("ORCHID_")) delete env[key];
-  env.XDG_STATE_HOME = path.join(sandbox, "state");
-  env.XDG_CONFIG_HOME = path.join(sandbox, "config");
-  env.LOCALAPPDATA = path.join(sandbox, "localappdata");
-  env.APPDATA = path.join(sandbox, "appdata");
-  env.HOME = path.join(sandbox, "home");
+  const state = machineStateFolder(sandbox, env);
+  if (state !== sandbox) rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  env.XDG_STATE_HOME = path.join(state, "state");
+  env.XDG_CONFIG_HOME = path.join(state, "config");
+  env.LOCALAPPDATA = path.join(state, "localappdata");
+  env.APPDATA = path.join(state, "appdata");
+  env.HOME = path.join(state, "home");
   env.USERPROFILE = env.HOME;
   // A GIT_CONFIG_GLOBAL from the parent would hide the sandbox home's .gitconfig from git.
   delete env.GIT_CONFIG_GLOBAL;
@@ -155,6 +219,10 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
   // nesting would add a whole layout to every path, past both limits SANDBOX_PREFIX describes.
   const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(realTemp(env), SANDBOX_PREFIX)));
   isolateEnv(env, sandbox);
+  // The project's ledger as the tests themselves find it, under the sandbox's environment: the
+  // guard holds whatever a test would reach, whatever the real environment found (#317 class 4).
+  const project = mainCheckout(process.cwd());
+  if (project) env[PROTECTED_VAR] = JSON.stringify([...new Set([...(JSON.parse(env[PROTECTED_VAR] ?? "[]") as string[]), canonical(path.join(project, ".orchid"))])]);
   return sandbox;
 }
 

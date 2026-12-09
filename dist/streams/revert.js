@@ -1,18 +1,18 @@
 import { spawnGit } from "../git/daemon-git.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { pinScratchWorktree, scratchDir, unpinScratchWorktree } from "../git/scratch.js";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_ATTRIBUTION, withViaOrchid } from "../attribution/attribution.js";
 import { baseOf, remoteOf } from "./merge.js";
 import { revertKey } from "./landed.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 /**
  * Undoing a landed stream, the git way (owner: nothing Orchid does may be beyond undoing). A
  * revert of what the stream's PR brought goes on a branch of its own and lands like any other
  * stream: a PR, required checks, then the merge. Nothing is pushed to the base directly.
  */
 function git(cwd, args) {
-    const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", timeout: 120_000 });
+    const r = spawnGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", timeout: 120_000 });
     return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 }
 /** The stream's last merge through Orchid: its PR, the commit merged, and where the base was before. */
@@ -27,7 +27,7 @@ function lastMerge(env, stream) {
  * Without a commit of its own per reverted commit, so empty commits in the range don't stop it.
  */
 function revertArgs(root, baseRef, m) {
-    for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(GIT_LINE)) {
+    for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(GIT_OUTPUT)) {
         const [commit, first, ...others] = line.split(" ");
         if (first && others.includes(m.sha))
             return ["revert", "--no-commit", "-m", "1", commit];
@@ -62,21 +62,26 @@ export async function revertStream(env, stream) {
     const args = revertArgs(root, baseRef, merged);
     if (!args)
         throw new Error(`Could not find what PR #${merged.pr} brought into ${remote}/${base}. Revert it on the forge.`);
-    const dir = path.join(mkdtempSync(path.join(tmpdir(), "orchid-revert-")), "wt");
-    if (!git(root, ["worktree", "add", "-q", "-b", branch, dir, baseRef]).ok)
+    // In Orchid's scratch folder, and pinned to this repository: git there never reads a git folder
+    // an agent points the worktree at (#239).
+    const dir = path.join(scratchDir("orchid-revert-"), "wt");
+    if (!git(root, ["worktree", "add", "-q", "-b", branch, dir, baseRef]).ok) {
+        rmSync(path.dirname(dir), { recursive: true, force: true });
         throw new Error(`Could not make branch ${branch}: does it exist already?`);
+    }
+    pinScratchWorktree(root, dir);
     try {
         const r = git(dir, args);
         if (!r.ok) {
             git(dir, ["revert", "--abort"]);
-            throw new Error(`Reverting PR #${merged.pr} conflicts with later work on ${base}, so nothing was opened. ${r.err.split(GIT_LINE)[0] ?? ""}`.trim());
+            throw new Error(`Reverting PR #${merged.pr} conflicts with later work on ${base}, so nothing was opened. ${r.err.split(GIT_OUTPUT)[0] ?? ""}`.trim());
         }
         const commit = git(dir, ["commit", "-q", "-m", `Revert ${stream} (PR #${merged.pr})`, "-m", `Reverts what PR #${merged.pr} brought into ${base} (${args.at(-1)}).`]);
         if (!commit.ok)
             throw new Error(`Reverting PR #${merged.pr} changes nothing on ${base}: its work is already gone.`);
         const push = git(root, ["push", "-q", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
         if (!push.ok)
-            throw new Error(`Could not push ${branch} to ${remote}: ${push.err.split(GIT_LINE).at(-1)}`);
+            throw new Error(`Could not push ${branch} to ${remote}: ${push.err.split(GIT_OUTPUT).at(-1)}`);
     }
     catch (err) {
         git(root, ["worktree", "remove", "--force", dir]);
@@ -84,6 +89,7 @@ export async function revertStream(env, stream) {
         throw err;
     }
     finally {
+        unpinScratchWorktree(dir);
         rmSync(path.dirname(dir), { recursive: true, force: true });
         git(root, ["worktree", "prune"]);
     }

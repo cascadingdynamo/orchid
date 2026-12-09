@@ -602,7 +602,9 @@ program in the table is listed with why it can't relocate a link.
 `host:file` as a file here: `tar -cf xy:/../ROADMAP.md a.md` writes ROADMAP.md. So only rsync's
 remote words are left to the callback, and the callback's tar reason names both readings.
 
-**Options that set one thing, read by the table (round 21).** Round 20 read ln's -L as "follows",
+## Options that set one thing, read by the table (round 21)
+
+Round 20 read ln's -L as "follows",
 but the last of -L and -P wins: `ln -LP out/a/b/lk sub/deeper/h` hard-links the link itself, and the
 key it led to from sub/deeper was read. The class: options that set one thing several ways were read
 as if the first one named always won. The option table now declares each such setting
@@ -616,7 +618,9 @@ test/shell/option-settings.test.ts runs every order of every two options of each
 checks the answer. It also fails on any code outside options.ts that asks whether one of those options
 is there.
 
-**What a runner hands on (round 22).** With out/a/b/lk leading to the owner's key, `find out -exec cat
+## What a runner hands on (round 22)
+
+With out/a/b/lk leading to the owner's key, `find out -exec cat
 {} +` read the key, and both checkers allowed it. find hands each entry under its start folders to the
 command it runs, links included, and that command follows them, whatever find itself does with links.
 The class: a runner's substituted operand was judged as if it named no link. writes.ts HANDS is the
@@ -634,7 +638,9 @@ operand-substituting program is in HANDS or refused, and that only writes.ts tes
 `find -L -P` is unchanged by this: find's own reading (round 21) decides whether find follows links,
 and `{}` is judged for what it hands on either way.
 
-**The walk is what the runner sees (round 23).** Two forms passed the round-22 walk. In the first, a
+## The walk is what the runner sees (round 23)
+
+Two forms passed the round-22 walk. In the first, a
 start folder was itself a link (`ls -> sub/s`, with a key link in sub/s): find -H, a trailing `/` and fd
 follow such a start link, and a command handed the link (`grep -r {}`) does too, but the walk recorded
 the link and stopped. In the second, the runner made the link itself: `find out -exec ln -sf <key> out/z
@@ -646,7 +652,9 @@ bash may rewrite, a word from xargs). Known usability limit: the walk doesn't ho
 -maxdepth, so `find . -exec … {}` on a tree with more than 20,000 entries (node_modules) is refused
 even when the command prunes it. Name the folders to search instead.
 
-**Spellings and folder links (round 24).** Two near neighbours passed round 23. The runner's own write
+## Spellings and folder links (round 24)
+
+Two near neighbours passed round 23. The runner's own write
 was compared as text: with `al -> out`, `-exec ln -sf <key> al/z \;` wrote into the start folder
 unseen, and so did `o/../z` with `o -> out/a`. Every spelling of a written path is now compared with
 every spelling of each start folder, named and real: the path as written, its parent through real(),
@@ -657,7 +665,9 @@ handed), for every runner. A link under a start folder to a folder outside it is
 command handed it (`grep -R {}`) reads that folder's links. A walk of those folders could replace the
 refusal later.
 
-**What the walk depends on (round 25).** In round 24 a link under a start folder was judged by its
+## What the walk depends on (round 25)
+
+In round 24 a link under a start folder was judged by its
 target as checked. When that target was missing, or the same line changed it first (`ln -s <key> d/k ;
 find out -exec cat {} +` with out/l -> ../d/k), the read went to the key. The class: the walk's view
 goes stale between the check and the run, within one line. The walk (permissions.ts handedWalk) now
@@ -669,7 +679,9 @@ start folder is refused outright. within() compares by pathKey, which folds lett
 file system ignores it (macOS, Windows), so `OUT/z` meets out. A test runs that case where the temp
 folder ignores case.
 
-**A runner's command is judged as it would be alone (round 26).** Before this round, a program that the
+## A runner's command is judged as it would be alone (round 26)
+
+Before this round, a program that the
 table of writes doesn't read counted as writing nothing when find or fd ran it. With find allowed and
 rename not, `find . -maxdepth 0 -exec rename settings.json x .claude/settings.json \;` renamed the
 settings away. A pair of `-exec rename` commands swapped a folder under a start folder's link for one
@@ -685,7 +697,9 @@ also judges each runner's command as if it stood alone (round 27 made that the w
 A program the human did allow still runs with any arguments at the top of a line, as before. That
 includes `rename … .claude/settings.json` with rename in the config.
 
-**A runner's command gets the whole judgment of a line (round 27).** Round 26 judged a runner's command
+## A runner's command gets the whole judgment of a line (round 27)
+
+Round 26 judged a runner's command
 by the allowlist alone. The callback's other checks never saw it: the options Orchid judges per program,
 and the owner's asks. `find . -maxdepth 0 -exec tar -xf t.tar \;` overwrote ROADMAP.md and
 .claude/settings.json, though `tar -x` alone asks the owner. `-exec zip -qm z.zip .claude/settings.json
@@ -700,7 +714,9 @@ be asked. A test samples every program in the callback's option tables (options.
 its unjudged, list and link options and tar's modes, plus the destructive asks and restricted mode. Under
 find -exec, `+`, fd -x and fd -X, each is at least as strict as alone.
 
-**Where a runner's command runs (round 28).** Round 27 judged a runner's command from the folder the
+## Where a runner's command runs (round 28)
+
+Round 27 judged a runner's command from the folder the
 runner runs in. -execdir and -okdir run it from each found file's folder instead.
 `find sub -name x -execdir cat ../../../../<key> \;` climbed from sub/deeper and read the key, while
 the same climb judged from the project led elsewhere. Each runner now declares where its command runs
@@ -710,7 +726,9 @@ a relative value: Orchid can't name that folder before the command runs. `{}` it
 -execdir makes `./name`. Absolute paths are judged as ever. The hook already read -execdir writes this
 way (Written.unplaced).
 
-**A file named inside an option value or a script (round 29).** Round 28 let an option word through
+## A file named inside an option value or a script (round 29)
+
+Round 28 let an option word through
 under -execdir when it held no `/` and no `=`. A file name can hide in a value: `-execdir sed "-eR k"`,
 `-e'1r k'` and `grep -Fxvfk` read the key through a link k in the found folder. At the top of a line,
 with sed allowed, `sed -n "1r <key>" a.md` read the key: the files a sed script names were never judged.
@@ -728,7 +746,9 @@ The class: file names carried inside option values and script text weren't paths
   judged as paths too. A script Orchid can't read that may read a file, or one from a file it can't see,
   is refused.
 
-**`--` ends options (round 30).** Round 29's flagOnlyWord judged each word alone, so it read the word
+## `--` ends options (round 30)
+
+Round 29's flagOnlyWord judged each word alone, so it read the word
 after `--` as a flag. Under -execdir, with a link named -u in the found folder, `sort -- -u` read the
 key. flagOnlyWord now takes the words before the one it judges. After `--` no word is a flag, and
 foundFolderWord lets only `{}` through. After an operand, a dash word is no flag either: it is an option

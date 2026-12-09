@@ -25,14 +25,32 @@ inside the daemon's systemd service (the daemon records its cgroup at start). If
 read the process's cgroup while agents run, it counts it as an agent. Your terminal is outside all
 of these. On Windows, macOS or without /proc, the variables and the lock decide.
 
-Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
-tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
-its ledger agent id in front of every command a worker runs (the PreToolUse hook does it, and the
-supervisor's permission callback when the hook is not installed). The hook also holds an Agent
+Otherwise it is an agent, and which agent comes from Orchid's own records, never from what the
+agent says ([the decision](../decisions/2026-12-09-identity-from-orchids-records.md)):
+
+- **Through the daemon**, a call is the session its socket belongs to. Each worker's socket is
+  bound to that worker, and the shared `agent.sock` to the orchestrator session the supervisor
+  runs now. A call that names another role, session or agent still acts as the socket's session.
+  With no orchestrator session running, a call on `agent.sock` is a worker with no name.
+- **In a session's own process** (its hooks), the caller is the session the supervisor recorded
+  when it started it. The process proves it with a key that only that session's environment holds.
+  The ledger keeps only the key's hash. A session id alone, made up or read from the ledger, names
+  no one while a supervisor runs.
+- **With no supervisor at all** (a plain Claude Code session), workers are subagents in your
+  session. Orchid puts `ORCHID_ROLE=worker`, the worker's session and its ledger agent id in front
+  of every command a worker runs (the PreToolUse hook does it, and the supervisor's permission
+  callback when the hook is not installed). The ledger names the worker by that session.
+
+`ORCHID_ACTOR` in an agent's environment is ignored. It labels only your own commands, such as
+`owner (Discord)` for a Discord Run. An agent's id is its ledger row's id, or plain
+`orchestrator` or `worker`. An agent row whose id is reserved or isn't a plain name
+(`[A-Za-z0-9._-]`, at most 64 characters) still names a worker. That worker runs as `worker`, and
+the command prints a note and logs `authority.reserved_id_declined`. The hook also holds an Agent
 spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
 `[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
-`ORCHID_ROLE` is exactly `orchestrator` is the orchestrator; an agent with no role or any other
-role is a worker, never more. Independence checks (a verifier
+`ORCHID_ROLE` is exactly `orchestrator` is the orchestrator, and only from the main checkout or the
+orchestrator's own place; an agent with no role, any other role, or anywhere else is a worker,
+never more. Independence checks (a verifier
 never verified its own work) use that agent, never the folder it runs in alone, and refuse a
 worker the ledger cannot name.
 
@@ -53,18 +71,17 @@ Agents' `orchid` commands do not run in their own shell. The daemon listens on a
 `<project>/.orchid/run/agent.sock` (a folder only your user can open) and gives each session its
 path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
 carries it out as that agent, in its own process, with the ledger and your forge login that the
-agent's sandbox keeps out of its reach. Over the socket a command is always an agent's: its role
-is a worker's or the orchestrator's whatever the call claims (the orchestrator's only when the
-call names it; no role or an unknown one runs as a worker), so everything below that only you
-do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
+agent's sandbox keeps out of its reach. Over the socket a command is always an agent's. Which
+agent depends on the socket, never on what the call claims ([Who is calling](#who-is-calling)): a
+worker's own socket is that worker's, and `agent.sock` is the orchestrator session the supervisor
+runs. So everything below that only you do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in
 orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
 daemon's own git runs no hooks or file monitors, whatever a worktree's config says, and never
 reads Git's system config, which a per-user Git install keeps where agents can write; on Windows
 it takes only the line-ending, long-path, TLS and credential-helper settings from it, as data
-(#180). The socket cannot tell agents apart (they share a session and your user), so
-the agent it names is a label, as the variables were.
+(#180).
 
 Project code never runs in the daemon: for `orchid run`, worktree setup and the health check's
 commands the daemon sends the command back to the agent's shell, which runs it inside its
@@ -94,8 +111,12 @@ this was recorded count as none, and their gates ask again). An agent's question
 name: `--agent` with one of Orchid's tags (`selfcheck:`, `closecheck:`, `plan:`, `landing:`,
 `spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
 own name is never such a tag or a reserved name (`supervisor`, `owner`, `orchid`, `hook`,
-`github`, `daemon`): `ORCHID_ACTOR` set to one falls back to the plain `orchestrator` or `worker`,
-and `orchid agent register --id` refuses one. Orchid's tags come only from Orchid itself. An agent's question never
+`github`, `daemon`, or any name that starts with `owner`, such as `owner2` or `Owner (Discord)`).
+Orchid compares names the way you read them. It folds fullwidth letters and colons (`heal：T7` is
+`heal:T7`) and drops zero-width characters before comparing. `orchid agent register --id` refuses
+a reserved name, and also `orchestrator` and `worker`, the names Orchid gives an agent with no id
+of its own. A checkpoint carries its questions over under the caller's own name, so a worker's
+checkpoint never asks as the orchestrator. Orchid's tags come only from Orchid itself. An agent's question never
 rewrites one of Orchid's by restating it or sharing its subject.
 
 ## Files no agent edits
@@ -442,6 +463,25 @@ variables or loop in a separate command.
 - Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
   with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
   repository (#164).
+- Naming a repository that is not a `.git` folder (#228): `--git-dir=<dir>` or `--bare`, unless the
+  folder is a `.git` folder or inside one, and `init` or `clone` with `--separate-git-dir`. An agent
+  can make a bare repository anywhere and write its config; `url.<base>.insteadOf` there would send
+  a push where the check never looked, and `core.fsmonitor`, `remote.<n>.uploadpack` or a hook would
+  run a program. Run git in your own checkout (`git -C <dir>`), or name its `.git` folder.
+  The same holds where git finds its repository itself: a `.git` file (`gitdir: ../fake`) or link
+  that leads to a folder that is not a `.git` folder is refused, wherever git would find it from
+  the folder it runs in (`git -C gf push`, `cd gf && git status`), and so is `--git-dir` naming
+  one. A linked worktree's `.git` file may lead only to the record the main repository keeps for
+  that worktree (src/authority/git-repo.ts). A `.git` file or link may lead only into the agent's
+  own checkout or its own git folder: one naming the main repository's `.git`, or another place's,
+  would let `git -C <dir> remote set-url` write config that is not the agent's. The walk looks only
+  for `.git` at each folder, so it relies on `safe.bareRepository=explicit` (above): without it git
+  would open a planted bare repository on the way up. The check finds the repository as git does: a `.git`
+  folder git would not open (an empty `mkdir .git`) is passed by, a `commondir` is followed, and a
+  `.git` file is read with git's exact rules (`gitdir: ../.git ` names `.git `, with the space).
+  `mkdir` of a `.git` folder, and writes to `.git ` or `.git.`, are writes into `.git`. Known limit:
+  any program the check doesn't read (python, node, tar, unzip...), at any time, can plant a
+  repository; the OS sandbox is what confines the agent's own git.
 
 ### Git's programs and arguments
 

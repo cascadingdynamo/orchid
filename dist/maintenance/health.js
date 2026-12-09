@@ -1,4 +1,4 @@
-import { execGit } from "../git/daemon-git.js";
+import { trackedFiles } from "../git/gate-read.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import path from "node:path";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
  *
@@ -70,15 +70,12 @@ export function projectAreas(ledger) {
     return Object.fromEntries(ledger.listStreams().filter((s) => s.status !== "dropped").map((s) => [s.id, streamArea(ledger, s)]).filter(([, g]) => g.length));
 }
 function listFiles(ctx) {
-    let out = "";
-    try {
-        out = execGit(["ls-files"], { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    }
-    catch {
-        return [];
-    }
+    const tracked = trackedFiles(ctx.cwd);
+    // No files measured would pass every budget and ratchet: a list git can't give stops the check (#322).
+    if (!tracked.ok)
+        throw new Error(`Orchid can't measure code health: ${tracked.why}. ${tracked.fix}`);
     const include = new RegExp(ctx.config.include);
-    return out.split(GIT_LINE).filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
+    return tracked.out.filter((f) => include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
 }
 const defaultRun = (command, cwd) => {
     // In the daemon, for an agent: the commands' output must come from the agent's shell (healthRuns).
