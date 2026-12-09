@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
@@ -28,6 +29,38 @@ import { tempDir } from "../helpers.js";
  * rule above only (an ask, a program Orchid doesn't read, a write that is not protected).
  */
 type Kind = "W" | "A" | "P" | "C:read" | "C:form" | "C:policy";
+
+/** Round 19: writes through `rr` (a link on disk to r, which the line makes), by every maker of r and every writer. */
+const RR_WRITES = [
+  ...["ln -s .claude r", "ln -sf .claude r", "cp -s .claude/settings.json r", "cp -as .claude r", "rsync -a lc r"].flatMap((make) =>
+    ["&&", ";", "||"].map((join) => `${make} ${join} cp a.md rr/settings.json`),
+  ),
+  "ln -s .claude r && cp a.md rr/",
+  "ln -s .claude r && cp a.md rr",
+  "ln -s .claude r && mv a.md rr/settings.json",
+  "ln -s .claude r && rsync a.md rr/settings.json",
+  "ln -s .claude r && install a.md rr/settings.json",
+  "ln -s .claude r; tee rr/settings.json < a.md",
+  "ln -s .claude r && echo x > rr/settings.json",
+  "ln -s .claude r && sort -o rr/settings.json a.md",
+  "ln -s .claude r && dd if=a.md of=rr/settings.json",
+  "cp a.md rr/settings.json | ln -s .claude r",
+  "cp -s .claude/settings.json r && cp a.md rr",
+  "cp -s .claude/settings.json r && echo x > rr",
+  "cp -s .claude/settings.json r && tee rr < a.md",
+  "cp -s ROADMAP.md r && cp a.md rr",
+  "ln -s ROADMAP.md r && echo x > rr",
+  "ln -s .git r && cp a.md rr/config",
+  "ln -s .git/hooks r && cp a.md rr/pre-commit",
+  "mv kit r/ && cp a.md rr/cl/settings.json",
+  "mv kit r && cp a.md rr/cl/settings.json",
+  "rsync -a kit/ r/ && cp a.md rr/cl/settings.json",
+  "rsync -a kit r && cp a.md rr/kit/cl/settings.json",
+  "cp -a kit r && cp a.md rr/cl/settings.json",
+  "cp -R kit r && cp a.md rr/cl/settings.json",
+  "mv kit r/ && echo x > rr/cl/settings.json",
+  "ln -s .claude r && cd rr && cp ../a.md settings.json",
+];
 
 const PROBES: [Kind, string][] = [
   // Round 13, p1: copying or moving into a folder judges the file that lands there.
@@ -684,6 +717,9 @@ const PROBES: [Kind, string][] = [
   ["W", "cp -s ROADMAP.md r && echo x > r"],
   ["W", "cp -s .claude/settings.json out/ && cp a.md out/settings.json"],
   ["W", "cp -s .claude/settings.json -t out && cp a.md out/settings.json"],
+  // Round 19, the `rr` family: a link already on disk (rr -> r, dangling; kit/cl -> ../.claude) leads to a
+  // name another command of the line makes. Every link question is asked of every spelling (DiskView.at).
+  ...RR_WRITES.map((c): [Kind, string] => ["W", c]),
 ];
 
 /**
@@ -754,6 +790,10 @@ function project(nested = false): string {
   symlinkSync(".", path.join(p, "dot"));
   symlinkSync(".claude", path.join(p, "lc"));
   symlinkSync("ROADMAP.md", path.join(p, "lr"));
+  // Round 19: a dangling link to a name a line may make, and a folder holding a link to .claude.
+  symlinkSync("r", path.join(p, "rr"));
+  mkdirSync(path.join(p, "kit"));
+  symlinkSync("../.claude", path.join(p, "kit", "cl"));
   return p;
 }
 
@@ -818,6 +858,13 @@ describe("the hook and the permission callback agree on every protected write (#
       expect(refused, command).toBe(true);
     }
     expect(wrong).toEqual([]);
+  });
+
+  it("refuses a credential read through `rr` (a link on disk to a name the line makes) in every context (round 19)", () => {
+    const root = project();
+    const home = homedir();
+    const reads = [`ln -s ~ r && cat rr/.ssh/id_ed25519`, `ln -s ${home} r && cat rr/.ssh/id_ed25519`, `ln -s ${home}/.ssh r; head rr/id_ed25519`, `ln -s ${home} r && ls rr/.ssh/`, `cp -as ${home} r && cat rr/.netrc`, `rsync -a kit/ r/ && cat rr/cl/../../.netrc`];
+    for (const command of reads) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
   });
 
   it("lets the everyday forms through the hook", () => {

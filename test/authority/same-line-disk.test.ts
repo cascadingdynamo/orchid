@@ -165,7 +165,7 @@ describe("an earlier command on the line makes what the check reads (#226 round 
     const t = line.tracker();
     // `env X=1 cp ...` is visited twice (env, then cp), one command; cat is the second.
     const first = t.visit({ dir: "/r", env: {}, stack: [] });
-    expect(first.disturbed("/r/b.md")).toBe(false);
+    expect(first.at("/r/b.md").disturbed).toBe(false);
     expect(line.changes).toBe(true);
   });
 });
