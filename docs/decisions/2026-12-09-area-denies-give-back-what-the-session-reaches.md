@@ -24,8 +24,10 @@ orchestrator could not write its own place, the workers' places or the agents' c
 
 - An area deny is kept unless something the session must reach (the project, its two areas,
   everything it writes) is that very folder: an `extraWrite` of the folder of projects, a temp
-  folder that is the folder, an ssh-agent socket directly in the temp folder. Hiding it would hide
-  what the session must reach. Anything inside the deny is given back instead. A deny inside a
+  folder that is the folder, an ssh-agent's folder that is the temp folder. Hiding it would hide
+  what the session must reach. On Linux the ssh-agent's socket and the session bus are then denied
+  as files instead (`socketFileDenies`: a /dev/null bind under bubblewrap), so they stay
+  unreachable while their folder stays writable. Anything inside the deny is given back instead. A deny inside a
   written folder is kept (#408): bubblewrap mounts it after the write binds, and Seatbelt's deny
   rules apply inside a write root. So `/tmp/.X11-unix` and the ssh-agent's folder stay hidden when
   the temp folder is `/tmp`, and the folder of projects stays hidden under an `extraWrite` of home.

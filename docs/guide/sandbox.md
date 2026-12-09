@@ -139,9 +139,10 @@ The settings are built in `src/authority/sandbox.ts`:
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
     systemd, ssh-agent and X11. They stay hidden when the temp folder or an `extraWrite` holds
-    them (`/tmp/.X11-unix`, the ssh-agent's `/tmp/ssh-XXXX`). An ssh-agent socket directly in the
-    temp folder (`SSH_AUTH_SOCK=/tmp/agent.N`) can't be hidden without hiding the temp folder, so it
-    is reachable.
+    them (`/tmp/.X11-unix`, the ssh-agent's `/tmp/ssh-XXXX`). When the folder can't be hidden
+    because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
+    socket and the session bus are hidden as files instead. Other sockets in such a folder (in
+    `/run/user/<uid>` as an `extraWrite`) are reachable.
 
 ### Git under the sandbox
 
