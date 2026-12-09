@@ -45,6 +45,8 @@ const ALLOWED: Record<string, string> = {
   "ledger/ledger.ts reservations": "the tokens of the place reservations this Ledger instance made itself during stream open, so addStream takes only its own; the claims on disk are read fresh each time",
   "fs/daemon-write.ts raceHook": "a hook tests set to make a race happen at a fixed point; empty in Orchid itself",
   "fs/process-holder.ts own": "this process's own start, read once: a process's start never changes",
+  "ledger/lease.ts held": `${OWN_STATE}: the tokens of the leases this process holds now, added on a claim and dropped on its release in the same call, so a row it failed to delete never shuts it out`,
+  "backup/snapshot.ts leased": `${OWN_STATE}: the roots whose backup.git lease this process holds now, added and dropped in the same call (withBackupLease); bgit refuses a write outside it`,
   "git/gate-read.ts settings": "the gate-read timeout, a setting tests shorten (setGateReadTimeout), not a remembered answer",
   "supervisor/fake.ts claudeVersion": FAKE,
   "supervisor/fake.ts loaded": FAKE,

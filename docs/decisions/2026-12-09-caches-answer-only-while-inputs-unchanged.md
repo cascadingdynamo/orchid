@@ -1,5 +1,5 @@
 ---
-description: Read before keeping any answer about files, git or config in memory, or changing src/fs/stamp-cache.ts, src/ledger/lease.ts or src/fs/process-holder.ts. Every such cache is a StampCache (stamps hold ctime; an input that cannot be stamped means no caching), a guard over all of src enforces it with a reasoned allowlist; the project's places, program and bash lookups moved onto it; orchid-tips.json is read and written under a lease in the project's ledger (#324, #369, #317 class 3).
+description: Read before keeping any answer about files, git or config in memory, or changing src/fs/stamp-cache.ts, src/ledger/lease.ts or src/fs/process-holder.ts. Every such cache is a StampCache (stamps hold ctime; an input that cannot be stamped means no caching), a guard over all of src enforces it with a reasoned allowlist; the project's places, program and bash lookups moved onto it; every write to or delete from backup.git (snapshot, tip save, restore, prune) is one whole operation under a lease in the project's ledger (#324, #369, #368, #317 class 3).
 topic: cache stamp stale stampcache ctime guard places worktree list program path bash tips lease lock backup prune
 areas: src/fs, src/authority/places.ts, src/shell/posix.ts, src/backup, src/ledger/lease.ts
 status: active
@@ -94,7 +94,11 @@ made again) already holds that ledger: backup.git and the ledger are both under 
   never runs under the ledger's write lock (#372). Claiming inside an open write transaction is
   refused; no caller does (checked: the hooks' claim transaction, the supervisor's and the CLI's
   transactions hold no backup work).
-- **Released** in a `finally`, by deleting the row only where it still names this holder.
+- **Released** in a `finally`, by deleting the row only where it still names this holder. If that
+  delete fails, the row names this live process: other processes wait until it claims again or
+  ends, but the process itself is never shut out. It keeps the tokens of the leases it holds now,
+  and a row naming it with a token it does not hold is free to it. A claim of a lease the process
+  already holds would wait on itself, so it is refused at once.
 - **Who holds it** (src/fs/process-holder.ts): process id, host, the process's start and a random
   token. The start is read by one function for the holder and every checker, never worked out
   from the wall clock: Linux the boot id and the start ticks from /proc; macOS `ps -o lstart`, run
@@ -108,7 +112,10 @@ made again) already holds that ledger: backup.git and the ledger are both under 
   On Windows a lease left by a crashed process whose id was then reused waits for that process to
   end; each save meanwhile fails after its wait, and deletes ask.
 - **Waiting** reads the row a few times a second, each read its own short read transaction, up to
-  30 s; then the save fails like any failed snapshot (deletes ask). A ledger that cannot be used
+  30 s, timed on the monotonic clock (`performance.now()`), so a wall-clock step neither ends the
+  wait early nor makes it endless. Then the save fails like any failed snapshot (deletes ask), and
+  the owner is told another Orchid process was saving or pruning backups (its own failure
+  category, `lease`), not that git failed. A ledger that cannot be used
   fails the same way, with the reason. The callers are synchronous chains of git spawns that
   already block the daemon's event loop while they run; making them async is a change to the git
   runner and the launch state machine (2026-12-08-fewer-git-per-snapshot.md, "Async git").
@@ -129,9 +136,30 @@ platform Orchid supports (native Windows uses LockFileEx; on WSL2 the project st
 truly needed, judging whether a holder is alive, was kept as it was. About 370 lines of lock and
 their tests went.
 
-The prune's `gc --prune=now` runs under the lease too, so it never deletes objects a tip fetch has
-written and not yet named. The other choice in #324, checking that each saved ref still exists, costs a git per
-ref on every save.
+**Every write to backup.git is under the lease (#368).** The prune's `gc --prune=now` deletes every
+object no ref names. A snapshot names its objects only at its end (`add -A`, `write-tree`,
+`commit-tree`, then `update-ref`), and a tip save only once its fetch is done. A gc in between, in
+another process, deleted objects of a snapshot whose ref was then saved: the approval went ahead
+as if a backup existed, and the undo failed later. The prune also removes the snapshot indexes,
+which a snapshot in another process may be using. So the snapshot, the tip save, the restore and
+the prune with its index cleanup each run whole under the one lease, and the hook's snapshot pass
+(the agent's place, then every other place, then reading back what changed) is one operation. It
+holds by construction: the one runner of git in backup.git (bgit) refuses anything but a read
+(for-each-ref, ls-files, cat-file, rev-parse, diff-tree) unless this process holds that root's lease
+now. A test races two snapshotting processes against a pruning one for 8 s and checks every saved
+snapshot is whole; before this change it found missing objects on each of 5 runs, and the prune's own gc
+then failed on the broken refs.
+
+The other option was a grace period (`gc --prune=<age>`, so objects younger than any snapshot in
+flight survive) plus removing only indexes older than the grace. It is not safe by proof, only by
+timing. A snapshot reuses objects it did not write: the persistent index names blobs by their stat
+data, `write-tree` checks only that they exist, and nothing makes them younger. After the prune
+deletes the last old ref naming an unchanged file's blob, that blob is unreachable and older than
+any grace, and a snapshot that has just listed it saves a ref to it as gc deletes it. A gc that
+takes longer than the grace has the same hole. Serialising costs only waiting: hook processes
+take turns with each other and with the prune (see the follow-ups for the 30 s wait against a long
+gc). The other choice in #324, checking that each saved ref still exists, costs a git per ref on
+every save.
 
 **Not done here** (follow-ups):
 
@@ -139,7 +167,8 @@ ref on every save.
   Orchid's git are read once per process. To stamp the system config file (#367).
 - The reuse catalog (src/reuse/guard.ts) is a file on disk rebuilt hourly, not a memory cache; it
   feeds a suggestion, not a gate.
-- `snapshotWorktree` writes objects into backup.git outside the lock while the daily prune's
-  `gc --prune=now` may run in another process; git's own locks do not cover that (#368).
+- Tracked separately (#369 review): on Windows, a lease left by a crashed process whose pid was
+  reused waits for that process; a lease row from another host is never cleared; a hook's 30 s
+  wait can run out during a long gc, and then that command's deletes ask.
 - #324 item 4, whether a failed snapshot of another agent's place makes deletes ask, is a
   decision of its own (#366).

@@ -211,7 +211,7 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     // The snapshots' git: backup.git with the place as its work tree, its own index of the place.
     for (let i = 0; i < 3; i++) {
       stir();
-      snapshotWorktree(root, place, { force: true });
+      snapshotWorktree(rootLedger(root), root, place, { force: true });
       if (hits().length) report.push(`snapshot ${i}: ${hits().join(",")}`);
     }
     const snap = latestSnapshot(root, worktreeKey(place))!;
@@ -224,11 +224,11 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     for (const g of ["nested", "sub"]) execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${git(path.join(place, g), "rev-parse", "HEAD")},${g}`], { env: index });
     for (let i = 0; i < 2; i++) {
       stir();
-      snapshotWorktree(root, place, { force: true });
+      snapshotWorktree(rootLedger(root), root, place, { force: true });
       if (hits().length) report.push(`snapshot over an old index ${i}: ${hits().join(",")}`);
     }
     stir();
-    restoreFiles(root, snap.commit, place);
+    restoreFiles(rootLedger(root), root, snap.commit, place);
     if (hits().length) report.push(`restore: ${hits().join(",")}`);
     expect(report).toEqual([]);
   });
@@ -364,23 +364,23 @@ describe("a snapshot index holds no gitlink (PR #283 round 5)", () => {
 
   it("snapshots a place whose old index holds a gitlink in an ignored folder", () => {
     const { root, place, ignored, gitlink, hits } = places();
-    snapshotWorktree(root, place, { force: true });
+    snapshotWorktree(rootLedger(root), root, place, { force: true });
     gitlink("ign/n", ignored);
     writeFileSync(path.join(place, "work.txt"), "w\n");
-    const snap = snapshotWorktree(root, place, { force: true })!;
+    const snap = snapshotWorktree(rootLedger(root), root, place, { force: true })!;
     expect(snap.stored).toBe(true);
     expect(hits()).toEqual([]);
   });
 
   it("drops a gitlink every snapshot, so a nested repository replaced by plain files is kept again", () => {
     const { root, place, plain, gitlink, tree, hits, index } = places();
-    snapshotWorktree(root, place, { force: true });
+    snapshotWorktree(rootLedger(root), root, place, { force: true });
     gitlink("plain", plain);
-    snapshotWorktree(root, place, { force: true });
+    snapshotWorktree(rootLedger(root), root, place, { force: true });
     expect(execFileSync("git", ["ls-files", "--stage"], { env: index, encoding: "utf8" })).not.toMatch(/^160000 /m);
     // The nested repository goes; plain files of the same name take its place.
     rmSync(path.join(plain, ".git"), { recursive: true, force: true });
-    const snap = snapshotWorktree(root, place, { force: true })!;
+    const snap = snapshotWorktree(rootLedger(root), root, place, { force: true })!;
     expect(tree(snap.commit)).toEqual(expect.arrayContaining(["plain/x", "plain/.gitattributes"]));
     expect(hits()).toEqual([]);
   });
@@ -390,7 +390,7 @@ describe("a snapshot index holds no gitlink (PR #283 round 5)", () => {
     const now = new Date("2026-12-08T12:00:00Z");
     const refs = [1, 2, 3].map((i) => {
       writeFileSync(path.join(place, "n.txt"), `${i}\n`);
-      return snapshotWorktree(root, place, { now })!.ref;
+      return snapshotWorktree(rootLedger(root), root, place, { now })!.ref;
     });
     expect(refs[2]).toMatch(/-3$/);
     expect(latestSnapshot(root, worktreeKey(place))!.ref).toBe(refs[2]);

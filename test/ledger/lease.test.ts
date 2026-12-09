@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { withLease } from "../../src/ledger/lease.js";
+import { LEASE_WAIT, withLease } from "../../src/ledger/lease.js";
 import { NO_SUCH_PID, tempDir, testLedger } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
@@ -105,6 +105,50 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
       expect(() => withLease(ledger, "backup", () => 1)).toThrow(/could not release the backup lease \(disk I\/O error\)/);
     } finally {
       spy.mockRestore();
+    }
+    // The row it could not delete still names this live process. This process holds nothing now, so
+    // it is not shut out by it: its next claim takes it at once (and releases it), with no wait.
+    const left = ledger.getSetting(KEY)!;
+    expect(JSON.parse(left).pid).toBe(process.pid);
+    const t0 = performance.now();
+    expect(withLease(ledger, "backup", () => ledger.getSetting(KEY), { waitMs: 5_000 })).not.toBe(left);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(ledger.getSetting(KEY)).toBeUndefined();
+  });
+
+  it("refuses at once a claim of a lease this process already holds (it would wait on itself)", () => {
+    const ledger = fresh();
+    const t0 = performance.now();
+    expect(() => withLease(ledger, "backup", () => withLease(ledger, "backup", () => 1, { waitMs: 5_000 }))).toThrow(/already holds the backup lease in this process/);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(ledger.getSetting(KEY)).toBeUndefined();
+    // Another lease is its own.
+    expect(withLease(ledger, "backup", () => withLease(ledger, "other", () => 6))).toBe(6);
+  });
+
+  it("times its wait on the monotonic clock: a wall-clock step during the wait neither ends it early nor makes it endless", () => {
+    const ledger = fresh();
+    // A live holder that keeps the lease for the whole wait.
+    ledger.setSetting(KEY, row(process.ppid));
+    for (const step of [3_600_000, -3_600_000]) {
+      const real = Date.now.bind(Date);
+      let calls = 0;
+      // The wall clock is right for the first reads, then jumps an hour, mid-wait.
+      const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + (++calls > 2 ? step : 0));
+      const t0 = performance.now();
+      let err: unknown;
+      try {
+        withLease(ledger, "backup", () => 1, { waitMs: 400, startOf: () => undefined });
+      } catch (e) {
+        err = e;
+      } finally {
+        spy.mockRestore();
+      }
+      const took = performance.now() - t0;
+      expect((err as { code?: string }).code).toBe(LEASE_WAIT);
+      expect((err as Error).message).toMatch(/waited 400 ms for the backup lease/);
+      expect(took).toBeGreaterThanOrEqual(390);
+      expect(took).toBeLessThan(3_000);
     }
   });
 

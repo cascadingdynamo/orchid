@@ -82,6 +82,11 @@ export function ownHolder(): Holder {
   return { pid: process.pid, host: os.hostname(), start: ownStart(), token: randomBytes(12).toString("hex") };
 }
 
+/** Whether `h` names this process: its pid, host and start (where none is recorded, as on Windows, its pid: no other live process has it). */
+export function isOwnProcess(h: Holder): boolean {
+  return h.pid === process.pid && h.host === os.hostname() && h.start === ownStart();
+}
+
 /**
  * Whether `h` is provably gone. Never true for a live holder: only when its process is not
  * running, or its process id names a process whose start, read the same way it was recorded,

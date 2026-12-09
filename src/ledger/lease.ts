@@ -1,4 +1,4 @@
-import { holderGone, ownHolder, parseHolder, type Holder } from "../fs/process-holder.js";
+import { holderGone, isOwnProcess, ownHolder, parseHolder, type Holder } from "../fs/process-holder.js";
 import type { Ledger } from "./ledger.js";
 import { inWriteTransaction } from "./open.js";
 
@@ -17,10 +17,17 @@ import { inWriteTransaction } from "./open.js";
  *   which never runs under the ledger's write lock (#372). Claiming inside an open write
  *   transaction is refused.
  * - **Released** by its holder only, in a `finally`: the row is deleted where it still names this
- *   holder.
+ *   holder. Should that delete fail, the row still names this live process; this process is
+ *   never shut out by it: it keeps the tokens of the leases it holds now (`held`), and a row
+ *   naming this process with a token it does not hold now is free to it. Other processes wait
+ *   until it claims again (its next claim replaces the row, and releases it) or ends.
+ * - **Not reentrant:** a claim of a lease this process already holds would wait on itself; it is
+ *   refused at once.
  * - **Waiting** reads the row a few times a second, each read its own short read transaction, up
- *   to `waitMs`; past that it throws, and the caller fails as a failed write would (a snapshot
- *   that fails makes every delete ask).
+ *   to `waitMs`, timed on the monotonic clock (a wall-clock step neither ends the wait early nor
+ *   makes it endless); past that it throws an error with `code` LEASE_WAIT, and the caller fails
+ *   as a failed write would (a snapshot that fails makes every delete ask, and says another Orchid
+ *   process held backup.git).
  * - A ledger that cannot be read or written fails the same way, with the reason. A ledger reset
  *   (the row gone) is like a holder that crashed: the next claim takes the lease.
  *
@@ -36,6 +43,12 @@ export interface LeaseOptions {
 
 const POLL_MS = 50;
 
+/** The `code` of the error a lease wait that ran out throws. */
+export const LEASE_WAIT = "ORCHID_LEASE_WAIT";
+
+/** The tokens of the leases this process holds now: a row naming this process with any other token is one it failed to release. */
+const held = new Set<string>();
+
 function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
@@ -44,7 +57,16 @@ function sleep(ms: number): void {
 function free(text: string | undefined, startOf: LeaseOptions["startOf"]): boolean {
   if (text === undefined) return true;
   const h = parseHolder(text);
-  return !h || holderGone(h, startOf);
+  if (!h) return true;
+  // This process's own row from a release that failed: nothing here holds it now.
+  if (isOwnProcess(h)) return !held.has(h.token);
+  return holderGone(h, startOf);
+}
+
+/** Whether the row names a lease this process holds now. */
+function heldHere(text: string | undefined): boolean {
+  const h = parseHolder(text);
+  return !!h && isOwnProcess(h) && held.has(h.token);
 }
 
 const busy = (err: unknown) => /database is locked|busy/i.test((err as Error).message);
@@ -57,11 +79,13 @@ export function withLease<T>(ledger: Ledger, name: string, fn: () => T, options:
   const text = JSON.stringify(self);
   const unavailable = (err: unknown) => new Error(`Orchid could not use the ledger for the ${name} lease (${(err as Error).message}); the work it guards did not run.`, { cause: err });
   // The wait's own limit; never part of judging a holder.
-  const deadline = Date.now() + (options.waitMs ?? 30_000);
+  const waitMs = options.waitMs ?? 30_000;
+  const deadline = performance.now() + waitMs;
   let last: string | undefined;
   for (;;) {
     try {
       last = ledger.getSetting(key);
+      if (heldHere(last)) break;
       if (free(last, options.startOf)) {
         const took = ledger.transaction(() => {
           const now = ledger.getSetting(key);
@@ -74,10 +98,19 @@ export function withLease<T>(ledger: Ledger, name: string, fn: () => T, options:
     } catch (err) {
       if (!busy(err)) throw unavailable(err);
     }
-    if (Date.now() >= deadline) throw new Error(`Orchid waited ${options.waitMs ?? 30_000} ms for the ${name} lease, held by another Orchid process (${last ?? "unreadable"}).`);
+    if (performance.now() >= deadline) throw Object.assign(new Error(`Orchid waited ${waitMs} ms for the ${name} lease, held by another Orchid process (${last ?? "unreadable"}).`), { code: LEASE_WAIT });
     sleep(POLL_MS);
   }
-  const release = () => ledger.db.prepare("DELETE FROM kv WHERE key = ? AND value = ?").run(key, text);
+  if (heldHere(last)) throw new Error(`Orchid already holds the ${name} lease in this process; a claim inside its own work would wait on itself.`);
+  held.add(self.token);
+  // The token is dropped whether or not the delete worked: a row left behind is then free to this process (free).
+  const release = () => {
+    try {
+      ledger.db.prepare("DELETE FROM kv WHERE key = ? AND value = ?").run(key, text);
+    } finally {
+      held.delete(self.token);
+    }
+  };
   let result: T;
   try {
     result = fn();
@@ -85,14 +118,14 @@ export function withLease<T>(ledger: Ledger, name: string, fn: () => T, options:
     try {
       release();
     } catch (releaseErr) {
-      process.emitWarning(`Orchid could not release the ${name} lease (${(releaseErr as Error).message}); other Orchid processes take it once this process has ended.`, { code: "ORCHID_LEASE" });
+      process.emitWarning(`Orchid could not release the ${name} lease (${(releaseErr as Error).message}); other Orchid processes wait until this process takes it again or ends.`, { code: "ORCHID_LEASE" });
     }
     throw err;
   }
   try {
     release();
   } catch (err) {
-    throw new Error(`Orchid could not release the ${name} lease (${(err as Error).message}); other Orchid processes take it once this process has ended.`);
+    throw new Error(`Orchid could not release the ${name} lease (${(err as Error).message}); other Orchid processes wait until this process takes it again or ends.`);
   }
   return result;
 }

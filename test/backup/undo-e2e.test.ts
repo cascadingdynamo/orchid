@@ -87,7 +87,7 @@ describe("undo and restore of an agent's clone, end to end with real git", () =>
     expect(() => makePlace(repo, "checks", "verify-T1", { from: "HEAD" })).toThrow(/only after snapshotting/);
     checkWorktree(rootLedger(repo), repo, "verify-T1", "HEAD");
     expect(existsSync(path.join(v, "failing.test.js"))).toBe(false);
-    restoreFiles(repo, latestSnapshot(repo, worktreeKey(v))!.commit, v);
+    restoreFiles(rootLedger(repo), repo, latestSnapshot(repo, worktreeKey(v))!.commit, v);
     expect(readFileSync(path.join(v, "failing.test.js"), "utf8")).toBe("only copy\n");
   });
 });
