@@ -37,8 +37,7 @@ jobs:
       probes: ${{ steps.plan.outputs.probes }}
       readme: ${{ steps.plan.outputs.readme }}
     steps:
-      # A pull request's merge commit: its first parent is the base, so the diff is the PR's change, and
-      # the planner reads each changed file's whole text from this checkout for platform markers.
+      # A pull request's merge commit: its first parent is the base, so the diff is the PR's change.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2

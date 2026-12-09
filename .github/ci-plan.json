@@ -1,5 +1,5 @@
 {
-  "about": "Which CI jobs run on a head (#339 P4, #260). Read by scripts/ci-plan.ts in the plan job of .github/workflows/ci.yml. This file is the project's own say on cost and relevance: nothing in the planner names an operating system or a job.",
+  "about": "Which CI jobs run on a head (#339 P4, #260). The landing candidate always runs every platform; the paths and markers below only run a costly platform early, so they are the folders where platform code lives (from grep for win32 and darwin), not a guarantee. Read by scripts/ci-plan.ts in the plan job of .github/workflows/ci.yml. This file is the project's own say on cost and relevance: nothing in the planner names an operating system or a job.",
   "notReadyLabel": "orchid: not ready to land",
   "required": [
     "ubuntu-latest · Node 22",
@@ -28,12 +28,23 @@
     },
     "windows-latest": {
       "costly": "Windows is about 60 of the roughly 75 runner-minutes of a full run (19-20 minutes a job, measured on #323, 2026-12-08).",
-      "paths": ["src/text/**", "src/fs/**", "**/*.ps1", "**/*.cmd", "**/*.bat"],
+      "paths": [
+        "src/text/**", "src/fs/**", "src/shell/**", "src/setup/**", "src/jobs/**",
+        "src/authority/paths.ts", "src/authority/real-path.ts", "src/authority/line-disk.ts", "src/authority/bash.ts",
+        "src/git/reported-path.ts", "src/git/safe.ts", "src/git/daemon-git.ts", "src/git/agent-git.ts", "src/git/scratch.ts",
+        "src/daemon/socket-path.ts", "src/daemon/rpc.ts",
+        "test/text/**", "test/fs/**", "test/shell/**",
+        "**/*.ps1", "**/*.cmd", "**/*.bat"
+      ],
       "markers": ["win32", "windows", "Windows", "CRLF", "\\r\\n", "USERPROFILE", "APPDATA", "cmd.exe", "powershell", "path.win32"]
     },
     "macos-latest": {
       "costly": "macOS runners are the scarce resource: concurrency per account is small, and queued macOS jobs were cancelled without a runner (#260, 2026-12-09: five PRs in one hour).",
-      "paths": ["**/*.sb"],
+      "paths": [
+        "src/authority/sandbox.ts", "src/authority/real-path.ts", "src/fs/process-holder.ts", "src/jobs/process-probe.ts",
+        "src/daemon/socket-path.ts", "src/release/tree.ts", "src/setup/doctor.ts", "src/dashboard-link.ts",
+        "**/*.sb"
+      ],
       "markers": ["darwin", "macOS", "macos", "Seatbelt", "sandbox-exec"]
     }
   },

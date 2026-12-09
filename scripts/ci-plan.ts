@@ -15,8 +15,7 @@
  * never a job that runs and skips (GitHub counts a skipped required check as passed). Nothing
  * here names an operating system or a job: cost and relevance come from the project's file.
  */
-import { appendFileSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import path from "node:path";
+import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export interface Policy {
@@ -40,14 +39,6 @@ export interface PlanInput {
   changed?: string[];
   /** The added and removed lines of the change, or undefined when they could not be read. */
   lines?: string[];
-  /**
-   * The whole text of each changed file that exists on the head, by path: a platform's marker
-   * anywhere in a changed file makes the change relevant to it (an edit inside a Windows-only
-   * branch need not name Windows on the changed line). A file that could not be read is missing.
-   */
-  contents?: Record<string, string>;
-  /** Why the changed files' text was not all read (too much of it): then every platform is relevant. */
-  unread?: string;
   /** CI has no other run queued or running, so an early costly run takes nothing from anyone. */
   idle?: boolean;
 }
@@ -98,12 +89,7 @@ export function relevance(policy: Policy, platform: string, input: PlanInput): s
   const file = input.changed.find((f) => matches(p?.paths, f));
   if (file) return `${file} is ${platform}-specific`;
   if (!input.lines) return "the changed lines could not be read";
-  if (input.unread) return input.unread;
-  for (const marker of p?.markers ?? []) {
-    if (input.lines.some((l) => l.includes(marker))) return `a changed line names ${marker}`;
-    const inFile = Object.entries(input.contents ?? {}).find(([, text]) => text.includes(marker));
-    if (inFile) return `${inFile[0]} names ${marker}`;
-  }
+  for (const marker of p?.markers ?? []) if (input.lines.some((l) => l.includes(marker))) return `a changed line names ${marker}`;
   return undefined;
 }
 
@@ -173,14 +159,8 @@ export function changedPaths(nameStatusZ: string): string[] {
   return [...new Set(out)];
 }
 
-/** Text read from the changed files at most, in all; past it, the change counts as relevant to every platform. */
-export const READ_CAP = 16_000_000;
-
-/**
- * What the plan job reads: `read` gives one of its own files (the policy, the diff in the runner's
- * temp folder), `readChanged` a changed file of the checkout, or undefined when it may not be read.
- */
-export function planInput(env: Record<string, string | undefined>, read: (file: string) => string | undefined, readChanged: (file: string) => string | undefined = read): PlanInput {
+/** What the plan job reads: `read` gives one of its own files (the policy, the diff in the runner's temp folder). */
+export function planInput(env: Record<string, string | undefined>, read: (file: string) => string | undefined): PlanInput {
   let labels: string[] = [];
   try {
     labels = JSON.parse(env.PR_LABELS || "[]") as string[];
@@ -188,25 +168,10 @@ export function planInput(env: Record<string, string | undefined>, read: (file: 
     labels = [];
   }
   const raw = env.CHANGED_FILES === undefined ? undefined : read(env.CHANGED_FILES);
-  const changed = raw === undefined ? undefined : changedPaths(raw);
-  const contents: Record<string, string> = {};
-  let total = 0;
-  let unread: string | undefined;
-  for (const f of changed ?? []) {
-    const text = readChanged(f);
-    if (text === undefined) continue;
-    total += Buffer.byteLength(text);
-    if (total > READ_CAP) {
-      unread = `the changed files hold more than ${READ_CAP / 1_000_000} MB of text, more than the plan reads`;
-      break;
-    }
-    contents[f] = text;
-  }
   const linesText = env.CHANGED_LINES === undefined ? undefined : read(env.CHANGED_LINES);
-  return { event: env.EVENT_NAME ?? "", draft: env.PR_DRAFT === "true", labels, changed, lines: linesText?.split("\n").filter(Boolean), contents, unread, idle: env.CI_IDLE === "true" };
+  return { event: env.EVENT_NAME ?? "", draft: env.PR_DRAFT === "true", labels, changed: raw === undefined ? undefined : changedPaths(raw), lines: linesText?.split("\n").filter(Boolean), idle: env.CI_IDLE === "true" };
 }
 
-/** A file the plan job wrote or owns, or undefined when it is missing. */
 function readOwn(file: string): string | undefined {
   try {
     return readFileSync(file, "utf8");
@@ -215,31 +180,12 @@ function readOwn(file: string): string | undefined {
   }
 }
 
-/**
- * A changed file's text from the checkout at `root`, or undefined: when it is missing, a symlink,
- * not a regular file, over 2 MB (not source), or reached through a symlinked folder that leads out
- * of the checkout. The PR controls these paths, so nothing outside the checkout is ever read.
- */
-export function readChangedFile(file: string, root = process.cwd()): string | undefined {
-  try {
-    const full = path.resolve(root, file);
-    const st = lstatSync(full);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > 2_000_000) return undefined;
-    const real = realpathSync(full);
-    const top = realpathSync(root);
-    if (real !== top && !real.startsWith(top + path.sep)) return undefined;
-    return readFileSync(real, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
 /** The plan job: inputs from the environment, outputs to GITHUB_OUTPUT, the why to the job summary. */
-export function runPlan(env: Record<string, string | undefined>, read: (file: string) => string | undefined = readOwn, readChanged: (file: string) => string | undefined = (f) => readChangedFile(f)): { outputs: string[]; summary: string[]; problem?: string } {
+export function runPlan(env: Record<string, string | undefined>, read: (file: string) => string | undefined = readOwn): { outputs: string[]; summary: string[]; problem?: string } {
   const policy = JSON.parse(read(env.CI_PLAN_POLICY ?? ".github/ci-plan.json") ?? "null") as Policy;
   const problem = policyProblem(policy);
   if (problem) return { outputs: [], summary: [], problem: `.github/ci-plan.json: ${problem}.` };
-  const input = planInput(env, read, readChanged);
+  const input = planInput(env, read);
   const plan = planCi(policy, input);
   const outputs = [`test=${JSON.stringify(plan.test)}`, `parts=${JSON.stringify(plan.parts)}`, `probes=${JSON.stringify(plan.probes)}`, `readme=${JSON.stringify(plan.readme)}`];
   const summary = [
