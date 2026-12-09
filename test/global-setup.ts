@@ -99,8 +99,25 @@ export function isProtected(file: string, guarded: string[]): boolean {
 }
 
 /**
- * Remove every ORCHID_* variable and send state, config and home lookups to `sandbox`, so even a
- * call given a bare env object ({} or {PATH}) resolves os.homedir() inside it. Changes `env`.
+ * Where a test file's machine-wide state lives (the job queue, the account database, the user
+ * config, the home folder): `<sandbox>/h<pool id>` in a vitest worker, made empty for each file,
+ * and the sandbox itself outside a worker. With one home for the whole run, whether a file saw a
+ * jobs.db depended on whether another file, earlier or alongside, had made one: `orchid status`
+ * reads the queue only when it exists, so the history-scale plan check saw the queue's query in
+ * some runs and not others (#354, #317 class 4). Files in one worker slot run one after another,
+ * never together, so each file starts from the same empty machine.
+ */
+export function machineStateFolder(sandbox: string, env: NodeJS.ProcessEnv): string {
+  const pool = env.VITEST_POOL_ID;
+  return pool && /^\d+$/.test(pool) ? path.join(sandbox, MACHINE_STATE + pool) : sandbox;
+}
+/** The prefix of a worker slot's machine-state folder in the sandbox (machineStateFolder). */
+export const MACHINE_STATE = "h";
+
+/**
+ * Remove every ORCHID_* variable and send state, config and home lookups into the sandbox (a
+ * worker's own folder there, emptied for each file: machineStateFolder), so even a call given a
+ * bare env object ({} or {PATH}) resolves os.homedir() inside it. Changes `env`.
  */
 export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.ProcessEnv {
   // Run by an agent, git carries safe.bareRepository=explicit (#164); the fixtures run git inside bare remotes.
@@ -108,11 +125,13 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   for (const key of Object.keys(env)) if (!(key in plain)) delete env[key];
   Object.assign(env, plain);
   for (const key of Object.keys(env)) if (key.startsWith("ORCHID_")) delete env[key];
-  env.XDG_STATE_HOME = path.join(sandbox, "state");
-  env.XDG_CONFIG_HOME = path.join(sandbox, "config");
-  env.LOCALAPPDATA = path.join(sandbox, "localappdata");
-  env.APPDATA = path.join(sandbox, "appdata");
-  env.HOME = path.join(sandbox, "home");
+  const state = machineStateFolder(sandbox, env);
+  if (state !== sandbox) rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  env.XDG_STATE_HOME = path.join(state, "state");
+  env.XDG_CONFIG_HOME = path.join(state, "config");
+  env.LOCALAPPDATA = path.join(state, "localappdata");
+  env.APPDATA = path.join(state, "appdata");
+  env.HOME = path.join(state, "home");
   env.USERPROFILE = env.HOME;
   // A GIT_CONFIG_GLOBAL from the parent would hide the sandbox home's .gitconfig from git.
   delete env.GIT_CONFIG_GLOBAL;

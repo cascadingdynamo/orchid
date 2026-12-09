@@ -1,12 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { userReleaseFile } from "../../src/release/omit.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
-import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
+import { canonical, deepestSocket, GIT_CONFIG, isolateEnv, isProtected, longestTemp, machineStateFolder, mainCheckout, prepare, PROTECTED_VAR, protectedPaths, REAL_HOME_VAR, REAL_TMP_VAR, SANDBOX_TEMP, SANDBOX_VAR, SOCKET_TAIL, socketPathMax, suiteTemp, suiteTempFolder, tempSpaceProblem } from "../global-setup.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
@@ -47,6 +47,26 @@ describe("isolateEnv and protectedPaths", () => {
     expect(suiteTempFolder("/s", { VITEST_POOL_ID: "12" })).toBe(path.join("/s", `${SANDBOX_TEMP}12`));
     expect(suiteTempFolder("/s", {})).toBe(path.join("/s", SANDBOX_TEMP));
     expect(suiteTempFolder("/s", { VITEST_POOL_ID: "../x" })).toBe(path.join("/s", SANDBOX_TEMP));
+  });
+
+  it("gives each worker slot an empty machine of its own for every file, so no file sees another's queue or account (#354)", () => {
+    expect(machineStateFolder("/s", { VITEST_POOL_ID: "3" })).toBe(path.join("/s", "h3"));
+    expect(machineStateFolder("/s", {})).toBe("/s");
+    expect(machineStateFolder("/s", { VITEST_POOL_ID: "../x" })).toBe("/s");
+    const sandbox = temp();
+    const env: NodeJS.ProcessEnv = { HOME: "/home/u", VITEST_POOL_ID: "4" };
+    isolateEnv(env, sandbox);
+    expect(env.HOME).toBe(path.join(sandbox, "h4", "home"));
+    expect(env.XDG_STATE_HOME).toBe(path.join(sandbox, "h4", "state"));
+    const left = path.join(env.XDG_STATE_HOME!, "orchid", "jobs.db");
+    mkdirSync(path.dirname(left), { recursive: true });
+    writeFileSync(left, "");
+    // The next file in the slot starts without what this one left.
+    isolateEnv({ HOME: "/home/u", VITEST_POOL_ID: "4" }, sandbox);
+    expect(existsSync(left)).toBe(false);
+    expect(existsSync(path.join(sandbox, "h4", "home", ".gitconfig"))).toBe(true);
+    // And this file has one now.
+    expect(os.homedir().startsWith(machineStateFolder(process.env[SANDBOX_VAR]!, process.env) + path.sep)).toBe(true);
   });
 
   it("turns off git's background maintenance in the suite's repositories (#218, #259)", () => {
@@ -226,7 +246,8 @@ describe("user-level config in tests", () => {
   it("resolves Orchid's user folder, and the release omit list, inside the test sandbox", () => {
     const sandbox = process.env[SANDBOX_VAR]!;
     expect(sandbox).toBeTruthy();
-    const folder = process.platform === "win32" ? path.join(sandbox, "appdata") : path.join(sandbox, "config");
+    const state = machineStateFolder(sandbox, process.env);
+    const folder = process.platform === "win32" ? path.join(state, "appdata") : path.join(state, "config");
     expect(canonical(userReleaseFile())).toBe(canonical(path.join(folder, "orchid", "release.json")));
     expect(canonical(orchidEnvFile()).startsWith(canonical(sandbox) + path.sep)).toBe(true);
   });
