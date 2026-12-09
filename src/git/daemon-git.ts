@@ -864,6 +864,13 @@ function invocation(args: string[], cwd: string, env: NodeJS.ProcessEnv | undefi
  * above it. The folder the process runs in is never judged: every call names its own (GitOptions),
  * and a hook or the orchestrator runs inside a place while its git works on backup.git.
  * Fails closed: a path Orchid cannot judge counts as one.
+ *
+ * core.worktree of a repository found by discovery is not read. When git runs outside the areas,
+ * that repository (the project's own, backup.git) is one agents cannot write: under the OS sandbox
+ * its config is write-denied, so no agent can point its work tree into a place. In restricted mode
+ * (no OS sandbox) only Orchid's own checks keep agents from writing it, as they refuse every write
+ * outside the agent's own place. A repository found from inside an area is judged as working there
+ * whatever its core.worktree says.
  */
 function worksInArea(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: number, cwd: string): boolean {
   let dir = cwd;

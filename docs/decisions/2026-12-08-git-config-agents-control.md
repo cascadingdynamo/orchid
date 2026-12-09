@@ -223,7 +223,8 @@ in its own, so every snapshot's git (backup.git by GIT_DIR, no work tree but the
   nothing is compared). The exclusion of an ignored gitlink made `add` fail; and a gitlink kept
   from an earlier snapshot left a path out for good, even once plain files replaced the nested
   repository. A snapshot whose index names objects a prune removed is made again from the files
-  (the index is only a stat cache), and a prune drops the index of a place with no snapshot left.
+  (the index is only a stat cache), and a prune drops every snapshot index but a running restore's
+  (after the merge with #312, which dropped them all).
 - **Abbreviations.** Git takes any unambiguous prefix of a long option (`--ignore-sub=none`,
   `describe --dirt`), so in a place a word that is a shorter prefix of an option the checks name
   (the submodule options, `--dirty`, `--broken`, add's `--patch`, `--interactive`, `--edit`,
@@ -232,6 +233,28 @@ in its own, so every snapshot's git (backup.git by GIT_DIR, no work tree but the
   file Orchid cannot place as git does (`~user/`, `%(prefix)/`).
 - A second snapshot in one second (`<stamp>-<n>`) is now the latest; before, `latestSnapshot`
   skipped it.
+
+### 8. Round 7 of the PR #283 review (Part of #317, class 2)
+
+- **A snapshot index is made again only for a missing object** (`invalid object <mode> <id>`,
+  `unable to read <id>`, `missing blob|tree <id>`). Any other failure, such as a file git cannot
+  read, comes back the same, and rehashing the whole place on every command would not mend it.
+- **Snapshot alerts have a cooldown of one hour per place and cause**
+  (`SNAPSHOT_ALERT_COOLDOWN_MS`). The ledger keeps when each cause was told for a place
+  (`backup.told:<place>`). A snapshot that works still clears the current cause, but the same
+  cause failing again within the hour is not told again, so a failure that comes and goes alerts
+  at most once an hour. A new cause is told at once, and every cause at least once per hour it
+  keeps happening in.
+- **On Windows a folder git runs in is a full path**: a drive and its root (`C:\`) or a UNC share
+  (`\\server\share`). `\foo` (the current drive's) and `C:foo` (that drive's current folder) are
+  refused, though `path.win32.isAbsolute` takes the first.
+- **An include's `~\` is the home folder on Windows** (`includedFile`). Upstream git expands only
+  `~/` and fails on `~\`; listing one file more for the owner's cache can only make Orchid read
+  the values again sooner.
+- **`core.worktree` of a discovered repository is not read** by the gate. Run outside the areas,
+  git finds only repositories agents cannot write (the project's own, backup.git): the OS sandbox
+  write-denies their config, and in restricted mode Orchid's checks refuse every write outside an
+  agent's own place. Found from inside an area, git is judged as working there.
 
 ## Not decided here
 
