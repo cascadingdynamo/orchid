@@ -8,6 +8,8 @@ const caches = new Set();
 export class StampCache {
     name;
     entries = new Map();
+    /** getFound's inputs per key as its last read named them, kept or not: what to stamp before the next read. */
+    found = new Map();
     constructor(name) {
         this.name = name;
         caches.add(this);
@@ -31,29 +33,46 @@ export class StampCache {
     }
     /**
      * As `get`, for an answer whose inputs are found as it is made (a config file and the files it
-     * includes): `find()` names the input files (undefined: they cannot be told, nothing is kept),
-     * and the answer is kept against a stamp of those files (stampEntries) before and after
-     * `compute()`. Kept answers are checked against the files found when they were made: while those
-     * are unchanged, what `find()` would name is too, since it reads only them.
+     * includes), from one read that gives both (#437: never a second process to find the inputs).
+     * `known` are the inputs known before the read (the config file itself); with them, every input
+     * an earlier read of `key` found is stamped before and after `read()`. The answer is kept only
+     * when every input it names (`inputs`; undefined: they cannot be told, nothing is kept) was
+     * stamped, and none changed. An input it names that was not stamped (an include just added) is
+     * learned, and read once more with it stamped. Kept answers are checked against their inputs:
+     * while those are unchanged, so is what `read()` would name, since it reads only them.
      */
-    getFound(key, find, compute) {
+    getFound(key, known, read) {
         const hit = this.entries.get(key);
         if (hit?.inputs && stampEntries(hit.inputs).text === hit.stamp)
             return hit.value;
         this.entries.delete(key);
-        const inputs = find();
-        const before = inputs && stampEntries(inputs);
-        const value = compute();
-        const after = inputs && stampEntries(inputs);
-        if (inputs && before && after && after.text === before.text && Date.now() - before.newest >= COARSE_MTIME_MS)
-            this.entries.set(key, { stamp: before.text, value, inputs: [...inputs] });
-        return value;
+        let stamped = [...new Set([...known, ...(this.found.get(key) ?? [])])];
+        for (let round = 0;; round++) {
+            const before = stampEntries(stamped);
+            const r = read();
+            if (!r.inputs)
+                return r.value;
+            const after = stampEntries(stamped);
+            const unstamped = r.inputs.filter((f) => !stamped.includes(f));
+            this.found.set(key, [...new Set([...known, ...r.inputs])]);
+            if (!unstamped.length) {
+                if (after.text === before.text && Date.now() - before.newest >= COARSE_MTIME_MS)
+                    this.entries.set(key, { stamp: before.text, value: r.value, inputs: stamped });
+                return r.value;
+            }
+            if (round > 0)
+                return r.value;
+            stamped = [...stamped, ...unstamped];
+        }
     }
     /** Drop the answers whose key `match` names (what an operation removed), or all of them. */
     forget(match = () => true) {
         for (const key of [...this.entries.keys()])
             if (match(key))
                 this.entries.delete(key);
+        for (const key of [...this.found.keys()])
+            if (match(key))
+                this.found.delete(key);
     }
     /** How many answers are kept (tests). */
     get size() {

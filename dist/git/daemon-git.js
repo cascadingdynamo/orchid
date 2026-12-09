@@ -254,25 +254,37 @@ export function systemConfigEnv(platform = process.platform, settings, env = {})
 /** The keys the overrides keep as the owner's global config sets them (SAFE_GIT_CONFIG). */
 const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsignature|merge\.verifysignatures|gpg\.(program|(openpgp|x509|ssh)\.program|ssh\.defaultkeycommand))$/;
 /**
- * The owner's values per place git works (#317, class 3: a cache must not outlive what it
- * describes; #367). A StampCache (src/fs/stamp-cache.ts): a value is used again only while every
+ * The owner's values per global config location, and per place git works where an `includeIf`
+ * makes the place matter (#317, class 3: a cache must not outlive what it describes; #367; #437). A StampCache (src/fs/stamp-cache.ts): a value is used again only while every
  * file it was read from (the global config, each file it includes or names to include, the HEAD an
  * `onbranch:` matches against) is as it was when read, stamped before and after the read.
  */
 const ownerCache = new StampCache("the owner's global git config");
-/**
- * The files the owner's global config is read from where `at` says git works: the global config
- * files git looks at, every file it includes (`--show-origin`), and every file an `include.path` or
- * `includeIf.*.path` names, matched or not (one made or changed later counts too). Undefined when
- * an include names a file Orchid cannot place as git would (`~user/`, `%(prefix)/`): its values are
- * then read again every time, never cached (PR #283 round 5).
- */
-export function ownerConfigFiles(env, at) {
+/** The global config files git looks at under `env`, before any include. */
+function globalFiles(env) {
     const home = env.HOME ?? env.USERPROFILE ?? "";
-    const files = env.GIT_CONFIG_GLOBAL ? [env.GIT_CONFIG_GLOBAL] : [path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"), path.join(home, ".gitconfig")];
+    return env.GIT_CONFIG_GLOBAL ? [env.GIT_CONFIG_GLOBAL] : [path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"), path.join(home, ".gitconfig")];
+}
+/**
+ * The owner's whole global config with its includes and where each line came from
+ * (`--show-origin --list`), read where `at` says git works, else with no location: the one read
+ * of it per answer (#437), which both the values and the files they came from are taken from.
+ */
+function readOwnerList(env, at) {
     const here = at ? readOwnerGlobal(["--show-origin", "--list"], env, at) : undefined;
-    const read = here?.ok ? here : readOwnerGlobal(["--show-origin", "--list"], env);
-    const out = read.ok ? read.out : undefined;
+    return here?.ok ? here : readOwnerGlobal(["--show-origin", "--list"], env);
+}
+/**
+ * The files the owner's global config is read from where `at` says git works, from its
+ * `--show-origin --list` (`out`; undefined when git could not read it): the global config files
+ * git looks at, every file it includes, and every file an `include.path` or `includeIf.*.path`
+ * names, matched or not (one made or changed later counts too). Undefined when an include names a
+ * file Orchid cannot place as git would (`~user/`, `%(prefix)/`): its values are then read again
+ * every time, never cached (PR #283 round 5).
+ */
+function filesOf(out, env, at) {
+    const home = env.HOME ?? env.USERPROFILE ?? "";
+    const files = globalFiles(env);
     // git could not read a config that exists (an include it cannot open, a bad line): Orchid cannot know which
     // files it depends on, so nothing is cached and the values are read again every time, as for `~user/`
     // (fails closed). No global file at all is an empty config, cached: making one later changes its stamp.
@@ -296,6 +308,11 @@ export function ownerConfigFiles(env, at) {
     if (at?.gitDir)
         files.push(path.join(ownGitDir(at.gitDir), "HEAD"));
     return [...new Set(files)];
+}
+/** The files the owner's global config is read from where `at` says git works (filesOf), read now. */
+export function ownerConfigFiles(env, at) {
+    const read = readOwnerList(env, at);
+    return filesOf(read.ok ? read.out : undefined, env, at);
 }
 /**
  * The file an `include.path` value names, read in `origin`; undefined when Orchid cannot place it as
@@ -382,44 +399,58 @@ function readOwnerGlobal(read, env, at) {
     return { ok: false, why: `git could not read the owner's global git config${f.cause ? `: ${f.cause}` : said ? `: ${said}` : ""}`, fix: f.kind === "error" ? "Fix the line git names in your global git config (`git config --global --list` shows it); Orchid tries again on its own." : f.fix, kind: f.kind };
 }
 /**
- * The owner's values for the keys the overrides keep, read where git works, else with no location.
- * A config git can't read at all is never "the owner set none" (#375): Orchid's git would read the
+ * The owner's values for the keys the overrides keep, and the files they came from, from one
+ * `--show-origin --list` read where `at` says git works, else with no location (readOwnerList). A
+ * config git can't read at all is never "the owner set none" (#375): Orchid's git would read the
  * same files, so it refuses here, with git's reason, rather than run without the owner's settings.
+ * No global file at all is an empty config, as git reads it.
  */
-function ownerValues(env, at) {
-    const here = at ? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env, at) : undefined;
-    if (here?.ok)
-        return here.out;
-    const anywhere = readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env);
-    if (anywhere.ok)
-        return anywhere.out;
-    throw new GitRefusal(`${anywhere.why}, so Orchid runs no git with it`, anywhere.kind === "refused" || anywhere.kind === undefined ? "error" : anywhere.kind, anywhere.fix);
+function ownerRead(env, at) {
+    const read = readOwnerList(env, at);
+    const inputs = filesOf(read.ok ? read.out : undefined, env, at);
+    if (!read.ok) {
+        // filesOf names files only when none of the global files exists.
+        if (inputs)
+            return { value: { values: new Map(), conditional: false, files: inputs }, inputs };
+        throw new GitRefusal(`${read.why}, so Orchid runs no git with it`, read.kind === "refused" || read.kind === undefined ? "error" : read.kind, read.fix);
+    }
+    const values = new Map();
+    let conditional = false;
+    const parts = read.out.split("\0");
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+        const entry = parts[i + 1];
+        const nl = entry.indexOf("\n");
+        const key = nl < 0 ? entry : entry.slice(0, nl);
+        if (/^includeif\./i.test(key))
+            conditional = true;
+        // As `--get-regexp` matches: against the key as git prints it (section and name lower case).
+        if (!OWNER_KEYS.test(key))
+            continue;
+        // The last value wins, as git reads one; a key with no value is true.
+        values.set(key.toLowerCase(), nl < 0 ? "true" : entry.slice(nl + 1));
+    }
+    return { value: { values, conditional, files: inputs ?? [] }, inputs };
 }
 /**
  * The owner's own global git config for the keys the overrides keep (src/git/safe.ts), read as
- * data with its includes (readOwnerGlobal), per global config location and per place git works
- * (`at`), and again whenever one of the files it came from changes (ownerCache). Agents cannot write
- * the global config (the protected paths), so its values are the owner's. Nothing there is run here.
+ * data with its includes (readOwnerGlobal), per global config location, and again whenever one of
+ * the files it came from changes (ownerCache). Where git works (`at`) can change the answer only
+ * through an `includeIf`: with none in any of those files, the answer read with no location is
+ * the answer everywhere, and is used for every place (#437: one read, not one or two per git
+ * start); with one, the answer is read and kept per place. Agents cannot write the global config
+ * (the protected paths), so its values are the owner's. Nothing there is run here.
  */
 export function ownerGlobalConfig(env = process.env, at) {
-    const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME, at ? JSON.stringify([at.cwd, at.gitDir, locationOptions(at.args ?? [])]) : ""].join("\0");
-    const values = ownerCache.getFound(where, 
-    // agentRepoGit reads no global config: nothing to read, and no file to stamp.
-    () => (env.GIT_CONFIG_GLOBAL === DEV_NULL ? [] : ownerConfigFiles(env, at)), () => {
-        const read = new Map();
-        const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ownerValues(env, at);
-        for (const e of out.split("\0").filter(Boolean)) {
-            const nl = e.indexOf("\n");
-            // The last value wins, as git reads one; a key with no value is true.
-            if (nl < 0)
-                read.set(e.toLowerCase(), "true");
-            else
-                read.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
-        }
-        return read;
-    });
-    const found = values;
-    return (key) => found.get(key);
+    // agentRepoGit reads no global config: nothing to read.
+    if (env.GIT_CONFIG_GLOBAL === DEV_NULL)
+        return () => undefined;
+    const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME].join("\0");
+    const anywhere = ownerCache.getFound(where, globalFiles(env), () => ownerRead(env));
+    if (!at || !anywhere.conditional)
+        return (key) => anywhere.values.get(key);
+    // The files the read with no location came from name every include, matched or not: stamped from the first read here.
+    const here = ownerCache.getFound(`${where}\0${JSON.stringify([at.cwd, at.gitDir, locationOptions(at.args ?? [])])}`, [...anywhere.files, ...(at.gitDir ? [path.join(ownGitDir(at.gitDir), "HEAD")] : [])], () => ownerRead(env, at));
+    return (key) => here.values.get(key);
 }
 /**
  * Every value of `key` in the owner's global git config and the files it includes, read as data
