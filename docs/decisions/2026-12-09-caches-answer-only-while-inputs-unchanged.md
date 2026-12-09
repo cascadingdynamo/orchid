@@ -58,11 +58,27 @@ reasons in one place and covers files other open pull requests are changing.
 `orchid undo`; pruneBackups in the daemon. Both read, changed and wrote the file with no lock, so
 interleaved, a pruned tip's record came back naming a ref that was gone, and that tip was not saved
 again until its branch moved. Both now run whole under one lock file in backup.git
-(`orchid-backup.lock`, src/fs/file-lock.ts): made with O_CREAT | O_EXCL and no link followed,
-removed only by its maker, waited for in short sleeps up to 30 s (then the save fails, and a failed
-snapshot makes deletes ask), and taken over when its process is gone or it is ten minutes old. The
-prune's `gc --prune=now` runs under it too, so it never deletes objects a tip fetch has written and
-not yet named. The other choice in #324, checking that each saved ref still exists, costs a git per
+(`orchid-backup.lock`, src/fs/file-lock.ts), correct by construction rather than by timing:
+
+- It is made whole and linked into place (an exclusive create), so it is never seen half written.
+- It names its holder: process id, host, boot time, the process's start (Linux: boot id and start
+  ticks; macOS and Windows: start time, read back with ps or PowerShell only when a lock is
+  contended) and a random token. A reused process id has another start.
+- It is never taken from a live holder, however long it holds (a long gc), nor from another host
+  or a holder it cannot tell. It is taken over only when its holder is provably gone: not running,
+  from an earlier boot, or its pid now another process.
+- Who removes a gone holder's lock is decided by an exclusive create of a marker named for that
+  lock's token. The winner checks the lock is still that one, removes it and its marker; the lock
+  can change meanwhile only through the same marker. Then everyone tries the exclusive create again,
+  and the losers wait. A test runs two and three processes that each "die" holding the lock every
+  fifth round, and proves no two are ever inside at once.
+- The wait is synchronous, up to 30 s, then the save fails like any failed snapshot (deletes ask).
+  The callers are synchronous chains of git spawns (a snapshot pass, a prune) that already block the
+  daemon's event loop while they run; making them async is a change to the git runner and the
+  launch state machine (2026-12-08-fewer-git-per-snapshot.md, "Async git").
+
+The prune's `gc --prune=now` runs under the lock too, so it never deletes objects a tip fetch has
+written and not yet named. The other choice in #324, checking that each saved ref still exists, costs a git per
 ref on every save.
 
 **Not done here** (follow-ups):
