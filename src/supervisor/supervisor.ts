@@ -22,7 +22,7 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import type { LoginKind } from "./auth.js";
 import { sessionStartOptions, type SessionHooks } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
-import { SOCKET_VAR, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
+import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
 import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand, type BoundCaller } from "../authority/index.js";
@@ -128,7 +128,7 @@ export interface SupervisorOptions {
   /** How the sessions bill (billingKind in auth.ts). Only "api" checks the API budget (#142). Default subscription. */
   billing?: LoginKind;
   /** Serve a socket bound to one worker session (the daemon's agentCliHandler, #106). Without it workers have no socket. */
-  serveWorker?: (socket: string, bound: BoundIdentity) => Promise<AgentServer>;
+  serveWorker?: (socket: SocketPath, bound: BoundIdentity) => Promise<AgentServer>;
 }
 
 export function checkpointInstruction(cmd: string): string {

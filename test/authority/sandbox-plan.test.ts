@@ -9,6 +9,7 @@ import { hiddenRead, readableAround } from "../../src/authority/sandbox.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
+import { socketRoots } from "../../src/daemon/socket-path.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -377,6 +378,45 @@ describe("one session's sandbox (#106)", () => {
     // The daemon's shared socket: .orchid/run/agent.sock, or on Windows a named pipe.
     expect(plan.settings!.network.allowUnixSockets).toEqual([agentSocketPath(t.root)]);
     expect(plan.env.TMPDIR).toBeUndefined();
+  });
+
+  it("keeps a session's socket without probing it: on Windows a probe of a pipe is a connection to the daemon (#304)", () => {
+    // A file-system probe of a named pipe opens it as a client and takes one of the daemon's waiting
+    // pipe instances; two probes per orchestrator start made the pipe look gone on Windows CI.
+    const t = layout();
+    const a = t.session("A");
+    for (const session of [undefined, a]) {
+      const probed: string[] = [];
+      const exists = (p: string) => (probed.push(p), false);
+      const s = sandboxPlan({ root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux", support: supported, env: {}, session, exists }).settings!;
+      const own = session?.socket ?? agentSocketPath(t.root);
+      expect(s.filesystem.allowRead).toContain(own);
+      expect(s.network.allowUnixSockets).toEqual([own]);
+      expect(probed).not.toContain(own);
+      expect(probed.filter((p) => p.endsWith(".sock") || /pipe/i.test(p))).toEqual([]);
+    }
+  });
+  it("gives back the own socket alone when it is in a per-user socket folder: never that folder, nor another socket there (#304, #408)", () => {
+    const t = layout();
+    const roots = socketRoots();
+    for (const platform of ["linux", "darwin", "win32"] as const) {
+      // On Windows the socket is a named pipe; elsewhere a file in a per-user socket folder.
+      const own = platform === "win32" ? "\\\\.\\pipe\\orchid-agent-0123456789abcdef-A" : path.join(roots[0]!, "0123456789abcdef", "w-A.sock");
+      const session = { ...t.session("A"), socket: own };
+      const probed: string[] = [];
+      const exists = (p: string) => (probed.push(p), true);
+      const s = sandboxPlan({ root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform, support: supported, env: {}, session, exists }).settings!;
+      expect(s.filesystem.denyRead).toEqual(expect.arrayContaining(roots));
+      expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining(roots));
+      expect(s.filesystem.allowRead).toContain(own);
+      expect(s.network.allowUnixSockets).toEqual([own]);
+      for (const r of roots) {
+        expect(s.filesystem.allowRead).not.toContain(r);
+        expect(s.filesystem.allowRead.filter((p) => p !== own && (p.startsWith(r + path.sep) || p === r))).toEqual([]);
+      }
+      expect(s.filesystem.allowRead).not.toContain(path.dirname(own));
+      expect(probed).not.toContain(own);
+    }
   });
 });
 

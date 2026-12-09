@@ -62,25 +62,16 @@ export class Account {
     const hasBilling = () => (this.db.prepare("PRAGMA table_info(spend)").all() as { name: string }[]).some((c) => c.name === "billing");
     if (hasBilling()) return;
     // Another project may migrate it at the same moment: take the write lock, then look again.
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (!hasBilling()) {
-        this.db.exec(`
-          CREATE TABLE spend_new (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
-          INSERT INTO spend_new (root, month, billing, usd) SELECT root, month, 'api', usd FROM spend;
-          DROP TABLE spend;
-          ALTER TABLE spend_new RENAME TO spend;
-        `);
-      }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Nothing to roll back: the error ended the transaction.
-      }
-      throw err;
-    }
+    // A throw rolls the whole rebuild back.
+    this.db.transaction(() => {
+      if (hasBilling()) return;
+      this.db.exec(`
+        CREATE TABLE spend_new (root TEXT NOT NULL, month TEXT NOT NULL, billing TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month, billing));
+        INSERT INTO spend_new (root, month, billing, usd) SELECT root, month, 'api', usd FROM spend;
+        DROP TABLE spend;
+        ALTER TABLE spend_new RENAME TO spend;
+      `);
+    }).immediate();
   }
 
   saveReading(r: UsageReading): void {

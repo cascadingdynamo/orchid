@@ -7,7 +7,8 @@ import { agentCacheDir, worktreesRoot, type SandboxSettings } from "../../src/au
 import { orchestratorPlace } from "../../src/git/admin.js";
 import { onPath } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
+import { agentSocketPath, serveAgents, workerSocketPath, type AgentServer } from "../../src/daemon/rpc.js";
+import { socketRoots } from "../../src/daemon/socket-path.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { prepareSandbox } from "../../src/supervisor/sandboxing.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
@@ -147,6 +148,8 @@ const connect = (p) => new Promise((r) => { const s = require("node:net").connec
   const out = { decoy: read(a.decoy), otherProject: list(a.other), project: list(a.root) };
   for (const [k, dir] of Object.entries(a.own)) out[k] = both(dir);
   for (const [k, sock] of Object.entries(a.sock ?? {})) out[k] = await connect(sock);
+  for (const [k, dir] of Object.entries(a.dirs ?? {})) out[k] = list(dir);
+  for (const [k, [dir, name]] of Object.entries(a.seen ?? {})) { try { out[k] = fs.readdirSync(dir).includes(name); } catch { out[k] = false; } }
   console.log(JSON.stringify(out));
 })();
 `;
@@ -180,10 +183,10 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
    * A fake home (stubbed as HOME) holding only decoys: ~/p/repo is the project, ~/p/other another of
    * the owner's, and worker wa registered with its place. The caller unstubs the environment.
    */
-  function fakeProjects(config: typeof DEFAULT_CONFIG | ((home: string) => typeof DEFAULT_CONFIG) = DEFAULT_CONFIG) {
+  function fakeProjects(config: typeof DEFAULT_CONFIG | ((home: string) => typeof DEFAULT_CONFIG) = DEFAULT_CONFIG, name = "repo") {
     const home = tempDir();
     stubHome(home);
-    const repo = path.join(home, "p", "repo");
+    const repo = path.join(home, "p", name);
     execFileSync("git", ["init", "-q", "-b", "main", repo]);
     git(repo, "config", "user.email", "test@example.com");
     git(repo, "config", "user.name", "Test");
@@ -306,6 +309,48 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
         await pool.stopAll();
       }
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lets a session reach its own socket in a per-user socket folder, and no other socket there (#304, #408)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    const servers: AgentServer[] = [];
+    try {
+      // A project too deep for <project>/.orchid/run/<file>: its sockets go in a per-user socket folder.
+      const long = "a-project-whose-path-is-too-long-for-a-unix-socket-".padEnd(90, "x");
+      const { home, repo, common, project, runner, pool } = fakeProjects(DEFAULT_CONFIG, long);
+      const inRoots = (p: string) => socketRoots().some((r) => p.startsWith(r + path.sep));
+      // Worker wb's socket beside wa's (the same project's folder) and another project's shared one.
+      const otherWorker = await serveAgents(workerSocketPath(repo, "wb"), async () => 0);
+      const otherProject = await serveAgents(agentSocketPath(path.join(home, "p", long.replace(/^a/, "b"))), async () => 0);
+      const shared = await serveAgents(agentSocketPath(repo), async () => 0);
+      servers.push(otherWorker, otherProject, shared);
+      for (const s of servers) expect(inRoots(s.path), s.path).toBe(true);
+      try {
+        const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+        expect(inRoots(started.socket!), started.socket).toBe(true);
+        const options = runner.sessions.at(-1)!.options;
+        const worker = await probe(options.sandbox!, {
+          ...common,
+          own: {},
+          sock: { own: started.socket, otherWorker: otherWorker.path, otherProjectSock: otherProject.path, shared: shared.path },
+          // Own's folder may show own (bubblewrap binds it back into an empty folder), never its neighbour.
+          dirs: { otherFolder: path.dirname(otherProject.path) },
+          seen: { neighbourInFolder: [path.dirname(otherWorker.path), path.basename(otherWorker.path)] },
+        });
+        if (typeof worker === "string") return noRealRun(ctx, worker);
+        expect(worker).toEqual({ decoy: false, otherProject: false, project: true, own: true, otherWorker: false, otherProjectSock: false, shared: false, otherFolder: false, neighbourInFolder: false });
+      } finally {
+        await pool.stopAll();
+      }
+      // The orchestrator, whose own socket is the shared one: the workers' and other projects' stay hidden.
+      const plan = prepareSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, project.ledger);
+      const orchestrator = await probe(plan.settings!, { ...common, own: {}, sock: { shared: shared.path, otherWorker: otherWorker.path, otherProjectSock: otherProject.path }, seen: { neighbourInFolder: [path.dirname(shared.path), path.basename(otherWorker.path)] } });
+      if (typeof orchestrator === "string") return noRealRun(ctx, orchestrator);
+      expect(orchestrator).toEqual({ decoy: false, otherProject: false, project: true, shared: true, otherWorker: false, otherProjectSock: false, neighbourInFolder: false });
+    } finally {
+      for (const s of servers) await s.close();
       vi.unstubAllEnvs();
     }
   });
