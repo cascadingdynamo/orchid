@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
+import { OWN_GROUP, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 /** The default budget of one git process. */
 export const GIT_BUDGET_MS = 5 * 60_000;
@@ -23,19 +24,38 @@ export function budgetOf(timeout) {
 }
 /** git's absolute path (src/fs/program.ts, #237). */
 export const gitProgram = () => programPath("git");
-/** A git process's options: node's, with the budget always set and SIGKILL as the stop. Refused under a ledger write transaction. */
+/**
+ * A git process's options: node's, with the budget always set, SIGKILL as the stop, and (POSIX) its
+ * own process group, so what it starts can be stopped with it. Refused under a ledger write transaction.
+ */
 function timed(options) {
     if (inWriteTransaction())
         throw new GitRefusal("Orchid starts no git while it holds the ledger's write lock: a git that hangs would hold every other writer (#372). Read git before the transaction.");
-    return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL" };
+    // node's spawnSync takes `detached` (a new process group) though its options type doesn't name it.
+    return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL", ...(OWN_GROUP ? { detached: true } : {}) };
+}
+/** node stopped this git (its budget, or too much output): what git started is still running. */
+const STOPPED = new Set(["ETIMEDOUT", "ENOBUFS"]);
+/** After node stopped a git, stop what it started too and wait for it to be gone; then answer. */
+function settled(r, startedAt) {
+    if (STOPPED.has(String(r.error?.code ?? r.code)))
+        stopLeftovers(r.pid, startedAt);
+    return r;
 }
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args, options) {
-    return spawnSync(gitProgram(), args, timed(options));
+    const startedAt = Date.now();
+    return settled(spawnSync(gitProgram(), args, timed(options)), startedAt);
 }
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args, options) {
-    return execFileSync(gitProgram(), args, timed(options));
+    const startedAt = Date.now();
+    try {
+        return execFileSync(gitProgram(), args, timed(options));
+    }
+    catch (err) {
+        throw settled(err, startedAt);
+    }
 }
 /**
  * Orchid's own refusal to run git, or a read it makes first that failed (a helper read that timed
