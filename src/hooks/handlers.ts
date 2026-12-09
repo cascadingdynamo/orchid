@@ -75,6 +75,8 @@ export interface HookContext {
   project: Project;
   config: OrchidConfig;
   env: NodeJS.ProcessEnv;
+  /** Where the hook process runs (not the payload's cwd, which the caller writes). */
+  cwd?: string;
 }
 
 export { HOOK_EVENTS, type HookName };
@@ -254,8 +256,10 @@ export function subagentStart(payload: HookPayload, ctx: HookContext): HookResul
   // A reviewer's session is frozen from Claude Code's own SubagentStart (src/streams/blind-review.ts),
   // which runs with the orchestrator's environment (or the owner's, when no supervisor runs). A
   // worker's command piping a made-up payload into this hook carries its own role; one that dropped
-  // every variable while a supervisor runs is unconfirmed. Neither is it.
-  const who = actor(ctx.env).kind;
+  // every variable while a supervisor runs is unconfirmed. Neither is it. One that names the
+  // orchestrator but keeps its own session, or runs from its own worktree, is placed as the worker
+  // it is (#182), as every CLI path places its caller.
+  const who = actor(ctx.env, { agents: () => ledger.listAgents(), root: ctx.project.paths.root, cwd: ctx.cwd ?? process.cwd() }).kind;
   const mayBindReviewer = who === "orchestrator" || who === "owner";
   for (const agent of pending) {
     if (rowKind(ledger, agent) === "bound-reviewer" && !mayBindReviewer) {

@@ -283,7 +283,14 @@ variables or loop in a separate command.
   keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
   outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
   `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
-  diff summary and Reject recommended. It lands only on your yes.
+  diff summary and Reject recommended. It lands only on your yes. Landing reads the diff against
+  the forge's head of the base, not the local refs an agent can move. When Orchid can't tell what
+  the branch changes (no base, no branch point, or git fails to list the files), the PR waits and
+  says why, with no question. A branch's file names are judged as Windows and macOS would read
+  them, whatever OS Orchid runs on, since you may check it out on either: a lower-case roadmap.md,
+  .Claude/Settings.json and a settings.json with a trailing dot count as the protected files. A symlink or
+  submodule link the branch puts at a folder a protected file could be in (`.claude`, `.orchid`,
+  `.config/git`) waits for you too, since the file behind it is out of Orchid's sight.
 
 ## Where main really is
 

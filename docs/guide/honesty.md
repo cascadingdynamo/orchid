@@ -71,7 +71,9 @@ fixed at ready still count. A change is a request to the orchestrator, whose re-
 planned, then ready) fixes the new lines. An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
 (at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
 promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
-promise docs). `orchid task show` prints the self-check for the reviewer.
+promise docs). When git can't list the files the branch changes, the gate and `orchid task selfcheck`
+both say Orchid can't tell which docs changed, never that the self-check is complete.
+`orchid task show` prints the self-check for the reviewer.
 
 `selfcheck` and `close_verify` block by default, in every project: the first self-run went past
 1,199 warn-mode warnings. An agent's `--reason` does not pass them. It goes to the owner as a
@@ -175,8 +177,10 @@ head. The hold applies to `orchid stream merge` run by you too.
   the event). A finding needs a review that waits: once the review is done, it is refused.
 - A branch that changes a `review` field of `docs/doc-map.json` (or a before-merge area's code
   globs) touches a critical area itself.
-- It fails closed: when Orchid can't find the base branch, where the branch left it, or can't
-  read or parse the base's doc map, the PR waits and the reason is said once. Only a base with no
+- It fails closed: when Orchid can't find the base branch, where the branch left it, or the
+  files the branch changes (git fails to list them), or can't read or parse the base's doc map,
+  the PR waits and the reason is said once, with what to do (run `git fsck` or fetch again, fetch
+  the base, or fix the map); Orchid tries again on its own. Only a base with no
   doc map at all means no critical areas.
 - After three review rounds on one stream, the owner is told once in the stream's landing line;
   the reviews go on.
@@ -198,9 +202,11 @@ subagent-start` reads its payload from stdin. Orchid takes a reviewer's session 
 run with `ORCHID_ROLE=orchestrator` (what Claude Code passes the hook under the supervisor) or, when
 no supervisor runs, from a shell with no agent's variables (your own session). It refuses the cases
 where the environment is intact: a worker's command carries `ORCHID_ROLE=worker`, and a shell that
-dropped every variable while the supervisor runs counts as unconfirmed. A worker that can run node
-or python can still set `ORCHID_ROLE=orchestrator` itself and claim a queued reviewer for a session
-it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
+dropped every variable while the supervisor runs counts as unconfirmed. The caller is placed as
+every CLI command places it: one that names the orchestrator but keeps a worker's session, or runs
+from a worker's worktree, is that worker. A worker that can run node or python can still run the hook
+from anywhere but a worker's worktree with `ORCHID_ROLE=orchestrator` and a session the ledger
+doesn't know, and claim a queued reviewer for a session it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
 be told apart from Claude Code running the hook, since nothing Claude Code passes a hook is secret
 from the session it runs for. Closing this needs a signed spawn record from the supervisor, which
-is a larger change.
+is a larger change ([#309](https://github.com/cascadingdynamo/orchid/issues/309)).

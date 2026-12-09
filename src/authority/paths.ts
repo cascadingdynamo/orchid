@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathKey, real, UnresolvablePath } from "./real-path.js";
+import { pathKey, real, UnresolvablePath, type Fold } from "./real-path.js";
 import { toLf } from "../text/lines.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
@@ -213,37 +213,40 @@ function ownerKeys(text: string): string | undefined {
  * shell those are refused whole. Paths are relative to a checkout (the main one or a worktree).
  */
 interface Protected {
-  match: (rel: string, kind: AgentKind, mainCheckout: boolean) => boolean;
+  /** `rel` comes folded (protectedHit); a rule folds its own names with the same `key` (#164, #180). */
+  match: (rel: string, kind: AgentKind, mainCheckout: boolean, key: (name: string) => string) => boolean;
   why: (rel: string) => string;
   partial?: "config" | "purpose";
+  /**
+   * Names a protected path of this rule can have below a folder, for protectedUnder(): what a
+   * symlink or submodule link at that folder would put out of Orchid's sight.
+   */
+  under?: readonly string[];
 }
 
 const segments = (rel: string) => rel.split("/");
 
 /**
- * A path component as the file system compares it, for matching the protected list (#164, #180):
- * pathKey() on one name, the one place names are folded (see real-path.ts).
+ * The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the
+ * file system compares them: this host's for an edit (the default), every OS's at once for a name
+ * in a git tree that lands (`fold` "any", #308).
  */
-export const foldName = (name: string): string => pathKey(name);
-
-const foldPath = (rel: string) => pathKey(rel);
-
-/** The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the file system compares them. */
-function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): Protected | undefined {
-  const folded = foldPath(rel);
-  return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, fold: Fold = "host"): Protected | undefined {
+  const key = (name: string) => pathKey(name, fold);
+  const folded = key(rel);
+  return PROTECTED.find((p) => p.match(folded, kind, mainCheckout, key));
 }
 
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
-const isTop = (rel: string, name: string) => foldPath(rel) === foldName(name);
+const isTop = (rel: string, name: string, fold: Fold = "host") => pathKey(rel, fold) === pathKey(name, fold);
 
 export const PROTECTED: readonly Protected[] = [
-  { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
+  { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git.", under: ["config"] },
   // Git's own config can name programs git runs (aliases with !, pagers, hooks).
-  { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it." },
-  { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.` },
+  { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it.", under: ["config", "git/config"] },
+  { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.`, under: ["settings.json"] },
   // The ledger and the supervisor's lock are written only through Orchid, by every agent.
-  { match: (rel) => /^\.orchid\/(orchid\.db.*|supervisor\.json)$/.test(rel), why: () => "Orchid's ledger and lock change only through `orchid` commands." },
+  { match: (rel) => /^\.orchid\/(orchid\.db.*|supervisor\.json)$/.test(rel), why: () => "Orchid's ledger and lock change only through `orchid` commands.", under: ["orchid.db"] },
   // The rest of the daemon's state (backup.git, run/, staging/, mirrors ...), by every agent.
   {
     match: (rel) => segments(rel)[0] === ".orchid" && !AGENT_STATE.some((p) => rel.startsWith(p)),
@@ -251,12 +254,12 @@ export const PROTECTED: readonly Protected[] = [
   },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
-    match: (rel) => path.posix.basename(rel) === foldName("orchid.config.json"),
+    match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("orchid.config.json"),
     why: () =>
       `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
-  { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+  { match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
 
 /**
@@ -310,22 +313,59 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
 }
 
 /**
+ * The rule a branch's change to `rel` falls under as seen from the main checkout once merged: the
+ * one rule protectedChange() applies. A git tree is checked out on Windows and macOS too, so its
+ * names are folded as every OS folds them, whatever OS Orchid runs on (#308): on Linux
+ * `roadmap.md` and `.claude/settings.json.` are files of their own, but not where the owner checks out.
+ */
+const landingHit = (rel: string) => protectedHit(rel, "orchestrator", true, "any");
+
+/**
+ * A protected path that could lie under `rel`, as the landing rule folds names, or undefined: the
+ * path that a symlink or a submodule link at `rel` would make whatever its target holds
+ * (`.claude` -> `.claude/settings.json`). The name `rel` itself must be what makes it protected,
+ * so a link at `docs/x` puts nothing out of sight: what it points to is in the tree under its own
+ * name, and judged there. Shared by every check of a link at a folder (#326).
+ */
+export function protectedUnder(rel: string): string | undefined {
+  for (const rule of PROTECTED) {
+    for (const name of rule.under ?? []) {
+      // Met by the rule that names it, so the example is that rule's own file.
+      const below = `${rel}/${name}`;
+      if (protectedHit(below, "orchestrator", true, "any") === rule) return below;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether a branch's change to `rel` can need the owner before it lands, by its path alone: the
+ * paths protectedChange() may hold, so a reader of what a branch changes reads only these (#308).
+ */
+export const isProtectedPath = (rel: string): boolean => landingHit(rel) !== undefined;
+
+/**
  * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
  * lands, or undefined. The same list as for edits, as seen from the main checkout once merged: for
  * the root orchid.config.json only its owner keys count, and for ROADMAP.md only the purpose.
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel: string, before: string | undefined, after: string | undefined): string | undefined {
-  const hit = protectedHit(rel, "orchestrator", true);
+  const hit = landingHit(rel);
   if (!hit) return undefined;
+  // Another spelling of the owner's file (ORCHID.CONFIG.JSON, ROADMAP.md.) is a file of its own
+  // here, so its own before and after say nothing: on Windows or macOS it replaces the owner's.
+  for (const name of ["orchid.config.json", "ROADMAP.md"]) {
+    if (rel !== name && isTop(rel, name, "any")) return `${rel} is ${name} on Windows and macOS, so it would replace the owner's ${name} there.`;
+  }
   if (hit.partial === "config") {
-    if (!isTop(rel, "orchid.config.json")) return undefined;
+    if (!isTop(rel, "orchid.config.json", "any")) return undefined;
     const a = ownerKeys(before ?? "{}");
     const b = ownerKeys(after ?? "{}");
     return a !== undefined && a === b ? undefined : hit.why(rel);
   }
   if (hit.partial === "purpose") {
-    if (!isTop(rel, "ROADMAP.md")) return undefined;
+    if (!isTop(rel, "ROADMAP.md", "any")) return undefined;
     return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
   }
   return hit.why(rel);

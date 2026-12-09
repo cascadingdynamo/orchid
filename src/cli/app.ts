@@ -2,7 +2,7 @@ import { apiStatusLines } from "../streams/spend.js";
 import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, checkedOutBranch, placeTaken, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
-import { verifiedBase } from "../authority/real-base.js";
+import { baseNames, haveCommit, realBase, verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import { MODE_SETTING, modeBadge } from "../authority/sandbox.js";
@@ -68,7 +68,7 @@ import { confirmInDiscord } from "./owner-confirm.js";
 import { needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
-import { landStream, protectedHold } from "../streams/land.js";
+import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
 import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -220,7 +220,8 @@ function fullCommit(places: string[], asked: string): string | undefined {
  * The names `--base` may give for the default branch itself: in full only, since a short name
  * resolves through tags and branches first, which an agent can make.
  */
-const baseNames = (config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]) => [`refs/heads/${baseOf(config)}`, `refs/remotes/${remoteOf(config)}/${baseOf(config)}`];
+// The base branch as git ref names (local and remote-tracking); real-base.ts baseNames gives the names themselves.
+const baseRefs = (config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]) => [`refs/heads/${baseOf(config)}`, `refs/remotes/${remoteOf(config)}/${baseOf(config)}`];
 
 /**
  * Where `orchid run` runs, so that its result is evidence for the right commit. With
@@ -1626,8 +1627,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Protected files on the branch: the owner is asked now, not only when it would merge.
       const branch = env.ledger.getStream(name)?.branch;
       const head = pr.headSha ?? (branch ? `refs/heads/${branch}` : undefined);
-      const guarded = head ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head }) : {};
-      if (guarded.hold) deps.err(`PR #${pr.number} changes protected files: ${guarded.hold}`);
+      // Only against the forge's base, when it can be read and is here: the local refs are
+      // agent-writable. Otherwise nothing is asked now: the landing check holds it, once (#308).
+      const real = head ? await realBase(env.root, env.config, env.pulls) : undefined;
+      const baseSha = real && "sha" in real && !haveCommit(env.root, baseNames(env.config), real.sha) ? real.sha : undefined;
+      if (head && !baseSha && seemsToChangeProtected(env.root, env.config, head)) deps.err(`PR #${pr.number}: protected files are checked when it merges.`);
+      const guarded = head && baseSha ? protectedHold(env.ledger, env.root, env.config, name, { number: pr.number, headSha: head, baseSha }) : {};
+      if (guarded.hold) deps.err(`PR #${pr.number}: ${guarded.hold}`);
       deps.out(`${created ? "Opened" : "Updated"} PR #${pr.number} for ${name}: ${pr.url}`);
     });
 
@@ -2019,7 +2025,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // copies of the plugin. Only one may act (see pluginHookDuplicate).
       if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot, typeof payload.tool_name === "string" ? payload.tool_name : undefined)) return;
       const p = open("hook");
-      const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
+      const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env, cwd: deps.cwd });
       if (result.stdout) deps.out(result.stdout);
       if (result.stderr) deps.err(result.stderr);
       hookExit = result.exitCode;
@@ -2093,12 +2099,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       ownTaskOnly(opts.task, "check");
       // A check against another base checks something else, so it counts for no task (#317: `--base HEAD`
       // checked nothing and passed for the task).
-      const otherBase = !!opts.base && !baseNames(config).includes(opts.base);
+      const otherBase = !!opts.base && !baseRefs(config).includes(opts.base);
       const checked = checkedTask(p, opts.task, opts.stream);
       const taskId = otherBase ? undefined : checked;
       const where = runLocation(p, deps.cwd, checked, opts.stream);
       if (where.note) deps.err(where.note);
-      if (otherBase) deps.err(`Checked against ${opts.base}, not ${baseNames(config).join(" or ")}, so this run counts for no task.`);
+      if (otherBase) deps.err(`Checked against ${opts.base}, not ${baseRefs(config).join(" or ")}, so this run counts for no task.`);
       const streams = p.ledger
         .listStreams()
         .filter((s) => s.status !== "merged" && s.status !== "dropped")
