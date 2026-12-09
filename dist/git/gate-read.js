@@ -14,13 +14,14 @@ export const REFETCH = "Run `git fsck` to see what is missing, or fetch the bran
 export const GATE_READ_LIMIT = 64 * 1024 * 1024;
 /** How long one gate read may take before it counts as failed (a lock that never clears, a hung disk). */
 export const GATE_READ_TIMEOUT_MS = 5 * 60_000;
-let timeoutMs = GATE_READ_TIMEOUT_MS;
+/** The timeout gate reads use: a setting (tests shorten it), not a remembered answer. */
+const settings = { timeoutMs: GATE_READ_TIMEOUT_MS };
 /** For tests: a shorter timeout for gate reads, until the returned function puts it back. */
 export function setGateReadTimeout(ms) {
-    const was = timeoutMs;
-    timeoutMs = ms;
+    const was = settings.timeoutMs;
+    settings.timeoutMs = ms;
     return () => {
-        timeoutMs = was;
+        settings.timeoutMs = was;
     };
 }
 /** Every gate read: names unquoted, pathspecs literal. */
@@ -32,7 +33,7 @@ export function failureOf(err) {
     if (e.code === "ENOENT")
         return { kind: "missing", cause: "git is not installed, or not on PATH", fix: "Install git, or put its folder on PATH for Orchid (then restart the daemon); Orchid tries again on its own." };
     if (e.code === "ETIMEDOUT")
-        return { kind: "timeout", cause: `git took longer than ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} s` : `${timeoutMs} ms`}`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder); Orchid tries again on its own." };
+        return { kind: "timeout", cause: `git took longer than ${settings.timeoutMs >= 1000 ? `${Math.round(settings.timeoutMs / 1000)} s` : `${settings.timeoutMs} ms`}`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder); Orchid tries again on its own." };
     if (e.code === "ENOBUFS")
         return { kind: "too-big", cause: "git printed more than Orchid reads (64 MB)", fix: "Make the branch smaller (split it into PRs), or check it by hand; Orchid tries again on its own." };
     if (e.signal)
@@ -54,7 +55,7 @@ export function failureOf(err) {
  */
 function run(root, args, answers = [], literal = true, quiet) {
     try {
-        const out = execGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GATE_READ_LIMIT, timeout: timeoutMs, killSignal: "SIGKILL" });
+        const out = execGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, killSignal: "SIGKILL" });
         return { ok: true, out, status: 0 };
     }
     catch (err) {

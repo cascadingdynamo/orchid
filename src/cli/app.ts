@@ -516,7 +516,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { cwd: p.paths.root, stdio: "ignore" });
         const rev = opts.review ? (activeReview(p.ledger, opts.review)?.head ?? landed) : landed;
         const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
-        opts.worktree = checkWorktree(p.paths.root, name, rev);
+        opts.worktree = checkWorktree(p.ledger, p.paths.root, name, rev);
         opts.kind = "reviewer";
         opts.task ??= opts.verify ?? opts.reproduce;
       }

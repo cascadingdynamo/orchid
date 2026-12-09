@@ -47,6 +47,6 @@ export function registerUndoCommands(program: Command, ctx: Ctx): void {
       requireOwner(callerOf(deps), "undo");
       const p = ctx.open();
       const ref = opts.ref && !opts.ref.startsWith("refs/") ? `refs/heads/${opts.ref}` : opts.ref;
-      deps.out(restoreAt(p.paths.root, { worktree: worktreeByName(p.paths.root, opts.worktree), at: parseWhen(opts.at), ref }).join("\n"));
+      deps.out(restoreAt(p.ledger, p.paths.root, { worktree: worktreeByName(p.paths.root, opts.worktree), at: parseWhen(opts.at), ref }).join("\n"));
     });
 }

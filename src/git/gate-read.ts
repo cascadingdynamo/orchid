@@ -43,14 +43,15 @@ export const GATE_READ_LIMIT = 64 * 1024 * 1024;
 
 /** How long one gate read may take before it counts as failed (a lock that never clears, a hung disk). */
 export const GATE_READ_TIMEOUT_MS = 5 * 60_000;
-let timeoutMs = GATE_READ_TIMEOUT_MS;
+/** The timeout gate reads use: a setting (tests shorten it), not a remembered answer. */
+const settings: { timeoutMs: number } = { timeoutMs: GATE_READ_TIMEOUT_MS };
 
 /** For tests: a shorter timeout for gate reads, until the returned function puts it back. */
 export function setGateReadTimeout(ms: number): () => void {
-  const was = timeoutMs;
-  timeoutMs = ms;
+  const was = settings.timeoutMs;
+  settings.timeoutMs = ms;
   return () => {
-    timeoutMs = was;
+    settings.timeoutMs = was;
   };
 }
 
@@ -73,7 +74,7 @@ export function failureOf(err: unknown): Failure {
   const e = err as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null; stderr?: string | Buffer };
   const stderr = String(e.stderr ?? "").split(GIT_OUTPUT).map((l) => l.trim()).find(Boolean) ?? "";
   if (e.code === "ENOENT") return { kind: "missing", cause: "git is not installed, or not on PATH", fix: "Install git, or put its folder on PATH for Orchid (then restart the daemon); Orchid tries again on its own." };
-  if (e.code === "ETIMEDOUT") return { kind: "timeout", cause: `git took longer than ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} s` : `${timeoutMs} ms`}`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder); Orchid tries again on its own." };
+  if (e.code === "ETIMEDOUT") return { kind: "timeout", cause: `git took longer than ${settings.timeoutMs >= 1000 ? `${Math.round(settings.timeoutMs / 1000)} s` : `${settings.timeoutMs} ms`}`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder); Orchid tries again on its own." };
   if (e.code === "ENOBUFS") return { kind: "too-big", cause: "git printed more than Orchid reads (64 MB)", fix: "Make the branch smaller (split it into PRs), or check it by hand; Orchid tries again on its own." };
   if (e.signal) return { kind: "signal", cause: `git was stopped (${e.signal})`, fix: "Something stopped git (the system ran low on memory, or a person or program ended it); Orchid tries again on its own." };
   if (e.status === undefined || e.status === null) return { kind: "refused", cause: `Orchid refused to run git (${String(e.message ?? err).split(GIT_OUTPUT)[0]})`, fix: "Fix what the refusal names; Orchid tries again on its own." };
@@ -91,7 +92,7 @@ export function failureOf(err: unknown): Failure {
  */
 function run(root: string, args: string[], answers: number[] = [], literal = true, quiet?: RegExp): Run {
   try {
-    const out = execGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GATE_READ_LIMIT, timeout: timeoutMs, killSignal: "SIGKILL" });
+    const out = execGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, killSignal: "SIGKILL" });
     return { ok: true, out, status: 0 };
   } catch (err) {
     const e = err as { status?: number | null; signal?: string | null; code?: string; stdout?: string; stderr?: string };

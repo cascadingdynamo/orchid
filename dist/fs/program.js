@@ -1,5 +1,6 @@
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
+import { StampCache, stampEntries } from "./stamp-cache.js";
 /**
  * The one resolver for programs Orchid starts by name (#237; part of #317, class 2). Node looks up
  * a program named without a path itself, and on Windows libuv searches the child's working folder
@@ -16,10 +17,12 @@ import path from "node:path";
  *   the working folder: refused.
  * - Not found: an `ENOENT` error, as spawning it would give.
  *
- * Lookups are kept per PATH and checked again before each use, so a program installed or removed
- * while the daemon runs is seen.
+ * Lookups are kept per PATH in a StampCache (#324; #317 class 3) against a stamp of every name
+ * the search tries, in every folder it searches (links followed): a program installed earlier on
+ * PATH, removed, replaced or made not runnable while the daemon runs is seen at the next start. A
+ * name not found is never kept.
  */
-const cache = new Map();
+const lookups = new StampCache("program lookups");
 /** PATH from `env`, whatever its key's case (Windows spells it Path). */
 function pathOf(env) {
     const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH");
@@ -52,26 +55,19 @@ export function programPath(name, env = process.env, platform = process.platform
         throw notFound(name, "Orchid starts a program by its name on PATH or by its full path, never one found from the working folder (#237)");
     }
     const search = pathOf(env);
-    const key = `${platform}\0${search}\0${name}`;
-    const hit = cache.get(key);
-    if (hit !== undefined && runnable(hit, platform))
-        return hit;
-    cache.delete(key);
-    const names = platform === "win32" ? [...(p.extname(name) ? [name] : []), `${name}.com`, `${name}.exe`] : [name];
     const sep = platform === "win32" ? ";" : ":";
-    for (const dir of search.split(sep)) {
-        // An empty or relative entry is the working folder, or found from it.
-        if (!dir || !p.isAbsolute(dir) || (platform === "win32" && !/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(dir)))
-            continue;
-        for (const n of names) {
-            const file = p.join(dir, n);
-            if (runnable(file, platform)) {
-                cache.set(key, file);
+    // An empty or relative entry is the working folder, or found from it.
+    const dirs = search.split(sep).filter((dir) => dir && p.isAbsolute(dir) && (platform !== "win32" || /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(dir)));
+    const names = platform === "win32" ? [...(p.extname(name) ? [name] : []), `${name}.com`, `${name}.exe`] : [name];
+    const candidates = dirs.flatMap((dir) => names.map((n) => p.join(dir, n)));
+    // stampEntries uses the host's stat, so a simulated platform's paths are not stamped (tests).
+    const stamp = () => (platform === process.platform ? stampEntries(candidates) : undefined);
+    return lookups.get(`${platform}\0${search}\0${name}`, stamp, () => {
+        for (const file of candidates)
+            if (runnable(file, platform))
                 return file;
-            }
-        }
-    }
-    throw notFound(name, `not found in any absolute folder on PATH`);
+        throw notFound(name, `not found in any absolute folder on PATH`);
+    });
 }
 /** programPath, or undefined when the program is not there. */
 export function tryProgramPath(name, env = process.env, platform = process.platform) {

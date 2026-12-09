@@ -418,6 +418,13 @@ They are kept in `<project>/.orchid/backup.git`:
   repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.
 
+Every write to backup.git runs whole under one lease in the project's ledger: a snapshot pass, a
+tip save (the daemon, each hook, `orchid undo`), a restore, and the daily prune with its gc. So a
+prune never deletes the objects of a snapshot or save still in progress, nor a snapshot index in
+use, nor loses a tip save's record (#324, #369, #368). A snapshot that waits more than 30 s for it
+fails like any failed snapshot, and the alert says another Orchid process was saving or pruning
+backups. A lease is taken over only when its process is provably gone, never from a live one.
+
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
 

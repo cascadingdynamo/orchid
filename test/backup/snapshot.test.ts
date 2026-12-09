@@ -1,22 +1,22 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { knownIdentityOf } from "../same-file.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo, writeGitFile, rootLedger } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "w1");
     writeFileSync(path.join(wt, "work.ts"), "uncommitted work\n");
-    const before = backupNow(repo, wt)!;
+    const before = backupNow(rootLedger(repo), repo, wt)!;
     expect(before.stored).toBe(true);
     // The agent deletes it in a way only running it would show.
     execFileSync(process.execPath, ["-e", `require("fs").rmSync(${JSON.stringify(path.join(wt, "work.ts"))})`]);
     expect(existsSync(path.join(wt, "work.ts"))).toBe(false);
-    restoreFiles(repo, latestSnapshot(repo, worktreeKey(wt))!.commit, wt);
+    restoreFiles(rootLedger(repo), repo, latestSnapshot(repo, worktreeKey(wt))!.commit, wt);
     expect(readFileSync(path.join(wt, "work.ts"), "utf8")).toBe("uncommitted work\n");
   });
 
@@ -27,14 +27,14 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     git(wt, "add", "a.txt");
     git(wt, "commit", "-qm", "original");
     const original = git(wt, "rev-parse", "HEAD");
-    backupNow(repo, wt);
+    backupNow(rootLedger(repo), repo, wt);
     git(wt, "commit", "-q", "--amend", "-m", "rewritten");
     git(repo, "reflog", "expire", "--expire=now", "--all");
     git(repo, "gc", "-q", "--prune=now");
     expect(() => git(repo, "cat-file", "-e", original)).toThrow();
     const tips = savedTips(repo, "refs/heads/feat/w2");
     expect(tips.map((t) => t.commit)).toContain(original);
-    restoreRef(repo, "refs/heads/feat/w2-restored", original);
+    restoreRef(rootLedger(repo), repo, "refs/heads/feat/w2-restored", original);
     expect(git(repo, "log", "-1", "--format=%s", "feat/w2-restored")).toBe("original");
   });
 
@@ -42,9 +42,9 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const repo = tempRepo();
     const wt = addWorktree(repo, "w3");
     writeFileSync(path.join(wt, "keep.md"), "keep\n");
-    backupNow(repo, wt);
+    backupNow(rootLedger(repo), repo, wt);
     rmSync(wt, { recursive: true, force: true });
-    restoreFiles(repo, latestSnapshot(repo, "w3")!.commit, wt);
+    restoreFiles(rootLedger(repo), repo, latestSnapshot(repo, "w3")!.commit, wt);
     expect(readFileSync(path.join(wt, "keep.md"), "utf8")).toBe("keep\n");
   });
 
@@ -55,14 +55,14 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     mkdirSync(path.join(wt, "dist"));
     writeFileSync(path.join(wt, "dist", "out.js"), "built\n");
     writeFileSync(path.join(wt, "big.bin"), Buffer.alloc(2 * 1024 * 1024));
-    const first = snapshotWorktree(repo, wt, { maxFileMb: 1 })!;
+    const first = snapshotWorktree(rootLedger(repo), repo, wt, { maxFileMb: 1 })!;
     expect(first.skipped).toEqual(["big.bin"]);
     const files = git(repo, "--git-dir", path.join(repo, ".orchid", "backup.git"), "ls-tree", "-r", "--name-only", first.commit);
     expect(files).toContain(".gitignore");
     expect(files).not.toContain("dist/out.js");
     expect(files).not.toContain("big.bin");
-    expect(snapshotWorktree(repo, wt, { maxFileMb: 1 })!.stored).toBe(false);
-    expect(snapshotWorktree(repo, wt, { maxFileMb: 1, force: true })!.stored).toBe(true);
+    expect(snapshotWorktree(rootLedger(repo), repo, wt, { maxFileMb: 1 })!.stored).toBe(false);
+    expect(snapshotWorktree(rootLedger(repo), repo, wt, { maxFileMb: 1, force: true })!.stored).toBe(true);
   });
 
   it("never runs the worktree's own git config (an agent can point its .git file anywhere)", () => {
@@ -77,17 +77,17 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     // hidden file for overwriting (EPERM).
     rmSync(path.join(wt, ".git"));
     writeGitFile(path.join(wt, ".git"), `gitdir: ${bashPath(evil)}\n`);
-    backupNow(repo, wt);
+    backupNow(rootLedger(repo), repo, wt);
     expect(existsSync(path.join(wt, "PWNED"))).toBe(false);
   });
 
   it("drops snapshots past the retention", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "w6");
-    backupNow(repo, wt, { now: new Date("2026-01-01T00:00:00Z") });
+    backupNow(rootLedger(repo), repo, wt, { now: new Date("2026-01-01T00:00:00Z") });
     writeFileSync(path.join(wt, "x"), "x\n");
-    backupNow(repo, wt, { now: new Date("2026-02-01T00:00:00Z") });
-    expect(pruneBackups(repo, 14, new Date("2026-02-02T00:00:00Z"))).toBeGreaterThan(0);
+    backupNow(rootLedger(repo), repo, wt, { now: new Date("2026-02-01T00:00:00Z") });
+    expect(pruneBackups(rootLedger(repo), repo, 14, new Date("2026-02-02T00:00:00Z"))).toBeGreaterThan(0);
     expect(latestSnapshot(repo, "w6")!.at).toBe(Date.parse("2026-02-01T00:00:00Z"));
   });
 
@@ -96,36 +96,36 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const repo = tempRepo();
     const wt = addWorktree(repo, "w7");
     writeFileSync(path.join(wt, "a.txt"), "one\n");
-    const first = backupNow(repo, wt)!;
+    const first = backupNow(rootLedger(repo), repo, wt)!;
     expect(first.stored).toBe(true);
     // Unchanged: nothing stored, the same snapshot named.
-    expect(backupNow(repo, wt)!).toMatchObject({ stored: false, ref: first.ref });
+    expect(backupNow(rootLedger(repo), repo, wt)!).toMatchObject({ stored: false, ref: first.ref });
     // A commit moves the branch: its new tip is saved, and the next snapshot has it as parent.
     git(wt, "add", "a.txt");
     git(wt, "commit", "-qm", "a");
     const moved = git(wt, "rev-parse", "HEAD");
-    backupNow(repo, wt, { now: new Date(Date.now() + 2000) });
+    backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 2000) });
     expect(savedTips(repo, "refs/heads/feat/w7").map((t) => t.commit)).toContain(moved);
     git(repo, "tag", "v1", moved);
-    backupNow(repo, wt, { now: new Date(Date.now() + 4000) });
+    backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 4000) });
     expect(savedTips(repo, "refs/tags/v1").map((t) => t.commit)).toEqual([moved]);
     // An edit of the same size is a new tree.
     writeFileSync(path.join(wt, "a.txt"), "two\n");
-    const edited = backupNow(repo, wt, { now: new Date(Date.now() + 6000) })!;
+    const edited = backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 6000) })!;
     expect(edited.stored).toBe(true);
     // Only a.txt: a tracked file core.autocrlf converted on checkout (Windows) is not a change (#320).
     expect(snapshotChanges(repo, edited.commit)).toEqual([{ path: "a.txt", status: "M" }]);
     // Rewritten with the same bytes: the same tree, nothing stored.
     writeFileSync(path.join(wt, "a.txt"), "two\n");
-    expect(backupNow(repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
+    expect(backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
   });
 
   it("takes the next name for a second snapshot in the same second, and finds it as the latest", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "w8");
     const now = new Date("2026-03-01T00:00:00Z");
-    const one = snapshotWorktree(repo, wt, { now, force: true })!;
-    const two = snapshotWorktree(repo, wt, { now, force: true })!;
+    const one = snapshotWorktree(rootLedger(repo), repo, wt, { now, force: true })!;
+    const two = snapshotWorktree(rootLedger(repo), repo, wt, { now, force: true })!;
     expect(one.ref).toBe("refs/snapshots/w8/20260301T000000Z");
     expect(two.ref).toBe("refs/snapshots/w8/20260301T000000Z-2");
     expect(latestSnapshot(repo, "w8")!.ref).toBe(two.ref);
@@ -137,7 +137,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const wt = addWorktree(repo, "w9");
     writeFileSync(path.join(wt, "new.md"), "n\n");
     rmSync(path.join(wt, "README.md"));
-    const snap = backupNow(repo, wt)!;
+    const snap = backupNow(rootLedger(repo), repo, wt)!;
     expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
       { path: "README.md", status: "D" },
       { path: "new.md", status: "A" },
@@ -158,7 +158,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(w, "bin.dat"), Buffer.from([0, 1, 13, 10, 122, 13, 10]));
     writeFileSync(path.join(w, "edit.txt"), "y\r\n");
     writeFileSync(path.join(w, "mixed.txt"), "m\r\nn2\r\n");
-    const snap = backupNow(repo, w)!;
+    const snap = backupNow(rootLedger(repo), repo, w)!;
     // What is stored is the bytes on disk, CRs and all.
     expect(execFileSync("git", ["--git-dir", backupDir(repo), "cat-file", "-p", `${snap.commit}:README.md`], { encoding: "utf8" })).toBe("test\r\n");
     expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
@@ -169,7 +169,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     // A mode change with line ends changed too is still a change (no executable bit on Windows).
     if (process.platform === "win32") return;
     chmodSync(path.join(w, "README.md"), 0o755);
-    const moded = backupNow(repo, w, { now: new Date(Date.now() + 2000) })!;
+    const moded = backupNow(rootLedger(repo), repo, w, { now: new Date(Date.now() + 2000) })!;
     expect(snapshotChanges(repo, moded.commit).filter((c) => c.path === "README.md")).toEqual([{ path: "README.md", status: "M" }]);
   });
 
@@ -177,11 +177,11 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const repo = tempRepo();
     const wt = addWorktree(repo, "w10");
     writeFileSync(path.join(wt, "x"), "x\n");
-    backupNow(repo, wt, { now: new Date("2026-01-01T00:00:00Z") });
-    expect(pruneBackups(repo, 14, new Date("2026-02-01T00:00:00Z"))).toBeGreaterThan(0);
-    const again = backupNow(repo, wt, { now: new Date("2026-02-01T00:00:00Z") })!;
+    backupNow(rootLedger(repo), repo, wt, { now: new Date("2026-01-01T00:00:00Z") });
+    expect(pruneBackups(rootLedger(repo), repo, 14, new Date("2026-02-01T00:00:00Z"))).toBeGreaterThan(0);
+    const again = backupNow(rootLedger(repo), repo, wt, { now: new Date("2026-02-01T00:00:00Z") })!;
     expect(again.stored).toBe(true);
-    restoreFiles(repo, again.commit, path.join(path.dirname(repo), "w10-restored"));
+    restoreFiles(rootLedger(repo), repo, again.commit, path.join(path.dirname(repo), "w10-restored"));
     expect(readFileSync(path.join(path.dirname(repo), "w10-restored", "x"), "utf8")).toBe("x\n");
   });
 
@@ -194,17 +194,17 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(wt, "a.txt"), "a\n");
     const future = new Date(Date.now() + 60_000);
     utimesSync(path.join(wt, "a.txt"), future, future);
-    snapshotWorktree(repo, wt);
-    snapshotWorktree(repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
     const index = path.join(backupDir(repo), "orchid-index", "w11");
     const before = statSync(index, { bigint: true });
-    expect(snapshotWorktree(repo, wt)!.stored).toBe(false);
+    expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(false);
     const after = statSync(index, { bigint: true });
     expect([knownIdentityOf(after, index), after.mtimeNs, after.size]).toEqual([knownIdentityOf(before, index), before.mtimeNs, before.size]);
     // A change is still seen.
     writeFileSync(path.join(wt, "a.txt"), "b\n");
     utimesSync(path.join(wt, "a.txt"), future, future);
-    expect(snapshotWorktree(repo, wt)!.stored).toBe(true);
+    expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(true);
   });
 
   // Another process's `add` between write-tree and the cache's stamp must not tie the new index to
@@ -216,7 +216,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const backdate = (s: number) => ["README.md", "work.txt"].forEach((f) => utimesSync(path.join(wt, f), new Date(Date.now() - s * 1000), new Date(Date.now() - s * 1000)));
     writeFileSync(path.join(wt, "work.txt"), "original\n");
     backdate(120);
-    snapshotWorktree(repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
     writeFileSync(path.join(wt, "work.txt"), "edit one\n");
     backdate(90);
     const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -234,12 +234,12 @@ exec "${realGit}" "$@"
     const saved = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${saved}`;
     try {
-      snapshotWorktree(repo, wt);
+      snapshotWorktree(rootLedger(repo), repo, wt);
     } finally {
       process.env.PATH = saved;
     }
     expect(existsSync(trigger)).toBe(false);
-    snapshotWorktree(repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
     const latest = latestSnapshot(repo, "w12")!;
     expect(git(repo, "--git-dir", backupDir(repo), "show", `${latest.commit}:work.txt`)).toBe("changed by agent");
   });
@@ -270,13 +270,53 @@ exec "${realGit}" "$@"
   it("saves a tip again after a prune dropped its old save, so a branch deleted later can be restored", () => {
     const repo = tempRepo();
     const tip = git(repo, "rev-parse", "main");
-    expect(saveTips(repo, new Date("2026-11-01T00:00:00Z"))).toBeGreaterThan(0);
-    expect(pruneBackups(repo, 14, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(saveTips(rootLedger(repo), repo, new Date("2026-11-01T00:00:00Z"))).toBeGreaterThan(0);
+    expect(pruneBackups(rootLedger(repo), repo, 14, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
     expect(savedTips(repo, "refs/heads/main")).toEqual([]);
-    expect(saveTips(repo, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(saveTips(rootLedger(repo), repo, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
     expect(savedTips(repo, "refs/heads/main").map((t) => t.commit)).toEqual([tip]);
     // Unchanged since: nothing saved again.
-    expect(saveTips(repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
+    expect(saveTips(rootLedger(repo), repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
+  });
+
+  // #324, #369: saveTips (the daemon, each hook process, orchid undo) and pruneBackups (the
+  // daemon) each read, change and write orchid-tips.json; interleaved, a pruned tip's record came
+  // back. Both run under backup.git's lease in the project's ledger, held here by another process
+  // for a moment.
+  it("saves tips, prunes, snapshots and restores only under backup.git's lease, waiting for another process that holds it", () => {
+    const repo = tempRepo();
+    const ledger = rootLedger(repo);
+    saveTips(ledger, repo, new Date("2026-11-01T00:00:00Z"));
+    const db = path.join(repo, ".orchid", "orchid.db");
+    const holdFor = (ms: number) => {
+      // Another process takes the lease row, naming itself (live), and gives it back after `ms`.
+      const script = `const { DatabaseSync } = require("node:sqlite"); const os = require("node:os"); const db = new DatabaseSync(${JSON.stringify(db)}); db.exec("PRAGMA busy_timeout = 5000"); db.prepare("INSERT INTO kv (key, value) VALUES ('lease:backup', ?)").run(JSON.stringify({ pid: process.pid, host: os.hostname(), start: "", token: "ab12" })); setTimeout(() => { db.prepare("DELETE FROM kv WHERE key = 'lease:backup'").run(); db.close(); }, ${ms});`;
+      spawn(process.execPath, ["-e", script], { stdio: "ignore" });
+      const until = Date.now() + 10_000;
+      while (ledger.getSetting("lease:backup") === undefined && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      expect(ledger.getSetting("lease:backup")).toBeDefined();
+      return Date.now();
+    };
+    git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved");
+    let held = holdFor(400);
+    expect(saveTips(ledger, repo, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(Date.now() - held).toBeGreaterThanOrEqual(300);
+    held = holdFor(400);
+    expect(pruneBackups(ledger, repo, 14, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(Date.now() - held).toBeGreaterThanOrEqual(300);
+    // #368: a snapshot and a restore are under it too (the prune's gc must never run inside either).
+    const wt = addWorktree(repo, "w-lease");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    held = holdFor(400);
+    const snap = snapshotWorktree(ledger, repo, wt)!;
+    expect(Date.now() - held).toBeGreaterThanOrEqual(300);
+    held = holdFor(400);
+    expect(restoreFiles(ledger, repo, snap.commit, wt)).toBeGreaterThan(0);
+    expect(Date.now() - held).toBeGreaterThanOrEqual(300);
+    expect(ledger.getSetting("lease:backup")).toBeUndefined();
+    // The record names only what backup.git still holds.
+    const record = JSON.parse(readFileSync(path.join(backupDir(repo), "orchid-tips.json"), "utf8")) as Record<string, { saved: string }>;
+    for (const { saved } of Object.values(record)) expect(git(repo, "--git-dir", backupDir(repo), "for-each-ref", saved)).not.toBe("");
   });
 
   // The index is only a stat cache: one naming an object backup.git lost is made again from the
@@ -287,13 +327,13 @@ exec "${realGit}" "$@"
     const old = new Date(Date.now() - 120_000);
     writeFileSync(path.join(wt, "keep.txt"), "kept\n");
     utimesSync(path.join(wt, "keep.txt"), old, old);
-    snapshotWorktree(repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
     const index = path.join(backupDir(repo), "orchid-index", "w13");
     // The blob the index names goes (a failed snapshot's, say): the next one still works.
     const blob = git(repo, "--git-dir", backupDir(repo), "rev-parse", "HEAD:keep.txt".replace("HEAD", latestSnapshot(repo, "w13")!.commit));
     rmSync(path.join(backupDir(repo), "objects", blob.slice(0, 2), blob.slice(2)));
     writeFileSync(path.join(wt, "new.txt"), "new\n");
-    const again = snapshotWorktree(repo, wt)!;
+    const again = snapshotWorktree(rootLedger(repo), repo, wt)!;
     expect(again.stored).toBe(true);
     expect(git(repo, "--git-dir", backupDir(repo), "cat-file", "-t", blob)).toBe("blob");
     // A file git cannot read fails every time: the index stays as it was.
@@ -301,7 +341,7 @@ exec "${realGit}" "$@"
     const locked = path.join(wt, "locked.txt");
     writeFileSync(locked, "secret\n", { mode: 0o000 });
     const before = statSync(index, { bigint: true });
-    expect(() => snapshotWorktree(repo, wt)).toThrow(/locked\.txt/);
+    expect(() => snapshotWorktree(rootLedger(repo), repo, wt)).toThrow(/locked\.txt/);
     const after = statSync(index, { bigint: true });
     expect([knownIdentityOf(after, index), after.mtimeNs]).toEqual([knownIdentityOf(before, index), before.mtimeNs]);
   });
@@ -314,12 +354,12 @@ exec "${realGit}" "$@"
     const old = new Date(Date.now() - 120_000);
     writeFileSync(path.join(wt, "keep.txt"), "kept\n");
     for (const f of ["keep.txt", "README.md"]) if (existsSync(path.join(wt, f))) utimesSync(path.join(wt, f), old, old);
-    const first = snapshotWorktree(repo, wt)!;
+    const first = snapshotWorktree(rootLedger(repo), repo, wt)!;
     const bd = backupDir(repo);
     const blob = git(repo, "--git-dir", bd, "rev-parse", `${first.commit}:keep.txt`);
     for (const o of [blob, first.tree]) rmSync(path.join(bd, "objects", o.slice(0, 2), o.slice(2)));
     forgetGitCaches();
-    const again = snapshotWorktree(repo, wt)!;
+    const again = snapshotWorktree(rootLedger(repo), repo, wt)!;
     // The same files, so the same tree: the latest snapshot stands, and its lost objects are written again.
     expect(again.tree).toBe(first.tree);
     expect(git(repo, "--git-dir", bd, "cat-file", "-t", blob)).toBe("blob");
@@ -331,7 +371,7 @@ exec "${realGit}" "$@"
     const repo = tempRepo();
     const wt = addWorktree(repo, "w15");
     writeFileSync(path.join(wt, "a.txt"), "a\n");
-    snapshotWorktree(repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
     // An index that holds nothing while a.txt is there and not ignored: its tree must not be stored.
     const lost = path.join(backupDir(repo), "orchid-index", "lost");
     expect(() => refuseEmptySnapshot(repo, wt, { GIT_WORK_TREE: wt, GIT_INDEX_FILE: lost }, [], [])).toThrow(/came out empty/);
@@ -346,7 +386,7 @@ exec "${realGit}" "$@"
     const repo = tempRepo();
     const wt = addWorktree(repo, "w16");
     writeFileSync(path.join(wt, "a.txt"), "a\n");
-    const first = snapshotWorktree(repo, wt)!;
+    const first = snapshotWorktree(rootLedger(repo), repo, wt)!;
     const bd = backupDir(repo);
     const dir = path.join(bd, "objects", first.tree.slice(0, 2));
     const notes: string[] = [];
@@ -355,13 +395,13 @@ exec "${realGit}" "$@"
     try {
       for (let i = 1; i <= WRITE_TREE_RETRIES; i++) {
         forgetGitCaches();
-        expect(() => snapshotWorktree(repo, wt, { onRebuild: (w) => notes.push(w) })).toThrow();
+        expect(() => snapshotWorktree(rootLedger(repo), repo, wt, { onRebuild: (w) => notes.push(w) })).toThrow();
         expect(notes).toHaveLength(i < WRITE_TREE_RETRIES ? 0 : 1);
       }
     } finally {
       chmodSync(dir, 0o755);
     }
     expect(notes[0]).toMatch(/made again/);
-    expect(snapshotWorktree(repo, wt)!.tree).toBe(first.tree);
+    expect(snapshotWorktree(rootLedger(repo), repo, wt)!.tree).toBe(first.tree);
   });
 });

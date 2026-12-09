@@ -30,7 +30,7 @@ every branch tip. Counted with git's own trace (test/supervisor/git-cost.test.ts
   none is), so no existence check first. What a snapshot holds against its parent is one
   `diff-tree --root`.
 - Per judged command, one `for-each-ref refs/snapshots/` serves every place (`latestSnapshots`).
-- Two caches, in memory only, both `StampCache`s (src/backup/stamp-cache.ts, the foundation for the
+- Two caches, in memory only, both `StampCache`s (src/backup/stamp-cache.ts, now src/fs/stamp-cache.ts, the foundation for the
   bug class "caches that can return stale answers", #317). The helper stamps the files git writes
   for an answer (size, mtime, inode) before and after computing it, and keeps the answer only when
   the two match, keyed on the stamp before: a write by anyone during the computation is never tied
