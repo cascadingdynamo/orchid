@@ -4,7 +4,7 @@ import { OWNER } from "../../src/authority/index.js";
 import { protectedUnder, shellWriteProblem } from "../../src/authority/paths.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
@@ -18,6 +18,25 @@ import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendi
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
+/**
+ * The host's own platform, for Orchid's git while a test fakes another (onPlatform below): the
+ * fake is for how Orchid judges names, and git still runs on this host, where a Windows-only rule
+ * (a cwd must be a drive path, #283) would refuse every POSIX folder.
+ */
+const realPlatform = vi.hoisted(() => Object.getOwnPropertyDescriptor(process, "platform")!);
+vi.mock("../../src/git/daemon-git.js", async (actual) => {
+  const real = await actual<typeof import("../../src/git/daemon-git.js")>();
+  const onHost = <T,>(run: () => T): T => {
+    const faked = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", realPlatform);
+    try {
+      return run();
+    } finally {
+      Object.defineProperty(process, "platform", faked);
+    }
+  };
+  return { ...real, execGit: ((...a: Parameters<typeof real.execGit>) => onHost(() => real.execGit(...a))) as typeof real.execGit };
+});
 import { commitTree, dropObject, git, tempDir, tempRepo, testProject, treeNames, type TreeEntry } from "../helpers.js";
 
 /**
