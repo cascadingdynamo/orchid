@@ -28,8 +28,9 @@ read or write by re-implementing how that program reads its command line.
 - **#230 merges once its review and verification pass.** After that, each part of it is
   reassessed: does the simpler design still need it? Orchid doesn't commit to keeping all of it.
 - **Restricted mode becomes small.** Restricted mode means native Windows, or
-  `agentSandbox.required: false` anywhere. There, a small fixed set of read-only command forms
-  runs without asking. Everything else asks the owner. This is where the command checks are the
+  `agentSandbox.required: false` anywhere. There, a "small, conservative" set of read-only
+  operations runs without asking, written as a fixed list of command forms. "Everything else
+  requires authorization" This is where the command checks are the
   boundary, so this is where they must be exact. They are exact by being short, not by modelling
   more.
 - **Real sandbox gaps keep being fixed.** The protection rules come from authoritative
@@ -46,8 +47,14 @@ read or write by re-implementing how that program reads its command line.
 - **v1 needs every documented guarantee of every supported mode to hold**, for security,
   correctness and reliability alike. A finding that breaks none of them may be labelled
   `hardening`, which doesn't block a release. That label needs a comment on the issue naming the
-  guarantee row it doesn't break and why. Real defects are never relabelled to shrink the
-  backlog.
+  documented guarantee it doesn't break (a row of the guarantee table, or the guide section that
+  states it) and why. The table has security rows only so far, so a correctness or reliability
+  finding can't be labelled `hardening` until its rows are written. Real defects are never
+  relabelled to shrink the backlog.
+- **This amends the v1 criterion** of
+  [Incremental pre-v1 releases](2026-12-08-incremental-pre-v1-releases.md), which said v1 comes
+  after "every open bug issue is resolved". v1 now needs every documented guarantee to hold, and a
+  bug counts as resolved when it is fixed or labelled `hardening` under the rule above.
 
 ## The evidence
 
@@ -103,8 +110,12 @@ only). It also read the source of src/authority/sandbox.ts and measured #230's b
 Each external program has its own grammar, and the grammar differs between versions and
 platforms: GNU, BSD, busybox, Git Bash. A model that is right today goes wrong when a program
 adds an option. The model also can't see names a program computes at run time (interpreters,
-`--files0-from`, name-building writers). The kernel checks the path the program actually opens,
-so none of this reaches it.
+`--files0-from`, name-building writers). The kernel judges what the program does, not how its
+command line reads. On macOS, Seatbelt checks the path the program actually opens. On Linux and
+WSL2, bubblewrap hides denied paths with mounts made when the sandbox starts, so a denied path
+created or replaced after that isn't hidden
+([#328](https://github.com/cascadingdynamo/orchid/issues/328)). That gap is a deny-list defect, fixed
+in the sandbox plan, not by modelling programs.
 
 ## Not decided here
 
