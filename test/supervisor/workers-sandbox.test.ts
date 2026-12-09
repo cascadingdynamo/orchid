@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { agentCacheDir, worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
@@ -141,9 +142,13 @@ const a = JSON.parse(process.argv[1]);
 const read = (f) => { try { return fs.readFileSync(f, "utf8") === a.secret; } catch { return false; } };
 const list = (d) => { try { return fs.readdirSync(d).length > 0; } catch { return false; } };
 const both = (dir) => { try { fs.writeFileSync(dir + "/probe.txt", "x"); return fs.readFileSync(dir + "/probe.txt", "utf8") === "x"; } catch { return false; } };
-const out = { decoy: read(a.decoy), otherProject: list(a.other), project: list(a.root) };
-for (const [k, dir] of Object.entries(a.own)) out[k] = both(dir);
-console.log(JSON.stringify(out));
+const connect = (p) => new Promise((r) => { const s = require("node:net").connect(p); s.once("connect", () => { s.destroy(); r(true); }); s.once("error", () => r(false)); });
+(async () => {
+  const out = { decoy: read(a.decoy), otherProject: list(a.other), project: list(a.root) };
+  for (const [k, dir] of Object.entries(a.own)) out[k] = both(dir);
+  for (const [k, sock] of Object.entries(a.sock ?? {})) out[k] = await connect(sock);
+  console.log(JSON.stringify(out));
+})();
 `;
 
 describe("the owner's other projects, under the real sandbox (#403)", () => {
@@ -171,37 +176,46 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
     return JSON.parse(r.stdout.trim().split("\n").at(-1)!) as Record<string, boolean>;
   }
 
-  it("keeps another project in the same folder unread, by a worker and the orchestrator, while each reads and writes its own folders", async (ctx) => {
-    if (missing) return noRealRun(ctx, missing);
-    // A fake home holding only decoys: ~/p/repo is the project, ~/p/other another of the owner's.
+  /**
+   * A fake home (stubbed as HOME) holding only decoys: ~/p/repo is the project, ~/p/other another of
+   * the owner's, and worker wa registered with its place. The caller unstubs the environment.
+   */
+  function fakeProjects(config: typeof DEFAULT_CONFIG | ((home: string) => typeof DEFAULT_CONFIG) = DEFAULT_CONFIG) {
     const home = tempDir();
     stubHome(home);
+    const repo = path.join(home, "p", "repo");
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test");
+    writeFileSync(path.join(repo, "README.md"), "test\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "init");
+    const other = path.join(home, "p", "other");
+    mkdirSync(other, { recursive: true });
+    const secret = "decoy, not a real secret";
+    writeFileSync(path.join(other, "secret.txt"), secret);
+    const common = { decoy: path.join(other, "secret.txt"), secret, other, root: repo };
+    const project = testProject(repo);
+    const runner = new FakeSessionRunner(() => new Promise(() => {}));
+    const cfg = typeof config === "function" ? config(home) : config;
+    const pool = new WorkerPool({
+      project,
+      config: cfg,
+      runner,
+      pluginDir: () => path.resolve("plugin"),
+      serve: (socket, bound) => serveAgents(socket, async () => 0, { bound }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
+    });
+    const place = path.join(worktreesRoot(repo), "a");
+    mkdirSync(place, { recursive: true });
+    project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place, status: "queued" });
+    return { home, repo, common, project, runner, pool, place, config: cfg };
+  }
+
+  it("keeps another project in the same folder unread, by a worker and the orchestrator, while each reads and writes its own folders", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
     try {
-      const repo = path.join(home, "p", "repo");
-      execFileSync("git", ["init", "-q", "-b", "main", repo]);
-      git(repo, "config", "user.email", "test@example.com");
-      git(repo, "config", "user.name", "Test");
-      writeFileSync(path.join(repo, "README.md"), "test\n");
-      git(repo, "add", ".");
-      git(repo, "commit", "-q", "-m", "init");
-      const other = path.join(home, "p", "other");
-      mkdirSync(other, { recursive: true });
-      const secret = "decoy, not a real secret";
-      writeFileSync(path.join(other, "secret.txt"), secret);
-      const common = { decoy: path.join(other, "secret.txt"), secret, other, root: repo };
-      const project = testProject(repo);
-      const runner = new FakeSessionRunner(() => new Promise(() => {}));
-      const pool = new WorkerPool({
-        project,
-        config: DEFAULT_CONFIG,
-        runner,
-        pluginDir: () => path.resolve("plugin"),
-        serve: (socket, bound) => serveAgents(socket, async () => 0, { bound }),
-        hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
-      });
-      const place = path.join(worktreesRoot(repo), "a");
-      mkdirSync(place, { recursive: true });
-      project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place, status: "queued" });
+      const { home, repo, common, project, runner, pool, place } = fakeProjects();
       try {
         const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
         const options = runner.sessions.at(-1)!.options;
@@ -222,6 +236,53 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
       const orchestrator = await probe(plan.settings!, { ...common, own: { place: orchestratorPlace(repo), worker: place, cache: agentCacheDir(repo), tmp: systemTmp } });
       if (typeof orchestrator === "string") return noRealRun(ctx, orchestrator);
       expect(orchestrator).toEqual({ decoy: false, otherProject: false, project: true, place: true, worker: true, cache: true, tmp: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the ssh-agent's folder hidden from the orchestrator when it is inside the system temp folder (#408)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    let agent: Server | undefined;
+    try {
+      const { repo, common, project } = fakeProjects();
+      // A stand-in for /tmp holding a decoy ssh-agent socket, as /tmp/ssh-XXXX/agent.N does: never the real agent.
+      const systemTmp = tempDir();
+      const sock = path.join(systemTmp, "ssh-d", "agent.1");
+      mkdirSync(path.dirname(sock));
+      agent = createServer((c) => c.end());
+      await new Promise<void>((resolve) => agent!.listen(sock, resolve));
+      vi.stubEnv("TMPDIR", systemTmp);
+      vi.stubEnv("SSH_AUTH_SOCK", sock);
+      const plan = prepareSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, project.ledger);
+      const shared = await serveAgents(agentSocketPath(repo), async () => 0);
+      try {
+        const orchestrator = await probe(plan.settings!, { ...common, own: { tmp: systemTmp }, sock: { sshAgent: sock, shared: shared.path } });
+        if (typeof orchestrator === "string") return noRealRun(ctx, orchestrator);
+        expect(orchestrator).toEqual({ decoy: false, otherProject: false, project: true, tmp: true, sshAgent: false, shared: true });
+      } finally {
+        await shared.close();
+      }
+    } finally {
+      agent?.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps other projects hidden from a worker whose extraWrite is the whole home folder, and its own socket reachable (#408)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    try {
+      const { common, runner, pool } = fakeProjects((home) => ({ ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraWrite: [home] } }));
+      try {
+        const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+        const options = runner.sessions.at(-1)!.options;
+        const tmp = options.env.TMPDIR!;
+        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp }, sock: { own: started.socket } });
+        if (typeof worker === "string") return noRealRun(ctx, worker);
+        expect(worker).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, own: true });
+      } finally {
+        await pool.stopAll();
+      }
     } finally {
       vi.unstubAllEnvs();
     }

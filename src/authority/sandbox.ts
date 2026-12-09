@@ -515,14 +515,20 @@ export function hiddenRead(command: string, output: string, fs: { denyRead: stri
  * folder is given back as its entries instead, down to the written folders, which come back
  * writable (and readable) on their own. An entry inside a deny nested in the folder (the agents'
  * cache folder in the worktrees area) is left out: that deny wins. A folder that holds no write
- * path is given back whole, as before, and so is one that cannot be listed.
+ * path is given back whole, as before, even inside a written folder, and so is one that cannot be
+ * listed. The entries are listed when the plan is made: the orchestrator's plan is made again when
+ * before its commands (supervisor refreshSandbox), a worker's is not, so a folder made later in a
+ * folder given back as entries stays hidden from that worker (the restrictive side).
  */
 export function readableAround(folders: string[], writes: string[], denyRead: string[]): string[] {
   const out: string[] = [];
   for (const top of folders) {
     const nested = denyRead.filter((d) => holds(top, d) && !holds(d, top));
     const walk = (f: string): void => {
-      if (writes.some((w) => holds(w, f)) || nested.some((d) => holds(d, f))) return;
+      // A folder the session writes comes back on its own. One merely inside a written folder is still
+      // given back: a deny may lie between them (an extraWrite of home holds the worker's socket in
+      // the denied .orchid/run), and sandbox-runtime skips the read bind where a write was re-bound.
+      if (writes.some((w) => holds(w, f) && holds(f, w)) || nested.some((d) => holds(d, f))) return;
       if (!writes.some((w) => holds(f, w))) {
         out.push(f);
         return;
@@ -614,12 +620,14 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const linux = (input.platform ?? process.platform) === "linux";
   // What the session must reach: the project, its two areas and everything it writes (its place,
   // cache and temp folder, the owner's extraWrite). An area deny (the folder of projects, a host
-  // socket folder) is skipped only when one of these is that folder or holds it: then it cannot be
-  // given back without giving back the whole folder. One inside is given back instead (#403: a
-  // worker's temp folder is always inside the folder of projects, so judging "holds the temp folder"
-  // against the folder itself turned the deny off for every worker).
+  // socket folder) is skipped only when one of these IS that folder: hiding it would hide what the
+  // session must reach (on Linux sandbox-runtime binds a write path back over its own deny anyway).
+  // One inside the deny is given back instead (#403: a worker's temp folder is always inside the
+  // folder of projects). A deny inside a written folder is kept: bubblewrap mounts it after the write
+  // binds, and Seatbelt's deny applies inside a write root (#408: /tmp/.X11-unix and the ssh-agent's
+  // folder inside the system temp folder; the folder of projects inside an extraWrite of home).
   const mustReach = [root, wt, checksRoot(root), ...allowWrite];
-  const keep = (deny: string) => !mustReach.some((p) => holds(p, deny));
+  const keep = (deny: string) => !mustReach.some((p) => holds(p, deny) && holds(deny, p));
   const siblings = projectsFolder && keep(parent) ? [parent] : [];
   const sockets = linux ? socketDenies(planEnv).filter(keep) : [];
   // Claude Code's own folder (transcripts of every session, settings) and the daemon's mirrors of
@@ -630,13 +638,16 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Other agents' caches and temp folders too: the agents' cache folder is hidden, and the session's
   // own is written, so it comes back (and supervisor/sandboxing.ts gives it back to read).
   const run = session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : [];
-  const denyRead = [...credentialPaths(planEnv, home, reach), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
+  const credentials = credentialPaths(planEnv, home, reach);
+  const ownerDenies = input.config.extraDenyRead.map(expand);
+  const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...run, ...ownerDenies];
   // What the session writes inside a folder denied above is given back to read too: on Linux bubblewrap
   // binds a write path back over the deny's empty folder anyway, but macOS's Seatbelt profile reads
   // only allowRead back (sandbox-runtime's generateReadRules), so without it a file written there
-  // could not be read back. Credentials and the owner's extraDenyRead are never given back.
+  // could not be read back. Credentials and the owner's extraDenyRead are never given back, even
+  // for a folder also in extraWrite (on macOS an allowRead equal to the deny would win over it).
   const areas = [...siblings, ...sockets, ...private_];
-  const writtenInside = allowWrite.filter((w) => areas.some((d) => holds(d, w) && !holds(w, d)));
+  const writtenInside = allowWrite.filter((w) => areas.some((d) => holds(d, w) && !holds(w, d)) && ![...credentials, ...ownerDenies].some((d) => holds(d, w)));
   // Claude Code sources its shell snapshot from ~/.claude before each command.
   // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
   const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];

@@ -429,9 +429,33 @@ describe("other projects stay unread (#403)", () => {
     const inside = plan(t, { platform: "linux", session: true, extraWrite: [shared] });
     expect(inside.denyRead).toContain(t.parent);
     expect(inside.allowRead).toContain(shared);
-    for (const covering of [{ extraWrite: [t.parent] }, { extraWrite: [t.home] }, { tmp: t.parent }]) {
+    for (const covering of [{ extraWrite: [t.parent] }, { tmp: t.parent }]) {
       expect(plan(t, { platform: "linux", ...covering }).denyRead, JSON.stringify(covering)).not.toContain(t.parent);
     }
+  });
+
+  it("keeps the deny when a written folder holds the folder of projects (extraWrite of home), and still gives back the session's socket and shell snapshots", () => {
+    const t = projects();
+    const snapshots = path.join(t.home, ".claude", "shell-snapshots");
+    mkdirSync(snapshots, { recursive: true });
+    for (const platform of PLATFORMS) {
+      const worker = plan(t, { platform, session: true, extraWrite: [t.home] });
+      expect(worker.denyRead, platform).toContain(t.parent);
+      expect(worker.allowRead, platform).toEqual(expect.arrayContaining([t.root, t.session.socket, snapshots]));
+      expect(worker.allowRead, platform).not.toContain(path.join(t.parent, "other"));
+      for (const extraWrite of [[t.home], [path.join(t.home, "..")]]) {
+        expect(plan(t, { platform, extraWrite }).denyRead, `${platform} ${extraWrite}`).toContain(t.parent);
+      }
+    }
+  });
+
+  it("does not give back to read, on macOS, a written folder the owner also listed in extraDenyRead", () => {
+    const t = projects();
+    const both = path.join(t.parent, "both");
+    mkdirSync(both);
+    const fs = sandboxPlan({ root: t.root, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite: [both], extraDenyRead: [both] }, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "darwin", support: supported, env: {}, session: t.session }).settings!.filesystem;
+    expect(fs.denyRead).toEqual(expect.arrayContaining([t.parent, both]));
+    expect(fs.allowRead).not.toContain(both);
   });
 
   it("gives back a folder that holds a written one as its entries, never over a nested deny", () => {
@@ -466,6 +490,16 @@ describe("other projects stay unread (#403)", () => {
     expect(fs.allowRead).toContain(tmp);
     // The temp folder that is the socket folder itself cannot be given back without it.
     expect(plan(t, { platform: "linux", tmp: runtime, env: { XDG_RUNTIME_DIR: runtime } }).denyRead).not.toContain(runtime);
+  });
+
+  it("keeps the ssh-agent and X11 folders hidden when they are inside the temp folder or an extraWrite (/tmp)", () => {
+    const t = projects();
+    const env = { SSH_AUTH_SOCK: "/tmp/ssh-x/agent.1" };
+    for (const o of [{ tmp: "/tmp" }, { tmp: "/tmp", session: true, extraWrite: ["/tmp"] }, { tmp: tempDir(), extraWrite: ["/tmp"] }]) {
+      expect(plan(t, { platform: "linux", env, ...o }).denyRead, JSON.stringify(o)).toEqual(expect.arrayContaining(["/tmp/ssh-x", "/tmp/.X11-unix"]));
+    }
+    // An agent socket directly in the temp folder: its folder is the temp folder, which can't be hidden.
+    expect(plan(t, { platform: "linux", tmp: "/tmp", env: { SSH_AUTH_SOCK: "/tmp/agent.1" } }).denyRead).not.toContain("/tmp");
   });
 });
 
