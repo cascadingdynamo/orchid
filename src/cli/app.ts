@@ -510,7 +510,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
       if (opts.review || opts.verify || opts.reproduce) {
-        if (opts.review) requireReviewRegistrar(who(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
+        // One rule for every checking agent, blind reviewer or verifier (#433): the owner or the orchestrator registers it.
+        requireReviewRegistrar(who(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
         if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { cwd: p.paths.root, stdio: "ignore" });
@@ -537,8 +538,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (stream && !s) throw new Error(`No stream ${stream}`);
       const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session) : undefined;
       if (holder) throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
-      // A checking agent is someone else: never the session registering it.
-      if (checker && opts.session && opts.session === who().session) throw new Error(`--session ${opts.session} is your own session: a checking agent runs in a session of its own.`);
       const created = p.ledger.registerAgent({
         stream_id: stream,
         kind: opts.kind,
