@@ -50,7 +50,9 @@ export const DEFAULT_CONFIG = {
     hookCommand: "orchid",
     boundaryMinFraction: 0.15,
     orchestratorBash: ["git"],
-    workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make", "ls", "cat"],
+    // No read-only program (ls, cat, grep, find...) in these lists: every agent already runs them with
+    // safe arguments, and a listed program runs with any arguments, which drops that check (#279).
+    workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make"],
     allowedTools: [],
     allowApiBilling: false,
     apiBudget: { monthlyUsd: 0 },
@@ -60,7 +62,7 @@ export const DEFAULT_CONFIG = {
     checks: DEFAULT_CHECKS,
     pools: { test: 2, heavy: 1 },
     updates: { pluginReload: "idle" },
-    skillBash: ["node", "npx", "python3", "python", "ls", "cat", "head", "tail", "wc", "jq", "grep", "find"],
+    skillBash: ["node", "npx", "python3", "python"],
     requiredPlugins: [],
     attribution: DEFAULT_ATTRIBUTION,
     discord: { showAgentImages: true },

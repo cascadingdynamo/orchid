@@ -2,7 +2,7 @@ import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { formatChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
+import { formatChecks, loadedChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
 import type { Shell } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -247,5 +247,29 @@ describe("orchid doctor's API budget check (#142)", () => {
   it("says nothing about a budget on a subscription", () => {
     expect(find({ allowApiBilling: true }, fakeShell()).find((c) => c.name === "API budget")).toBeUndefined();
     expect(find({}, fakeShell(), { ANTHROPIC_API_KEY: "x" }).find((c) => c.name === "API budget")).toBeUndefined();
+  });
+});
+
+describe("orchid doctor and what the last session loaded (#266)", () => {
+  it("names each failed MCP server and each plugin error on its own line", () => {
+    const repo = repoWithConfig({});
+    const loaded = {
+      session: "s1",
+      at: "2026-12-08T10:00:00.000Z",
+      skills: [],
+      plugins: [],
+      mcpServers: [{ name: "docs", status: "connected" }, { name: "tracker", status: "failed" }, { name: "wiki", status: "needs-auth" }],
+      pluginErrors: [{ plugin: "broken@official", type: "path-not-found", message: "folder missing" }],
+    };
+    const checks = runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir(), loaded });
+    expect(checks.filter((c) => c.name.startsWith("MCP server"))).toEqual([expect.objectContaining({ name: "MCP server tracker", level: "warn", detail: expect.stringContaining("failed") })]);
+    expect(checks.filter((c) => c.name.startsWith("Plugin "))).toEqual([expect.objectContaining({ name: "Plugin broken@official", level: "warn", detail: expect.stringContaining("folder missing") })]);
+    expect(runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() }).some((c) => c.name.startsWith("MCP server"))).toBe(false);
+  });
+
+  it("quotes the MCP server's name in the claude mcp get hint", () => {
+    const at = "2026-12-08T10:00:00.000Z";
+    const [check] = loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name: "my server; rm -rf ~", status: "failed" }], pluginErrors: [] });
+    expect(check!.fix).toContain("`claude mcp get 'my server; rm -rf ~'`");
   });
 });

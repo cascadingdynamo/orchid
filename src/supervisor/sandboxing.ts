@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import type { PlanInput } from "../authority/sandbox.js";
 import { latestSnapshots } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
@@ -10,6 +11,7 @@ import { lastVerified } from "../authority/real-base.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
+import { readLoaded } from "../skills/skills.js";
 
 /**
  * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
@@ -18,9 +20,19 @@ import { orchidRoot } from "../update/update.js";
 
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
+/**
+ * What every session's sandbox plan is made from (#317): the project, its config, and the plugin folders
+ * the last session reported loading, shown to commands so a skill's scripts run (#264, #266). The
+ * orchestrator's plan, its refresh and each worker's all start here, so none of them drops one.
+ */
+export function sandboxInput(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env): PlanInput {
+  const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
+  return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins };
+}
+
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger?: Ledger, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
-  const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+  const plan = sandboxPlan(sandboxInput(root, config, support, ledger, env));
   if (plan.mode !== "sandboxed") return plan;
   for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   // With a forge, the place starts from main as last verified with it (#89); the daemon verifies
@@ -28,7 +40,7 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   const verified = ledger && (config.github?.repo || config.forge) ? lastVerified(ledger) : undefined;
   ensureOrchestratorPlace(root, baseOf(config), remoteOf(config), verified);
   // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
-  return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
+  return sandboxPlan(sandboxInput(root, config, support, ledger, env));
 }
 
 /**
@@ -36,8 +48,8 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
  * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
  * ignores a missing allowWrite path).
  */
-export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
-  const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
+export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
+  const plan = sandboxPlan({ ...sandboxInput(root, config, support, ledger, env), session });
   if (plan.mode !== "refused") for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   if (plan.mode === "restricted") mkdirSync(session.tmp, { recursive: true });
   return hideOtherCaches(plan, root, session.cache);

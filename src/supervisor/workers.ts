@@ -15,8 +15,8 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { workerSandbox } from "./sandboxing.js";
-import { sessionEnv } from "./session-env.js";
-import type { OrchestratorSession, SessionEvent, SessionRunner, StartOptions, UsageLimitInfo } from "./session.js";
+import { sessionStartOptions, type SessionHooks } from "./session-start.js";
+import type { OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
 /**
  * One Claude Code session per worker (#106). The orchestrator asks for a worker with
@@ -155,8 +155,11 @@ export interface WorkerPoolOptions {
   ownEnv?: NodeJS.ProcessEnv;
   /** Serve a socket bound to one worker (src/daemon/rpc.ts). Without it the worker has no socket. */
   serve?: (socket: string, bound: BoundIdentity) => Promise<AgentServer>;
-  /** How the worker session's permission requests are answered (the supervisor's sessionPermissions). */
-  permissions: (identity: WorkerIdentity) => NonNullable<StartOptions["canUseTool"]>;
+  /**
+   * How the worker session is answered and watched (the supervisor's sessionHooks): its permission
+   * requests, its skills and its Bash output, judged against its own sandbox plan.
+   */
+  hooks: (identity: WorkerIdentity, plan: SandboxPlan) => SessionHooks;
   /** Each turn's end, for spend (the supervisor records it as it does its own). */
   turnEnded?: (session: string, event: Extract<SessionEvent, { type: "turn_end" }>) => void;
   /** A usage reading from a worker's session. */
@@ -260,7 +263,7 @@ export class WorkerPool {
     const session = randomUUID();
     const socket = workerSocketPath(root, agent.id);
     const cache = sessionCacheDir(root, agent.id);
-    const plan: SandboxPlan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
+    const plan: SandboxPlan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, ledger, this.o.ownEnv);
     if (plan.mode === "refused") throw refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place);
 
     // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
@@ -300,30 +303,21 @@ export class WorkerPool {
         r.info.socket = r.server.path;
       }
       stillOurs();
-      r.session = runner.start({
-        cwd: place,
-        sessionId: session,
-        systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand),
-        firstMessage: req.prompt,
-        sandbox: plan.settings,
-        env: sessionEnv({
+      r.session = runner.start(
+        sessionStartOptions({
           config,
-          root,
-          orchidDir: project.paths.dir,
-          planEnv: plan.env,
-          extra: this.o.env,
-          identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path },
+          cwd: place,
+          sessionId: session,
+          systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand),
+          firstMessage: req.prompt,
+          plan,
+          env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path } },
           pluginDir,
+          claudeExecutable: this.o.claudeExecutable,
+          tools: type.tools,
+          hooks: this.o.hooks({ role: "worker", agent: agent.id, session }, plan),
         }),
-        claudeExecutable: this.o.claudeExecutable,
-        permissionMode: config.permissionMode,
-        model: config.model,
-        allowedTools: config.allowedTools,
-        tools: type.tools,
-        plugins: pluginDir ? [pluginDir] : undefined,
-        settingSources: ["user", "project", "local"],
-        canUseTool: this.o.permissions({ role: "worker", agent: agent.id, session }),
-      });
+      );
     } catch (err) {
       try {
         await this.abandonStart(r);

@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import type { Command } from "commander";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
+import { lastLoaded } from "../skills/last-loaded.js";
 import { withOrchidEnv } from "../setup/env.js";
 import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
@@ -189,7 +190,8 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     .description("Check everything Orchid needs on this machine and in this project, with how to fix each problem.")
     .option("--json", "print JSON")
     .action((opts: { json?: boolean }) => {
-      const checks = runDoctor({ root: gitRoot(deps.cwd), env: withOrchidEnv(deps.env), shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin") });
+      const root = gitRoot(deps.cwd);
+      const checks = runDoctor({ root, env: withOrchidEnv(deps.env), shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"), loaded: root ? lastLoaded(root, deps.env) : undefined });
       deps.out(opts.json ? JSON.stringify(checks, null, 2) : formatChecks(checks));
       if (checks.some((c) => c.level === "fail")) setExit(1);
     });
