@@ -805,6 +805,7 @@ export class Ledger {
     assertOneOf(status, STREAM_STATUSES, "stream status");
     return this.db.transaction(() => {
       if (this.getStream(input.id)) throw new Error(`Stream ${input.id} already exists`);
+      if (input.depends_on) this.assertStreamDependencies(input.id, input.depends_on);
       const ts = this.ts();
       this.db
         .prepare(
@@ -835,6 +836,7 @@ export class Ledger {
     return this.db.transaction(() => {
       const before = this.getStream(id);
       if (!before) throw new Error(`No stream with id ${id}`);
+      if (patch.depends_on) this.assertStreamDependencies(id, patch.depends_on);
       const changes: Record<string, unknown> = {};
       for (const [field, value] of Object.entries(patch)) {
         if (value === undefined) continue;
@@ -848,6 +850,34 @@ export class Ledger {
       this.event("stream.updated", { id, to: changes });
       return this.getStream(id)!;
     })();
+  }
+
+  /**
+   * The one check on a stream's depends_on (#317), run by every write of it (and by `stream open` before it makes anything): each id names a
+   * stream, none is the stream itself, and following the dependencies from any of them never
+   * leads back to it. An empty list is fine (it clears them).
+   */
+  assertStreamDependencies(id: string, depends: string[]): void {
+    for (const dep of depends) {
+      if (dep === id) throw new Error(`Stream ${id} can't depend on itself.`);
+      if (!this.getStream(dep)) throw new Error(`Stream ${id} can't depend on ${dep}: there is no stream ${dep}.`);
+    }
+    for (const dep of depends) {
+      // Walk from dep along its dependencies; reaching id means the new edge closes a cycle.
+      const seen = new Set<string>();
+      const walk = (at: string, trail: string[]): string[] | undefined => {
+        if (at === id) return trail;
+        if (seen.has(at)) return undefined;
+        seen.add(at);
+        for (const next of this.getStream(at)?.depends_on ?? []) {
+          const found = walk(next, [...trail, next]);
+          if (found) return found;
+        }
+        return undefined;
+      };
+      const path = walk(dep, [dep]);
+      if (path) throw new Error(`Stream ${id} can't depend on ${dep}: ${dep} already depends on ${id} (${path.join(" → ")}).`);
+    }
   }
 
   getStream(id: string): Stream | undefined {

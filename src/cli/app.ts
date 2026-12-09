@@ -1326,6 +1326,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const mixed = kindMix(p.ledger, name, tasks.map((t) => ({ task: t, spike: isSpikeTask(p.ledger, t) })));
       if (mixed) throw new Error(`Refused: ${mixed}`);
       const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
+      // Refuse bad dependencies before anything is made (addStream checks again, the same function).
+      p.ledger.assertStreamDependencies(name, opts.depends ?? []);
       const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
       if (!waitingOn.length) {
         const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root });
