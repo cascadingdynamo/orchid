@@ -1151,7 +1151,8 @@ export const UNSEEN_ASK = (mode: string, place: string): { what: string; risk: s
  * What the shell policy allowed still passes two more checks: credential paths, destructive
  * commands (any mode) and, in restricted mode, the owner's yes for anything past the read-only list.
  */
-function beyondPolicy(command: string, worker: boolean, context: PermissionContext, config: OrchidConfig): PermissionDecision {
+/** What the credential check finds in a command (pathHitInCommand with the credential judge), from where it runs. */
+function credentialHit(command: string, worker: boolean, context: PermissionContext, config: OrchidConfig) {
   const place = (worker ? context.worktree : undefined) ?? context.root;
   const cwd = context.cwd ?? place ?? ".";
   const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
@@ -1160,11 +1161,24 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   // test/supervisor/session-env-cdpath.test.ts), and Claude Code's shell snapshot does not export it:
   // a bare `cd src` is the folder src here in every mode (round 10). A command that names CDPATH is
   // still read as maybe setting it (src/shell/walk.ts walkCommands).
+  return pathHitInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env, reachable(context, config)));
+}
+
+/** The refusal for a credential the command reaches, or undefined: the most serious reason, so it is the one shown wherever several apply (#317 review). */
+function credentialRefusal(secret: ReturnType<typeof credentialHit>): PermissionDecision | undefined {
+  if (secret?.kind !== "reach") return undefined;
+  if (secret.sentence) return { allow: false, reason: `Orchid denied this command: ${readable(secret.sentence)}` };
+  return { allow: false, reason: `Orchid denied this command: it names ${readable(secret.what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
+}
+
+function beyondPolicy(command: string, worker: boolean, context: PermissionContext, config: OrchidConfig): PermissionDecision {
+  const place = (worker ? context.worktree : undefined) ?? context.root;
+  const cwd = context.cwd ?? place ?? ".";
   const reach = reachable(context, config);
-  const secret = pathHitInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env, reach));
+  const secret = credentialHit(command, worker, context, config);
   if (secret?.kind === "glob" || secret?.kind === "braces") return { allow: false, reason: overReason(secret.what, secret.kind) };
-  if (secret?.kind === "reach" && secret.sentence) return { allow: false, reason: `Orchid denied this command: ${readable(secret.sentence)}` };
-  if (secret?.kind === "reach") return { allow: false, reason: `Orchid denied this command: it names ${readable(secret.what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
+  const credential = credentialRefusal(secret);
+  if (credential) return credential;
   const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env, undefined, reach));
   if (denied) return { allow: false, reason: WRITE_DENIED_REASON(readable(denied), writeDeniedPath(denied, context.env, undefined, reach) ?? "", context.env) };
   const unplaced = unplacedInCommand(command, cwd);
@@ -1254,8 +1268,11 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
   const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
   // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
   const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
+  // A credential the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data stream).
+  // Only a named one: a word that may reach one in some reading (a sentence of its own) keeps the policy's reason.
   if (!verdict.ok) {
-    return {
+    const secret = credentialHit(command, worker, context, config);
+    return (secret?.kind === "reach" && !secret.sentence ? credentialRefusal(secret) : undefined) ?? {
       allow: false,
       reason:
         `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +

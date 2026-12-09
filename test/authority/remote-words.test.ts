@@ -95,4 +95,12 @@ describe("a word naming another host is one on every host (#317 class 4, round 2
       deny(command, root, /credentials/);
     }
   });
+
+  // #317 review: where a line is refused for several causes (a write's landing here, an alternate data stream on
+  // Windows), the credential it reaches is the reason the owner sees, the most serious one, on every host.
+  it("names the credential a refused line reaches, ahead of its other causes", () => {
+    const root = tempDir();
+    const key = `${homedir().split("\\").join("/")}/.ssh/id_rsa`;
+    for (const command of [`rsync -a {h:x,${key}} .orchid/`, `cp ${key} .orchid/x`, `rsync -a ${key} .git/`]) deny(command, root, /credentials/);
+  });
 });
