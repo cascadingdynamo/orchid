@@ -1373,7 +1373,8 @@ describe("review before merge for critical areas (#110)", () => {
     w.ci.set(w.head(), "success");
     const r = await landReady(env);
     expect(r[0]!.action).toBe("waiting");
-    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* can't be read \(git could not show it\)/);
+    // The gate reader names what is there instead of a file (#322): a link, never a map with no areas.
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* is a submodule link, not a file/);
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 

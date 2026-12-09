@@ -37,6 +37,13 @@ with a shell operator, a `${` or a comment after it: `npm test || true` always p
 yarn, bun) runs. It warns by default
 ([why](../decisions/2026-12-08-adopt-drafts-only-what-the-project-supports.md)).
 
+A gate that reads git and gets no answer says so. This covers a bad base ref, a damaged object,
+git missing, a timeout and a lock another git holds. It never treats the failure as "no
+changes", "no base" or "no commits". The gate reports why git failed and what to do about it, in
+its own mode: a warning in warn mode, a refusal in block mode. The ratchet's health check and
+`orchid check` stop and fail
+([why](../decisions/2026-12-09-a-failed-git-read-is-never-nothing-changed.md)).
+
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode. It also lists each quiet gate
 in block mode with what it guards against and when it last caught something, all history counted

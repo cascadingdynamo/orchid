@@ -2190,9 +2190,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         clean: state.clean ?? undefined,
       });
       noteRunBase(p.ledger, run.id, state.commit, p.paths.root, config);
-      p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
+      // A check git couldn't run is a failed run, never a clean one (#307).
+      const failedRead = result.problem;
+      p.ledger.finishRun(run.id, blocked || failedRead ? 1 : 0, Date.now() - started);
       if (opts.json) {
         json({ ...result, blocked, modes, run: run.id });
+      } else if (failedRead) {
+        deps.err(`Orchid can't check what this branch adds: ${failedRead.why}. ${failedRead.fix}`);
       } else {
         if (!result.base) deps.err("No main or master branch to compare with; pass --base <ref>.");
         if (result.findings.length) {
@@ -2205,7 +2209,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (result.stale.length) deps.out(`Opt-outs that match nothing any more (delete them from orchid.config.json):\n${result.stale.map((s) => `  - ${s}`).join("\n")}`);
         if (blocked) deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
       }
-      if (blocked) taskExit = 1;
+      if (blocked || failedRead) taskExit = 1;
     });
 
   program

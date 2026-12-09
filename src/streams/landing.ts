@@ -176,8 +176,10 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
 function decide(g: GitAt, sub: string, args: string[], base: string, remote: string, walk: Walk): boolean {
   const plain = positional(sub, args);
   const has = (...flags: string[]) => args.some((a) => flags.includes(a));
-  // Where the walker can't tell, it assumes main is checked out.
-  const current = () => (g.dir === undefined || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
+  // Where the walker can't tell, it assumes main is checked out; so does a HEAD git can't read
+  // (#322): a failed read is never "not on main". By the full name, which a tag or a remote
+  // branch named like it can't make ambiguous; a detached HEAD reads as "HEAD".
+  const current = () => (g.dir === undefined || g.unknown ? base : (gitOut(g, ["rev-parse", "--symbolic-full-name", "HEAD"])?.replace(/^refs\/heads\//, "") ?? base));
   // FETCH_HEAD counts as main's upstream only after a fetch of exactly that branch.
   const fetchHead = () => (walk.fetched ? walk.fetched === "upstream" : fetchHeadIsUpstream(g, base, remote));
   const upstreamish = (a: string | undefined) =>

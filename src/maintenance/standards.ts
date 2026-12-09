@@ -1,5 +1,5 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { commits, mergeBase, trackedFiles } from "../git/gate-read.js";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -8,7 +8,7 @@ import { ownsPath } from "../streams/next.js";
 import { checkVersioning } from "../release/release.js";
 import { realShell } from "../update/update.js";
 import { blockingDocFindings, checkReferences } from "../docs/docs.js";
-import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Common standard checks, as presets any project can turn on (`standards` in the config):
@@ -39,22 +39,6 @@ export function commitMessageProblem(message: string): string | undefined {
   return `"${subject.slice(0, 72)}" is not a Conventional Commit. Start it with a type: ${TYPES.split("|").join(", ")}, as in "fix(parser): keep styling in .srt".`;
 }
 
-function git(cwd: string, ...args: string[]): string {
-  try {
-    return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-  } catch {
-    return "";
-  }
-}
-
-function mergeBase(cwd: string, base?: string): string | undefined {
-  for (const b of baseRefs(base)) {
-    const sha = git(cwd, "merge-base", "HEAD", b).trim();
-    if (sha) return sha;
-  }
-  return undefined;
-}
-
 /** References in the docs that point at nothing (the full set is `orchid docs check`). Orphans are advice there, so not a failing standard (#140). */
 export function docsCheck(root: string, config: Pick<OrchidConfig, "docs">): StandardFinding[] {
   return blockingDocFindings(checkReferences(root, config.docs)).map((f) => ({ standard: "docs-check", file: f.file, message: `${f.line ? `line ${f.line}: ` : ""}${f.message}` }));
@@ -63,7 +47,11 @@ export function docsCheck(root: string, config: Pick<OrchidConfig, "docs">): Sta
 /** Every registry entry needs its kit's tests: `tests` with {name} replaced by the file's base name. */
 export function contractKits(root: string, contracts: OrchidConfig["contracts"]): StandardFinding[] {
   const out: StandardFinding[] = [];
-  const files = git(root, "ls-files").split(GIT_OUTPUT).filter(Boolean);
+  if (!contracts.length) return out;
+  const tracked = trackedFiles(root);
+  // Not "no registry files": the standard can't be judged, and fails saying why (#307).
+  if (!tracked.ok) return [{ standard: "contract-kits", message: `Orchid can't check the contract kits: ${tracked.why}. ${tracked.fix}` }];
+  const files = tracked.out;
   for (const c of contracts) {
     for (const f of files.filter((x) => ownsPath([c.registry], x) && !/\.(test|spec)\./.test(x))) {
       const name = path.basename(f).replace(/\.[^.]+$/, "");
@@ -74,20 +62,26 @@ export function contractKits(root: string, contracts: OrchidConfig["contracts"])
   return out;
 }
 
+/** Commits on the branch that aren't Conventional Commits. A log git can't read fails the standard with why, never passes it (#307). */
+function conventionalCommits(cwd: string, base?: string): StandardFinding[] {
+  const cantRead = (r: { why: string; fix: string }) => [{ standard: "conventional-commits", message: `Orchid can't check this branch's commit messages: ${r.why}. ${r.fix}` }];
+  const b = mergeBase(cwd, baseRefs(base));
+  if (!b.ok) return cantRead(b);
+  if (!b.out) return [];
+  const log = commits(cwd, b.out, "HEAD");
+  if (!log.ok) return cantRead(log);
+  const out: StandardFinding[] = [];
+  for (const { sha, body } of log.out) {
+    const problem = commitMessageProblem(body);
+    if (problem) out.push({ standard: "conventional-commits", message: `${sha.slice(0, 10)}: ${problem}` });
+  }
+  return out;
+}
+
 export function runStandards(cwd: string, config: OrchidConfig, base?: string): StandardFinding[] {
   const on = new Set(config.standards);
   const out: StandardFinding[] = [];
-  if (on.has("conventional-commits")) {
-    const b = mergeBase(cwd, base);
-    if (b) {
-      for (const entry of git(cwd, "log", "--format=%H%x00%B%x01", `${b}..HEAD`).split("\x01")) {
-        const [sha, body] = entry.trim().split("\x00");
-        if (!sha || body === undefined) continue;
-        const problem = commitMessageProblem(body);
-        if (problem) out.push({ standard: "conventional-commits", message: `${sha.slice(0, 10)}: ${problem}` });
-      }
-    }
-  }
+  if (on.has("conventional-commits")) out.push(...conventionalCommits(cwd, base));
   if (on.has("docs-check")) out.push(...docsCheck(cwd, config));
   if (on.has("contract-kits")) out.push(...contractKits(cwd, config.contracts));
   if (on.has("versioning") && config.release.enabled) out.push(...checkVersioning({ root: cwd, config: config.release, shell: realShell }).map((message) => ({ standard: "versioning", message })));

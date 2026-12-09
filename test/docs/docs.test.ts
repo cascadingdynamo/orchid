@@ -97,7 +97,7 @@ describe("doc staleness", () => {
     git(repo, "update-ref", "refs/remotes/origin/main", fresh);
     git(repo, "checkout", "-q", "-b", "feat/y", fresh);
     git(repo, "branch", "-f", "main", stale);
-    expect(mergeBase(repo)).toBe(fresh);
+    expect(mergeBase(repo)).toEqual({ ok: true, out: fresh });
   });
 
   it("a doc goes stale after enough commits to its code, and verifying it resets the count", () => {
