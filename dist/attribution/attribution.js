@@ -1,5 +1,5 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { commits, mergeBase } from "../git/gate-read.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -86,31 +86,29 @@ export function creditLines(text, a) {
     });
     return out;
 }
-/** Credit lines whose switch is off in the commit messages the branch in `cwd` adds. */
+/**
+ * Credit lines whose switch is off in the commit messages the branch in `cwd` adds. Not ok when git
+ * can't find where the branch left the base or read its commits (#307): the attribution gate says
+ * so rather than reading a failed log as "no credit lines".
+ */
 export function branchCreditLines(cwd, a, base) {
     if (a.claude && a.orchid)
-        return [];
-    const git = (...args) => {
-        try {
-            return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-        }
-        catch {
-            return "";
-        }
-    };
-    const mergeBase = baseRefs(base).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
-    if (!mergeBase)
-        return [];
+        return { ok: true, out: [] };
+    const from = mergeBase(cwd, baseRefs(base));
+    if (!from.ok)
+        return from;
+    if (!from.out)
+        return { ok: true, out: [] };
+    const log = commits(cwd, from.out, "HEAD");
+    if (!log.ok)
+        return log;
     const out = [];
-    for (const entry of git("log", "--format=%H%x00%B%x01", `${mergeBase}..HEAD`).split("\x01")) {
-        const [sha, body] = entry.trim().split("\x00");
-        if (!sha || body === undefined)
-            continue;
+    for (const { sha, body } of log.out) {
         const subject = body.split(LINE_BREAK)[0].trim();
         for (const c of creditLines(body, a))
             out.push({ ...c, commit: sha, subject });
     }
-    return out;
+    return { ok: true, out };
 }
 /** The fix for a credit line, in one sentence. */
 export function creditFix(c) {

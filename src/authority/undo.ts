@@ -1,5 +1,4 @@
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../backup/index.js";
 import type { Ledger } from "../ledger/ledger.js";
 
@@ -36,14 +35,12 @@ export function getUndoPoint(ledger: Ledger, id: number): UndoPoint | undefined 
   return raw ? (JSON.parse(raw) as UndoPoint) : undefined;
 }
 
-/** In backup.git, which holds every saved tip (the clones' commits are not in the main repository). */
-function isAncestor(root: string, a: string, b: string): boolean {
-  try {
-    execGit(["--git-dir", backupDir(root), "merge-base", "--is-ancestor", a, b], { cwd: root, stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Whether `a` is in `b`'s history, in backup.git, which holds every saved tip (the clones' commits
+ * are not in the main repository). Not ok when git can't tell (#322 review): the caller says so.
+ */
+function isAncestor(root: string, a: string, b: string) {
+  return gateIsAncestor(backupDir(root), a, b);
 }
 
 /**
@@ -63,9 +60,13 @@ export function applyUndo(ledger: Ledger, root: string, id: number): string[] {
   const now = currentTips(root);
   for (const [ref, sha] of Object.entries(point.tips)) {
     const cur = now[ref];
-    if (cur === sha || (cur && isAncestor(root, sha, cur))) continue;
+    if (cur === sha) continue;
+    const forward = cur ? isAncestor(root, sha, cur) : undefined;
+    if (forward?.ok && forward.out) continue;
+    // Moved back, rewritten, or git can't tell: put back, saying where it was so nothing is lost.
     restoreRef(root, ref, sha);
-    done.push(`${ref}: back to ${sha.slice(0, 9)}${cur ? ` (it was at ${cur.slice(0, 9)})` : " (it had been deleted)"}.`);
+    const unsure = forward && !forward.ok ? `; Orchid put it back because ${forward.why}` : "";
+    done.push(`${ref}: back to ${sha.slice(0, 9)}${cur ? ` (it was at ${cur.slice(0, 9)}${unsure})` : " (it had been deleted)"}.`);
   }
   ledger.logEvent("undo.applied", { id, lines: done }, "owner");
   return done.length ? done : ["Nothing to put back: the files and refs are as they were."];

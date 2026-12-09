@@ -1,9 +1,8 @@
 import { baseRefs } from "../git/refs.js";
 import type { GateName } from "./gate-names.js";
-import { execGit } from "../git/daemon-git.js";
+import { changes, mergeBase, WORKTREE, type Checked } from "../git/gate-read.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { TEST_FILE } from "../maintenance/diff.js";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -12,7 +11,7 @@ import { ownsPath } from "../streams/next.js";
 import { templateComments } from "./plans.js";
 import type { Ledger, Question, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
-import { GIT_OUTPUT, LINE_BREAK, readText, toLf } from "../text/lines.js";
+import { LINE_BREAK, readText, toLf } from "../text/lines.js";
 
 /**
  * Feature intake (Marc, 2026-12-05). People ask for features; the work should still be a
@@ -404,22 +403,17 @@ export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planF
   return undefined;
 }
 
-/** Test files the branch added or changed since it left main. */
-export function changedTests(cwd: string, base?: string): string[] | undefined {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
-  let mergeBase: string | undefined;
-  for (const b of baseRefs(base)) {
-    try {
-      mergeBase = git("merge-base", "HEAD", b).trim();
-      break;
-    } catch {
-      // Next.
-    }
-  }
-  if (!mergeBase) return undefined;
-  return git("diff", "--name-only", "--diff-filter=AM", mergeBase)
-    .split(GIT_OUTPUT)
-    .filter((f) => f && TEST_FILE.test(f) && existsSync(path.join(cwd, f)));
+/**
+ * Test files the branch added or changed since it left main: undefined when there is no main to
+ * compare with, not ok when git can't say (#307), never an empty list in its place.
+ */
+export function changedTests(cwd: string, base?: string): Checked<string[]> | undefined {
+  const from = mergeBase(cwd, baseRefs(base));
+  if (!from.ok) return from;
+  if (!from.out) return undefined;
+  const listed = changes(cwd, from.out, WORKTREE, "AM");
+  if (!listed.ok) return listed;
+  return { ok: true, out: listed.out.filter((f) => TEST_FILE.test(f) && existsSync(path.join(cwd, f))) };
 }
 
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
@@ -427,8 +421,10 @@ export function acceptanceGate(ledger: Ledger, task: Task, planFile: string | nu
   if (!planFile || !existsSync(planFile)) return undefined;
   const ids = acceptanceIds(readText(planFile));
   if (!ids.length) return undefined;
-  const tests = changedTests(cwd);
-  if (!tests) return undefined;
+  const changed = changedTests(cwd);
+  if (!changed) return undefined;
+  if (!changed.ok) return { ok: false, gate: "acceptance", reason: `${task.id}'s acceptance criteria can't be checked: ${changed.why}. ${changed.fix}` };
+  const tests = changed.out;
   const files = [...new Set([...tests, ...extraTests.filter((f) => !ownsPath(tests, f))])];
   const text = files.map((f) => readText(path.join(cwd, f))).join("\n");
   const missing = ids.filter((id) => !new RegExp(`\\b${id}\\b`).test(text));

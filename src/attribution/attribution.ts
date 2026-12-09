@@ -1,6 +1,5 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { commits, mergeBase, type Checked } from "../git/gate-read.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -119,26 +118,24 @@ export interface CommitCreditLine extends CreditLine {
   subject: string;
 }
 
-/** Credit lines whose switch is off in the commit messages the branch in `cwd` adds. */
-export function branchCreditLines(cwd: string, a: AttributionConfig, base?: string): CommitCreditLine[] {
-  if (a.claude && a.orchid) return [];
-  const git = (...args: string[]) => {
-    try {
-      return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-    } catch {
-      return "";
-    }
-  };
-  const mergeBase = baseRefs(base).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
-  if (!mergeBase) return [];
+/**
+ * Credit lines whose switch is off in the commit messages the branch in `cwd` adds. Not ok when git
+ * can't find where the branch left the base or read its commits (#307): the attribution gate says
+ * so rather than reading a failed log as "no credit lines".
+ */
+export function branchCreditLines(cwd: string, a: AttributionConfig, base?: string): Checked<CommitCreditLine[]> {
+  if (a.claude && a.orchid) return { ok: true, out: [] };
+  const from = mergeBase(cwd, baseRefs(base));
+  if (!from.ok) return from;
+  if (!from.out) return { ok: true, out: [] };
+  const log = commits(cwd, from.out, "HEAD");
+  if (!log.ok) return log;
   const out: CommitCreditLine[] = [];
-  for (const entry of git("log", "--format=%H%x00%B%x01", `${mergeBase}..HEAD`).split("\x01")) {
-    const [sha, body] = entry.trim().split("\x00");
-    if (!sha || body === undefined) continue;
+  for (const { sha, body } of log.out) {
     const subject = body.split(LINE_BREAK)[0]!.trim();
     for (const c of creditLines(body, a)) out.push({ ...c, commit: sha, subject });
   }
-  return out;
+  return { ok: true, out };
 }
 
 /** The fix for a credit line, in one sentence. */

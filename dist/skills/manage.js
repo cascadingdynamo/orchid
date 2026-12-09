@@ -1,11 +1,11 @@
-import { execGit } from "../git/daemon-git.js";
+import { trackedFiles } from "../git/gate-read.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest } from "../archive/archive.js";
 import { readSkill } from "./skills.js";
-import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Skill management (Marc, 2026-12-05: skills, without "skill creep"). Self-written skills are
  * project know-how only, named `orchid-<name>`, capped per project, proposed on Discord before
@@ -147,15 +147,15 @@ export function applyProposals(ledger, root, now = new Date(), by) {
 // ---- residue and retiring ----------------------------------------------------------
 /** Where well-known skills leave their output, beyond `docs/<name>/`. */
 const KNOWN_OUTPUT = { superpowers: ["docs/superpowers", "docs/plans"] };
+/** The files git tracks; none outside a repository. A list git can't give throws: never "nothing mentions it" (#322 review). */
 function tracked(root) {
-    try {
-        return execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_OUTPUT).filter(Boolean);
-    }
-    catch {
+    const r = trackedFiles(root);
+    if (r.ok)
+        return r.out;
+    if (r.kind === "no-repo")
         return [];
-    }
+    throw new Error(`Orchid can't look for what mentions the skill: ${r.why}. ${r.fix}`);
 }
-/** What a skill (or a plugin's skills) left behind in the project. */
 export function residue(ledger, root, skill) {
     const base = (skill.plugin ?? skill.name).split("@")[0].replace(/^[\w-]+:/, "");
     const files = new Set();

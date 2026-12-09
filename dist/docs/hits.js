@@ -1,8 +1,8 @@
-import { execGit } from "../git/daemon-git.js";
+import { trackedFiles } from "../git/gate-read.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * What a change in an area reaches, and what it doesn't (#100). An area of docs/doc-map.json (or
  * `docs.map`) may say `hits`: other areas or paths a change here also affects, each with a reason,
@@ -85,13 +85,11 @@ function pathExists(root, tracked, p) {
 export function checkHits(root, config, names) {
     const mapped = mappedAreas(root, config);
     const known = names ?? new Set(mapped.flatMap((m) => cleanArea(m.area)?.name ?? []));
-    let tracked = [];
-    try {
-        tracked = execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split(GIT_OUTPUT).filter(Boolean);
-    }
-    catch {
-        tracked = [];
-    }
+    // None outside a git checkout; in one, a list git can't give stops the check (#322).
+    const listed = trackedFiles(root);
+    if (!listed.ok && existsSync(path.join(root, ".git")))
+        throw new Error(`Orchid can't check the doc map: ${listed.why}. ${listed.fix}`);
+    const tracked = listed.ok ? listed.out : [];
     const out = [];
     const silent = new Map();
     for (const { area, file } of mapped) {

@@ -1,5 +1,4 @@
 import { agentPlaceOf, historyCopy, spawnGit } from "../git/daemon-git.js";
-import { spawnSync } from "node:child_process";
 import type { Ledger } from "../ledger/ledger.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 

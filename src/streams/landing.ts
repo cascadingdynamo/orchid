@@ -1,5 +1,4 @@
-import { agentConfig, agentConfigValues, agentGitOut, agentGitWhere, agentGitWords, type AgentGitWhere } from "../git/agent-git.js";
-import { execFileSync } from "node:child_process";
+import { agentConfig as readConfig, agentConfigValues as readConfigValues, agentGitOut, agentGitWhere, agentGitWords, type AgentGitWhere } from "../git/agent-git.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
@@ -97,6 +96,23 @@ function remoteKey(url: string): string {
   return u;
 }
 
+/** A git setting the landing check needs but can't read: the command is refused with why (#322 review). */
+class ConfigUnreadable extends Error {}
+
+/** The setting `key` as the command's git reads it, undefined when not set; throws ConfigUnreadable when the read fails. */
+function agentConfig(g: GitAt, key: string): string | undefined {
+  const r = readConfig(g, key);
+  if (!r.ok) throw new ConfigUnreadable(r.why);
+  return r.out;
+}
+
+/** Every value of `key` as the command's git reads them; throws ConfigUnreadable when the read fails. */
+function agentConfigValues(g: GitAt, key: string): string[] {
+  const r = readConfigValues(g, key);
+  if (!r.ok) throw new ConfigUnreadable(r.why);
+  return r.out;
+}
+
 /** FETCH_HEAD holds only main's branch from the remote, so merging it brings main up to date. */
 function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
@@ -120,6 +136,16 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
 
 /** Whether one git call (the words after `git`) would land work on `base`; a string is the reason when it can't tell. */
 function gitLanding(words: string[], where: Where, base: string, remote: string, depth: number, walk: Walk, dynamic: boolean[] = []): boolean | string {
+  try {
+    return gitLandingRead(words, where, base, remote, depth, walk, dynamic);
+  } catch (err) {
+    // A setting git can't read is never "not set": the command can't be judged, so it is refused.
+    if (err instanceof ConfigUnreadable) return `git ${words.join(" ").slice(0, 120)} (${err.message})`;
+    throw err;
+  }
+}
+
+function gitLandingRead(words: string[], where: Where, base: string, remote: string, depth: number, walk: Walk, dynamic: boolean[]): boolean | string {
   if (depth >= LIMIT) return tooDeep(`git ${words.join(" ")}`);
   const gitEnv = Object.fromEntries(Object.entries(where.env).filter(([k]) => /^GIT_/i.test(k)));
   // Git's own options, read as git reads them (git-args.ts): one that takes a value takes the next
@@ -140,7 +166,11 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
   if (!sub) return false;
   const resolved = g.dir !== undefined && !g.unknown;
   // Only the project's own repository and its worktrees are checked; a scratch repo is not.
-  if (walk.repo && resolved && commonDir(g) !== walk.repo) return false;
+  // A repository git can't name is judged as the project's own (#322 review): never "another repository".
+  if (walk.repo && resolved) {
+    const common = commonDir(g);
+    if (common !== undefined && common !== walk.repo) return false;
+  }
   const args = words.slice(end + 1);
   const argsDynamic = dynamic.slice(end + 1);
   const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;
@@ -176,8 +206,10 @@ function gitLanding(words: string[], where: Where, base: string, remote: string,
 function decide(g: GitAt, sub: string, args: string[], base: string, remote: string, walk: Walk): boolean {
   const plain = positional(sub, args);
   const has = (...flags: string[]) => args.some((a) => flags.includes(a));
-  // Where the walker can't tell, it assumes main is checked out.
-  const current = () => (g.dir === undefined || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
+  // Where the walker can't tell, it assumes main is checked out; so does a HEAD git can't read
+  // (#322): a failed read is never "not on main". By the full name, which a tag or a remote
+  // branch named like it can't make ambiguous; a detached HEAD reads as "HEAD".
+  const current = () => (g.dir === undefined || g.unknown ? base : (gitOut(g, ["rev-parse", "--symbolic-full-name", "HEAD"])?.replace(/^refs\/heads\//, "") ?? base));
   // FETCH_HEAD counts as main's upstream only after a fetch of exactly that branch.
   const fetchHead = () => (walk.fetched ? walk.fetched === "upstream" : fetchHeadIsUpstream(g, base, remote));
   const upstreamish = (a: string | undefined) =>

@@ -1,5 +1,4 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";

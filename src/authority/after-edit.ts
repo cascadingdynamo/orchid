@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { execGit } from "../git/daemon-git.js";
+import { blobAt, commitAt } from "../git/gate-read.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { guardedFile, type EditRequest, type GuardedFile } from "./paths.js";
 import { removeProtected, replacedLinkNotice, replaceFile, restoreFile, type ReplacedLink } from "./protected-write.js";
@@ -71,16 +71,13 @@ function read(file: string): string | null {
 
 /** The file at the checkout's HEAD; null when HEAD has no such file, undefined when git cannot tell. */
 function atHead(g: GuardedFile): string | null | undefined {
-  try {
-    if (!execGit(["rev-parse", "-q", "--verify", "HEAD"], { cwd: g.checkout, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()) return undefined;
-  } catch {
-    return undefined;
-  }
-  try {
-    return execGit(["show", `HEAD:${g.rel}`], { cwd: g.checkout, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-  } catch {
-    return null;
-  }
+  const head = commitAt(g.checkout, "HEAD");
+  if (!head.ok || !head.out) return undefined;
+  const entry = blobAt(g.checkout, head.out, g.rel);
+  // Only git confirming no entry is "no such file": a read that failed, or a link or folder in its
+  // place, is "can't tell" (#322), never an empty file to put back.
+  if (!entry.ok) return undefined;
+  return entry.out.kind === "absent" ? null : entry.out.kind === "file" ? entry.out.text : undefined;
 }
 
 export interface AfterEdit {

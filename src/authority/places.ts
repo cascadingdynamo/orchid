@@ -1,5 +1,4 @@
 import { execGit, placesIn } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";

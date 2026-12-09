@@ -1,9 +1,7 @@
-import { execGit } from "../git/daemon-git.js";
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { isProtectedPath, protectedChange, protectedUnder } from "../authority/index.js";
-import { blobAt, type Entry } from "../git/gate-read.js";
+import { blobAt, treeDiff, type Entry } from "../git/gate-read.js";
 import type { CiSource } from "../github/ci.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
@@ -83,13 +81,6 @@ export function ownerHold(ledger: Ledger, checks: ProjectChecks, stream: string,
   return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.` };
 }
 
-function gitOut(root: string, args: string[]): string | undefined {
-  try {
-    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
@@ -134,10 +125,11 @@ export function protectedFilesChanged(root: string, config: OrchidConfig, headSh
   // so a gitlink's new commit would digest as nothing and one yes would cover any later target.
   // --full-index --binary: a binary file's change binds its full blob ids and contents, not
   // "Binary files differ" between abbreviated ids.
-  const diff = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "-p", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", from, headSha, "--", ...paths]);
-  const stat = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "--stat", "--no-renames", from, headSha, "--", ...paths]);
-  if (diff === undefined || stat === undefined) return cantShow(paths);
-  return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+  const diff = treeDiff(root, from, headSha, paths, "patch");
+  if (!diff.ok) return { ...cantShow(paths), problem: diff.why, fix: diff.fix };
+  const stat = treeDiff(root, from, headSha, paths, "stat");
+  if (!stat.ok) return { ...cantShow(paths), problem: stat.why, fix: stat.fix };
+  return { files, stat: stat.out.trim(), digest: createHash("sha256").update(diff.out).digest("hex").slice(0, 16) };
 }
 
 /**

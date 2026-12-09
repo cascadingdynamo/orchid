@@ -1,6 +1,9 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
 import { fromGit } from "./reported-path.js";
+import { GIT_OUTPUT } from "../text/lines.js";
+/** How much a config read may print: past it the read fails, never "unset" (#322 review). */
+const CONFIG_LIMIT = 16 * 1024 * 1024;
 /** Variables that change which config or repository git reads beyond GIT_DIR and GIT_WORK_TREE: Orchid cannot follow them. */
 const UNFOLLOWED = /^GIT_(COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_PARAMETERS|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)$/;
 /**
@@ -123,10 +126,13 @@ function gitDirOf(w) {
  * repository's, else the owner's global config's. Orchid's git reads each as data: the repository's
  * through the hardened entry, which reads no global config (#317), so the global value is read on
  * its own (globalConfigValues), with the files it includes and the `includeIf` conditions that
- * match in the command's git folder.
+ * match in the command's git folder. `out` undefined is "not set", proven by git's own exit 1; a
+ * read git fails (a broken config file, a timeout, more output than CONFIG_LIMIT) or a place Orchid
+ * can't tell is not ok, never "not set" (#322 review).
  */
 export function agentConfig(w, key) {
-    return agentConfigValues(w, key, false).at(-1);
+    const r = agentConfigValues(w, key, false);
+    return r.ok ? { ok: true, out: r.out.at(-1) } : r;
 }
 /**
  * Every value of a config key the command's git would read, the global ones first, then the
@@ -138,13 +144,33 @@ export function agentConfigValues(w, key, all = true) {
     const k = configKey(key);
     const set = w.config.filter(([ck]) => ck === k).map(([, v]) => v);
     if (!all && set.length)
-        return [set.at(-1)];
+        return { ok: true, out: [set.at(-1)] };
     if (w.unknown || w.dir === undefined)
-        return [];
-    const raw = agentGitRaw(w, ["config", "--null", all ? "--get-all" : "--get", key]);
-    const stored = raw ? raw.split("\0").slice(0, -1) : [];
-    const global = globalConfigValues(key, gitDirOf(w));
+        return unreadable(key, "it works where Orchid can't tell");
+    let raw;
+    try {
+        raw = agentRepoGit([...w.args, "config", "--null", all ? "--get-all" : "--get", key], { cwd: w.dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: CONFIG_LIMIT });
+    }
+    catch (err) {
+        const e = err;
+        // 1: the key is not set; anything else, or 1 with a warning, is a failed read.
+        if (e.status !== 1 || e.signal || e.code || String(e.stderr ?? "").trim() || String(e.stdout ?? ""))
+            return unreadable(key, String(e.stderr ?? e.code ?? e.signal ?? err.message).trim().split(GIT_OUTPUT)[0]);
+        raw = "";
+    }
+    const stored = raw.split("\0").slice(0, -1);
+    const dir = gitDirOf(w);
+    if (dir === undefined)
+        return unreadable(key, "git could not name its git folder");
+    const global = globalConfigValues(key, dir);
+    if (global === undefined)
+        return unreadable(key, "git could not read the global config");
     if (!all)
-        return [stored.at(-1) ?? global.at(-1)].filter((v) => v !== undefined);
-    return [...global, ...stored, ...set];
+        return { ok: true, out: [stored.at(-1) ?? global.at(-1)].filter((v) => v !== undefined) };
+    return { ok: true, out: [...global, ...stored, ...set] };
 }
+const unreadable = (key, why) => ({
+    ok: false,
+    why: `Orchid could not read the git setting ${key} the command would use (${why})`,
+    fix: "Check the repository's git config (`git config --list --show-origin`), then run the command again.",
+});
