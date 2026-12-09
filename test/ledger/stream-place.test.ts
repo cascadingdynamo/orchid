@@ -219,18 +219,18 @@ const STREAM_WRITE = /\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE)\
 
 /**
  * Each write of the streams table in `source` that is not judged by the rule: the method holding it
- * must call this.requireClaim, unless the SQL sets the status alone (the owner watch's put-back).
+ * must ask it (this.requireClaim, or this.claimProblem where a refusal is reported, not thrown).
+ * No write is exempt: a status alone revives a merged or dropped stream (#374).
  */
 function unjudgedStreamWrites(source: string): string[] {
   const out: string[] = [];
   for (const m of source.matchAll(STREAM_WRITE)) {
     const line = source.slice(source.lastIndexOf("\n", m.index!) + 1, source.indexOf("\n", m.index!));
-    if (/SET status = \? WHERE id = \?/.test(line)) continue;
     const before = source.slice(0, m.index!);
     const method = [...before.matchAll(/^ {2}(?:private |static )?(\w+)\(/gm)].at(-1);
     const end = source.slice(m.index!).search(/^ {2}\}$/m);
     const body = source.slice(method?.index ?? 0, m.index! + (end < 0 ? 0 : end));
-    if (!/this\.requireClaim\(/.test(body)) out.push(`${method?.[1] ?? "?"}: ${line.trim()}`);
+    if (!/this\.(?:requireClaim|claimProblem)\(/.test(body)) out.push(`${method?.[1] ?? "?"}: ${line.trim()}`);
   }
   return out;
 }
@@ -249,6 +249,14 @@ describe("every write of a stream's branch or place goes through the rule (guard
     const cut = ledger.replace(/if \(claim\) this\.requireClaim\(claim, place\);/, "");
     expect(cut).not.toBe(ledger);
     expect(unjudgedStreamWrites(cut)).toHaveLength(1);
+    // The owner watch's put-back asks it too, in the same transaction as its write (#374).
+    expect(ledger).toMatch(/const refused = claim \? this\.claimProblem\(claim, place\) : undefined;\s*if \(refused\) \{[^]*?return[^]*?\}\s*this\.db\.prepare\("UPDATE streams SET status = \? WHERE id = \?"\)/);
+    // Mutation: a raw status write that can revive a stream, with no ask, is caught (no exemption for status alone).
+    const raw = ledger.replace(/const refused = claim \? this\.claimProblem\(claim, place\) : undefined;/, "const refused = undefined as string | undefined;");
+    expect(raw).not.toBe(ledger);
+    expect(unjudgedStreamWrites(raw)).toEqual([expect.stringMatching(/^restoreStreamStatus: .*UPDATE streams SET status = \? WHERE id = \?/)]);
+    const added = ledger.replace(/^ {2}\/\/ ---- the owner watch/m, '  reviveStream(id: string): void {\n    this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run("open", id);\n  }\n\n  // ---- the owner watch');
+    expect(unjudgedStreamWrites(added)).toEqual([expect.stringMatching(/^reviveStream: /)]);
   });
 
   it("no command judges a place's checked-out branch on its own: only the rule reads it, through gate-read, outside any write transaction", () => {

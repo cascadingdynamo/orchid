@@ -7,8 +7,9 @@ import { inWriteTransaction } from "./open.js";
 /**
  * The one place-and-branch rule for streams (#332; #317 class 5). Every write that sets a stream's
  * branch or place asks it: `stream open` before it makes anything on disk, and the ledger again
- * inside addStream's and updateStream's own transactions (the authority), so `stream update
- * --branch` and `--worktree` and any other path are judged the same way. A static guard
+ * inside addStream's, updateStream's and restoreStreamStatus's own transactions (the authority), so
+ * `stream update --branch` and `--worktree`, the owner watch's put-back of a merged or dropped stream
+ * (#374) and any other path are judged the same way. A static guard
  * (test/ledger/stream-place.test.ts) holds every ledger write of a stream's branch or worktree to it.
  *
  * What git says about a place is read first, by readPlace, before any write transaction opens: no
