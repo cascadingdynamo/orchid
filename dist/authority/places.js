@@ -17,7 +17,7 @@ export function projectPlaces(root) {
     try {
         // One command asks many times (every option, every config path): git is asked again only when
         // what its listing reads changed (worktreeListStamp).
-        places.push(...worktreeLists.get(root, () => worktreeListStamp(root), () => parseWorktreePorcelain(execGit(["-C", root, ...WORKTREE_LIST], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })).map((w) => w.path)));
+        places.push(...worktreeLists.get(root, () => worktreeListStamp(root), () => listedPlaces(execGit(["-C", root, ...WORKTREE_LIST], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }))));
     }
     catch {
         // Not a git repository: only the root.
@@ -28,6 +28,15 @@ export function projectPlaces(root) {
     const main = places[1] ?? root;
     places.push(...placesIn(main, "worktrees"), ...placesIn(main, "checks"));
     return places;
+}
+/**
+ * The worktree paths in `git worktree list --porcelain -z` output, each in the one spelling the
+ * resolver gives (real()): git on Windows writes `C:/Users/...` and may keep an 8.3 short name,
+ * where every other path Orchid holds is `C:\Users\...` in its long form. A path the resolver
+ * refuses is kept as git wrote it; insidePlaces refuses it as a place all the same.
+ */
+export function listedPlaces(output) {
+    return parseWorktreePorcelain(output).map((w) => tryReal(w.path) ?? w.path);
 }
 /**
  * The worktree paths `git worktree list` gives, per project root (#324; #317 class 3). The answer
