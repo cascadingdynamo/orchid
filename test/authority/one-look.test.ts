@@ -198,4 +198,58 @@ describe("one decision reads each path once (#442)", () => {
     expect(real(x)).toBe(path.join(p, ".claude"));
     expect(oneLook(() => real(path.join(x, "settings.json")))).toBe(path.join(p, ".claude", "settings.json"));
   });
+
+  /**
+   * The look is keyed on the exact path (#450 review): a key that folds two paths into one (letter case,
+   * as pathKey does on macOS and Windows, or only the last name) answers for one path with what another
+   * read, and judges a write through a link by where a different link leads.
+   */
+  it("keeps paths that differ only in letter case apart, where the file system does", () => {
+    const p = project();
+    writeFileSync(path.join(p, "case-probe"), "");
+    let caseSensitive = true;
+    try {
+      writeFileSync(path.join(p, "CASE-PROBE"), "", { flag: "wx" });
+    } catch {
+      caseSensitive = false;
+    }
+    if (!caseSensitive) return; // Two names that differ only in case are one file here: nothing to keep apart.
+    symlinkSync("docs", path.join(p, "x"));
+    symlinkSync(".claude", path.join(p, "X"));
+    for (const command of ["cp a.md x/settings.json && cp a.md X/settings.json", "cp a.md X/settings.json && cp a.md x/settings.json"]) {
+      for (const role of ["orchestrator", "worker"] as Role[]) expect(hook(command, p, role), `hook, ${role}: ${command}`).toBeTruthy();
+      for (const { role, ctx } of contexts(p)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${ctx.restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
+    }
+    expect(oneLook(() => [real(path.join(p, "x")), real(path.join(p, "X"))])).toEqual([path.join(p, "docs"), path.join(p, ".claude")]);
+  });
+
+  it("keeps links of the same name in different folders apart", () => {
+    const p = project();
+    for (const d of ["d1", "d2"]) mkdirSync(path.join(p, d));
+    symlinkSync("../docs", path.join(p, "d1", "k"));
+    symlinkSync("../.claude", path.join(p, "d2", "k"));
+    for (const command of ["cp a.md d1/k/settings.json && cp a.md d2/k/settings.json", "cp a.md d2/k/settings.json && cp a.md d1/k/settings.json"]) {
+      for (const role of ["orchestrator", "worker"] as Role[]) expect(hook(command, p, role), `hook, ${role}: ${command}`).toBeTruthy();
+      for (const { role, ctx } of contexts(p)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${ctx.restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
+    }
+  });
+
+  it("resolves every path inside one look as it does outside one", () => {
+    const p = project();
+    for (const d of ["d1", "d2"]) mkdirSync(path.join(p, d));
+    symlinkSync("../docs", path.join(p, "d1", "k"));
+    symlinkSync("../.claude", path.join(p, "d2", "k"));
+    const names = ["lc", "lc/settings.json", "rr", "kit/cl", "kit/cl/settings.json", "o", "oa", "o/k", "out/a/b/rc", "out/a/b/rc/settings.json", "d1/k", "d2/k", "d1/k/x", "d2/k/settings.json", "docs", "nope/deeper", "sub/deeper/../../ROADMAP.md"];
+    try {
+      writeFileSync(path.join(p, "LC"), "", { flag: "wx" });
+      names.push("LC", "Lc", "lC/settings.json");
+    } catch {
+      // A file system that ignores case: lc and LC are one name.
+    }
+    const paths = names.map((n) => path.join(p, n));
+    const alone = paths.map((q) => real(q));
+    // In one look, in this order and reversed, every answer is the one read alone.
+    expect(oneLook(() => paths.map((q) => real(q)))).toEqual(alone);
+    expect(oneLook(() => [...paths].reverse().map((q) => real(q))).reverse()).toEqual(alone);
+  });
 });
