@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { budget } from "../time-budget.js";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -50,7 +51,7 @@ describe("the fresh orchestrator's prompt stays bounded as history grows (#247)"
     }
     expect(time.largePrompt).toBeLessThan(time.smallPrompt * 3 + 25);
     expect(time.largeSnapshot).toBeLessThan(time.smallSnapshot * 3 + 25);
-  }, 300_000);
+  }, budget(300_000, "builds the prompt from ledgers of 50 and 5,000 finished tasks"));
 });
 
 /**
@@ -68,5 +69,5 @@ describe.runIf(sizes)("prompt size measurement (#247)", () => {
     });
     const table = ["| history tasks | prompt tokens | prompt chars | buildOrchestratorPrompt | snapshot() |", "|---|---|---|---|---|", ...rows].join("\n");
     writeFileSync(process.env.CONTEXT_MEASURE_OUT ?? path.join(os.tmpdir(), "orchid-prompt-size.md"), table + "\n");
-  }, 3_600_000);
+  }, budget(3_600_000, "a report run by hand over many history sizes, skipped in the suite"));
 });

@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -63,7 +64,7 @@ describe("saving a secrets file while a sandbox hides it (#303)", () => {
     const seen = await readAfterSave(file, () => writePrivateFile(file, "ORCHID_GITHUB_TOKEN=rotated_FAKE_for_tests_only\n", { folder: "as-is" }));
     expect(seen).toContain("done");
     expect(seen).not.toContain("FAKE");
-  }, 30_000);
+  }, budget(30_000, "starts a real OS sandbox around a node process"));
 
   // The control: the old temp-and-rename write unhides it, so the test above can tell.
   it("would be unhidden by a rename onto the file", async (ctx) => {
@@ -78,7 +79,7 @@ describe("saving a secrets file while a sandbox hides it (#303)", () => {
       renameSync(tmp, file);
     });
     expect(seen).toContain("rotated_FAKE_for_tests_only");
-  }, 30_000);
+  }, budget(30_000, "starts a real OS sandbox around a node process"));
 
   // #303 review (rounds 3 and 4): for a read-deny path that is not there when a sandbox starts, the
   // runtime mounts nothing, so a file made there later is readable in that sandbox. supervise makes
@@ -96,12 +97,12 @@ describe("saving a secrets file while a sandbox hides it (#303)", () => {
     const seen = await savedWhenAbsentAtStart(true);
     expect(seen).toContain("done");
     expect(seen).not.toContain("FAKE");
-  }, 30_000);
+  }, budget(30_000, "starts a real OS sandbox around a node process"));
 
   // The control: a file first made while the sandbox runs is not masked there.
   it("would let a running sandbox read a file first made after it started", async (ctx) => {
     if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
     const seen = await savedWhenAbsentAtStart(false);
     expect(seen).toContain("created_FAKE_for_tests_only");
-  }, 30_000);
+  }, budget(30_000, "starts a real OS sandbox around a node process"));
 });

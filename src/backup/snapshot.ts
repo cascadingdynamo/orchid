@@ -516,13 +516,31 @@ export function snapshotKeys(root: string): string[] {
   }
 }
 
-/** What a snapshot holds that its HEAD does not: modified (M), deleted (D) and new, never committed (A). */
+/**
+ * What a snapshot holds that its HEAD does not: modified (M), deleted (D) and new, never committed (A).
+ *
+ * A file whose only difference is CR at the ends of its lines is not a change (#320). A checkout
+ * with core.autocrlf (Git for Windows' default) or an `eol=crlf` attribute writes LF blobs to disk
+ * as CRLF; the snapshot stores the bytes on disk exactly (bgit has no autocrlf), so every such file
+ * differed from HEAD, and the delete checks asked about places nobody had touched, listing files
+ * nobody edited. The worktree's own git calls those files clean. Line endings are compared away the
+ * same way on every host, so a change of line endings alone is never reported, whoever made it;
+ * what is stored is not touched. A binary file, or a mode change, still counts.
+ */
 export function snapshotChanges(root: string, commit: string): { path: string; status: "M" | "D" | "A" }[] {
-  // One git: against its parent, or (--root) every file added when it has none.
-  const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "--root", commit]);
-  return (out ? out.split(GIT_OUTPUT) : []).map((l) => {
-    const [s, p] = l.split("\t");
-    return { path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A" };
+  // One git: against its parent, or (--root) every file added when it has none. A recent git leaves a
+  // file whose lines differ only by a CR at their end out of the list itself; an older one lists it
+  // with 0 lines added and 0 removed in --numstat, and it is left out here.
+  const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--raw", "--numstat", "--ignore-cr-at-eol", "--root", commit]);
+  const lines = out ? out.split(GIT_OUTPUT) : [];
+  const unchangedLines = new Set(lines.filter((l) => /^0\t0\t/.test(l)).map((l) => l.slice(4)));
+  return lines.flatMap((l) => {
+    // ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
+    const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) (\S+)\t(.*)$/.exec(l);
+    if (!m) return [];
+    const [, oldMode, newMode, oldBlob, newBlob, s, p] = m;
+    if (s === "M" && oldMode === newMode && oldBlob !== newBlob && unchangedLines.has(p!)) return [];
+    return [{ path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A" }];
   });
 }
 

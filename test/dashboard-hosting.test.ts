@@ -173,22 +173,33 @@ describe("hosted dashboard: through a proxy", () => {
     expect(r.headers["set-cookie"]![0]).toMatch(/HttpOnly/);
   });
 
+  // Counted, not timed (#218): at a load of about 40 the flood took longer to send than any fixed
+  // time allowed, and "answered within 400 ms" failed with 7 of 18. The held answers are held for
+  // a minute, so anything answered before they are let go was answered unheld.
   it("during a flood of parallel wrong keys, holds at most 32 answers and lets the right key in at once", async () => {
-    const base = 400;
-    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: base });
-    const t0 = Date.now();
-    const flood = Array.from({ length: WRONG_KEY_HELD + 18 }, () => signIn("127.0.0.1", port, "nope", proxied(port)).then((r) => ({ r, ms: Date.now() - t0 })));
-    // Let the flood reach the server, then sign in while its answers are held.
-    await new Promise((r) => setTimeout(r, 100));
-    const t1 = Date.now();
+    const wrongKeys = new WrongKeys(Date.now, 60_000);
+    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeys });
+    let answered = 0;
+    const flood = Array.from({ length: WRONG_KEY_HELD + 18 }, () =>
+      signIn("127.0.0.1", port, "nope", proxied(port)).then((r) => {
+        answered++;
+        return r;
+      }),
+    );
+    // Every request past the cap comes back unheld while the 32 stay held (the test's timeout is the deadline).
+    while (answered < 18 || wrongKeys.holding < WRONG_KEY_HELD) await new Promise((r) => setTimeout(r, 10));
+    expect(answered).toBe(18);
+    expect(wrongKeys.holding).toBe(WRONG_KEY_HELD);
+    // The right key is answered while all 32 are still held: it waits behind none of them.
     const right = await signIn("127.0.0.1", port, KEY, proxied(port));
     expect(right.headers.location).toBe("/");
-    expect(Date.now() - t1).toBeLessThan(base);
+    expect(wrongKeys.holding).toBe(WRONG_KEY_HELD);
+    expect(answered).toBe(18);
+    // Ending the holds (as closing the page does) lets them go: every one was a wrong key's answer.
+    wrongKeys.stop();
     const done = await Promise.all(flood);
-    expect(done.every((d) => d.r.headers.location === "/login?n=wrong")).toBe(true);
-    // The ones past the cap came back unheld, before any held one could.
-    expect(done.filter((d) => d.ms < base).length).toBeGreaterThanOrEqual(18);
-  }, 30_000);
+    expect(done.every((r) => r.headers.location === "/login?n=wrong")).toBe(true);
+  });
 
   it("holds a wrong key's answer, longer each time; a right key's is not held", async () => {
     const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: 200 });

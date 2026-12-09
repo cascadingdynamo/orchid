@@ -15,22 +15,46 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.os }} · Node ${{ matrix.node }}
+    name: ${{ matrix.os }} · Node ${{ matrix.node }}${{ matrix.shards > 1 && format(' · part {0} of {1}', matrix.shard, matrix.shards) || '' }}
     runs-on: ${{ matrix.os }}
-    # Windows runs the suite and `npm pack` several times slower (Node 22 hit 20 minutes in npm pack).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 35 || 20 }}
+    # Each job's budget. The last step fails a job that used more than 75% of it (#336), so drift is
+    # caught on a green run instead of when a job is cancelled at the limit.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: ["22", "24", "26"]
-        # macOS runners are slower: the oldest and newest supported Node are enough.
+        # Windows runs the suite in two parts on two runners (#336). Measured on main (2026-12-09,
+        # five runs): one Windows job took 1053-1466 s of its 35 minutes; its test files add up to
+        # about 3,600 s, and merge.test.ts alone takes 400-580 s. Split by vitest --shard, the
+        # parts hold about 1,600 s and 2,000 s of files. Linux takes 140-210 s, macOS 360-600 s.
+        shard: [1, 2]
+        exclude:
+          - os: ubuntu-latest
+            shard: 2
         include:
+          - os: ubuntu-latest
+            shards: 1
+            timeout: 20
+          - os: windows-latest
+            shards: 2
+            timeout: 30
+          # macOS runners are slower: the oldest and newest supported Node are enough.
           - os: macos-latest
             node: "22"
+            shard: 1
+            shards: 1
+            timeout: 20
           - os: macos-latest
             node: "26"
+            shard: 1
+            shards: 1
+            timeout: 20
     steps:
+      - name: Note when the job started
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -50,21 +74,27 @@ jobs:
         run: |
           sudo apt-get install -y -qq bubblewrap socat ripgrep || (sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep)
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      - run: npm test -- --shard=${{ matrix.shard }}/${{ matrix.shards }} --reporter=default --reporter=json --outputFile.json=vitest-report.json
         env:
           # Linux and macOS must run the real sandbox test: it fails, never skips, where it cannot.
           VITEST_ORCHID_REQUIRE_REAL_SANDBOX: ${{ matrix.os != 'windows-latest' && '1' || '' }}
-      # Windows has a larger per-test budget (vitest.config.ts): list the slowest tests, so growth
-      # stays visible instead of hiding under the budget.
+      # The slowest files and tests of this run, so growth stays visible before a budget is reached
+      # (test/time-budget.ts; a test past 75% of its budget fails on its own).
       - name: Slowest tests
-        if: always() && matrix.os == 'windows-latest'
+        if: always()
         shell: bash
         run: |
+          [ -f vitest-report.json ] || exit 0
           node -e '
             const r = require("./vitest-report.json");
-            const all = r.testResults.flatMap((f) => f.assertionResults.map((t) => ({ ms: t.duration ?? 0, name: f.name.replace(/^.*[\\/]test[\\/]/, "test/") + " > " + t.fullName })));
+            const short = (n) => n.replace(/^.*[\\/]test[\\/]/, "test/").replace(/\\/g, "/");
+            const files = r.testResults.map((f) => ({ ms: (f.endTime ?? 0) - (f.startTime ?? 0), name: short(f.name) })).sort((a, b) => b.ms - a.ms);
+            console.log("Slowest files:");
+            for (const f of files.slice(0, 10)) console.log(String(Math.round(f.ms / 1000)).padStart(5) + " s  " + f.name);
+            const all = r.testResults.flatMap((f) => f.assertionResults.map((t) => ({ ms: t.duration ?? 0, name: short(f.name) + " > " + t.fullName })));
             all.sort((a, b) => b.ms - a.ms);
-            for (const t of all.slice(0, 15)) console.log(String(Math.round(t.ms / 1000)).padStart(4) + " s  " + t.name);
+            console.log("Slowest tests:");
+            for (const t of all.slice(0, 15)) console.log(String(Math.round(t.ms / 1000)).padStart(5) + " s  " + t.name);
           '
       - name: dist/ matches src/ (it is committed so git installs need no build)
         if: matrix.os == 'ubuntu-latest'
@@ -77,6 +107,7 @@ jobs:
             exit 1
           fi
       - name: Install the packed CLI like a user would, and run it
+        if: matrix.shard == 1
         shell: bash
         run: |
           npm pack --silent > pack.txt
@@ -87,6 +118,43 @@ jobs:
           "$bin/orchid" --version 2> err.txt
           "$bin/orchid" --help > /dev/null 2>> err.txt
           if [ -s err.txt ]; then echo "orchid wrote to stderr:"; cat err.txt; exit 1; fi
+      - name: The job used at most 75% of its ${{ matrix.timeout }} minutes
+        if: always()
+        shell: bash
+        run: |
+          used=$(( $(date +%s) - JOB_STARTED ))
+          limit=$(( ${{ matrix.timeout }} * 60 * 3 / 4 ))
+          echo "This job took ${used} s of its ${{ matrix.timeout }} minutes ($(( used * 100 / (${{ matrix.timeout }} * 60) ))%)."
+          if [ "$used" -gt "$limit" ]; then
+            echo "::error::This job took ${used} s, past 75% of its ${{ matrix.timeout }}-minute timeout (${limit} s). Find what grew in the Slowest tests step and make it cheaper, or split the job further (#336); raising timeout-minutes alone only moves the limit."
+            exit 1
+          fi
+
+  # The required checks name one job per Windows Node version; the suite runs there in parts
+  # (above). This is that one check: it passes only when every part of that version passed.
+  windows:
+    name: windows-latest · Node ${{ matrix.node }}
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24", "26"]
+    steps:
+      - name: Every part of the Windows Node ${{ matrix.node }} run passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: "windows-latest · Node ${{ matrix.node }} · part "
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
+            --jq '.jobs[] | select(.name | startswith(env.PREFIX)) | "\(.conclusion)\t\(.name)"' > parts.txt
+          cat parts.txt
+          if [ "$(wc -l < parts.txt)" -lt 2 ]; then echo "::error::Expected 2 parts for Windows Node ${{ matrix.node }}, found $(wc -l < parts.txt)."; exit 1; fi
+          if grep -qv '^success' parts.txt; then echo "::error::A part of the Windows Node ${{ matrix.node }} run did not pass."; exit 1; fi
 
   # The README's install line, run for the commit under test on a clean runner: no checkout,
   # no npm ci, just `npm install -g github:<repo>#<sha>`, then `orchid --version` on PATH.

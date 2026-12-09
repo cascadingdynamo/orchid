@@ -1,4 +1,5 @@
 import os from "node:os";
+import { budget } from "../time-budget.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
@@ -225,7 +226,7 @@ describe("JobQueue", () => {
       const q = testQueue(file, { probe: new FakeProbe() });
       expect(q.peakMb("test")).toBeUndefined();
       q.close();
-    }, 30_000);
+    }, budget(30_000, "starts many node processes that open one jobs.db at once"));
 
     it("does not hold a job for another pool's running job", () => {
       const { q, probe } = queue();

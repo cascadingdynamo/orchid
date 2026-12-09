@@ -8,7 +8,7 @@ import { defaultJobsDbPath } from "../../src/jobs/queue.js";
 import { orchidEnvFile } from "../../src/setup/env.js";
 import { accountFromEnv, defaultAccountDbPath } from "../../src/streams/account.js";
 import { updateStateFile } from "../../src/update/update.js";
-import { canonical, isProtected, mainCheckout, PROTECTED_VAR, REAL_HOME_VAR, SANDBOX_VAR } from "../global-setup.js";
+import { canonical, isProtected, machineStateFolder, mainCheckout, PROTECTED_VAR, REAL_HOME_VAR, SANDBOX_VAR } from "../global-setup.js";
 
 /**
  * What every test file sees, whatever the parent process had set (bug #3). This file runs in the
@@ -37,7 +37,10 @@ describe("test environment isolation", () => {
 
   it("resolves them inside the sandbox even from a bare env object, as runCli tests pass one", async () => {
     const sandbox = process.env[SANDBOX_VAR]!;
-    expect(os.homedir()).toBe(path.join(sandbox, "home"));
+    // This file's own machine state, inside the sandbox (#354).
+    const state = machineStateFolder(sandbox, process.env);
+    expect(state.startsWith(sandbox + path.sep), state).toBe(true);
+    expect(os.homedir()).toBe(path.join(state, "home"));
     for (const env of [{}, { PATH: process.env.PATH }]) {
       for (const file of [defaultAccountDbPath(env), defaultJobsDbPath(env), orchidEnvFile(env), updateStateFile(env)]) {
         expect(file.startsWith(sandbox + path.sep), file).toBe(true);
@@ -48,7 +51,7 @@ describe("test environment isolation", () => {
     const out: string[] = [];
     const code = await runCli(["run", "--queue", "--json"], { cwd: process.cwd(), env: { PATH: process.env.PATH }, out: (t) => out.push(t), err: (t) => out.push(t) });
     expect(code, out.join("\n")).toBe(0);
-    expect(existsSync(path.join(sandbox, "home", ".local", "state", "orchid", "jobs.db"))).toBe(true);
+    expect(existsSync(path.join(state, "home", ".local", "state", "orchid", "jobs.db"))).toBe(true);
   });
 
   it("refuses to open a database at the real state path or in the real project's ledger", () => {

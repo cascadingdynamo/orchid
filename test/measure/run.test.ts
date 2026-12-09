@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { budget } from "../time-budget.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { copyTree, gradeEnv, runTest, tapCounts } from "../../src/measure/grade.js";
@@ -70,7 +71,7 @@ describe("task fixtures", () => {
     expect(g.verified).toBe(false);
     expect(g.hidden.failed).toBeGreaterThan(0);
     if (g.regression) expect(g.regression).toMatchObject({ exit: 0, failed: 0 });
-  }, 60_000);
+  }, budget(60_000, "runs a measured arm: a starter project's install and hidden test"));
 });
 
 describe("prepareRun", () => {
@@ -152,7 +153,7 @@ describe("collectRun", () => {
     const stored = readFileSync(path.join(runDir, "run.json"), "utf8");
     expect(stored).not.toMatch(/SECRET/);
     expect(readRun(runDir)).toEqual(JSON.parse(JSON.stringify(run)));
-  }, 60_000);
+  }, budget(60_000, "runs a measured arm: a starter project's install and hidden test"));
 
   it("records that a transcript named the hidden tests, and only that", async () => {
     const tasks = tinyTask();
@@ -163,7 +164,7 @@ describe("collectRun", () => {
     const run = await collectRun(runDir, { tasksDir: tasks, projectsDir: path.join(tempDir(), "none"), transcripts: [peek] });
     expect(run.metrics!.hiddenTestsSeen).toBe(true);
     expect(readFileSync(path.join(runDir, "run.json"), "utf8")).not.toMatch(/SECRET|cat /);
-  }, 60_000);
+  }, budget(60_000, "runs a measured arm: a starter project's install and hidden test"));
 
   it("with a ledger: refuses until the arm is stopped; then owner interventions come from it, and its agents' sessions are found anywhere", async () => {
     const tasks = tinyTask();
@@ -189,7 +190,7 @@ describe("collectRun", () => {
     expect(m.grade.verified).toBe(false);
     expect(m.grade.rework).toEqual({ rework: 0, total: 0 });
     expect(JSON.stringify(run)).not.toMatch(/SECRET/);
-  }, 60_000);
+  }, budget(60_000, "runs a measured arm: a starter project's install and hidden test"));
 
   it("refuses a run.json whose task or arm is not a plain id", async () => {
     const tasks = tinyTask();
@@ -248,7 +249,7 @@ describe("grading sandbox", () => {
     expect(r).toMatchObject({ exit: null, timedOut: true });
     await new Promise((res) => setTimeout(res, 2000));
     expect(existsSync(proof)).toBe(false);
-  }, 15_000);
+  }, budget(15_000, "waits for a command's timeout to kill its process group"));
 });
 
 describe("tapCounts", () => {

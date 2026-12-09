@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -168,7 +169,7 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     expect(Object.keys(CASES).sort()).toEqual(Object.keys(IN_PLACE).sort());
   });
 
-  it("runs every subcommand Orchid's source names there with no hostile program firing, or refuses it", { timeout: 300_000 }, () => {
+  it("runs every subcommand Orchid's source names there with no hostile program firing, or refuses it", { timeout: budget(300_000, "runs every git subcommand Orchid names inside a hostile nested repository") }, () => {
     const { root, place, stir, hits } = hostileFixture();
     const subs = new Set([...subcommandsInSource(), ...Object.keys(CASES)]);
     // The guard reads the source: it must find what Orchid runs.
@@ -240,7 +241,7 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     expect(out).not.toMatch(/nested|sub/);
   });
 
-  it("judges only the folder git works in: Orchid's library runs from inside a place (PR #283 round 5)", { timeout: 120_000 }, () => {
+  it("judges only the folder git works in: Orchid's library runs from inside a place (PR #283 round 5)", { timeout: budget(120_000, "runs Orchid's library from inside a place with a hostile nested repository") }, () => {
     const { root, place, stir, hits } = hostileFixture();
     const orchestrator = ensureOrchestratorPlace(root, "main", "origin");
     const ledger = testLedger(path.join(tempDir(), "orchid.db"));
