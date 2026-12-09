@@ -1,3 +1,4 @@
+import { hostname, networkInterfaces } from "node:os";
 import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
@@ -33,13 +34,76 @@ function refuseControl(u: string, what: string): void {
   if (CONTROL.test(u)) throw new Error(`Orchid uses no ${what} with a control character in it (${JSON.stringify(u)}): no real remote needs one, and git prints it so that it can read as something else (#317).`);
 }
 
+/** The host a network URL or an scp-like address names, lower case, without brackets, user or port. */
+function hostOf(u: string): string | undefined {
+  const net = /^[a-z+]+:\/\/(?:[^@/\\]*@)?(\[[^\]]*\]|[^/\\:?#]*)/i.exec(u);
+  const scp = net ? undefined : /^(?:[^@/\\:]+@)?(\[[^\]/\\]+\]|[^@/\\:]+):/.exec(u);
+  const h = (net ?? scp)?.[1];
+  if (h === undefined) return undefined;
+  return h.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+}
+
+/**
+ * An IPv4 address in any form `inet_aton` reads (what ssh and git resolve a host with): one to four
+ * parts, each decimal, octal (leading 0) or hex (0x), the last filling the remaining bytes. As a
+ * number, or undefined when `h` is not one.
+ */
+function ipv4(h: string): number | undefined {
+  const parts = h.split(".");
+  if (parts.length > 4 || parts.some((p) => !/^(0x[0-9a-f]*|0[0-7]*|[1-9][0-9]*)$/i.test(p))) return undefined;
+  const nums = parts.map((p) => (/^0x/i.test(p) ? parseInt(p.slice(2) || "0", 16) : /^0./.test(p) ? parseInt(p, 8) : Number(p)));
+  let out = 0;
+  for (let i = 0; i < nums.length - 1; i++) {
+    if (nums[i]! > 255) return undefined;
+    out = out * 256 + nums[i]!;
+  }
+  const rest = 4 - (nums.length - 1);
+  const last = nums.at(-1)!;
+  if (last >= 256 ** rest) return undefined;
+  return out * 256 ** rest + last;
+}
+
+/** This machine's own names and addresses: its host name (and its first label) and every interface's address. */
+function ownNames(): Set<string> {
+  const out = new Set<string>();
+  const name = hostname().toLowerCase().replace(/\.$/, "");
+  if (name) out.add(name).add(name.split(".")[0]!);
+  for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) out.add(a.address.toLowerCase().replace(/%.*$/, ""));
+  return out;
+}
+
+/**
+ * Whether `host` is this machine (#341): `localhost` and `*.localhost`, this machine's own name, a
+ * loopback or unspecified address (127/8 in every inet_aton form, 0.0.0.0, `::1`, `::`, their
+ * IPv4-mapped forms), and the address of any of its interfaces. A name that only DNS or the hosts
+ * file maps here is not caught: that needs a lookup (docs/decisions, "The daemon never acts
+ * through what agents control").
+ */
+export function isThisMachine(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "").replace(/\.$/, "");
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  const mapped = /^(?:0{0,4}:){0,5}(?:0{0,4}:)?ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h)?.[1] ?? /^::(\d+\.\d+\.\d+\.\d+)$/.exec(h)?.[1];
+  const v4 = ipv4(mapped ?? h);
+  if (v4 !== undefined && (v4 >>> 24 === 127 || v4 === 0)) return true;
+  if (/^[0:]*:0*1?$/.test(h) && h.includes(":")) return true;
+  return ownNames().has(h) || (v4 !== undefined && ownNames().has([v4 >>> 24, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255].join(".")));
+}
+
+/** Whether `u` uses a network transport (`scheme://host`, or ssh's `host:path`), whichever machine it reaches. */
+export function overNetwork(u: string): boolean {
+  return NETWORK.test(u) || SCP.test(u);
+}
+
 /**
  * Whether `u` is provably on another machine ("remote") or not ("local": on this machine, or
- * not known to be elsewhere). Throws for a URL with a control character.
+ * not known to be elsewhere). A network URL whose host is this machine is local (#341): its other
+ * side runs here. Throws for a URL with a control character.
  */
 export function judgeUrl(u: string): "local" | "remote" {
   refuseControl(u, "remote URL");
-  return NETWORK.test(u) || SCP.test(u) ? "remote" : "local";
+  if (!overNetwork(u)) return "local";
+  const host = hostOf(u);
+  return host === undefined || host === "" || isThisMachine(host) ? "local" : "remote";
 }
 
 /** Whether judgeUrl accepts `u`: for code that answers "not that remote" rather than throwing. */

@@ -25,7 +25,10 @@ describe("one way to run git", () => {
     // the options placedCwd checked.
     const text = readFileSync(path.join(SRC, "git", "daemon-git.ts"), "utf8");
     const unnamed: string[] = [];
-    for (const m of text.matchAll(/\b(spawnSync|execFileSync)\(\s*"git",/g)) {
+    const calls = [...text.matchAll(/\b(spawnSync|execFileSync)\(\s*gitProgram\(\),/g)];
+    // git by its absolute path (src/fs/program.ts, #237): every git started here.
+    expect(calls.length).toBeGreaterThan(10);
+    for (const m of calls) {
       // Not in a comment.
       if (/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", m.index) + 1, m.index))) continue;
       const call = text.slice(m.index, text.indexOf(";", m.index));
@@ -54,19 +57,18 @@ describe("one way to run git", () => {
   it("starts no program from a variable that could be git, except the calls listed with their reason", () => {
     const VARIABLE_PROGRAMS: Record<string, string[]> = {
       // The OS's opener for the dashboard link: open, xdg-open or cmd /c start.
-      "dashboard-link.ts": ["cmd"],
+      "dashboard-link.ts": ["program"],
       // The owner's job and check commands, through their shell.
       "jobs/exec.ts": ["posixShell("],
       "maintenance/health.ts": ["posixShell("],
       // The measured arm's command, the owner's.
-      "measure/grade.ts": ["cmd === \"node\" ? process.execPath : cmd!"],
+      "measure/grade.ts": ["cmd === \"node\" ? process.execPath : programPath(cmd!"],
       // whoami and icacls on Windows, each by its absolute path (moved here from setup/env.ts by #303).
       "setup/private-file.ts": ["cmd"],
       // The claude CLI, and which/where to find it.
-      "supervisor/auth.ts": ["claudePath", "cmd"],
-      "update/versions.ts": ["claudePath"],
+      "supervisor/auth.ts": ["program"],
       // The update's shell: git goes to spawnGit on the same line.
-      "update/update.ts": ["cmd"],
+      "update/update.ts": ["program"],
       // The keeper starts the daemon: node itself.
       "cli/app.ts": ["process.execPath"],
       // The share check's worker: Orchid's own scan script, forked with node (#288).
@@ -104,7 +106,8 @@ describe("one way to run git", () => {
           const first = m[2]!.trim();
           if (/^["'`]/.test(first)) {
             if (/^["'`](git|git\.exe)(["'`]|\s)/i.test(first)) problems.push(`${name}: ${fn}(${first}`);
-          } else if (!(VARIABLE_PROGRAMS[name] ?? []).includes(first)) problems.push(`${name}: ${fn}(${first} starts a program from a variable`);
+            // A program resolved to its absolute path (test/fs/program-guard.test.ts) is named, not a variable.
+          } else if (!/^(programPath|tryProgramPath|windowsProgram)\(/.test(first) && !(VARIABLE_PROGRAMS[name] ?? []).includes(first)) problems.push(`${name}: ${fn}(${first} starts a program from a variable`);
         }
       }
     }
@@ -196,8 +199,8 @@ describe("one hardened way into an agent's repository (#317)", () => {
     // A remote helper is a program git finds by the URL's scheme.
     expect(() => execGit(["-C", root, "ls-remote", "orchidtest::x"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'orchidtest' not allowed/);
     expect(() => execGit(["-C", root, "fetch", "-q", "ext::sh -c true"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'ext' not allowed/);
-    // Refused before any connection: no network.
-    expect(() => execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", "https://127.0.0.1:9/x.git"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'https' not allowed/);
+    // Refused before any connection: no network. (192.0.2.0/24 is reserved for documentation: never this machine.)
+    expect(() => execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", "https://192.0.2.1:9/x.git"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'https' not allowed/);
     // A local fetch still works.
     const other = tempRepo();
     execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", other, "HEAD"], { cwd: root, stdio: "pipe" });
@@ -218,7 +221,6 @@ describe("one hardened way into an agent's repository (#317)", () => {
       // The remote git would use when none is named.
       ["-C", root, "fetch", "-q"],
       ["-C", root, "pull", "-q"],
-      ["-C", root, "remote", "update"],
     ]) {
       expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
     }
@@ -229,6 +231,8 @@ describe("one hardened way into an agent's repository (#317)", () => {
     ]) {
       expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/pushInsteadOf/);
     }
+    // `remote update` is refused outright, whatever its remotes are (#341).
+    expect(() => execGit(["-C", root, "remote", "update"], { cwd: root, stdio: "pipe" })).toThrow(/runs no git remote update/);
     // A push URL only: the fetch URL is elsewhere.
     git(root, "remote", "add", "split", path.join(tempDir(), "x.git"));
     git(root, "remote", "set-url", "--push", "split", clone);

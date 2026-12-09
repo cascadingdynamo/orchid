@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -86,8 +87,14 @@ describe("a URL with a control character is refused wherever Orchid reads one (#
 });
 
 describe("a URL that is not provably on another machine is hardened, never run plain (#317)", () => {
+  it("judges a host that is this machine as local: its other side runs here (#341)", () => {
+    const own = hostname();
+    for (const u of ["localhost:/srv/r.git", "ssh://127.0.0.1/srv/r", "git://localhost/r", "ssh://git@[::1]:22/r", "[::1]:r", "https://127.1/r", "https://2130706433/r", "https://0x7f.0.0.1/r", "http://017700000001/r", "https://a.localhost/r", "ssh://[::ffff:127.0.0.1]/r", "https://0.0.0.0/r", "https://LOCALHOST./r", `ssh://${own}/r`, `${own}:r`]) expect(judgeUrl(u), u).toBe("local");
+    for (const u of ["https://128.0.0.1/r", "https://localhost.example/r", "ssh://192.0.2.1/r"]) expect(judgeUrl(u), u).toBe("remote");
+  });
+
   it("tells remote URLs from everything else", () => {
-    for (const u of ["https://github.com/o/r.git", "http://h/r", "ssh://git@h:22/r", "git://h/r", "git@github.com:o/r.git", "host.example:r.git", "[::1]:r"]) expect(judgeUrl(u), u).toBe("remote");
+    for (const u of ["https://github.com/o/r.git", "http://h/r", "ssh://git@h:22/r", "git://h/r", "git@github.com:o/r.git", "host.example:r.git", "[2001:db8::1]:r"]) expect(judgeUrl(u), u).toBe("remote");
     for (const u of ["/srv/r.git", "./r", "r", "file:///srv/r.git", "C:/r", "C:\\r", "orchidtest::x", "ext::sh -c true", "weird://h/r", "a/b:c", ""]) expect(judgeUrl(u), u).toBe("local");
   });
 

@@ -1,4 +1,5 @@
 import { query, type HookCallbackMatcher, type HookEvent, type Options, type PermissionMode, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { programPath } from "../fs/program.js";
 import { sandboxSupport, type SandboxSettings, type SandboxSupport } from "../authority/sandbox.js";
 import { skillNameOf } from "../skills/skills.js";
 import {
@@ -38,7 +39,8 @@ export function sdkOptions(options: StartOptions): Options {
   if (options.plugins?.length) sdkOptions.plugins = options.plugins.map((p) => ({ type: "local" as const, path: p }));
   if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
   if (options.model) sdkOptions.model = options.model;
-  if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
+  // By its absolute path (src/fs/program.ts): a bare `claude` (claudePath) is never found in the session's working folder (#237).
+  if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = programPath(options.claudeExecutable);
   if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
   if (options.tools) sdkOptions.tools = options.tools;
   // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
