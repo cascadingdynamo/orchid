@@ -30,7 +30,12 @@ The owner asked that Orchid decide it is done and stop. No new mechanism: when `
 finds nothing left, nothing is open and the forge confirms every ROADMAP task's issue is closed,
 Orchid enters Idle as the `roadmap done` variant ([guide](../guide/actors.md#maintenance-when-the-roadmap-is-done)).
 It applies this policy in code: fix-lane work (bug and security fixes, critical tasks) still
-starts, open PRs still land and release, and everything else is refused. Choices made building it:
+starts, open PRs still land and release, and everything else is refused.
+
+**Amended 2026-12-09** ([Working hours, and Maintenance](2026-12-09-working-hours-and-maintenance.md), #415):
+this variant is now called Maintenance, and fix-lane work goes through in two steps. A checking
+agent may reproduce any bug or security fix; the fix itself starts only once it is reproduced (or
+it is a forge issue whose repro gate requires that first). Choices made building it:
 
 - A ROADMAP task is a task of a roadmap phase or section, as the roadmap view counts them, less
   fix-lane tasks, so a fix filed under a milestone neither blocks entering nor ends the Idle.

@@ -120,10 +120,11 @@ terminal says it when it enters and at each start while it lasts.
 Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after-the-roadmap.md),
 this variant still lets fixes through:
 
-- Reproduced bug and security fixes run: a task with a recorded reproduction or an evidenced bug
-  (`--serves bug:<proof>`), and a bug or security issue from the forge, which its verifier must
-  reproduce before work starts. A fix-lane task with no issue and no proof, or one marked
-  critical without either, waits (#415). `orchid next` offers
+- Reproduced bug and security fixes run (#415), in two steps. For any bug or security fix (the
+  fix lane, and critical tasks) a checking agent may start and reproduce it; a fix with no issue
+  records its proof with `orchid task repro` too. The fix itself starts once it has a recorded
+  reproduction or an evidenced bug (`--serves bug:<proof>`), or is a bug or security issue from the
+  forge, whose verifier must reproduce it before work starts. `orchid next` offers
   them, and their streams, workers, task starts and fresh agents are allowed. A stream counts as
   a fix only when every task it names is one (its `--lane` does not decide), and a worker only
   when its `--task` is one. The same rule holds where the worker starts: `orchid agent start`

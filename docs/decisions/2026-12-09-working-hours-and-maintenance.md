@@ -30,11 +30,21 @@ Issue #415, with the owner's decisions of 2026-12-09.
 - **One formatter** (`idleStatus`) gives every display the reason and the next change, in
   `timeZone`. `timeZone` is now validated in `loadConfig`.
 - **Maintenance** is the name the owner sees for `by = "roadmap done"`. Nothing stored is renamed.
-- **Maintenance narrowed** (bug class: Maintenance lets through work that is not a reproduced bug).
-  It let any fix-lane task through, including one an agent's wording alone put there, and any task
-  marked critical. `maintenanceWork` is now the one rule every Maintenance gate asks: a recorded
-  reproduction, an evidenced bug (`--serves bug:`), or a bug or security issue from the forge,
-  whose repro gate still holds work until a verifier reproduces it.
+- **Maintenance narrowed, in two steps** (bug class: Maintenance lets through work that is not a
+  reproduced bug). It let any fix-lane task through, including one an agent's wording alone put
+  there, and any task marked critical. One predicate pair now decides both starting and ending it:
+  `maintenanceKeeps` (bug and security fixes: the fix lane and critical tasks) is the work that
+  stays in Maintenance rather than ending it, and for that work a checking agent (a verifier or
+  reproducer) may start (`maintenanceCheck`), so every such task can get its reproduction, an
+  issue or not (`orchid task repro` takes a proof for an issue-less fix). The fix itself starts only
+  under `maintenanceWork`: a recorded reproduction, an evidenced bug (`--serves bug:`), or a bug
+  or security issue from the forge, whose repro gate still holds work until a verifier reproduces it.
+- **Roadmap done is judged through the schedule's Idle.** `checkRoadmapDone` asks `nextWork` with
+  `throughHours`, so the schedule's own "wait" cannot hide that the roadmap is done, and
+  Maintenance replaces the working-hours Idle on the real path.
+- **The dashboard** shows the next change as the last badge of the health row ("Back Mon 09:00",
+  "Hours end 18:00", "Resumed until Mon 09:00"), updated on every refresh, read-only pages
+  included; the state button carries the reason in its accessible label.
 
 **Why.** The owner wants Orchid to develop only in the periods they set, to save subscription
 usage, without a new subsystem; and a scheduled Idle must never resume work the owner stopped.
