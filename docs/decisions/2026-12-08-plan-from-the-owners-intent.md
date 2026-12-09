@@ -185,3 +185,22 @@ Change, the goal is accepted in the owner's words and its tasks are asked one by
 can still be changed or dropped on its own afterwards. A first plan of three goals and fifteen
 tasks then needs three goal answers instead of eighteen piece answers.
 
+## Amended 2026-12-08: goal-less projects are not asked; a dropped goal frees its name (#211)
+
+- A project with no release goal that setup or adopt never asked (an existing one from before
+  #97) has open ROADMAP.md or TODO.md sections and no answer from the owner. The daemon does not
+  ask it the intent questions. Under the owner-interaction principle the owner approved in #285
+  (owner authority does not require constant owner involvement: no avoidable questions, nothing
+  waits on the owner unless a boundary requires it), a fresh set of questions here would only
+  restate what the roadmap the owner wrote already says. Instead those open sections stand for
+  the owner's intent: the first-plan prompt tells the orchestrator so, to draft pieces from them
+  keeping to what they say, and to ask and wait for nothing first. The piece questions (Accept,
+  Change or Drop: one per goal, covering the tasks it lists, and one per task asked on its own)
+  are the owner's check, so nothing becomes a goal or a
+  task without the owner's yes. The prompt waits only for intent questions that are open: never
+  for ones that were never asked or were cancelled. Setup and adopt still ask as before.
+- A goal piece the owner accepted kept the goal's name after the owner dropped the goal with
+  `goal drop`, so the goal could not be proposed again. An accepted piece whose goal is no longer
+  set now lets go of its name: proposing it again starts a new draft, in a new place in the
+  proposal order, asked like any other. No task can be proposed under it until it is accepted
+  again.

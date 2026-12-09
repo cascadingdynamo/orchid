@@ -66,7 +66,7 @@ describe("test environment isolation", () => {
     const holding = Object.entries(process.env).filter(([k, v]) => v === poison && k !== "VITEST_PROBE_POISON");
     expect(holding).toEqual([]);
     expect(() => new Database(poison)).toThrow(/Test isolation/);
-    // Tells isolation.test.ts this check ran rather than being skipped.
-    if (process.env.VITEST_PROBE_MARKER) writeFileSync(process.env.VITEST_PROBE_MARKER, "ran\n");
+    // Tells isolation.test.ts this check ran rather than being skipped, and where this run's sandbox was.
+    if (process.env.VITEST_PROBE_MARKER) writeFileSync(process.env.VITEST_PROBE_MARKER, process.env[SANDBOX_VAR]!);
   });
 });

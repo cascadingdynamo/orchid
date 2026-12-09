@@ -32,7 +32,10 @@ A project's first plan comes from you, not from what Orchid finds in the repo
   are listed in the question as input, and the first is recommended);
 - what is out of scope (Orchid writes it under the purpose in ROADMAP.md and plans no work for it).
 
-A project that already has release goals is not asked. From your answers the orchestrator
+A project that already has release goals is not asked. Nor is a project with no release goal
+that setup or adopt never asked: Orchid does not ask on its own. Its open ROADMAP.md or TODO.md
+sections stand for your intent, the orchestrator drafts from them, and each piece question below
+is your check. From your answers the orchestrator
 drafts the plan as pieces: release goals first, then the tasks under each
 (`orchid plan propose-goal` and `orchid plan propose-task`). Each piece is one question with
 three buttons, ⭐ **Accept**, **Change** and **Drop**, and a line saying why it recommends
@@ -62,6 +65,16 @@ refused when it is proposed; one whose question still can't be asked shows as fa
 `orchid plan`, with the reason, and the others are asked. Unanswered pieces stay drafts, and nothing starts work on
 them. `orchid plan` shows each piece and where it stands; the daemon applies your answers every
 minute (`orchid plan apply` does it now).
+
+An accepted task goes to the fix lane when the orchestrator drafted it with `--lane fix`, or when
+its own wording reads as a bug report ("Bug: ...", "fix the crash on export"), so a bug you asked
+to fix starts even when usage pacing opens only the fix lane. Neither its goal nor your answer
+about the next release decides the lane, since either can ask for a fix and features:
+when it is a bug report, the orchestrator is told to pass `--lane fix` on the fix task only. Once
+you accept a task, its lane is fixed: the orchestrator cannot move it, and a fix you accepted in
+the feature lane waits behind usage pacing (#310 is about letting you move it). `--lane` takes fix,
+feature, maintenance, or a lane in orchid.config.json's `lanes`. Orchid's own setup checks are never a task in front of your
+request ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)).
 
 ## The roadmap view
 

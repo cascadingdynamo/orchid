@@ -123,10 +123,13 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .requiredOption("--goal <name>", "the goal it serves")
     .option("--text <text>", "what it does, in a line")
     .option("--why <line>", "why you recommend accepting it, in a line")
-    .action((id: string, title: string, opts: { goal: string; text?: string; why?: string }) => {
-      const ledger = ctx.open().ledger;
+    .option("--lane <lane>", "fix or feature (default: fix when its own wording is a bug report, else feature)")
+    .action((id: string, title: string, opts: { goal: string; text?: string; why?: string; lane?: string }) => {
+      const project = ctx.open();
+      const ledger = project.ledger;
       drafter();
-      const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why }, who().actor);
+      const lanes = opts.lane ? loadConfig(project.paths.root).lanes : undefined;
+      const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why, lane: opts.lane, lanes }, who().actor);
       const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
       ctx.refresh();
       deps.out(out);

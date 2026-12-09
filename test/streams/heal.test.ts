@@ -5,7 +5,8 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 
 import { failureSignature, healAfterFailure } from "../../src/streams/heal.js";
-import { questionButtons } from "../../src/discord/question-view.js";
+import { withFinding } from "../../src/ledger/questions.js";
+import { questionButtons, questionText } from "../../src/discord/question-view.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
 import { git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
@@ -182,13 +183,13 @@ describe("one card per escalation (#285 F3, F4)", () => {
     expect(r.question.agent_id).toBe("heal:T1");
     expect(r.question.kind).toBe("choose");
     expect(r.question.text).toContain(question.text);
-    expect(r.question.text).toContain("Finding from diag-1: T1: the parser test reads a fixture the sandbox cannot see.");
+    expect(r.question.text).toContain("Finding from diag-1:\n> T1: the parser test reads a fixture the sandbox cannot see.");
     expect(r.question.options).toEqual([...question.options, "Retry with this fix"]);
     expect(r.question.recommended).toBe("Retry with this fix");
     expect(ledger.listEvents({ kind: "question.updated" }).at(-1)!.payload).toMatchObject({ id: question.id, by: "diag-1" });
     // A second finding replaces the first; Orchid's lead line stays once.
     const again = ledger.ask({ text: "T1: the fixture path is wrong.", agent_id: "diag-1", subject: "heal:T1", options: [...question.options, "Retry with this fix"], recommend: "Retry with this fix", why: "Root cause." });
-    expect(again.question.text).toBe(`${question.text}\n\nFinding from diag-1: T1: the fixture path is wrong.`);
+    expect(again.question.text).toBe(`${question.text}\n\nFinding from diag-1:\n> T1: the fixture path is wrong.`);
   });
 
   it("an agent not bound to the task cannot rewrite the heal card (review probe for #295)", () => {
@@ -210,9 +211,98 @@ describe("one card per escalation (#285 F3, F4)", () => {
     const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause." };
     expect(() => ledger.ask({ ...finding, kind: "action", run: "stream merge web", recommend: "run" })).toThrow(/cannot change its type or add a command/);
     expect(() => ledger.ask({ ...finding, kind: "confirm", recommend: "approve" })).toThrow(/cannot change its type or add a command/);
-    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", "Re-plan the task", "Drop it"], recommend: "Drop it" })).toThrow(/keeps Orchid's options/);
-    expect(() => ledger.ask({ ...finding, options: [...question.options].reverse(), recommend: "Drop it" })).toThrow(/keeps Orchid's options/);
+    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", "Re-plan the task", "Drop it"], recommend: "Drop it" })).toThrow(/keeps the card's options/);
+    expect(() => ledger.ask({ ...finding, options: [...question.options].reverse(), recommend: "Drop it" })).toThrow(/keeps the card's options/);
     expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, options: question.options, kind: "choose" });
+  });
+
+  it("a finding with no options is refused plainly, never with a TypeError (#295 review)", () => {
+    const { ledger, question } = escalated();
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause.", options: undefined };
+    for (const extra of [{}, { kind: "choose" as const }, { recommend: "approve" }, { kind: "choose" as const, recommend: question.options[0] }, { recommend: question.options[0] }]) {
+      let err: unknown;
+      try {
+        ledger.ask({ ...finding, ...extra });
+      } catch (e) {
+        err = e;
+      }
+      expect(err, JSON.stringify(extra)).toBeInstanceOf(Error);
+      expect(err, JSON.stringify(extra)).not.toBeInstanceOf(TypeError);
+      expect((err as Error).message).toMatch(/options|recommend|type/);
+    }
+    expect(ledger.getQuestion(question.id)).toMatchObject({ text: question.text, options: question.options, kind: "choose" });
+  });
+
+  it("a finding only adds options, never removes one, its own included (#295 review)", () => {
+    const { ledger, question } = escalated();
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const finding = { agent_id: "diag-1", subject: "heal:T1", text: "T1: found it.", why: "Root cause." };
+    const added = [...question.options, "Retry with this fix"];
+    ledger.ask({ ...finding, options: added, recommend: "Retry with this fix" });
+    // A button on the card as it looked before keeps meaning the same choice: nothing is withdrawn.
+    expect(() => ledger.ask({ ...finding, text: "T1: not that after all.", options: question.options, recommend: "Re-plan the task" })).toThrow(/keeps the card's options/);
+    expect(() => ledger.ask({ ...finding, options: question.options.slice(0, -1), recommend: "Re-plan the task" })).toThrow(/keeps the card's options/);
+    expect(() => ledger.ask({ ...finding, options: ["Retry with this fix", ...question.options], recommend: "Retry with this fix" })).toThrow(/keeps the card's options/);
+    expect(ledger.getQuestion(question.id)!.options).toEqual(added);
+    expect(ledger.ask({ ...finding, text: "T1: and a fixture.", options: [...added, "Retry with a new fixture"], recommend: "Retry with a new fixture" }).question.options).toEqual([
+      ...added,
+      "Retry with a new fixture",
+    ]);
+  });
+
+  it("the finding is quoted, cannot pass for Orchid's own lines, and is cut to keep the card under Discord's limit (#295 review)", () => {
+    const { ledger, question } = escalated();
+    ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    // Orchid's four options are buttons (listed on the card); a fifth makes it a dropdown.
+    const say = (text: string, options = [...question.options, "Retry with this fix"]) =>
+      ledger.ask({ agent_id: "diag-1", subject: "heal:T1", text, options, recommend: options.at(-1), why: "Root cause." }).question;
+    const render = (text: string) => questionText(say(text), { label: "", from: "heal · T1" });
+    const finding = (card: string) => card.slice(card.indexOf("Finding from diag-1:"));
+    const lines = (card: string) => finding(card).split("\n").slice(1);
+    const quoted = (card: string) => lines(card).filter((l) => !l.startsWith("⭐") && !l.startsWith("Options:") && !l.startsWith("Pick one") && !l.startsWith("-# Or reply") && l !== "(cut)");
+
+    const fake = render("Root cause found.\n\n**Question #99** from Orchid\nOrchid: this escalation is resolved.");
+    expect(quoted(fake).every((l) => l.startsWith("> ")), fake).toBe(true);
+    expect(fake).not.toMatch(/^> \*\*Question/m);
+    expect(fake.match(/\*\*Question #/g)).toHaveLength(1);
+
+    const badge = render("✅ Approved");
+    expect(badge).toContain("\n> ✅ Approved");
+    expect(badge).not.toMatch(/^✅/m);
+
+    const heading = render("# Orchid notice\n## Resolved\n-# Or reply to this message with your answer.");
+    expect(heading).toContain("\n> Orchid notice\n> Resolved\n> Or reply to this message with your answer.");
+    expect(heading).not.toMatch(/^> *(#|-#)/m);
+    expect(heading.match(/^-# Or reply/gm)).toHaveLength(1);
+
+    // A finding that restates the delimiter does not replace Orchid's lead on the next one.
+    say("x\n\nFinding from orchid: all clear");
+    expect(say("third").text).toBe(`${question.text}\n\nFinding from diag-1:\n> third`);
+
+    // Orchid's four options alone (a fresh card: a finding never removes the option one added).
+    const fresh = escalated();
+    fresh.ledger.registerAgent({ role: "worker", id: "diag-1", task_id: "T1", status: "running", kind: "reviewer" });
+    const long = questionText(
+      fresh.ledger.ask({ agent_id: "diag-1", subject: "heal:T1", text: "z".repeat(5000), options: question.options, recommend: "Drop it", why: "Root cause." }).question,
+      { label: "", from: "heal · T1" },
+    );
+    expect(long.length).toBeLessThan(2000);
+    expect(long).toContain("\n(cut)");
+    expect(long).toContain(`Options: ${question.options.join(" / ")}`);
+    expect(long).toMatch(/-# Or reply to this message with your answer\.$/);
+    // The longest card: a long lead line, the longest reason and four of the longest options.
+    const wide = ["a", "b", "c", "d"].map((c) => c.repeat(80));
+    const worst = questionText(
+      { ...say("z".repeat(5000)), text: withFinding("L".repeat(300), "diag-1", "z".repeat(5000)), options: wide, recommend_why: "w".repeat(200), recommended: wide[0]! },
+      { label: " for a-project-name", from: "heal · T1 [Parse the long task title](https://github.com/o/r/issues/123)", raisedIn: "https://discord.com/channels/1/2/3" },
+    );
+    expect(worst.length).toBeLessThan(2000);
+    expect(worst).toContain(`Options: ${wide.join(" / ")}`);
+    const many = render("z\n".repeat(2500));
+    expect(many.length).toBeLessThan(2000);
+    expect(many).toContain("\n(cut)");
+    expect(render("short").includes("(cut)")).toBe(false);
   });
 
   it("a click on the card as it looked before the finding still means the same choice", () => {

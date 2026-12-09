@@ -27,7 +27,9 @@ of these. On Windows, macOS or without /proc, the variables and the lock decide.
 Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
 tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
 its ledger agent id in front of every command a worker runs (the PreToolUse hook does it, and the
-supervisor's permission callback when the hook is not installed). Only an agent whose
+supervisor's permission callback when the hook is not installed). The hook also holds an Agent
+spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
+`[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
 `ORCHID_ROLE` is exactly `orchestrator` is the orchestrator; an agent with no role or any other
 role is a worker, never more. Independence checks (a verifier
 never verified its own work) use that agent, never the folder it runs in alone, and refuse a
@@ -89,8 +91,11 @@ Only your answers count. An agent's `orchid question answer` is refused, the led
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own
 name: `--agent` with one of Orchid's tags (`selfcheck:`, `closecheck:`, `plan:`, `landing:`,
-`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused, and an
-agent's question never rewrites one of Orchid's by restating it or sharing its subject.
+`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
+own name is never such a tag or a reserved name (`supervisor`, `owner`, `orchid`, `hook`,
+`github`, `daemon`): `ORCHID_ACTOR` set to one falls back to the plain `orchestrator` or `worker`,
+and `orchid agent register --id` refuses one. Orchid's tags come only from Orchid itself. An agent's question never
+rewrites one of Orchid's by restating it or sharing its subject.
 
 ## Files no agent edits
 

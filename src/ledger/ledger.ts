@@ -1,6 +1,6 @@
 import Database from "../db/sqlite.js";
-import { changeable, normalizeQuestion, noteable, planAsk, RepeatRefused, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
-import { requireOwner, type Actor } from "../authority/index.js";
+import { changeable, normalizeQuestion, noteable, planAsk, RepeatRefused, withFinding, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
+import { isReservedTag, RESERVED_NAMES, requireOwner, type Actor } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -49,8 +49,10 @@ export const AGENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 /** Why `id` is not an agent id, or undefined. */
 export function agentIdProblem(id: string): string | undefined {
-  if (AGENT_ID_PATTERN.test(id) && !id.includes("..")) return undefined;
-  return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
+  // Orchid's own askers ("heal:T7", "supervisor") are never an agent's id, whoever registers it (#317).
+  if (isReservedTag(id)) return `Agent id ${JSON.stringify(id.slice(0, 80))} is reserved for Orchid's own askers (an id with ":", ${RESERVED_NAMES.join(", ")}, or a name starting with "owner"). Pick a plain id, or leave out --id.`;
+  if (!AGENT_ID_PATTERN.test(id) || id.includes("..")) return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
+  return undefined;
 }
 
 export interface Task {
@@ -578,8 +580,9 @@ export class Ledger {
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
         const before = this.getQuestion(plan.id)!;
-        // A finding on Orchid's shared card keeps Orchid's lead line and says whose it is (#285 F3).
-        const text = plan.finding ? `${before.text.split("\n\nFinding from ")[0]}\n\nFinding from ${plan.finding}: ${q.text}` : q.text;
+        // A finding on Orchid's shared card keeps Orchid's lead line and options, quotes the finding
+        // and says whose it is (#285 F3).
+        const text = plan.finding ? withFinding(before.text, plan.finding, q.text) : q.text;
         this.db
           .prepare(
             "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?",
@@ -1088,7 +1091,13 @@ export function taskFromRow(row: TaskRow): Task {
 
 type RawStream = Omit<Stream, "owned_paths" | "depends_on"> & { owned_paths: string; depends_on: string };
 
-type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes" | "recommend_taken"> & { options: string; multi: number; action: string | null; notes: string; recommend_taken: number | null };
+type RawQuestion = Omit<Question, "options" | "multi" | "action" | "notes" | "recommend_taken"> & {
+  options: string;
+  multi: number;
+  action: string | null;
+  notes: string;
+  recommend_taken: number | null;
+};
 
 function parseQuestion(row: RawQuestion): Question {
   return {
