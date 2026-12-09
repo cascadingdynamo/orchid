@@ -18,8 +18,10 @@ a push). Those had to move out of the agent's shell, into the one process that h
 
 - **One socket per supervised project**, at `<project>/.orchid/run/agent.sock` (folder 0700,
   socket 0600; a named pipe on Windows), opened by the daemon before the orchestrator starts.
-  The session's environment carries `ORCHID_DAEMON_SOCKET` with its path; `agentSocketPath(root)`
-  in `src/daemon/rpc.ts` is the one place that names it.
+  The session's environment carries `ORCHID_DAEMON_SOCKET` with its path; `orchidSocketPath`
+  in `src/daemon/socket-path.ts` is the one place that names it. Since #304, a project whose
+  socket path would pass the host's limit (sun_path: 104 bytes on macOS, 108 on Linux) gets it in
+  a checked 0700 per-user folder in the temp folder, named by a hash of the project's real path.
 - **The CLI forwards.** With `ORCHID_DAEMON_SOCKET` set, `orchid` sends `{argv, cwd, identity}`
   (role, session, agent, task, whether it already holds a queue slot) and prints what comes back.
   It opens no ledger and calls no forge. Hooks are the exception: Claude Code runs them in its own

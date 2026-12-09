@@ -5,7 +5,7 @@ import { forgetSession, recordSession, sessionCacheDir, type SandboxPlan } from 
 import { samePlace } from "../authority/real-path.js";
 import type { OrchidConfig } from "../config.js";
 import { isClosedDbError } from "../db/ticks.js";
-import { workerSocketPath, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
+import { workerSocketPath, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
@@ -123,7 +123,7 @@ export interface WorkerSessionInfo {
   session: string;
   place: string;
   /** The socket the daemon serves it on, when it serves one. */
-  socket?: string;
+  socket?: SocketPath;
   /**
    * sandboxed, or restricted: no operating system sandbox (agentSandbox.required off where none
    * runs, as on native Windows), so nothing but Orchid's checks keeps it from other workers.
@@ -154,7 +154,7 @@ export interface WorkerPoolOptions {
   /** The environment Orchid's own files are resolved from, for the sandbox plan (#221). */
   ownEnv?: NodeJS.ProcessEnv;
   /** Serve a socket bound to one worker (src/daemon/rpc.ts). Without it the worker has no socket. */
-  serve?: (socket: string, bound: BoundIdentity) => Promise<AgentServer>;
+  serve?: (socket: SocketPath, bound: BoundIdentity) => Promise<AgentServer>;
   /**
    * How the worker session is answered and watched (the supervisor's sessionHooks): its permission
    * requests, its skills and its Bash output, judged against its own sandbox plan.
