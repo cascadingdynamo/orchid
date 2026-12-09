@@ -65,8 +65,9 @@ private folder, the secrets file, Orchid's machine state and the account and job
 sandboxed mode the read-deny list adds `~/.claude`, the daemon's mirrors, `.orchid/staging`,
 `.orchid/backup.git`, the host sockets of row K (Linux), `.orchid/run` (in a session started by
 `orchid supervise`, with only its own socket readable), and `agentSandbox.extraDenyRead`. It also
-adds the project's parent folder, which holds your other projects, but only when that parent is
-inside your home folder (not home itself) and doesn't hold the temp folder (src/authority/sandbox.ts).
+adds the project's parent folder, which holds your other projects, when that parent is inside
+your home folder, not home itself (judged as written and where links lead, so a folder of projects
+linked out of home isn't hidden), for the orchestrator and every worker (src/authority/sandbox.ts).
 Otherwise your other projects aren't hidden.
 
 | Mode | Guarantee | Enforced by | Known limits |
@@ -77,8 +78,10 @@ Otherwise your other projects aren't hidden.
 | Restricted | A command that names a credential path, as a word or a redirect target, is refused before it runs. This is the same in every mode. | check (`pathInCommand` with `credentialPath`) | Only names written on the command line are seen. The check can't see a name that a program computes, or reads from a file. On main before #230, `sort`, `wc` and `du --files0-from=<list>` and `grep -R` through a planted link run without asking (the decision was probed on main on 2026-12-09; #230 refuses them). Globs aren't judged on main: `cat ~/.netr[c]`, `cat ss*/id_x` and `cat link/*` run without asking (probed on main on 2026-12-09 with decoy names; [#226](https://github.com/cascadingdynamo/orchid/issues/226); #230 judges globs). An `agentSandbox.restricted.allow` entry for git runs even when the repository names programs for git to run ([#389](https://github.com/cascadingdynamo/orchid/issues/389)). The whole row needs `canUseTool` (see the preconditions; [#388](https://github.com/cascadingdynamo/orchid/issues/388)). Any command you approve, and any `agentSandbox.restricted.allow` entry, can read whatever your user can ([#365](https://github.com/cascadingdynamo/orchid/issues/365), [#376](https://github.com/cascadingdynamo/orchid/issues/376)). The check reads the disk before the command runs ([#280](https://github.com/cascadingdynamo/orchid/issues/280)). On native Windows, credential files in Windows-only places aren't on the list, such as a tool's login under `%APPDATA%` (gh keeps its own in `%APPDATA%\GitHub CLI`). So `cat` on them would run without asking (not verified on Windows). Windows' Credential Manager is reached only through a program off the short list, so that asks. |
 | Daemon | No agent session starts with Orchid's own named secret variables: the Discord token and webhook, the ntfy URL, the GitHub login variables, and API keys unless `allowApiBilling` is on. | code: one builder, `sessionEnv` (src/supervisor/session-env.ts), which removes only those names | Only those names are dropped. Any other secret in the daemon's environment, such as a token your login shell exports, passes through to agent sessions ([#391](https://github.com/cascadingdynamo/orchid/issues/391); whether an agent reading its own environment counts as reading a secret is [#335](https://github.com/cascadingdynamo/orchid/issues/335)). The daemon itself reads the secrets file and your logins, by design. Claude Code reads its own login outside the sandbox. |
 
-Tested today: the plan's lists are unit-tested (test/authority/sandbox-plan.test.ts). No test in
-CI reads a path on the credential list from inside a real sandbox.
+Tested today: the plan's lists are unit-tested (test/authority/sandbox-plan.test.ts).
+test/supervisor/workers-sandbox.test.ts reads a decoy in another project from a worker's and the
+orchestrator's real sandbox (#403). No test in CI reads a path on the credential list from inside
+a real sandbox.
 `scripts/sandbox-real-run.ts` does (`ls ~/.ssh`), but it needs a Claude login and isn't run in
 CI. The restricted check has unit tests.
 
@@ -131,13 +134,13 @@ state folders are checked only in the plan's unit tests.
 
 | Mode | Guarantee | Enforced by | Known limits |
 | --- | --- | --- | --- |
-| Linux, WSL2 | Under `orchid supervise`, a worker can connect to its own socket. It can't connect to the shared `agent.sock` or to another worker's socket. Host sockets that reach past the sandbox are hidden: the session and system bus, Docker, containerd, Podman, systemd's private socket, the ssh-agent folder, X11 and `/run/user/<uid>`. | kernel (`.orchid/run` on `denyRead`, with only the session's own socket on `allowRead`; `socketDenies()`) | On Linux the sandbox can't allow one Unix socket by path, so every socket not hidden by a read-deny is reachable. Without `orchid supervise`, workers are subagents in one session and share its socket. |
+| Linux, WSL2 | Under `orchid supervise`, a worker can connect to its own socket. It can't connect to the shared `agent.sock` or to another worker's socket. Host sockets that reach past the sandbox are hidden: the session and system bus, Docker, containerd, Podman, systemd's private socket, the ssh-agent folder, X11 and `/run/user/<uid>`. | kernel (`.orchid/run` on `denyRead`, with only the session's own socket on `allowRead`; `socketDenies()`) | On Linux the sandbox can't allow one Unix socket by path, so every socket not hidden by a read-deny is reachable. An ssh-agent socket directly in the temp folder (`SSH_AUTH_SOCK=/tmp/agent.N`) isn't hidden: its folder is the temp folder. Without `orchid supervise`, workers are subagents in one session and share its socket. |
 | macOS | As above. | kernel (Seatbelt; `allowUnixSockets` lists only the session's socket) | Without `orchid supervise`, as above. |
 | Restricted | None at the OS level. A worker can call the daemon on the shared socket, which is bound to the orchestrator's session, and so act as the orchestrator. It can also read another session's environment, key included. Native Windows' named pipes aren't a boundary either. | none | This is a known weaker row. Orchid's checks on file tools and commands are all that stand in the way. |
 | Daemon | A call acts as the session its socket is bound to, whatever role or agent it names. | code (identity from Orchid's records) | n/a |
 
 Tested today: test/supervisor/workers-sandbox.test.ts, in the real sandbox on Linux and macOS
-CI, with the translated config described in row P. It checks that a worker reaches its own socket and not another worker's or the shared one.
+CI, with the translated config described in row P. It checks that a worker reaches its own socket and not another worker's or the shared one, also with an `extraWrite` of home, and that the orchestrator can't reach a decoy ssh-agent socket in its temp folder (#408).
 
 ## N. Network allowlist
 
