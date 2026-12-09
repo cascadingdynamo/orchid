@@ -4,12 +4,12 @@
 
 ### Fixed
 
-- **db:** Every transaction goes through one counted entry point (#406) (82dab34)
-- **daemon:** Socket paths fit the host's limit (#387) (8440a30)
-- **jobs:** One rule decides whether Orchid runs on CI (#409) (516dffd)
-- Caches answer only while their inputs are unchanged (#324) (#369) (f2d5745)
-- **streams:** The owner watch revives a stream only by the place and branch rule (#400) (426446c)
-- **sandbox:** Workers can't read the owner's other projects (#408) (0b47023)
+- **sandbox:** Workers can't read the owner's other projects (#403)
+- **streams:** The owner watch revives a stream only by the place and branch rule (#374)
+- Caches answer only while their inputs are unchanged, and backup pruning can't race a snapshot (#324, #368)
+- **daemon:** Socket paths fit the host's limit (#304)
+- **db:** Every transaction goes through one counted entry point (#379)
+- **jobs:** One rule decides whether Orchid runs on CI (#402)
 
 ## 0.5.3 - 2026-12-09
 
