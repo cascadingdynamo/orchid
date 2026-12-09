@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
-import { handed, runnerCommands } from "../authority/writes.js";
+import { foundFolderWord, handed, runnerCommands } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
@@ -1174,8 +1174,13 @@ function runnerDecision(command, context, config) {
             else if (dynamic.some(Boolean))
                 why ??= `\`${words[0]}\` runs a command with a word bash rewrites, which Orchid can't judge as a command of its own. Write the command out.`;
             else
-                for (const run of found)
+                for (const run of found) {
+                    // Run from each found file's folder (round 28: -execdir, -okdir): a relative word names a place Orchid can't judge.
+                    const unplaced = run.cwd === "found" ? [{ text: run.program, source: globEscape(run.program) }, ...run.args].find((w, k) => foundFolderWord(w, k))?.text : undefined;
+                    if (unplaced !== undefined)
+                        why ??= `\`${words[0]}\` runs \`${run.program}\` from each found file's folder, which Orchid can't name before it runs, so \`${unplaced}\` may name any file there or above it. Use -exec instead, or write paths in full (absolute).`;
                     runs.push({ text: [run.program, ...run.args.map((a) => shellWord(a.source))].map((w, k) => (k === 0 ? shellWord(globEscape(w)) : w)).join(" "), dir: at.dir });
+                }
             return undefined;
         }, () => undefined);
     }

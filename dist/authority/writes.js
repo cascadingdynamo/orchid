@@ -220,7 +220,7 @@ function runnerWrites(program, args) {
             if (holdsEach(w) || (w.lands !== undefined && holdsEach(w.lands.source)))
                 return `\`${program} ${run.primary} ${run.words}\` writes {}, each file ${program} finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
             // The inner command's own marks (a link, round 20) come with its names.
-            out.push(run.unplaced ? { ...w, unplaced: true } : w);
+            out.push(run.cwd === "found" ? { ...w, unplaced: true } : w);
         }
     }
     return out;
@@ -246,7 +246,24 @@ export function runnerCommands(program, args) {
     if (!Object.hasOwn(RUN_READERS, name))
         return undefined;
     const read = RUN_READERS[name](args);
-    return typeof read === "string" ? read : read.runs.map((run) => ({ program: run.program, args: run.args }));
+    return typeof read === "string" ? read : read.runs.map((run) => ({ program: run.program, args: run.args, cwd: run.cwd }));
+}
+/**
+ * Whether a word of a command run from each found file's folder (round 28: -execdir, -okdir; FindRun.cwd
+ * "found") may name a place relative to that folder, which Orchid can't name before it runs: any word but
+ * `{}` itself (which -execdir makes `./name`), an absolute path, the program's bare name (k 0), and an
+ * option that holds no path (no `/`, and no relative value after `=`).
+ */
+export function foundFolderWord(word, k) {
+    if (word.text === "{}" && !word.made)
+        return false;
+    if (path.isAbsolute(word.text))
+        return false;
+    if (k === 0)
+        return word.text.includes("/");
+    if (word.text.startsWith("-"))
+        return word.text.includes("/") || (word.text.includes("=") && !path.isAbsolute(word.text.slice(word.text.indexOf("=") + 1)));
+    return true;
 }
 /**
  * A word a runner may put each entry it finds in (`{}`, `{}/x`, `a{}b`): THE test of one, for writes and
@@ -323,7 +340,7 @@ function fdRead(args) {
         return `\`fd ${word.text} ${inner.map((a) => a.text).join(" ")}\` names each file by a part of its path, which Orchid can't place. Use {} or name the files.`;
     const rest = inner.slice(1);
     const each = rest.some((a) => holdsEach(a)) ? rest : [...rest, { text: "{}", source: "{}" }];
-    return { prints: [], runs: [{ primary: word.text, program, args: each, words: [inner[0].text, ...each.map((a) => a.text)].join(" "), unplaced: false }] };
+    return { prints: [], runs: [{ primary: word.text, program, args: each, words: [inner[0].text, ...each.map((a) => a.text)].join(" "), cwd: "runner" }] };
 }
 /**
  * fd's: with a command (fdRead), every word before it but options, and where it searches when it is
@@ -388,7 +405,7 @@ function findRead(args) {
         const program = commandName(inner[0].text);
         if (RUNNERS.has(program) || mayExpand(inner[0].source))
             return `\`find ${t} ${inner[0].text}\` runs a command Orchid can't read from find's words, and it may write any file. Run the command on the files by name.`;
-        runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(" "), unplaced: t === "-execdir" || t === "-okdir" });
+        runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(" "), cwd: t === "-execdir" || t === "-okdir" ? "found" : "runner" });
     }
     return { prints, runs };
 }
@@ -649,7 +666,7 @@ export function programHardLinks(name, args) {
             const inner = programHardLinks(run.program, run.args);
             if (typeof inner === "string")
                 return inner;
-            out.push(...(run.unplaced ? inner.map((h) => ({ ...h, unplaced: true })) : inner));
+            out.push(...(run.cwd === "found" ? inner.map((h) => ({ ...h, unplaced: true })) : inner));
         }
         return out;
     }
