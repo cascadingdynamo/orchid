@@ -402,7 +402,14 @@ between two checks is still seen:
   acts. One the daemon did not run itself (from Discord) is forged: the tasks and streams it names
   go back to their status, a task it created out of the inbox goes back to the inbox, and what
   cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
-  with how to undo it.
+  with how to undo it. A merged or dropped stream is put back unless another live stream (or a
+  `stream open` still making its place) now has its branch or its place (the same folder, or one its
+  place lies inside). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
+  once, naming both streams and the branch or place: for example "x stays dropped because y now
+  works on branch orchid/w. To bring x back, finish or drop y, then run `orchid stream update x
+  --status open`." Nothing else stops a put-back: which branch the stream's own place has checked
+  out (another, none while a rebase runs, or one git cannot read) does not, so a forged drop cannot
+  be made to stick by changing that place.
 - Every gate that first acts on one of your answers records `owner.answer_used`. An answer the
   daemon did not apply from Discord (and that was not there when it started) is forged, even if it
   was put back before the watch looked; the alert says what the question unblocked.
