@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { changedPaths, checkNames, globRegExp, planCi, planInput, policyProblem, runPlan, type PlanInput, type Policy } from "../../scripts/ci-plan.js";
+import { changedPaths, checkNames, globRegExp, planCi, planInput, policyProblem, READ_CAP, readChangedFile, runPlan, type PlanInput, type Policy } from "../../scripts/ci-plan.js";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { tempDir } from "../helpers.js";
 import { NOT_READY_LABEL } from "../../src/streams/verify-stage.js";
 
 /**
@@ -82,8 +84,10 @@ describe("which checks run on a head", () => {
   });
 
   it("a rename out of a platform's folder counts on both sides", () => {
-    expect(changedPaths(["M\tsrc/a.ts", "R087\tsrc/fs/holder.ts\tsrc/proc/holder.ts", "D\tsrc/old.ts"])).toEqual(["src/a.ts", "src/fs/holder.ts", "src/proc/holder.ts", "src/old.ts"]);
-    const files: Record<string, string> = { "changed.txt": "R100\tsrc/fs/holder.ts\tsrc/proc/holder.ts\n", "lines.txt": "" };
+    expect(changedPaths("M\0src/a.ts\0R087\0src/fs/holder.ts\0src/proc/holder.ts\0D\0src/old.ts\0")).toEqual(["src/a.ts", "src/fs/holder.ts", "src/proc/holder.ts", "src/old.ts"]);
+    // -z: a name with a tab, a newline or non-ASCII letters is one path, as git wrote it.
+    expect(changedPaths("M\0docs/a\tb.md\0A\0src/fs/Grüße\nx.ts\0C75\0src/x.ts\0src/fs/y.ts\0")).toEqual(["docs/a\tb.md", "src/fs/Grüße\nx.ts", "src/x.ts", "src/fs/y.ts"]);
+    const files: Record<string, string> = { "changed.txt": "R100\0src/fs/holder.ts\0src/proc/holder.ts\0", "lines.txt": "" };
     const input = planInput({ EVENT_NAME: "pull_request", PR_LABELS: JSON.stringify([policy.notReadyLabel]), CHANGED_FILES: "changed.txt", CHANGED_LINES: "lines.txt" }, (f) => files[f]);
     expect(input.changed).toEqual(["src/fs/holder.ts", "src/proc/holder.ts"]);
     expect(planCi(policy, input).run["windows-latest"]).toContain("src/fs/holder.ts");
@@ -96,12 +100,50 @@ describe("which checks run on a head", () => {
     expect(r.problem).toBeUndefined();
     const test = JSON.parse(r.outputs.find((o) => o.startsWith("test="))!.slice(5)) as { os: string }[];
     expect([...new Set(test.map((t) => t.os))].sort()).toEqual(Object.keys(policy.platforms).sort());
+    // Only the file list missing, the lines read: still nothing waits.
+    const linesOnly = runPlan({ ...env, CHANGED_LINES: "l.txt" }, (f) => (f === "l.txt" ? "+const a = 1;\n" : repo(f)));
+    expect(JSON.parse(linesOnly.outputs.find((o) => o.startsWith("parts="))!.slice(6))).not.toEqual([]);
     // With both files read and naming nothing, the costly platforms wait, and the summary says why.
-    const files: Record<string, string> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": "M\tsrc/streams/next.ts\n", "l.txt": "+const a = 1;\n", "src/streams/next.ts": "export const a = 1;\n" };
+    const files: Record<string, string> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": "M\0src/streams/next.ts\0", "l.txt": "+const a = 1;\n", "src/streams/next.ts": "export const a = 1;\n" };
     const read = runPlan({ ...env, CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" }, (f) => files[f]);
     expect(JSON.parse(read.outputs.find((o) => o.startsWith("parts="))!.slice(6))).toEqual([]);
     expect(read.summary.join("\n")).toMatch(/windows-latest: waits/);
     expect(runPlan({ ...env, CI_PLAN_POLICY: "p.json" }, (f) => (f === "p.json" ? JSON.stringify({ ...policy, required: ["x"] }) : undefined)).problem).toMatch(/never report the required checks x/);
+  });
+
+  it("a changed path is read only as a regular file inside the checkout, never through a symlink (review of #445)", () => {
+    const base = tempDir();
+    const root = path.join(base, "checkout");
+    const outside = path.join(base, "outside");
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, "secret.ts"), 'if (process.platform === "win32") leak();\n');
+    writeFileSync(path.join(root, "src", "ok.ts"), 'const sep = process.platform === "win32" ? "\\\\" : "/";\n');
+    expect(readChangedFile("src/ok.ts", root)).toContain("win32");
+    // A changed path that is itself a symlink to a file outside.
+    symlinkSync(path.join(outside, "secret.ts"), path.join(root, "src", "link.ts"));
+    expect(readChangedFile("src/link.ts", root)).toBeUndefined();
+    // Any symlink is skipped, even one that stays inside the checkout.
+    symlinkSync(path.join(root, "src", "ok.ts"), path.join(root, "src", "inner.ts"));
+    expect(readChangedFile("src/inner.ts", root)).toBeUndefined();
+    // A deleted or renamed path under a folder the PR replaced with a symlink that leads outside.
+    symlinkSync(outside, path.join(root, "fs"));
+    expect(readChangedFile("fs/secret.ts", root)).toBeUndefined();
+    // Outside by name, and not a regular file.
+    expect(readChangedFile("../outside/secret.ts", root)).toBeUndefined();
+    expect(readChangedFile("src", root)).toBeUndefined();
+    expect(readChangedFile("src/missing.ts", root)).toBeUndefined();
+  });
+
+  it("more changed text than the plan reads counts as relevant to every platform, and says why", () => {
+    const big = "x".repeat(READ_CAP / 4);
+    const files: Record<string, string> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": ["a", "b", "c", "d", "e"].map((n) => `M\0src/${n}.ts\0`).join(""), "l.txt": "+x\n" };
+    const r = runPlan({ EVENT_NAME: "pull_request", PR_LABELS: JSON.stringify([policy.notReadyLabel]), CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" }, (f) => files[f], () => big);
+    expect(JSON.parse(r.outputs.find((o) => o.startsWith("parts="))!.slice(6))).not.toEqual([]);
+    expect(r.summary.join("\n")).toMatch(/windows-latest: runs \(the changed files hold more than 16 MB of text/);
+    // Under the cap, the same change waits.
+    const small = runPlan({ EVENT_NAME: "pull_request", PR_LABELS: JSON.stringify([policy.notReadyLabel]), CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" }, (f) => files[f], () => "x");
+    expect(JSON.parse(small.outputs.find((o) => o.startsWith("parts="))!.slice(6))).toEqual([]);
   });
 
   it("when the change can't be read, every platform counts as relevant: unknown never defers", () => {
@@ -162,6 +204,7 @@ describe("the policy and the workflow agree", () => {
     expect(job("windows")).toMatch(/^ {4}if: always\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.parts != '\[\]'$/m);
     // No step of either one is skipped by platform or event, beyond what the old workflow did on Linux.
     expect(workflow).toMatch(/types: \[opened, synchronize, reopened, ready_for_review, unlabeled\]/);
+    expect(workflow).toContain("git diff --name-status -z -M HEAD^1 HEAD");
   });
 
   it("globs match as the policy means them", () => {

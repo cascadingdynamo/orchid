@@ -34,16 +34,27 @@ export class FakeCi implements CiSource {
   /** What Orchid cancelled (#339 P5), and started again: run ids are 1000 + the order cancelled. */
   readonly cancelled: { sha: string; branch: string; pr: number }[] = [];
   readonly rerun: number[] = [];
+  /** The commit and check of each run id it cancelled, so a rerun queues that check again. */
+  private readonly ran = new Map<number, { sha: string; name: string }>();
   async cancelRuns(o: { sha: string; branch: string; pr: number }) {
     this.cancelled.push(o);
     const live = (this.runs.get(o.sha) ?? []).filter((r) => r.status !== "completed");
-    return live.map((r, i) => ({ id: 1000 + this.cancelled.length * 10 + i, name: r.name }));
+    const out = live.map((r, i) => ({ id: 1000 + this.cancelled.length * 10 + i, name: r.name }));
+    // As a forge does: the cancelled checks report "cancelled".
+    for (const r of live) Object.assign(r, { status: "completed", conclusion: "cancelled" });
+    for (const r of out) this.ran.set(r.id, { sha: o.sha, name: r.name });
+    return out;
   }
   /** Run ids whose rerun the forge refuses. */
   readonly refuseRerun = new Set<number>();
   async rerunRuns(ids: number[]) {
     this.rerun.push(...ids);
-    return ids.filter((id) => !this.refuseRerun.has(id));
+    const started = ids.filter((id) => !this.refuseRerun.has(id));
+    for (const id of started) {
+      const r = this.ran.get(id);
+      if (r) this.runs.set(r.sha, [...(this.runs.get(r.sha) ?? []), { name: r.name, status: "queued", conclusion: null }]);
+    }
+    return started;
   }
 }
 

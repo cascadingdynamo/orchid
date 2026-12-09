@@ -8,7 +8,7 @@ import { GhCiSource, type CiSource } from "../../src/github/ci.js";
 import { landReady } from "../../src/streams/land.js";
 import { ciWait } from "../../src/streams/merge.js";
 import { recordWait } from "../../src/streams/pressure.js";
-import { NOT_READY_LABEL, syncVerifyStage, syncVerifyStages, verifyStage } from "../../src/streams/verify-stage.js";
+import { cancelledByOrchid, NOT_READY_LABEL, syncVerifyStage, syncVerifyStages, verifyStage } from "../../src/streams/verify-stage.js";
 import { finish, landEnv, world, type World } from "./merge-world.js";
 
 /**
@@ -61,18 +61,65 @@ describe("a landing candidate and a head sent back", () => {
     expect(env.ledger.listEvents({ kind: "stream.verify_stage" })).toHaveLength(2);
   });
 
-  it("a review withdrawn with no new push: the label comes off, which starts the head's run, so nothing is rerun as well", async () => {
+  it("a review withdrawn with no new push, on a forge whose label removal starts a run: that run counts, nothing is rerun too", async () => {
     const { w, env, stream } = await opened();
+    // As GitHub with a workflow on `unlabeled`: taking the label off starts the head's run.
+    const pulls = Object.assign(Object.create(w.pulls) as PullRequests, {
+      setReadyToLand: async (n: number, ready: boolean) => {
+        await w.pulls.setReadyToLand(n, ready);
+        // Its first check reports before the test jobs do.
+        if (ready) w.ci.runs.set(w.head(), [...(w.ci.runs.get(w.head()) ?? []), { name: "plan", status: "in_progress", conclusion: null }]);
+      },
+    });
+    const e = { ...env, pulls };
     w.ci.set(w.head(), null);
+    await landReady(e);
+    w.pulls.reviews.set(100, ["alice"]);
+    await landReady(e);
+    w.pulls.reviews.set(100, []);
+    await landReady(e);
+    expect(verifyStage(env.ledger, stream()).stage).toBe("candidate");
+    expect(labels(w)).not.toContain(NOT_READY_LABEL);
+    await landReady(e);
+    w.ci.runs.set(w.head(), [{ name: "plan", status: "completed", conclusion: "success" }, { name: "ubuntu-latest · Node 22", status: "completed", conclusion: "cancelled" }, { name: "ubuntu-latest · Node 22", status: "completed", conclusion: "success" }]);
+    await landReady(e);
+    await landReady(e);
+    expect(readyCalls(w)).toEqual(["ready 100 false", "ready 100 true"]);
+    expect(w.ci.rerun).toEqual([]);
+  });
+
+  it("a review withdrawn with no new push, on a forge whose label removal starts no run: the cancelled run starts again once, and the wait says Orchid cancelled it (review of #445)", async () => {
+    const { w, env, stream } = await opened();
+    const head = w.head();
+    w.ci.set(head, null);
     await landReady(env);
     w.pulls.reviews.set(100, ["alice"]);
     await landReady(env);
     w.pulls.reviews.set(100, []);
-    await landReady(env);
+    const back = await landReady(env);
     expect(verifyStage(env.ledger, stream()).stage).toBe("candidate");
-    expect(labels(w)).not.toContain(NOT_READY_LABEL);
-    expect(readyCalls(w)).toEqual(["ready 100 false", "ready 100 true"]);
-    expect(w.ci.rerun).toEqual([]);
+    // The pass that sees it come back says why CI is not green: not "failed", but cancelled by Orchid.
+    expect(back[0]!.lines.join(" ")).toContain(`Orchid cancelled CI on ${head.slice(0, 7)} when it went back for fixes, so its checks did not finish. Rerun them on the forge, or push a new commit`);
+    // Nothing else ran the head, so a later pass starts the cancelled run again, once.
+    await landReady(env);
+    expect(w.ci.rerun).toEqual([1010]);
+    for (let i = 0; i < 3; i++) await landReady(env);
+    expect(w.ci.rerun).toEqual([1010]);
+    // It runs again, so the wait is CI's own again.
+    expect(cancelledByOrchid(env.ledger, "parser", head)).toBeUndefined();
+  });
+
+  it("a cancelled run the forge refuses to start again is asked for once, not every pass", async () => {
+    const { w, env } = await opened();
+    w.ci.set(w.head(), null);
+    await landReady(env);
+    w.pulls.reviews.set(100, ["alice"]);
+    await landReady(env);
+    w.ci.refuseRerun.add(1010);
+    w.pulls.reviews.set(100, []);
+    for (let i = 0; i < 5; i++) await landReady(env);
+    expect(w.ci.rerun).toEqual([1010]);
+    expect(env.ledger.listEvents({ kind: "stream.verify_stage" }).at(-1)!.payload.did).toEqual(["could not start again 1010: rerun them on the forge"]);
   });
 
   it("where no label comes off, the cancelled runs start again, each tried once even when the forge refuses one (review of #445)", async () => {
