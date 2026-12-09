@@ -45,8 +45,9 @@ export async function syncVerifyStage(env, stream) {
         return undefined;
     const want = verifyStage(ledger, stream);
     const last = readStage(ledger, stream.id);
-    if (last?.pr === saved.number && last.stage === want.stage)
-        return undefined;
+    if (last?.pr === saved.number && last.stage === want.stage) {
+        return want.stage === "candidate" && last.cancelled?.length && !last.settled && last.sha ? settleCancelled(env, stream, last) : undefined;
+    }
     const pr = await pulls.get(saved.number);
     if (!pr || pr.state !== "open" || pr.head !== stream.branch) {
         clearStage(ledger, stream.id);
@@ -80,18 +81,18 @@ export async function syncVerifyStage(env, stream) {
                 await pulls.setReadyToLand(pr.number, true);
                 did.push(`took "${NOT_READY_LABEL}" off`);
             }
-            // A head Orchid cancelled that lands after all (a finding withdrawn, no new push). Taking the
-            // label off starts its run (the unlabeled event; GitLab's merge request pipeline), so the
-            // cancelled runs start again only where no label came off, and each is tried once: the
-            // stage is recorded whatever the forge says, so no pass asks again.
+            // A head Orchid cancelled that lands after all (a finding withdrawn, no new push). Where no
+            // label came off, its cancelled runs start again now. Where one did, the project's CI may
+            // start a run on that (GitHub's unlabeled event, GitLab's merge request pipeline) or may not:
+            // the ids stay on the record and a later pass starts them again unless another run of the
+            // head is going or has reported (settleCancelled). Either way each id is tried once.
             const cancelled = last?.pr === pr.number && last.stage === "working" && last.sha === pr.headSha ? (last.cancelled ?? []) : [];
-            if (cancelled.length && !unlabelled && ci.rerunRuns) {
-                const started = await ci.rerunRuns(cancelled);
-                const refused = cancelled.filter((id) => !started.includes(id));
-                if (started.length)
-                    did.push(`started again ${started.join(", ")} on ${pr.headSha.slice(0, 7)}`);
-                if (refused.length)
-                    did.push(`could not start again ${refused.join(", ")}: rerun them on the forge`);
+            if (cancelled.length) {
+                rec.cancelled = cancelled;
+                if (!unlabelled) {
+                    did.push(...(await rerunOnce(ci, cancelled, pr.headSha)));
+                    rec.settled = true;
+                }
             }
         }
     }
@@ -111,6 +112,51 @@ export async function syncVerifyStage(env, stream) {
     const line = `PR #${pr.number} for ${stream.id} is ${want.stage === "candidate" ? "a landing candidate" : "not ready to land"}: ${want.why}${did.length ? `; ${did.join("; ")}` : ""}.`;
     ledger.logEvent("stream.verify_stage", { stream: stream.id, pr: pr.number, stage: want.stage, why: want.why, sha: pr.headSha ?? null, did }, "supervisor");
     return line;
+}
+/** Start cancelled runs again, each tried once, and say what happened. */
+async function rerunOnce(ci, ids, sha) {
+    if (!ci.rerunRuns)
+        return [`could not start again ${ids.join(", ")}: this forge has no call for it, so rerun them on the forge`];
+    const started = await ci.rerunRuns(ids);
+    const refused = ids.filter((id) => !started.includes(id));
+    return [...(started.length ? [`started again ${started.join(", ")} on ${sha.slice(0, 7)}`] : []), ...(refused.length ? [`could not start again ${refused.join(", ")}: rerun them on the forge`] : [])];
+}
+/**
+ * A candidate whose head Orchid cancelled earlier, after its label came off: once no run of that
+ * head is going, and some check has only cancelled runs (or none reported at all), nothing else
+ * will run it, so the cancelled runs start again, once. A new head, or checks that reported from
+ * another run, settle it without a rerun.
+ */
+async function settleCancelled(env, stream, rec) {
+    const { ledger, pulls, ci } = env;
+    const pr = await pulls.get(rec.pr);
+    const done = (did) => {
+        ledger.setSetting(stageKey(stream.id), JSON.stringify({ ...rec, settled: true }));
+        if (!did.length)
+            return undefined;
+        ledger.logEvent("stream.verify_stage", { stream: stream.id, pr: rec.pr, stage: rec.stage, why: "its cancelled runs were not started again by anything else", sha: rec.sha ?? null, did }, "supervisor");
+        return `PR #${rec.pr} for ${stream.id}: ${did.join("; ")}.`;
+    };
+    if (!pr || pr.state !== "open" || pr.headSha !== rec.sha)
+        return done([]);
+    const runs = await ci.checkRuns(rec.sha);
+    if (runs.some((r) => r.status !== "completed"))
+        return undefined;
+    const byName = new Map();
+    for (const r of runs)
+        byName.set(r.name, [...(byName.get(r.name) ?? []), r.conclusion ?? ""]);
+    const stale = !runs.length || [...byName.values()].some((c) => c.every((x) => x === "cancelled"));
+    return done(stale ? await rerunOnce(ci, rec.cancelled, rec.sha) : []);
+}
+/**
+ * Why the head's CI is not green, when Orchid itself cancelled its runs (the head went back for
+ * fixes) and they have not run again: said plainly, so a cancelled check never reads as a failure.
+ */
+export function cancelledByOrchid(ledger, stream, sha) {
+    const rec = readStage(ledger, stream);
+    if (!rec?.cancelled?.length || rec.sha !== sha || rec.settled)
+        return undefined;
+    return `Orchid cancelled CI on ${sha.slice(0, 7)} when it went back for fixes, so its checks did not finish. Rerun them on the forge, or push a new commit`;
 }
 const LIVE = new Set(["open", "review"]);
 /** Every one of Orchid's own live streams with a PR: the land pass runs this after its merges. */
