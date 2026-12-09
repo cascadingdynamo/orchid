@@ -60,8 +60,8 @@ describe("one way to run git", () => {
       "maintenance/health.ts": ["posixShell("],
       // The measured arm's command, the owner's.
       "measure/grade.ts": ["cmd === \"node\" ? process.execPath : cmd!"],
-      // whoami and icacls on Windows.
-      "setup/env.ts": ["cmd"],
+      // whoami and icacls on Windows, each by its absolute path (moved here from setup/env.ts by #303).
+      "setup/private-file.ts": ["cmd"],
       // The claude CLI, and which/where to find it.
       "supervisor/auth.ts": ["claudePath", "cmd"],
       "update/versions.ts": ["claudePath"],
