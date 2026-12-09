@@ -1,37 +1,43 @@
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { inodeText } from "../fs/identity.js";
+import { inodeText } from "./identity.js";
 
 /**
- * The one way Orchid keeps a git answer in memory to spare a git process (#284, #193; the bug
- * class "caches that can return stale answers", #317). A cached answer is trusted only while the
- * files git itself writes for that answer are unchanged, and only when that can be told:
+ * The one way Orchid keeps an answer about files, git or config in memory (#284, #193, #324; the
+ * bug class "caches that can return stale answers", #317 class 3). A cached answer is trusted only
+ * while every input it was computed from is unchanged, and only when that can be told:
  *
- * - The files are stamped (size, mtime, inode, walked through folders) before and after the
+ * - The inputs are stamped (size, mtime, ctime, inode; folders walked or not) before and after the
  *   answer is computed. A write during the computation makes the two differ, and nothing is kept:
  *   the answer may describe either state. What is kept is keyed on the stamp taken before.
+ * - The stamp holds ctime, which no one can set back (utimes sets mtime, and changes ctime): a file
+ *   rewritten to the same size with its old mtime restored still changes the stamp.
  * - The stamped paths are the real ones: a repository's git folder and common folder are resolved
  *   from a `gitdir:` file and a `commondir` file (separate git dir, submodule, linked worktree).
- *   When they cannot be resolved there is no stamp, and nothing is cached.
- * - A stamp whose newest mtime is within two seconds of now is not trusted: on a filesystem with
- *   coarse timestamps (FAT and exFAT keep two seconds, SMB may keep one) a second write in the same
- *   tick could change nothing the stamp sees.
+ *   When they cannot be resolved there is no stamp, and nothing is cached. An input that cannot be
+ *   stamped means no caching.
+ * - A stamp whose newest mtime or ctime is within two seconds of now is not trusted: on a filesystem
+ *   with coarse timestamps (FAT and exFAT keep two seconds, SMB may keep one) a second write in the
+ *   same tick could change nothing the stamp sees.
  * - What removes the thing an answer describes clears it (`forget`), and every cache is listed
  *   here, so `forgetStampCaches` clears them all.
+ *
+ * A guard (test/fs/cache-guard.test.ts) fails on any other module-level or long-lived cache in src,
+ * unless its allowlist says why it is not one.
  */
 
-/** A stamp of some files: text to compare, and the newest mtime it holds (ms). */
+/** A stamp of some files: text to compare, and the newest mtime or ctime it holds (ms). */
 export interface Stamp {
   text: string;
   newest: number;
 }
 
-/** How recent a stamp's newest mtime may be and still be trusted: the coarsest common tick. */
+/** How recent a stamp's newest time may be and still be trusted: the coarsest common tick. */
 export const COARSE_MTIME_MS = 2000;
 
 const caches = new Set<StampCache<unknown>>();
 
-/** Answers kept against a stamp of the files they were read from (see the module comment). */
+/** Answers kept against a stamp of the inputs they were computed from (see the module comment). */
 export class StampCache<T> {
   private readonly entries = new Map<string, { stamp: string; value: T }>();
 
@@ -41,16 +47,17 @@ export class StampCache<T> {
 
   /**
    * `compute()`, or its last answer for `key` while `stampOf()` is unchanged. `stampOf` returns
-   * undefined when there is nothing to trust (the answer is then computed and not kept).
+   * undefined when there is nothing to trust (the answer is then computed and not kept). An answer
+   * `compute` throws is never kept.
    */
   get(key: string, stampOf: () => Stamp | undefined, compute: () => T): T {
     const before = stampOf();
     const hit = this.entries.get(key);
     if (before && hit && hit.stamp === before.text) return hit.value;
+    this.entries.delete(key);
     const value = compute();
     const after = stampOf();
     if (before && after && after.text === before.text && Date.now() - before.newest >= COARSE_MTIME_MS) this.entries.set(key, { stamp: before.text, value });
-    else this.entries.delete(key);
     return value;
   }
 
@@ -70,15 +77,53 @@ export function forgetStampCaches(): void {
   for (const c of caches) c.forget();
 }
 
-/** A stamp of `paths`: size, mtime and inode of each, folders walked; a missing path stamps as missing. */
+/** One file's identity: times in nanoseconds, size and exact inode. */
+function statText(p: string, s: BigIntStats): string {
+  return `${p}:${s.mtimeNs}:${s.ctimeNs}:${s.size}:${inodeText(s)}`;
+}
+
+const newestOf = (s: BigIntStats) => Math.max(Number(s.mtimeMs), Number(s.ctimeMs));
+
+/**
+ * One stamp of several, or undefined when any of them is (one input that cannot be stamped means
+ * no caching). For an answer that depends on more than one kind of input: config files and refs.
+ */
+export function joinStamps(...stamps: (Stamp | undefined)[]): Stamp | undefined {
+  if (stamps.some((s) => !s)) return undefined;
+  const all = stamps as Stamp[];
+  return { text: all.map((s) => s.text).join("\n"), newest: Math.max(-Infinity, ...all.map((s) => s.newest)) };
+}
+
+/**
+ * A stamp of each of `paths` itself, links followed, folders not walked: a folder's stamp changes
+ * when an entry is added, removed or renamed in it, not when a file in it is written. A missing
+ * path stamps as missing, so one that appears later changes the stamp. For answers that depend on
+ * which names exist (programs on PATH, the places in a folder) or on a few named files (config).
+ */
+export function stampEntries(paths: readonly string[]): Stamp {
+  const parts: string[] = [];
+  let newest = -Infinity;
+  for (const p of paths) {
+    try {
+      const s = statSync(p, { bigint: true });
+      parts.push(statText(p, s));
+      newest = Math.max(newest, newestOf(s));
+    } catch {
+      parts.push(`${p}:-`);
+    }
+  }
+  return { text: parts.join("|"), newest };
+}
+
+/** A stamp of `paths`: size, mtime, ctime and inode of each, folders walked, links not followed; a missing path stamps as missing. */
 export function stampPaths(paths: string[]): Stamp {
   const parts: string[] = [];
   let newest = -Infinity;
   const walk = (p: string) => {
     try {
       const s = lstatSync(p, { bigint: true });
-      parts.push(`${p}:${s.mtimeNs}:${s.size}:${inodeText(s)}`);
-      newest = Math.max(newest, Number(s.mtimeMs));
+      parts.push(statText(p, s));
+      newest = Math.max(newest, newestOf(s));
       if (s.isDirectory()) for (const n of readdirSync(p).sort()) walk(path.join(p, n));
     } catch {
       parts.push(`${p}:-`);
@@ -89,7 +134,7 @@ export function stampPaths(paths: string[]): Stamp {
 }
 
 /**
- * A stamp of a git index file: its size, mtime, inode and the checksum git writes at its end.
+ * A stamp of a git index file: its size, mtime, ctime, inode and the checksum git writes at its end.
  * Undefined when there is none to trust (missing, or written with index.skipHash, so no checksum).
  */
 export function stampIndexFile(file: string): Stamp | undefined {
@@ -101,7 +146,7 @@ export function stampIndexFile(file: string): Stamp | undefined {
     const tail = Buffer.alloc(32);
     readSync(fd, tail, 0, 32, Number(s.size) - 32);
     if (tail.subarray(12).every((b) => b === 0)) return undefined;
-    return { text: `${file}:${s.size}:${s.mtimeNs}:${inodeText(s)}:${tail.toString("hex")}`, newest: Number(s.mtimeMs) };
+    return { text: `${statText(file, s)}:${tail.toString("hex")}`, newest: newestOf(s) };
   } catch {
     return undefined;
   } finally {

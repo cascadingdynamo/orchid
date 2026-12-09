@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
-import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "./stamp-cache.js";
+import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "../fs/stamp-cache.js";
 
 /**
  * Snapshots of agents' worktrees, kept where no agent can write (#80). The destructive-command
@@ -602,7 +602,7 @@ export function currentTips(root: string): Record<string, string> {
 /**
  * Git processes are the cost of a snapshot (#284, #193): every agent command snapshots every
  * place, each git a synchronous spawn that blocks the daemon, and slow to start on Windows. Two
- * caches spare the git whose answer cannot have changed. Both are StampCaches (./stamp-cache.ts,
+ * caches spare the git whose answer cannot have changed. Both are StampCaches (src/fs/stamp-cache.ts,
  * #317): in this process's memory only, checked against the files git itself writes (stamped
  * before and after git runs, at their real paths, never trusted within two seconds of a write),
  * so a change made by anyone (another Orchid process, the owner's git, an agent's git in its
