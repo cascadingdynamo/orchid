@@ -14,6 +14,7 @@ export const SECURITY_CODE = [
     { code: ["src/streams/landing.ts"], why: "refuses landing work on main outside a PR" },
     { code: ["src/streams/land.ts", "src/streams/merge.ts", "src/streams/pre-merge.ts", "src/streams/blind-review.ts"], why: "the landing check and the holds a PR passes before it merges" },
     { code: ["src/streams/next.ts"], why: "ownsPath, the glob matcher that decides which before-merge areas a PR touches" },
+    { code: ["src/streams/lane.ts"], why: "which lane a task and a stream work in, which usage pacing and the roadmap-done Idle judge (#315)" },
     { code: ["src/docs/docs-config.ts", "src/docs/review-coverage.ts"], why: "the review field's meaning, and this list" },
     { code: ["src/release/**", "src/cli/release.ts"], why: "releases: taking over a release, tagging and publishing" },
     { code: ["src/fs/identity.ts"], why: "which file a name is (device and inode), behind protected-file and snapshot comparisons" },
@@ -23,6 +24,7 @@ export const SECURITY_CODE = [
     { code: ["src/dashboard-access.ts", "src/dashboard-link.ts"], why: "who may use the dashboard: the access key, sessions and the one-time link" },
     { code: ["src/ledger/agent-images.ts", "src/ledger/images.ts", "src/ledger/artifacts.ts", "src/ledger/artifact-scan.ts", "src/ledger/artifact-scan-child.ts", "src/ledger/artifact-scan-worker.ts", "src/ledger/embedded.ts", "src/ledger/scan-budget.ts"], why: "the share check: which files and pictures may leave the machine, and the secrets found in them" },
     { code: ["src/ledger/override.ts"], why: "the owner's way past a gate that blocks by default" },
+    { code: ["src/ledger/questions.ts"], why: "which questions are Orchid's own (isReservedTag) and who may add a finding to its escalation card" },
     { code: ["src/cli/owner-confirm.ts"], why: "confirms in Discord that an owner-only command typed in a terminal is the owner's" },
     { code: ["src/dashboard.ts"], why: "the dashboard's router: sign-in and sign-out, local against network access, acting against read-only" },
     { code: ["src/discord/control.ts", "src/discord/hello.ts"], why: "the bots obey only the owner's Discord id" },
@@ -35,7 +37,9 @@ export const SECURITY_CODE = [
 ];
 export const GATE_PRIMITIVES = [
     { module: "src/authority/owner-only.ts", via: ["src/authority/index.ts"], names: ["requireOwner", "ownerOnlyProblem", "withOwnerActionLog"], why: "the owner-only check" },
-    { module: "src/authority/actor.ts", via: ["src/authority/index.ts"], names: ["actor", "isOwner", "discordActor", "isAgentEnv", "runsIn"], why: "who is calling: owner, orchestrator or worker" },
+    { module: "src/authority/actor.ts", via: ["src/authority/index.ts"], names: ["actor", "callerOf", "isOwner", "discordActor", "isAgentEnv", "runsIn", "isReservedTag", "isAgentLabel"], why: "who is calling: owner, orchestrator or worker, and which ids are Orchid's own" },
+    { module: "src/authority/session-record.ts", via: ["src/authority/index.ts"], names: ["sessionRecord", "recordSession", "forgetSession", "forgetAllSessions"], why: "the supervisor's session records and the liveness check that decide whether a session key still names a caller" },
+    { module: "src/streams/lane.ts", names: ["streamLane", "taskLane"], why: "the lane a stream or task works in, which usage pacing lets through or holds (#315)" },
     { module: "src/authority/review-gate.ts", via: ["src/authority/index.ts"], names: ["requireReviewRegistrar", "requireIdentityEdit", "sessionHolder"], why: "who may register a reviewer or edit an agent's identity" },
     { module: "src/discord/hello.ts", names: ["isFromOwner"], why: "whether a Discord message is the owner's" },
     { module: "src/dashboard-access.ts", via: ["src/dashboard.ts"], names: ["Sessions", "WrongKeys", "keyMatches", "sameSecret", "newAccessKey", "localRequest", "sameOrigin", "readableHost", "loopbackAddress", "loopbackHost", "overHttps"], why: "the dashboard's access check" },

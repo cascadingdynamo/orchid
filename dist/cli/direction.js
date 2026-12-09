@@ -1,5 +1,5 @@
 import path from "node:path";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
@@ -11,7 +11,7 @@ import { precision, precisionBadge } from "../direction/record.js";
 /** `orchid purpose` and `orchid goal` (owner only), `orchid plan` (pieces), `orchid roadmap` (the view), and `orchid stream not-now`. */
 export function registerDirectionCommands(program, stream, roadmap, ctx) {
     const { deps } = ctx;
-    const who = () => ({ owner: callerOf(deps.env).kind === "owner", actor: callerOf(deps.env).id });
+    const who = () => ({ owner: callerOf(deps).kind === "owner", actor: callerOf(deps).id });
     const roadmapFile = (p) => path.join(p.paths.root, loadConfig(p.paths.root).roadmap);
     const purpose = program.command("purpose").description("The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.");
     purpose
@@ -83,7 +83,7 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
     };
     /** The orchestrator drafts the plan (and the owner may); workers file tasks, never plan pieces. */
     const drafter = () => {
-        const kind = callerOf(deps.env).kind;
+        const kind = callerOf(deps).kind;
         if (kind !== "owner" && kind !== "orchestrator")
             throw new Error("Only the orchestrator drafts plan pieces. File what you found with orchid task add; it waits for the owner.");
     };
@@ -144,7 +144,7 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         .command("not-now <name>")
         .description(`Owner only: the stream can wait. Its open tasks go back to the inbox under ${NEXT_RELEASE}, the stream stops, and its branch is kept and archived as refs/archive/<branch>.`)
         .action((name) => {
-        requireOwner(callerOf(deps.env), "stream.not-now");
+        requireOwner(callerOf(deps), "stream.not-now");
         const p = ctx.open();
         const r = notNow(p.ledger, loadConfig(p.paths.root), p.paths.root, name, who().actor);
         ctx.refresh();

@@ -1,6 +1,6 @@
 import { execGit } from "../git/daemon-git.js";
 import { execFileSync } from "node:child_process";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -181,7 +181,7 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
         return;
       }
       if (opts.apply) {
-        requireOwner(callerOf(deps.env), "adopt.apply");
+        requireOwner(callerOf(deps), "adopt.apply");
         const r = applyAdopt(root);
         if (r.copied.length) deps.out(`Applied: ${r.copied.join(", ")}.`);
         if (r.kept.length) deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);

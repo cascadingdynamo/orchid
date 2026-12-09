@@ -4,7 +4,7 @@ import "../../src/cli/app.js";
 import { hookRole, type HookContext } from "../../src/hooks/handlers.js";
 import { addWorktree, tempRepo } from "../helpers.js";
 
-const ctx = (root: string, env: NodeJS.ProcessEnv) => ({ env, project: { paths: { root } } }) as unknown as HookContext;
+const ctx = (root: string, env: NodeJS.ProcessEnv) => ({ env, cwd: root, project: { paths: { root } } }) as unknown as HookContext;
 
 describe("hookRole", () => {
   it("takes the supervisor's role as it is, and an unknown role as a worker's, wherever it runs (#105)", () => {

@@ -21,7 +21,7 @@ export function askerTag(who: Actor, requested?: string): string | undefined {
     new Error(`"${tag}" is one of Orchid's own question tags (${RESERVED_TAG_PREFIXES.slice(0, 6).join(", ")} ...). ${fix}`);
   if (requested && isReservedTag(requested)) throw refuse(requested, "Leave out --agent: your question carries your own identity.");
   const own = who.agent ?? who.id;
-  if (isReservedTag(own)) throw refuse(own, "An agent cannot ask under it: ask without ORCHID_ACTOR, from an agent registered under a plain id.");
+  if (isReservedTag(own)) throw refuse(own, "An agent cannot ask under it: ask from an agent registered under a plain id.");
   return own;
 }
 

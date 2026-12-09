@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { actor as callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
+import { callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
 import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, ownerSpendFreely, ownerSpendPaced, ROADMAP_DONE, setPaused, spendFreelyText, switchKey } from "../actors/index.js";
 import { usageBudget } from "../streams/usage.js";
 import { modeLine, usageLines } from "../streams/usage-hold.js";
@@ -9,9 +9,9 @@ import { loadConfig } from "../config.js";
 /** `orchid idle` and `orchid actors`. */
 export function registerActorCommands(program, ctx) {
     const { deps } = ctx;
-    const who = () => deps.env.ORCHID_ACTOR || "owner";
+    const who = () => callerOf(deps).id;
     const ownerOnly = () => {
-        requireOwner(callerOf(deps.env), "idle");
+        requireOwner(callerOf(deps), "idle");
     };
     program
         .command("idle [state]")
@@ -45,7 +45,7 @@ export function registerActorCommands(program, ctx) {
             if (opts.all)
                 return everyProject(verb);
             const p = ctx.open();
-            requireOwner(callerOf(deps.env), "pause");
+            requireOwner(callerOf(deps), "pause");
             if (verb === "pause") {
                 if (isPaused(p.ledger))
                     return deps.out("Already paused.");
@@ -66,7 +66,7 @@ export function registerActorCommands(program, ctx) {
      */
     const everyProject = async (verb) => {
         // Refuse an agent here; the owner's command is checked and recorded in each project, not here.
-        const who = callerOf(deps.env);
+        const who = callerOf(deps);
         if (who.kind !== "owner" && who.kind !== "unconfirmed")
             requireOwner(who, "pause");
         const account = new Account(defaultAccountDbPath(deps.env));
@@ -108,14 +108,14 @@ export function registerActorCommands(program, ctx) {
         .description("Spend freely until the next weekly reset: pacing is off, only usage.hardLimit stops new streams, and it ends by itself at the reset. Owner only.")
         .action(() => {
         const p = ctx.open();
-        deps.out(spendFreelyText(ownerSpendFreely(p.ledger, callerOf(deps.env)), loadConfig(p.paths.root).hookCommand));
+        deps.out(spendFreelyText(ownerSpendFreely(p.ledger, callerOf(deps)), loadConfig(p.paths.root).hookCommand));
     });
     usage
         .command("paced")
         .description("End spending freely before the reset: pacing applies again as orchid.config.json sets it. Owner only.")
         .action(() => {
         const p = ctx.open();
-        deps.out(ownerSpendPaced(p.ledger, callerOf(deps.env)) ? "Paced again: usage pacing applies as orchid.config.json sets it." : "Not spending freely: pacing already applies.");
+        deps.out(ownerSpendPaced(p.ledger, callerOf(deps)) ? "Paced again: usage pacing applies as orchid.config.json sets it." : "Not spending freely: pacing already applies.");
     });
     program
         .command("actors")
