@@ -26,8 +26,11 @@ describe("one way to start a session (#317)", () => {
   });
 
   it("builds every supervisor sandbox plan from sandboxInput, so each sees the loaded plugins", () => {
+    // One sandboxPlan call (planSandbox's, which makes the secrets file first, #303), built from
+    // sandboxInput; the orchestrator's plan, its refresh and each worker's all go through it.
     const calls = files(path.join(SRC, "supervisor")).flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bsandboxPlan\(\s*(\{\s*\.\.\.)?([A-Za-z_$][\w$]*)?/g)].map((m) => ({ file: rel(f), from: m[2] })));
-    expect(calls.length).toBeGreaterThanOrEqual(3);
-    expect(calls.filter((c) => c.from !== "sandboxInput")).toEqual([]);
+    expect(calls).toEqual([{ file: "supervisor/sandboxing.ts", from: "sandboxInput" }]);
+    const users = files(path.join(SRC, "supervisor")).filter((f) => /\b(planSandbox|prepareSandbox|workerSandbox)\(/.test(readFileSync(f, "utf8"))).map(rel).sort();
+    expect(users).toEqual(["supervisor/sandboxing.ts", "supervisor/supervisor.ts", "supervisor/workers.ts"]);
   });
 });

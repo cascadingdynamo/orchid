@@ -266,3 +266,31 @@ describe("configs Orchid writes", () => {
     }
   });
 });
+
+// #303 review, round 4: values are cleared with `orchid setup --clear`, in place, never by deleting the file.
+describe("orchid setup --clear", () => {
+  it("removes the named values from the secrets file in place, and keeps the rest", async () => {
+    const { readFileSync, statSync, writeFileSync: write, mkdirSync: mkdir } = await import("node:fs");
+    const dir = path.join(tempDir(), "orchid");
+    mkdir(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, ".env");
+    write(file, "DISCORD_TOKEN=t\nORCHID_GITHUB_TOKEN=g\n", { mode: 0o600 });
+    const inode = statSync(file).ino;
+    const out: string[] = [];
+    const code = await runCli(["setup", "--clear", "ORCHID_GITHUB_TOKEN,NTFY_URL"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: file }, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(code).toBe(0);
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("DISCORD_TOKEN=t");
+    expect(text).not.toContain("ORCHID_GITHUB_TOKEN");
+    expect(statSync(file).ino).toBe(inode);
+    expect(out.join("\n")).toContain(`Cleared ORCHID_GITHUB_TOKEN in ${file}`);
+    expect(out.join("\n")).toContain("NTFY_URL was not set");
+  });
+
+  it("refuses a name that is not a variable name", async () => {
+    const out: string[] = [];
+    const code = await runCli(["setup", "--clear", "A=b"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
+    expect(code).toBe(1);
+    expect(out.join("\n")).toContain("not a variable name");
+  });
+});

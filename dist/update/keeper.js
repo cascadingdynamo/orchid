@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { CLOSED_PIPE_EXIT } from "../cli/pipes.js";
+import { EXIT_CONFIG } from "../setup/setup-problem.js";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState } from "./update.js";
 /** Copy back the newest backup of each ledger taken after `since` (a migration the old version cannot read). */
 export function restoreLedgerBackups(projects, since, log) {
@@ -34,6 +35,12 @@ export async function runKeeper(deps) {
         const started = now();
         const code = await deps.spawnChild();
         const state = readUpdateState(deps.env);
+        // A setup problem the owner must fix (src/setup/setup-problem.ts) stops the keeper, and is checked
+        // first: the update did not cause it, so it is never rolled back for it.
+        if (code === EXIT_CONFIG) {
+            deps.log("Orchid stopped on a setup problem, so the keeper does not restart it.");
+            return EXIT_CONFIG;
+        }
         // The update just applied failed early: roll back.
         // A closed output pipe (141) says nothing about the version: it is restarted below, never rolled back.
         if (state?.status === "applied" && code !== 0 && code !== RESTART_CODE && code !== CLOSED_PIPE_EXIT && now() - started < healthyMs) {

@@ -22,6 +22,9 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
    number and link are saved on the stream in the ledger. A PR into another branch is not
    updated: change its base on the forge. A merged PR that doesn't hold the branch's head
    (commits added after the merge, or an old PR from a reused branch name) gets a new PR.
+   When the branch changes protected files, you are asked about them now, against main as the
+   forge has it. When Orchid can't read main from the forge, or doesn't have that commit, it
+   asks nothing yet and says "protected files are checked when it merges".
 2. **Orchid merges it.** Every 5 minutes the daemon looks at each finished stream (all its
    tasks done): it opens the PR if there is none, rewrites its links if a task finished after
    it was opened, and merges it through the forge once the checks below pass. Nobody is asked
@@ -56,6 +59,14 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
      blind review of that exact commit passed it
      ([Review before merge](honesty.md#review-before-merge-for-critical-areas)); this holds when
      you run `stream merge` too;
+   - Orchid can read what the branch changes. It lists the changed files by their exact names
+     (a name with an accent, a quote or a tab is read as it is) and reads only the protected
+     ones, so a submodule bump or a large file elsewhere never holds a PR. When git can't list
+     or show a change (an object missing from the store, a protected file over 64 MB), the PR
+     waits with one line that says why and what to do, and Orchid tries again on its own. A
+     change it can't read never counts as no change, and never shares a digest with another, so
+     your yes to protected files covers only the change you saw. A submodule link, folder or
+     symlink put where a protected file goes waits for your yes like any protected change;
    - main in the main checkout, and its tracking ref, are on main as the forge has it. If either
      holds commits the forge's main doesn't, nothing merges until you reset it, and the refusal
      names those commits. Orchid never moves it back itself

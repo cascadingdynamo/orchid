@@ -164,7 +164,8 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
   touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
-  (the note covers that commit's files only, not the rest of the branch). Workers get
+  (the note covers that commit's files only, not the rest of the branch). When git can't list the
+  branch's files or read its commits, the check says it can't tell instead of finding nothing. Workers get
   a nudge before they edit covered code, and the done gate warns.
   An area in `docs/doc-map.json` may also carry `"review": "before-merge"`: a stream PR that
   touches its code merges only after a blind review passes it

@@ -2,7 +2,8 @@ import { execGit } from "../git/daemon-git.js";
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { protectedChange } from "../authority/index.js";
+import { isProtectedPath, protectedChange, protectedUnder } from "../authority/index.js";
+import { blobAt, type Entry } from "../git/gate-read.js";
 import type { CiSource } from "../github/ci.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
@@ -12,7 +13,7 @@ import { planDeparture, type ProjectChecks } from "../ledger/spec.js";
 import type { OrchidConfig } from "../config.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
 import { awaitingMerge } from "./next.js";
-import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
+import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -92,19 +93,70 @@ function gitOut(root: string, args: string[]): string | undefined {
 
 /**
  * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
- * is protected, and a digest of those changes. Empty when it changes none.
+ * is protected, and a digest of those changes. Empty when it changes none; `problem` says why
+ * the changed files can't be known (#293) and `fix` what to do. `baseSha` is the forge's head of the
+ * base, never a local ref: those are agent-writable. A symlink or submodule link at a folder a
+ * protected path could lie under (`.claude`) holds too: what lands there is out of Orchid's sight.
  */
-export function protectedFilesChanged(root: string, config: OrchidConfig, headSha: string): { files: { path: string; why: string }[]; stat: string; digest: string } {
-  const { from, names } = changedAgainstBase(root, config, headSha);
-  const files = names.flatMap((p) => {
-    const why = protectedChange(p, gitOut(root, ["show", `${from}:${p}`]), gitOut(root, ["show", `${headSha}:${p}`]));
-    return why ? [{ path: p, why }] : [];
-  });
-  if (!files.length || !from) return { files: [], stat: "", digest: "" };
+export function protectedFilesChanged(root: string, config: OrchidConfig, headSha: string, baseSha: string): { files: { path: string; why: string }[]; stat: string; digest: string; problem?: string; fix?: string } {
+  const changed = changedAgainstBase(root, config, headSha, baseSha);
+  const unknown = unknownChanges(config, headSha, changed);
+  if (unknown) return { files: [], stat: "", digest: "", problem: unknown.why, fix: unknown.fix };
+  const { from, names } = changed;
+  if (!from) return { files: [], stat: "", digest: "" };
+  // A change git can't show is never read as empty: that would digest nothing, and one yes would
+  // then cover a different later change (#308). Only protected paths are read (#308): an
+  // unprotected submodule bump or large file never holds the PR.
+  const cantShow = (paths: string[]) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}`, fix: REFETCH });
+  const files: { path: string; why: string }[] = [];
+  for (const p of names) {
+    const under = protectedUnder(p);
+    if (under) {
+      // Only a link on the branch matters: one the branch takes away leaves the folder to the tree.
+      const after = blobAt(root, headSha, p);
+      if (!after.ok) return { files: [], stat: "", digest: "", problem: after.why, fix: after.fix };
+      if (after.out.kind === "other") {
+        files.push({ path: p, why: `${p} is ${after.out.what} on the branch, so ${under} could be anything.` });
+        continue;
+      }
+    }
+    if (!isProtectedPath(p)) continue;
+    const before = blobAt(root, from, p, "base");
+    if (!before.ok) return { files: [], stat: "", digest: "", problem: before.why, fix: before.fix };
+    const after = blobAt(root, headSha, p);
+    if (!after.ok) return { files: [], stat: "", digest: "", problem: after.why, fix: after.fix };
+    const why = notRegular(p, before.out, after.out) ?? protectedChange(p, textOf(before.out), textOf(after.out));
+    if (why) files.push({ path: p, why });
+  }
+  if (!files.length) return { files: [], stat: "", digest: "" };
   const paths = files.map((f) => f.path);
-  const diff = gitOut(root, ["diff", "--no-renames", from, headSha, "--", ...paths]) ?? "";
-  const stat = (gitOut(root, ["diff", "--stat", "--no-renames", from, headSha, "--", ...paths]) ?? "").trim();
-  return { files, stat, digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+  const diff = gitOut(root, ["--literal-pathspecs", "diff", "--no-renames", from, headSha, "--", ...paths]);
+  const stat = gitOut(root, ["--literal-pathspecs", "diff", "--stat", "--no-renames", from, headSha, "--", ...paths]);
+  if (diff === undefined || stat === undefined) return cantShow(paths);
+  return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+}
+
+/**
+ * Whether a branch seems to change protected files, against the local base refs: for a notice
+ * only, never for a hold, since an agent can move those refs. When it can't tell, it says yes.
+ */
+export function seemsToChangeProtected(root: string, config: OrchidConfig, headSha: string): boolean {
+  const changed = changedAgainstBase(root, config, headSha);
+  if (unknownChanges(config, headSha, changed) || !changed.base) return true;
+  const found = protectedFilesChanged(root, config, headSha, changed.base);
+  return found.problem !== undefined || found.files.length > 0;
+}
+
+const textOf = (e: Entry) => (e.kind === "file" ? e.text : undefined);
+
+/**
+ * Why a protected path that is not a regular file on either side holds: a submodule link, a folder
+ * or a symlink there is read by no rule, so it is never let through as unchanged (#308).
+ */
+function notRegular(p: string, before: Entry, after: Entry): string | undefined {
+  if (after.kind === "other") return before.kind === "file" ? `${p} is no longer a regular file: on the branch it is ${after.what}.` : `${p} is not a regular file: on the branch it is ${after.what}.`;
+  if (before.kind === "other") return `${p} is not a regular file on the base: there it is ${before.what}.`;
+  return undefined;
 }
 
 const protectedKey = (stream: string) => `land.protected:${stream}`;
@@ -113,10 +165,12 @@ const protectedKey = (stream: string) => `land.protected:${stream}`;
  * A PR that changes protected files (Claude Code's settings, the owner keys of the config, the
  * purpose, git's config, the ledger) waits for the owner: one question per PR, asked again only
  * when those changes differ, with Decline recommended. Undefined when it changes none or the owner
- * said yes, else why the merge waits.
+ * said yes, else why the merge waits. When its changed files can't be known it waits, with no
+ * question, and says why (#293).
  */
-export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string }): { hold?: string; question?: number } {
-  const found = protectedFilesChanged(root, config, pr.headSha);
+export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): { hold?: string; question?: number } {
+  const found = protectedFilesChanged(root, config, pr.headSha, pr.baseSha);
+  if (found.problem) return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits. ${found.fix ?? REFETCH}` };
   if (!found.files.length) return {};
   let saved: { question: number; pr: number; digest: string } | undefined;
   try {

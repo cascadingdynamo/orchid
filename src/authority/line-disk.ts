@@ -120,7 +120,7 @@ const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
 const DEVICES = /^\/dev\/(null|stdout|stderr)$/;
 
 /** A path's segments, compared as the file system compares names. */
-const segs = (p: string) => p.split(/[\\/]+/).filter((s) => s !== "" && s !== ".").map(pathKey);
+const segs = (p: string) => p.split(/[\\/]+/).filter((s) => s !== "" && s !== ".").map((s) => pathKey(s));
 
 /** The Name for a word written from `dir`, or undefined when Orchid can't place it. */
 function nameOf(word: Arg, dir: string): Name[] | undefined {

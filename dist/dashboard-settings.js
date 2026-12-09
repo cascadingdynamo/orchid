@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
+import { TransientReadError } from "./setup/private-file.js";
 /**
  * The dashboard setting (docs/guide/dashboard.md#the-dashboard-setting): whether `orchid
  * supervise` serves the dashboard, on which port, whether other devices on your network may open
@@ -15,18 +15,42 @@ export const DEFAULT_PORT = 7420;
 export const DEFAULT_SETTINGS = { on: false, port: DEFAULT_PORT, network: false, hosts: [] };
 /** Shared on the network, the page listens on all of this machine's IPv4 addresses; 127.0.0.1 stays one of them, so the one-time link still works. */
 export const NETWORK_BIND = "0.0.0.0";
-export function dashboardSettingsFile(env = process.env) {
-    return path.join(orchidUserDir(env), "dashboard.json");
+export function dashboardSettingsFile(env = process.env, dir = orchidUserDir(env)) {
+    return path.join(dir, "dashboard.json");
+}
+export function loadDashboardSettings(file) {
+    let read;
+    try {
+        read = readPrivateFile(file);
+    }
+    catch (e) {
+        // Failed for now: the running Orchid keeps what it had and reads again at its next look.
+        if (e instanceof TransientReadError)
+            return { state: "unreadable", reason: e.message };
+        throw e;
+    }
+    if (read.state === "none")
+        return { state: "missing" };
+    // Bad, or changing (rewritten as it was read): unreadable for now; the running Orchid reads it again at its next look.
+    if (read.state !== "ok")
+        return { state: "unreadable", reason: read.reason };
+    let raw;
+    try {
+        raw = JSON.parse(read.text);
+    }
+    catch {
+        return { state: "unreadable", reason: `${file} is not a setting Orchid wrote` };
+    }
+    if (!raw || typeof raw !== "object")
+        return { state: "unreadable", reason: `${file} is not a setting Orchid wrote` };
+    return { state: "ok", settings: settingsFrom(raw) };
 }
 /** The setting, or the defaults (off) when the file is missing or unreadable. */
 export function readDashboardSettings(file) {
-    let raw;
-    try {
-        raw = JSON.parse(readFileSync(file, "utf8"));
-    }
-    catch {
-        return { ...DEFAULT_SETTINGS };
-    }
+    const read = loadDashboardSettings(file);
+    return read.state === "ok" ? read.settings : { ...DEFAULT_SETTINGS };
+}
+function settingsFrom(raw) {
     const key = raw.key && typeof raw.key.salt === "string" && typeof raw.key.hash === "string" ? { salt: raw.key.salt, hash: raw.key.hash, made: String(raw.key.made ?? "") } : undefined;
     return {
         on: raw.on === true,

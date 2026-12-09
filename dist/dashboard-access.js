@@ -115,7 +115,9 @@ export const WRONG_KEY_HELD = 32;
  *
  * Everything here is bounded, since it runs on the daemon's event loop: WRONG_KEY_STEPS times per
  * address, WRONG_KEY_ADDRESSES addresses, WRONG_KEY_HELD answers held at once. Each call costs
- * the same however many wrong keys came before.
+ * the same however many wrong keys came before. A hold never delays stopping Orchid (#261): its
+ * timer does not keep the process running, and stop(), called when the page closes, ends every
+ * hold at once.
  */
 export class WrongKeys {
     now;
@@ -123,6 +125,9 @@ export class WrongKeys {
     /** Address to its recent wrong-key times, oldest first; the map's order is by last wrong key. */
     fails = new Map();
     held = 0;
+    /** Ends each hold now running. */
+    waits = new Set();
+    stopped = false;
     constructor(now = Date.now, baseMs = WRONG_KEY_DELAY_MS) {
         this.now = now;
         this.baseMs = baseMs;
@@ -154,6 +159,37 @@ export class WrongKeys {
     release() {
         if (this.held > 0)
             this.held--;
+    }
+    /**
+     * Wait out a hold fail() gave, then give its slot back. The timer is unref'd, and stop() ends
+     * the wait at once; after stop() nothing is held.
+     */
+    async hold(ms) {
+        if (ms <= 0)
+            return;
+        try {
+            if (this.stopped)
+                return;
+            await new Promise((resolve) => {
+                const done = () => {
+                    clearTimeout(timer);
+                    this.waits.delete(done);
+                    resolve();
+                };
+                const timer = setTimeout(done, ms);
+                timer.unref();
+                this.waits.add(done);
+            });
+        }
+        finally {
+            this.release();
+        }
+    }
+    /** The page is closing: end every hold now, and hold nothing from here on. */
+    stop() {
+        this.stopped = true;
+        for (const done of [...this.waits])
+            done();
     }
     /** Drop addresses whose last wrong key is past the window: they sit at the front of the map. */
     prune(t) {

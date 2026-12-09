@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { healAfterFailure } from "../../src/streams/heal.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: string) {
   const out: string[] = [];
@@ -103,6 +103,24 @@ describe("bugs by class", () => {
     expect(bugHits(l, 1)).toHaveLength(3);
     expect(listBugs(l)).toHaveLength(2);
     l.close();
+  });
+
+  it("hold the root cause when git can't list what its branch changed (#293)", async () => {
+    const repo = repoWithFailure({ enforcement: "block", gates: { selfcheck: "off" }, bugs: { rootCauseAt: 1 } });
+    await orchid(repo, ["stream", "open", "parser"]);
+    await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
+    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    git(repo, "checkout", "-q", "-b", "fix/bug-1");
+    writeFileSync(path.join(repo, "parser.test.js"), "require('node:assert').ok(true);\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "fix with a test");
+    await orchid(repo, ["task", "update", "BUG-1", "--status", "verifying", "--force"]);
+    await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
+    // main's tree is gone: the branch point is found, but the list of changed files is not.
+    dropObject(repo, "main^{tree}");
+    const refused = await orchid(repo, ["task", "done", "BUG-1"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/BUG-1 fixes bug #1 .* needs a regression test, but Orchid can't tell whether one changed: git could not list the files this branch changes since [0-9a-f]{7}\./);
   });
 
   it("need a regression test to finish the root cause, reopen when the bug comes back, and keep the lesson in the stream's notes", async () => {

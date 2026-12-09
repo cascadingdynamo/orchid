@@ -50,22 +50,30 @@ const TRAILING_WHY = "has a name ending in a dot or space, which Windows may dro
 
 /**
  * A path as the rules that judge it by name compare it (#180, #164): the protected-path rules
- * (paths.ts foldName), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
+ * (paths.ts protectedHit), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
  * system ignores case, so `.CLAUDE\Settings.json` is `.claude/settings.json`, and on Windows a
  * name's trailing dots and spaces are dropped. real() settles both for the components that exist;
  * this settles them for the rest and for a path judged as written. A rule compares the key of the
  * path with the key of its own names, never the raw text.
+ *
+ * `fold` says whose file system: "host" (the default) folds as this machine's does, for a path an
+ * agent writes here. "any" folds as the widest of them does (Windows' rules, with `\\` a separator
+ * and case folded both ways), for a name in a git tree, which is checked out on every OS (#308):
+ * it can only make more names meet a rule, never fewer.
  */
-export function pathKey(p: string): string {
-  if (process.platform === "darwin") return p.toLowerCase();
-  if (process.platform !== "win32") return p;
+export type Fold = "host" | "any";
+export function pathKey(p: string, fold: Fold = "host"): string {
+  const os = fold === "any" ? "win32" : process.platform;
+  if (os === "darwin") return p.toLowerCase();
+  if (os !== "win32") return p;
   // Per component: `.` and `..` and a drive (`C:`) as they are; a stream (`.git::$INDEX_ALLOCATION`)
   // is its file; trailing dots and spaces dropped; case folded.
-  return p
+  const key = (fold === "any" ? p.replace(/\\/g, "/") : p)
     .split(/([\\/])/)
     .map((c) => (c === "." || c === ".." || c === "/" || c === "\\" || /^[A-Za-z]:$/.test(c) ? c : c.replace(/:.*$/, "").replace(/[. ]+$/, "")))
-    .join("")
-    .toLowerCase();
+    .join("");
+  // Windows compares upper-cased names (`ſ` is `S`), so the widest fold upper-cases first.
+  return fold === "any" ? key.toUpperCase().toLowerCase() : key.toLowerCase();
 }
 
 /**
