@@ -27,7 +27,7 @@ jobs:
         node: ["22", "24", "26"]
         # Windows runs the suite in two parts on two runners (#336). Measured on main (2026-12-09,
         # five runs): one Windows job took 1053-1466 s of its 35 minutes; its test files add up to
-        # about 3,600 s, and merge.test.ts alone takes 400-580 s. Split by vitest --shard, the
+        # about 3,600 s, and merge.test.ts alone took 400-580 s (split by area since #362). Split by vitest --shard, the
         # parts hold about 1,600 s and 2,000 s of files. Linux takes 140-210 s, macOS 360-600 s.
         shard: [1, 2]
         exclude:

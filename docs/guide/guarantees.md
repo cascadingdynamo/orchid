@@ -65,15 +65,15 @@ private folder, the secrets file, Orchid's machine state and the account and job
 sandboxed mode the read-deny list adds `~/.claude`, the daemon's mirrors, `.orchid/staging`,
 `.orchid/backup.git`, the host sockets of row K (Linux), `.orchid/run` (in a session started by
 `orchid supervise`, with only its own socket readable), and `agentSandbox.extraDenyRead`. It also
-adds the project's parent folder, which holds your other projects, but only when that parent is
-inside your home folder (not home itself) and doesn't hold the temp folder (src/authority/sandbox.ts).
-Otherwise your other projects aren't hidden. A worker's session never gets it: its temp folder is
-inside the worktrees area beside the project, so the parent always holds it, and a worker can read
-your other projects ([#403](https://github.com/cascadingdynamo/orchid/issues/403), found by the probe).
+adds the project's parent folder, which holds your other projects, when that parent is inside
+your home folder, not home itself (judged as written and where links lead, so a folder of projects
+linked out of home isn't hidden), for the orchestrator and every worker, unless the temp folder or
+an `extraWrite` entry is that very folder (src/authority/sandbox.ts). Otherwise your other projects
+aren't hidden.
 
 | Mode | Guarantee | Enforced by | Known limits |
 | --- | --- | --- | --- |
-| Linux | A shell command can't read the content of any path on the read-deny list. A hidden folder appears empty, and a hidden file reads as empty. | kernel (`filesystem.denyRead`) | The list is fixed when the sandbox starts. A denied path that doesn't exist at start and is created later can be read. So can a denied file replaced by a rename ([#328](https://github.com/cascadingdynamo/orchid/issues/328), measured with sandbox-runtime 0.0.83). The single-file entries are exposed this way. A custom `CLAUDE_CONFIG_DIR` isn't hidden ([#298](https://github.com/cascadingdynamo/orchid/issues/298)). A credential stored anywhere else (a token in a project file, another tool's folder) is hidden only if `extraDenyRead` names it. A worker can read your other projects beside this one ([#403](https://github.com/cascadingdynamo/orchid/issues/403); probed). |
+| Linux | A shell command can't read the content of any path on the read-deny list. A hidden folder appears empty, and a hidden file reads as empty. | kernel (`filesystem.denyRead`) | The list is fixed when the sandbox starts. A denied path that doesn't exist at start and is created later can be read. So can a denied file replaced by a rename ([#328](https://github.com/cascadingdynamo/orchid/issues/328), measured with sandbox-runtime 0.0.83). The single-file entries are exposed this way. A custom `CLAUDE_CONFIG_DIR` isn't hidden ([#298](https://github.com/cascadingdynamo/orchid/issues/298)). A credential stored anywhere else (a token in a project file, another tool's folder) is hidden only if `extraDenyRead` names it. A folder listed in both `extraWrite` and `extraDenyRead` stays readable on Linux. |
 | WSL2 | As Linux. | kernel | As Linux. Also, the Windows drives under `/mnt/<drive>` aren't on the list, so Windows-side logins such as `/mnt/c/Users/<you>/.ssh` aren't hidden unless `extraDenyRead` names them (not verified). It also isn't known whether a sandboxed command can start a Windows program through WSL interop, which would run outside bubblewrap (not verified). There's no WSL2 run in CI. |
 | macOS | As Linux. | kernel (Seatbelt path rules) | Seatbelt matches the path when a file is opened, so #328's gaps don't occur here: on macOS CI the probes read a file created later, a folder created later and a file replaced by a rename, and each was denied (test/authority/guarantees-probe.test.ts). `CLAUDE_CONFIG_DIR` as on Linux. |
 | Restricted | A command that names a credential path, as a word or a redirect target, is refused before it runs. This is the same in every mode. | check (`pathInCommand` with `credentialPath`) | Only names written on the command line are seen. The check can't see a name that a program computes, or reads from a file. On main before #230, `sort`, `wc` and `du --files0-from=<list>` and `grep -R` through a planted link run without asking (the decision was probed on main on 2026-12-09; #230 refuses them). Globs aren't judged on main: `cat ~/.netr[c]`, `cat ss*/id_x` and `cat link/*` run without asking (probed on main on 2026-12-09 with decoy names; [#226](https://github.com/cascadingdynamo/orchid/issues/226); #230 judges globs). An `agentSandbox.restricted.allow` entry for git runs even when the repository names programs for git to run ([#389](https://github.com/cascadingdynamo/orchid/issues/389)). The whole row needs `canUseTool` (see the preconditions; [#388](https://github.com/cascadingdynamo/orchid/issues/388)). Any command you approve, and any `agentSandbox.restricted.allow` entry, can read whatever your user can ([#365](https://github.com/cascadingdynamo/orchid/issues/365), [#376](https://github.com/cascadingdynamo/orchid/issues/376)). The check reads the disk before the command runs ([#280](https://github.com/cascadingdynamo/orchid/issues/280)). On native Windows, credential files in Windows-only places aren't on the list, such as a tool's login under `%APPDATA%` (gh keeps its own in `%APPDATA%\GitHub CLI`). So `cat` on them would run without asking (not verified on Windows). Windows' Credential Manager is reached only through a program off the short list, so that asks. |
@@ -81,11 +81,13 @@ your other projects ([#403](https://github.com/cascadingdynamo/orchid/issues/403
 
 Tested today: test/authority/guarantees-probe.test.ts reads decoys in a fake home folder from inside a worker's real
 sandbox, on Linux and macOS CI: `~/.ssh`, `~/.netrc`, gh's login, the secrets file, Orchid's machine
-state, `~/.claude` and another project, with a plain home file as the control. It also runs #328's
-cases while the sandbox is running (a file or folder created later, a rename, a rewrite in place, a
-file added to a denied folder). The created-later and rename cases, and the other project, are
-probed as known gaps: their probes fail once fixed, so this page is updated. The plan's lists are
-unit-tested (test/authority/sandbox-plan.test.ts), and the restricted check has unit tests.
+state, `~/.claude`, another project (#403) and another worker's package cache, with a plain home
+file as the control. It also runs #328's cases while the sandbox is running (a file or folder created
+later, a rename, a rewrite in place, a file added to a denied folder). The created-later and rename
+cases are probed as known gaps on Linux: their probes fail once fixed, so this page is updated.
+test/supervisor/workers-sandbox.test.ts reads a decoy in another project from a worker's and the
+orchestrator's real sandbox (#403). The plan's lists are unit-tested
+(test/authority/sandbox-plan.test.ts), and the restricted check has unit tests.
 
 ## P. Protected files can't be written
 
@@ -138,7 +140,7 @@ and `.orchid/run`, with the worker's own cache as the control.
 
 | Mode | Guarantee | Enforced by | Known limits |
 | --- | --- | --- | --- |
-| Linux, WSL2 | Under `orchid supervise`, a worker can connect to its own socket. It can't connect to the shared `agent.sock` or to another worker's socket. Host sockets that reach past the sandbox are hidden: the session and system bus, Docker, containerd, Podman, systemd's private socket, the ssh-agent folder, X11 and `/run/user/<uid>`. | kernel (`.orchid/run` on `denyRead`, with only the session's own socket on `allowRead`; `socketDenies()`) | On Linux the sandbox can't allow one Unix socket by path, so every socket not hidden by a read-deny is reachable. Without `orchid supervise`, workers are subagents in one session and share its socket. |
+| Linux, WSL2 | Under `orchid supervise`, a worker can connect to its own socket. It can't connect to the shared `agent.sock` or to another worker's socket. Host sockets that reach past the sandbox are hidden: the session and system bus, Docker, containerd, Podman, systemd's private socket, the ssh-agent folder, X11 and `/run/user/<uid>`. | kernel (`.orchid/run` on `denyRead`, with only the session's own socket on `allowRead`; `socketDenies()`) | On Linux the sandbox can't allow one Unix socket by path, so every socket not hidden by a read-deny is reachable. An `extraWrite` that is one of these folders (such as `/run/user/<uid>`) makes it reachable; the ssh-agent's socket and the session bus are then still hidden as files (`socketFileDenies()`), as when the ssh-agent's socket is directly in the temp folder. Without `orchid supervise`, workers are subagents in one session and share its socket. |
 | macOS | As above. | kernel (Seatbelt; `allowUnixSockets` lists only the session's socket) | Without `orchid supervise`, as above. |
 | Restricted | None at the OS level. A worker can call the daemon on the shared socket, which is bound to the orchestrator's session, and so act as the orchestrator. It can also read another session's environment, key included. Native Windows' named pipes aren't a boundary either. | none | This is a known weaker row. Orchid's checks on file tools and commands are all that stand in the way. |
 | Daemon | A call acts as the session its socket is bound to, whatever role or agent it names. | code (identity from Orchid's records) | n/a |
@@ -146,13 +148,15 @@ and `.orchid/run`, with the worker's own cache as the control.
 Tested today: test/authority/guarantees-probe.test.ts, in a worker's real sandbox on Linux and macOS CI: the worker
 reaches its own socket, and not another worker's, the shared `agent.sock` or a host socket in the
 runtime folder (a stand-in session bus). test/supervisor/workers-sandbox.test.ts checks the first
-three too.
+three too, also with an `extraWrite` of home, and that the orchestrator can't reach a decoy ssh-agent
+socket in its temp folder, in a folder there or directly in it, while the temp folder stays writable
+(#408).
 
 ## N. Network allowlist
 
 | Mode | Guarantee | Enforced by | Known limits |
 | --- | --- | --- | --- |
-| Linux, WSL2, macOS | A shell command reaches only the hosts in `allowedDomains`. The default is the registries the project's lockfiles name, or none. It can't serve on a port other programs reach. On Linux and WSL2 a bind succeeds, but only inside the sandbox's own network namespace, which the host can't reach (probed). On macOS Seatbelt refuses the bind itself (probed on macOS CI). | kernel: on Linux and WSL2, bubblewrap's network namespace and Claude Code's sandbox proxy (`strictAllowlist: true`); `allowLocalBinding: false` has no effect there, since the namespace alone keeps a bound port from the host. On macOS, Seatbelt and the proxy, with `allowLocalBinding: false` refusing the bind. | The proxy decides by the host name a program asks for, so domain fronting behind an allowed CDN name gets through. Unix sockets are covered by row K. |
+| Linux, WSL2, macOS | A shell command reaches only the hosts in `allowedDomains`. The default is the registries the project's lockfiles name, or none. It can't serve on a port other programs reach. On Linux and WSL2 a bind succeeds, but only inside the sandbox's own network namespace, which the host can't reach (probed on Linux). On macOS Seatbelt refuses the bind itself (probed on macOS CI). | kernel: on Linux and WSL2, bubblewrap's network namespace and Claude Code's sandbox proxy (`strictAllowlist: true`); `allowLocalBinding: false` has no effect there, since the namespace alone keeps a bound port from the host. On macOS, Seatbelt and the proxy, with `allowLocalBinding: false` refusing the bind. | The proxy decides by the host name a program asks for, so domain fronting behind an allowed CDN name gets through. Unix sockets are covered by row K. |
 | Restricted | None at the OS level. With the default config the shell policy refuses network programs such as curl, wget and ssh outright: they aren't in `workerBash` (src/config.ts). git and npm are in it, so `git fetch`, pull, push and clone and npm's network commands ask. A network program you add to `workerBash` or `orchestratorBash` asks too. | check (the shell policy), then owner | Any program you approve can connect anywhere. No program on the short list (row L) reaches the network by design. The shell policy and the question both run in `canUseTool` ([#388](https://github.com/cascadingdynamo/orchid/issues/388)). |
 | All modes (tools) | None. WebFetch and WebSearch run without asking (`ALWAYS`, src/supervisor/permissions.ts). They run in Claude Code's own process, outside the sandbox, so `allowedDomains` doesn't limit them. | check: the PreToolUse hook refuses only Discord URLs and the dashboard's port (src/hooks/handlers.ts) | Any other host is reachable, and a WebFetch URL can carry data out. |
 | Daemon | The daemon talks to the forge and Discord with your login. | n/a | n/a |
@@ -160,8 +164,9 @@ three too.
 Tested today: test/authority/guarantees-probe.test.ts, in a worker's real sandbox on Linux and macOS CI, with
 `localhost` as the only allowed host: through the sandbox's proxy it reaches a local stub by that
 name (the control) and not the same stub by `127.0.0.1`, which is off the list; it can't connect to
-the stub's port past the proxy; and the host can't reach a server the worker binds. Whether the bind
-itself succeeds is recorded apart. `scripts/sandbox-real-run.ts` (`curl example.com` must
+the stub's port past the proxy. Whether the bind succeeds is recorded apart: on macOS Seatbelt
+refuses it, and on Linux it succeeds and the host can't reach the server it serves. That last check
+can fail only where the bind succeeds (Linux, WSL2), so on macOS it can't fail. `scripts/sandbox-real-run.ts` (`curl example.com` must
 fail) needs a Claude login and isn't run in CI.
 
 ## T. Read, Grep and Glob tools

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { StampCache, stampEntries } from "../fs/stamp-cache.js";
 
 /**
  * The shell Orchid runs a project's command lines in (`orchid run`, health metric commands,
@@ -10,7 +11,7 @@ import path from "node:path";
  */
 export function posixShell(): string {
   if (process.platform !== "win32") return "/bin/sh";
-  const bash = gitBash();
+  const bash = findGitBash();
   if (!bash) {
     throw new Error(
       "Orchid runs project commands in Git for Windows' bash and found none: no bash.exe beside a git.exe on Orchid's PATH or in Program Files\\Git. " +
@@ -25,8 +26,13 @@ export function shellArgs(command: string): string[] {
   return ["-c", command];
 }
 
-/** The last bash found: kept while it still exists. A failed lookup is not kept (#180). */
-let found: string | undefined;
+/**
+ * The bash found per environment (#324; #317 class 3): kept only while every path the search
+ * looked at (each folder's git.exe, the install's usr\bin and bin\bash.exe) is unchanged, so a Git
+ * installed earlier on PATH, moved or removed is seen at the next command. A failed lookup is not
+ * kept (#180).
+ */
+const bashes = new StampCache<string>("Git for Windows' bash");
 
 /**
  * Git for Windows' bash.exe: where Claude Code is told to look (CLAUDE_CODE_GIT_BASH_PATH), else in
@@ -39,26 +45,34 @@ let found: string | undefined;
  * <Git>\bin\git.exe, <Git>\mingw64\bin\git.exe, bash in <Git>\bin), so a git.exe elsewhere (a
  * scoop shim in ~\scoop\shims) never leads to a bash.exe outside the install. Relative PATH
  * entries are skipped. A lookup that finds nothing is tried again on the next call, so Git
- * installed while the daemon runs is used without a restart; one found is kept while it exists.
+ * installed while the daemon runs is used without a restart; one found is kept while nothing the
+ * search looked at changed (`bashes`). `own` is for tests: callers pass nothing.
  */
-function gitBash(): string | undefined {
-  const named = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+export function findGitBash(own: NodeJS.ProcessEnv = process.env): string | undefined {
+  const named = own.CLAUDE_CODE_GIT_BASH_PATH;
   if (named && path.isAbsolute(named) && existsSync(named)) return named;
-  if (found !== undefined && existsSync(found)) return found;
-  found = undefined;
-  const own = process.env;
   const installs = [own.ProgramW6432, own.ProgramFiles, own["ProgramFiles(x86)"], own.LOCALAPPDATA && path.join(own.LOCALAPPDATA, "Programs")]
     .filter((d): d is string => !!d)
     .map((d) => path.join(d, "Git", "cmd"));
   const dirs = [...(own.PATH ?? own.Path ?? "").split(path.delimiter), ...installs].filter((d) => d && path.isAbsolute(d));
-  for (const dir of dirs) {
-    if (!existsSync(path.join(dir, "git.exe"))) continue;
+  // What the search looks at in each folder, in order.
+  const looks = dirs.map((dir) => {
     const root = installRoot(dir);
-    // Git for Windows always has <Git>\usr\bin (its POSIX tools): a folder without it is not the install.
-    const bash = root && existsSync(path.join(root, "usr", "bin")) ? path.join(root, "bin", "bash.exe") : undefined;
-    if (bash && existsSync(bash)) return (found = bash);
+    return { git: path.join(dir, "git.exe"), usr: root && path.join(root, "usr", "bin"), bash: root && path.join(root, "bin", "bash.exe") };
+  });
+  const stamped = looks.flatMap((l) => [l.git, ...(l.usr && l.bash ? [l.usr, l.bash] : [])]);
+  try {
+    return bashes.get(dirs.join("\0"), () => stampEntries(stamped), () => {
+      for (const l of looks) {
+        if (!existsSync(l.git)) continue;
+        // Git for Windows always has <Git>\usr\bin (its POSIX tools): a folder without it is not the install.
+        if (l.usr && l.bash && existsSync(l.usr) && existsSync(l.bash)) return l.bash;
+      }
+      throw new Error("no Git for Windows bash");
+    });
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 /** The Git install a folder holding git.exe belongs to, by Git for Windows' own layout; else undefined. */

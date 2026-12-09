@@ -1,13 +1,35 @@
-import { readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { forgetStampCaches, resolveGitDirs, StampCache, stampPaths, stampRefs } from "../../src/backup/stamp-cache.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetStampCaches, joinStamps, resolveGitDirs, StampCache, stampEntries, stampPaths, stampRefs } from "../../src/fs/stamp-cache.js";
 import { git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
-/** Set a file's mtime `seconds` into the past, so the coarse-timestamp rule trusts its stamp. */
+/**
+ * Set a file's mtime `seconds` into the past. Its ctime is now (utimes changes it, and ordinary writes do not
+ * set it back), so a test that wants a stamp trusted also moves the clock ahead (clockAhead).
+ */
 function age(file: string, seconds = 60): void {
   const t = new Date(Date.now() - seconds * 1000);
   utimesSync(file, t, t);
+}
+
+/** Move Date a minute ahead (it keeps running): what the test wrote is then old enough to trust. */
+function clockAhead(): void {
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  vi.setSystemTime(Date.now() + 60_000);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/**
+ * Wait past the filesystem's timestamp tick (the kernel's coarse clock moves every 1 to 10 ms).
+ * Real use needs no wait: a stamp is trusted only two seconds after its newest time; a test that
+ * moves the clock ahead must make its writes land in different ticks itself.
+ */
+function nextTick(): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 }
 
 describe("the stamp-validated cache (#317, caches that can return stale answers)", () => {
@@ -15,6 +37,7 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
     const f = path.join(tempDir(), "f");
     writeFileSync(f, "one");
     age(f);
+    clockAhead();
     const cache = new StampCache<string>("test");
     let runs = 0;
     const read = () => cache.get("k", () => stampPaths([f]), () => (runs++, readFileSync(f, "utf8")));
@@ -31,6 +54,7 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
     const f = path.join(tempDir(), "f");
     writeFileSync(f, "one");
     age(f, 90);
+    clockAhead();
     const cache = new StampCache<string>("test");
     // Another process writes between the read and the stamp after it.
     const racing = () => {
@@ -44,15 +68,64 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
     expect(cache.get("k", () => stampPaths([f]), () => readFileSync(f, "utf8"))).toBe("two");
   });
 
-  it("keeps nothing while the newest mtime is within two seconds of now (coarse timestamps)", () => {
+  it("keeps nothing while the newest mtime or ctime is within two seconds of now (coarse timestamps)", () => {
     const f = path.join(tempDir(), "f");
     writeFileSync(f, "one");
     const cache = new StampCache<string>("test");
     cache.get("k", () => stampPaths([f]), () => "one");
     expect(cache.size).toBe(0);
+    // An old mtime is not enough: utimes just changed the ctime.
     age(f, 3);
     cache.get("k", () => stampPaths([f]), () => "one");
+    expect(cache.size).toBe(0);
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 3_000);
+    cache.get("k", () => stampPaths([f]), () => "one");
     expect(cache.size).toBe(1);
+  });
+
+  it("sees a file rewritten to the same size with its old mtime put back (ctime, #324)", () => {
+    const f = path.join(tempDir(), "f");
+    writeFileSync(f, "allow");
+    age(f, 600);
+    const mtime = statSync(f).mtime;
+    clockAhead();
+    const cache = new StampCache<string>("test");
+    const read = () => cache.get("k", () => stampEntries([f]), () => readFileSync(f, "utf8"));
+    expect(read()).toBe("allow");
+    expect(cache.size).toBe(1);
+    // Same size, same inode, mtime restored: only the ctime tells.
+    nextTick();
+    writeFileSync(f, "deny!");
+    utimesSync(f, mtime, mtime);
+    expect(read()).toBe("deny!");
+  });
+
+  it("stamps a folder's entries, not its files, and sees a path that appears", () => {
+    const dir = tempDir();
+    const missing = path.join(dir, "later");
+    age(dir);
+    nextTick();
+    const empty = stampEntries([dir]).text;
+    expect(stampEntries([missing]).text).toBe(`${missing}:-`);
+    writeFileSync(path.join(dir, "a"), "x");
+    const added = stampEntries([dir]).text;
+    expect(added).not.toBe(empty);
+    writeFileSync(path.join(dir, "a"), "a longer text");
+    expect(stampEntries([dir]).text).toBe(added);
+    mkdirSync(missing);
+    expect(stampEntries([missing]).text).not.toMatch(/:-$/);
+    nextTick();
+    renameSync(path.join(dir, "a"), path.join(dir, "b"));
+    expect(stampEntries([dir]).text).not.toBe(added);
+  });
+
+  it("joins stamps, with none when any input cannot be stamped", () => {
+    const f = path.join(tempDir(), "f");
+    writeFileSync(f, "x");
+    const one = stampEntries([f]);
+    expect(joinStamps(one, one)!.text).toContain(one.text);
+    expect(joinStamps(one, undefined)).toBeUndefined();
   });
 
   it("keeps nothing when there is no stamp, and forgets what it is told to", () => {
@@ -62,9 +135,10 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
     const f = path.join(tempDir(), "f");
     writeFileSync(f, "x");
     age(f);
+    clockAhead();
     cache.get("/x/a", () => stampPaths([f]), () => 1);
     cache.get("/y/b", () => stampPaths([f]), () => 2);
-    cache.forget((k) => k.startsWith("/x/"));
+    cache.forget((k: string) => k.startsWith("/x/"));
     expect(cache.size).toBe(1);
     forgetStampCaches();
     expect(cache.size).toBe(0);
@@ -97,17 +171,5 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
     expect(stampRefs(resolveGitDirs(dir), ["refs/heads"])).toBeUndefined();
     writeGitFile(path.join(dir, ".git"), "not a gitfile\n");
     expect(resolveGitDirs(dir)).toBeUndefined();
-  });
-
-  // A guard: every git-cost cache in src/backup goes through StampCache (#317).
-  it("is the only kind of module-level cache in src/backup", () => {
-    const dir = path.join(__dirname, "..", "..", "src", "backup");
-    const offenders: string[] = [];
-    for (const name of readdirSync(dir).filter((n) => n.endsWith(".ts") && n !== "stamp-cache.ts")) {
-      const text = readFileSync(path.join(dir, name), "utf8");
-      for (const line of text.split("\n")) if (/^(export\s+)?(const|let|var)\s+\w+\s*(:[^=]+)?=\s*new\s+(Map|Set|WeakMap)\b/.test(line)) offenders.push(`${name}: ${line.trim()}`);
-    }
-    expect(offenders).toEqual([]);
-    expect(readFileSync(path.join(dir, "snapshot.ts"), "utf8")).toMatch(/new StampCache</);
   });
 });

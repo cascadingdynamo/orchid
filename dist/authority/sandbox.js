@@ -3,11 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
+import { socketRoots } from "../daemon/socket-path.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
-import { appMenuDirs, envFileDenies, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
+import { appMenuDirs, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
 import { lockfilesIn } from "../setup/lockfile.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
@@ -108,13 +109,15 @@ export function credentialPaths(env = process.env, home = os.homedir(), places =
  * Folders no agent writes, in the sandbox (denyWrite, which wins over the owner's extraWrite) and
  * in every mode's refusals: the app menu, where an entry's Exec runs as the owner; Orchid's
  * machine state, which holds the empty folder git takes hooks from on Windows and tools run in
- * (src/setup/empty-dir.ts, #184); and Orchid's private files (#303): its folder wherever it may
- * be, the folder the running Orchid recorded, and the secrets file (as credentialPaths). An agent
- * that wrote there could point the owner's commands at a folder it reads, or plant settings.
+ * (src/setup/empty-dir.ts, #184); Orchid's private files (#303): its folder wherever it may
+ * be, the folder the running Orchid recorded, and the secrets file (as credentialPaths); and the
+ * per-user folders the daemon's sockets go in when a project's own is too long (#304). An agent
+ * that wrote there could point the owner's commands at a folder it reads, or plant settings, or
+ * put its own socket where another agent reaches the daemon.
  */
 export function writeDeniedPaths(env = process.env, home = os.homedir(), places = []) {
     const running = runningUserDir(home);
-    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places)])];
+    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots()])];
 }
 /** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
 export function privateWriteDenied(env = process.env, home = os.homedir(), places = []) {
@@ -276,6 +279,21 @@ export function socketDenies(env = process.env, uid = process.getuid?.()) {
     ];
 }
 /**
+ * The host sockets themselves, for when their folder in socketDenies can't be hidden (it is the
+ * temp folder or an extraWrite, #408): the ssh-agent's socket and the session bus. A denied file
+ * is a /dev/null bind over it under bubblewrap, so connecting to it fails while its folder stays
+ * writable.
+ */
+export function socketFileDenies(env = process.env, uid = process.getuid?.()) {
+    const bus = env.DBUS_SESSION_BUS_ADDRESS?.match(/(?:^|;)unix:(?:[^;]*,)?path=([^,;]+)/)?.[1];
+    return [
+        ...(env.SSH_AUTH_SOCK ? [env.SSH_AUTH_SOCK] : []),
+        ...(bus ? [bus] : []),
+        ...(uid !== undefined ? [`/run/user/${uid}/bus`] : []),
+        ...(env.XDG_RUNTIME_DIR ? [path.join(env.XDG_RUNTIME_DIR, "bus")] : []),
+    ];
+}
+/**
  * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
  * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
  * to set `allowedDomains` rather than letting a guess through (#250).
@@ -397,6 +415,47 @@ export function hiddenRead(command, output, fs, home = os.homedir()) {
     return hits.find((h) => h.named) ?? hits[0];
 }
 /**
+ * `folders` to give back to read inside a denied folder, without binding a read-only folder over one
+ * the session writes. sandbox-runtime (0.0.83, linux-sandbox-utils pushReadDenyDirMounts) binds the
+ * write paths back over a denied folder first and the read paths after, so a read path that holds a
+ * write path would make it read-only (#403: the worktrees area over a worker's own place). Such a
+ * folder is given back as its entries instead, down to the written folders, which come back
+ * writable (and readable) on their own. An entry inside a deny nested in the folder (the agents'
+ * cache folder in the worktrees area) is left out: that deny wins. A folder that holds no write
+ * path is given back whole, as before, even inside a written folder, and so is one that cannot be
+ * listed. The entries are listed when the plan is made: the orchestrator's plan is made again
+ * before its commands (supervisor refreshSandbox), a worker's is not, so a folder made later in a
+ * folder given back as entries stays hidden from that worker (the restrictive side).
+ */
+export function readableAround(folders, writes, denyRead) {
+    const out = [];
+    for (const top of folders) {
+        const nested = denyRead.filter((d) => holds(top, d) && !holds(d, top));
+        const walk = (f) => {
+            // A folder the session writes comes back on its own. One merely inside a written folder is still
+            // given back: a deny may lie between them (an extraWrite of home holds the worker's socket in
+            // the denied .orchid/run), and sandbox-runtime skips the read bind where a write was re-bound.
+            if (writes.some((w) => holds(w, f) && holds(f, w)) || nested.some((d) => holds(d, f)))
+                return;
+            if (!writes.some((w) => holds(f, w))) {
+                out.push(f);
+                return;
+            }
+            let names;
+            try {
+                names = readdirSync(f);
+            }
+            catch {
+                return;
+            }
+            for (const n of names)
+                walk(path.join(f, n));
+        };
+        walk(top);
+    }
+    return out;
+}
+/**
  * What the sandbox allows, for one project. Agents write only their own places (clones beside the
  * project, src/git/admin.ts), the temp folder and their caches: the main repository, its `.git`
  * included, is read-only to them, and so is Orchid's machine state. The orchestrator's cwd is its
@@ -447,30 +506,61 @@ export function sandboxPlan(input) {
     // while the project's tracked Claude Code files there are the worker's to change.
     const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
     const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach)];
-    // Other projects next to this one stay unread; this project, its worktrees and checks do not.
+    // Other projects next to this one stay unread: the folder that holds them is denied, and what this
+    // session must reach in it is given back (allowRead below). Only a folder of projects inside the
+    // home directory (~/Projects): never home itself, a folder above it, /tmp or /.
     const parent = path.dirname(root);
-    // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
-    const underHome = path.relative(home, parent);
-    // (On Windows a temp folder on another drive is a path, not `..`: it is outside too.)
-    const toTmp = path.relative(parent, tmp);
-    const holdsTmp = toTmp === "" || (!toTmp.startsWith("..") && !path.isAbsolute(toTmp));
-    const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !holdsTmp ? [parent] : [];
+    const projectsFolder = holds(home, parent) && !holds(parent, home);
     const linux = (input.platform ?? process.platform) === "linux";
-    const sockets = linux ? socketDenies(planEnv).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
+    // What the session must reach: the project, its two areas and everything it writes (its place,
+    // cache and temp folder, the owner's extraWrite). An area deny (the folder of projects, a host
+    // socket folder) is skipped only when one of these IS that folder: hiding it would hide what the
+    // session must reach (on Linux sandbox-runtime binds a write path back over its own deny anyway).
+    // One inside the deny is given back instead (#403: a worker's temp folder is always inside the
+    // folder of projects). A deny inside a written folder is kept: bubblewrap mounts it after the write
+    // binds, and Seatbelt's deny applies inside a write root (#408: /tmp/.X11-unix and the ssh-agent's
+    // folder inside the system temp folder; the folder of projects inside an extraWrite of home).
+    const mustReach = [root, wt, checksRoot(root), ...allowWrite];
+    const keep = (deny) => !mustReach.some((p) => holds(p, deny) && holds(deny, p));
+    const siblings = projectsFolder && keep(parent) ? [parent] : [];
+    const sockets = linux ? socketDenies(planEnv).filter(keep) : [];
+    // A socket whose folder was skipped above is denied as a file instead (an ssh-agent socket
+    // directly in the temp folder, the session bus when /run/user/<uid> is an extraWrite).
+    const socketFiles = linux ? [...new Set(socketFileDenies(planEnv))].filter((f) => !sockets.some((d) => holds(d, f))) : [];
     // Claude Code's own folder (transcripts of every session, settings) and the daemon's mirrors of
     // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
     // credentialPaths, so the Read tool and the shell's name check refuse it too.
     const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
-    // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
-    const run = session ? [path.join(root, ".orchid", "run")] : [];
-    const denyRead = [...credentialPaths(planEnv, home, reach), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
+    // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden,
+    // and so is every socket in the per-user socket folders (other projects' too), the own one aside (#304).
+    // Other agents' caches and temp folders too: the agents' cache folder is hidden, and the session's
+    // own is written, so it comes back (and supervisor/sandboxing.ts gives it back to read).
+    const own = session?.socket ?? agentSocketPath(root);
+    const run = [...(session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : []), ...socketRoots()];
+    const credentials = credentialPaths(planEnv, home, reach);
+    const ownerDenies = input.config.extraDenyRead.map(expand);
+    const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...socketFiles, ...run, ...ownerDenies];
+    // What the session writes inside a folder denied above is given back to read too: on Linux bubblewrap
+    // binds a write path back over the deny's empty folder anyway, but macOS's Seatbelt profile reads
+    // only allowRead back (sandbox-runtime's generateReadRules), so without it a file written there
+    // could not be read back. Credentials and the owner's extraDenyRead are never given back, even
+    // for a folder also in extraWrite (on macOS an allowRead equal to the deny would win over it).
+    const areas = [...siblings, ...sockets, ...private_];
+    const writtenInside = allowWrite.filter((w) => areas.some((d) => holds(d, w) && !holds(w, d)) && ![...credentials, ...ownerDenies].some((d) => holds(d, w)));
     // Claude Code sources its shell snapshot from ~/.claude before each command.
     // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
-    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];
+    const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins)];
+    // The own socket is given back as itself, the one file, never its folder, and without looking at it:
+    // not through readableAround, whose holds() resolves links (realpath). On Windows it is a named pipe,
+    // and a file-system probe of a pipe (existsSync: an access and a stat; realpath: an open) opens it as
+    // a client: each probe takes one of the few pipe instances the daemon keeps waiting until the daemon
+    // serves that empty call, so a few probes in a row make the pipe look gone to the next one (#304).
+    const allowRead = [...readableAround(readBack, allowWrite, denyRead), ...writtenInside, own];
+    const mkdirs = session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp);
     return {
         mode: "sandboxed",
         env,
-        mkdirs: session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp),
+        mkdirs,
         fix: [],
         settings: {
             enabled: true,
@@ -481,14 +571,14 @@ export function sandboxPlan(input) {
             // False: Claude Code ignores dangerouslyDisableSandbox, so no allow rule can approve an unsandboxed retry.
             allowUnsandboxedCommands: false,
             excludedCommands: [],
-            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === session?.socket) },
+            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => p === root || p === own || mkdirs.includes(p) || exists(p)) },
             network: {
                 allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
                 strictAllowlist: true,
                 allowLocalBinding: false,
                 // The daemon's socket (a session's own, with `session`), through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured
                 // on macOS; on Linux the list is ignored, so all Unix sockets are open and socketDenies hides the dangerous ones.
-                allowUnixSockets: [session?.socket ?? agentSocketPath(root)],
+                allowUnixSockets: [own],
                 allowAllUnixSockets: linux,
             },
         },

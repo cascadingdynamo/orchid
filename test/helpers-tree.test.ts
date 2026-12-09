@@ -9,8 +9,8 @@ import { commitTree, git, tempRepo, treeNames } from "./helpers.js";
  * hold the name under test (#317).
  */
 const EXACT_NAME_BLOCKS: [file: string, title: string][] = [
-  ["test/streams/merge.test.ts", "reads only the protected paths a branch changes, and reads their names as git writes them (#308)"],
-  ["test/streams/merge.test.ts", "judges a branch's names as every OS a checkout may land on reads them (#308 round 3)"],
+  ["test/streams/merge-protected-names.test.ts", "reads only the protected paths a branch changes, and reads their names as git writes them (#308)"],
+  ["test/streams/merge-protected-names.test.ts", "judges a branch's names as every OS a checkout may land on reads them (#308 round 3)"],
   ["test/git/gate-read.test.ts", "lists changed names as they are, not C-quoted: non-ASCII, quotes, tabs, newlines and pathspec magic"],
 ];
 
