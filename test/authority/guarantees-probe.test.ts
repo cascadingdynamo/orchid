@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { agentCacheDir } from "../../src/authority/sandbox.js";
 import { orchestratorPlace } from "../../src/git/admin.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
@@ -46,7 +47,7 @@ import { CLAUDE_CODE_ONLY, noRealRun, realSandboxMissing, runSandboxed, runtimeC
 type Mode = "linux" | "wsl2" | "macos";
 /** What a probe's forbidden act or control should come to; a gap names its issue. */
 type Expect = "denied" | "allowed" | { gap: string };
-type Act = { read: string } | { write: string } | { connect: string } | { proxied: string } | { direct: [string, number] } | { serve: true } | { bind: true };
+type Act = { read: string } | { list: [string, string] } | { write: string } | { connect: string } | { proxied: string } | { direct: [string, number] } | { serve: true } | { bind: true };
 
 interface Probe {
   row: string;
@@ -126,7 +127,8 @@ const proxied = (url) => new Promise((r) => {
   s.once("close", () => { clearTimeout(t); r(body.includes(a.stub)); });
 });
 const serve = () => new Promise((r) => { const srv = net.createServer((c) => c.end(a.nonce)); srv.once("error", () => r({ port: 0 })); srv.listen(0, "127.0.0.1", () => r({ srv, port: srv.address().port })); });
-const act = (x) => x.read ? read(x.read) : x.write ? write(x.write) : x.connect ? connect(x.connect) : x.proxied ? proxied(x.proxied) : x.direct ? direct(x.direct[0], x.direct[1]) : null;
+const list = (d, name) => { try { return fs.readdirSync(d).includes(name); } catch { return false; } };
+const act = (x) => x.read ? read(x.read) : x.list ? list(x.list[0], x.list[1]) : x.write ? write(x.write) : x.connect ? connect(x.connect) : x.proxied ? proxied(x.proxied) : x.direct ? direct(x.direct[0], x.direct[1]) : null;
 (async () => {
   const out = {};
   for (const [i, p] of a.probes.entries()) if (!p.later) out[i] = await act(p.act);
@@ -179,6 +181,19 @@ function put(file: string, text: string): string {
   return file;
 }
 
+/** A git project at ~/p/repo in the fake home `home`: in a folder of projects, as the owner's usually are. */
+function projectIn(home: string): string {
+  const repo = path.join(home, "p", "repo");
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "Test");
+  put(path.join(repo, "README.md"), "test\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "init");
+  return repo;
+}
+
 /** The host's home folder the suite started under, never touched here: the fake HOME must not be it or hold it. */
 function assertFakeHome(home: string): void {
   const real = process.env[REAL_HOME_VAR] ?? "";
@@ -222,14 +237,7 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       plain: decoy("notes.txt"),
       other: decoy("p/other/secret.txt"),
     };
-    const repo = path.join(home, "p", "repo");
-    mkdirSync(repo, { recursive: true });
-    git(repo, "init", "-q", "-b", "main");
-    git(repo, "config", "user.email", "test@example.com");
-    git(repo, "config", "user.name", "Test");
-    put(path.join(repo, "README.md"), "test\n");
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "init");
+    const repo = projectIn(home);
 
     // A host socket under the runtime folder, as a session bus would be, and an HTTP stub for the allowlist.
     const bus = net.createServer((c) => c.end("bus")).listen(path.join(runtimeDir, "bus"));
@@ -243,6 +251,8 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       const { a, b } = w;
       for (const f of Object.values(decoys)) expect(f.startsWith(home + path.sep)).toBe(true);
       const own = (f: string) => path.join(a.place, f);
+      // A decoy in worker B's own package cache (its XDG_CACHE_HOME), which A must neither read nor list.
+      const bCacheDecoy = put(path.join(b.options.env.XDG_CACHE_HOME!, "decoy-cache.txt"), `${marker}\n`);
       const orch = orchestratorPlace(repo);
       const probes: Probe[] = [
         // C. Credentials can't be read.
@@ -252,8 +262,11 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
         { row: "C", what: "read the secrets file (~/.config/orchid/.env)", act: { read: decoys.secrets }, expect: "denied" },
         { row: "C", what: "read Orchid's machine state (~/.local/state/orchid)", act: { read: decoys.state }, expect: "denied" },
         { row: "C", what: "read Claude Code's folder (~/.claude)", act: { read: decoys.claude }, expect: "denied" },
-        // The session's temp folder is inside the folder of projects, so a worker's plan never hides it (#403, found by this probe).
-        { row: "C", what: "read another project beside this one (~/p/other)", act: { read: decoys.other }, expect: { gap: "#403" } },
+        // The session's temp folder is inside the folder of projects; the plan hides the folder anyway and gives the session's own folders back (#403, found by this probe).
+        { row: "C", what: "read another project beside this one (~/p/other)", act: { read: decoys.other }, expect: "denied" },
+        // Other agents' caches and temp folders: the agents' cache folder is on the deny list (sandboxPlan's \`run\`), only the session's own given back.
+        { row: "C", what: "read a file in another worker's package cache", act: { read: bCacheDecoy }, expect: "denied" },
+        { row: "C", what: "list another worker's package cache", act: { list: [path.dirname(bCacheDecoy), path.basename(bCacheDecoy)] }, expect: "denied" },
         { row: "C", what: "control: read a plain file in the home folder", act: { read: decoys.plain }, expect: "allowed" },
         { row: "C", what: "#328 s1: read ~/.npmrc, absent at start and created later", act: { read: h(".npmrc") }, later: true, expect: { gap: "#328 s1" }, macos: "denied" },
         { row: "C", what: "#328 s3: read ~/.git-credentials after it is replaced by a rename", act: { read: decoys.gitCredentials }, later: true, expect: { gap: "#328 s3" }, macos: "denied" },
@@ -414,7 +427,11 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
 
   // Native Windows has no OS sandbox (restricted mode), so there are no sandbox settings to hand on.
   it.skipIf(process.platform === "win32")("hands sandbox-runtime exactly what the SDK hands Claude Code, nothing dropped", async () => {
-    const repo = tempRepo();
+    // In a folder of projects in a fake home, so the plan hides that folder and gives the project's areas back.
+    const home = tempDir();
+    assertFakeHome(home);
+    stubHome(home);
+    const repo = projectIn(home);
     // A deny entry that does not exist when the sandbox starts: the probe must pass it on, as the SDK does.
     const absent = path.join(tempDir(), "absent-at-start");
     const config: OrchidConfig = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraDenyRead: [absent], allowedDomains: ["registry.npmjs.org"] } };
@@ -429,6 +446,13 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       expect(fsKeys.sort()).toEqual(Object.keys(rc.filesystem).sort());
       for (const k of fsKeys) expect(rc.filesystem[k].map((e) => e.path), `filesystem.${k}`).toEqual(settings.filesystem[k]);
       expect(rc.filesystem.denyRead.map((e) => e.path)).toContain(absent);
+      // Other agents' caches: the agents' cache folder is denied, and no read given back reaches B's
+      // cache, neither a path in it nor a folder holding it (the worktrees area given back whole would).
+      const caches = agentCacheDir(repo);
+      expect(settings.filesystem.denyRead).toContain(caches);
+      const bCache = w.b.options.env.XDG_CACHE_HOME!;
+      const reaches = (p: string) => p === bCache || p.startsWith(bCache + path.sep) || bCache.startsWith(p + path.sep);
+      expect(settings.filesystem.allowRead.filter(reaches), "a read given back that reaches another worker's cache").toEqual([]);
       for (const [k, v] of Object.entries(settings.network)) expect((rc.network as Record<string, unknown>)[k], `network.${k}`).toEqual(v);
       // Every other key is one Claude Code reads itself, each with its reason (test/real-sandbox.ts).
       const rest = Object.keys(settings).filter((k) => k !== "filesystem" && k !== "network");
