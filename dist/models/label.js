@@ -13,6 +13,21 @@ export function modelLabel(model) {
         return `${family(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
     return model.length > 18 ? `${model.slice(0, 17)}…` : model;
 }
+/**
+ * Plain words for the topic a model declined work on (Claude Code's api_refusal_category, an open
+ * string such as "cyber" or "bio"). A category Orchid doesn't know is left out, never shown raw.
+ */
+const DECLINE_TOPICS = {
+    cyber: "security-sensitive",
+    bio: "biology-sensitive",
+    chem: "chemistry-sensitive",
+    cbrn: "weapons-sensitive",
+};
+/** "Fable declined this work as security-sensitive": what a decline is called wherever the owner reads it. */
+export function declinedText(from, category) {
+    const topic = category ? DECLINE_TOPICS[category.trim().toLowerCase()] : undefined;
+    return `${modelLabel(from)} declined this work${topic ? ` as ${topic}` : ""}`;
+}
 /** `orchid status`'s line: "Models: orchestrator Opus 5.5, Parser Sonnet 5." Undefined with nothing to say. */
 export function modelsLine(inUse) {
     const parts = [...(inUse.orchestrator ? [`orchestrator ${modelLabel(inUse.orchestrator.model)}`] : []), ...inUse.streams.map((s) => `${s.name} ${modelLabel(s.model.model)}`)];

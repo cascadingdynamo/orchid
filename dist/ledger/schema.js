@@ -318,7 +318,8 @@ export const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS runs_commit ON runs (commit_sha);
   `,
     },
-    // The model each session started on and why (#256, src/models/), with its role, agent and task,
+    // The model each session started on and why (#256, src/models/): the recorded reason, and the
+    // same in plain words for the owner (model_why), with its role, agent and task,
     // so a session row joins its spend (cost_usd) to the task's outcome; and the task's latest model.
     // Rows from before stay NULL: their model was never recorded. Status and the dashboard look up
     // a stream editor's latest session and the orchestrator's by index, never by scanning (#248).
@@ -327,6 +328,7 @@ export const MIGRATIONS = [
         sql: `
   ALTER TABLE sessions ADD COLUMN model TEXT;
   ALTER TABLE sessions ADD COLUMN model_reason TEXT;
+  ALTER TABLE sessions ADD COLUMN model_why TEXT;
   ALTER TABLE sessions ADD COLUMN role TEXT;
   ALTER TABLE sessions ADD COLUMN agent_id TEXT;
   ALTER TABLE sessions ADD COLUMN task_id TEXT;

@@ -1,6 +1,7 @@
 import { modelLabel } from "./label.js";
 import { settingsModelOverride } from "./subagent.js";
 import { ROLE_DEFAULTS, tierRank } from "./config.js";
+import { AREAS_UNKNOWN } from "./critical.js";
 /** The tier the top tier falls back to. */
 export const BELOW_TOP = "strong";
 export function pickModel(config, input) {
@@ -15,7 +16,7 @@ export function pickModel(config, input) {
     if (input.critical && tierRank(tier) < tierRank(m.floor)) {
         tier = m.floor;
         steps.push(`raised to the floor for ${input.critical} (${tier})`);
-        why = input.critical;
+        why = input.critical === AREAS_UNKNOWN ? "raised, since Orchid can't tell which areas the work touches" : `raised for ${input.critical}`;
     }
     if (tier === "top" && !m.allowTop) {
         tier = BELOW_TOP;
@@ -30,7 +31,7 @@ export function pickModel(config, input) {
     return { model: m.tiers[tier], ...(tier === "top" ? { fallbackModel: m.tiers[BELOW_TOP] } : {}), tier, reason: steps.join("; "), why };
 }
 /** What a spawn that names its own model is told while Orchid picks models per role. */
-export const SPAWN_MODEL_REFUSAL = "Orchid picks the model per role; leave `model` out.";
+export const SPAWN_MODEL_REFUSAL = "Orchid: the model is picked per role; leave `model` out.";
 /**
  * Why an Agent/Task call is refused while `models` is set, or undefined (#256). The orchestrator's
  * session forces subagents onto its own model (subagentModelEnv, src/models/subagent.ts), so a
@@ -51,6 +52,6 @@ export function spawnModelRefusal(config, tool, input, place) {
 /** What a spawn is told while a setting would move subagents off the orchestrator's model. */
 export function settingsRefusal(key, file) {
     return file
-        ? `Orchid runs subagents on the orchestrator's model, and ${key} in the env of ${file} would change that. Ask the owner to remove it.`
-        : `Orchid runs subagents on the orchestrator's model, and this session's environment doesn't hold them to it (${key}). A settings file may set it; once it's removed, the next session picks that up.`;
+        ? `Orchid: subagents run on the orchestrator's model, and ${key} in the env of ${file} would change that. Ask the owner to remove it.`
+        : `Orchid: subagents run on the orchestrator's model, and this session's environment doesn't hold them to it (${key}). A settings file may set it; once it's removed, the next session picks that up.`;
 }

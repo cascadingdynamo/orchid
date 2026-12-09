@@ -112,7 +112,7 @@ export function streamRows(rows, ledger) {
             stage,
             stageLabel: current ? (blocked(current) ? "blocked" : STAGE_LABELS[BOARD_STAGES[stage]]) : (stream?.status ?? r.status),
             stages: BOARD_STAGES.map((st) => ({ label: STAGE_LABELS[st], tasks: r.stages[st].map(toTask) })),
-            model: model ? { text: modelLabel(model.model), title: `${model.model}${model.reason ? `: ${model.reason}` : ""}` } : null,
+            model: model ? { text: modelLabel(model.model), why: model.why } : null,
         };
     });
 }

@@ -1,6 +1,6 @@
 import { MIGRATIONS, schemaVersionOf } from "../ledger/schema.js";
 import { activeEditor } from "../streams/next.js";
-import { modelLabel } from "./label.js";
+import { declinedText } from "./label.js";
 const declinedKey = (work) => `models.declined:${work.task ?? work.role}`;
 const streamKey = (stream) => `models.stream:${stream}`;
 /**
@@ -19,6 +19,8 @@ function setSessionModel(ledger, session, fields, work) {
         ledger.db.prepare("UPDATE sessions SET model = ? WHERE id = ?").run(fields.model, session);
     if (fields.reason !== undefined)
         ledger.db.prepare("UPDATE sessions SET model_reason = ? WHERE id = ?").run(fields.reason, session);
+    if (fields.why !== undefined)
+        ledger.db.prepare("UPDATE sessions SET model_why = ? WHERE id = ?").run(fields.why, session);
     if (work)
         ledger.db.prepare("UPDATE sessions SET role = ?, agent_id = ?, task_id = ? WHERE id = ?").run(work.role, work.agent ?? null, work.task ?? null, session);
 }
@@ -60,7 +62,7 @@ function noteStream(ledger, work, model, reason, why, extra = {}) {
 /** At a session's start: the model Orchid asked for and why. */
 export function recordSelection(ledger, work, sel) {
     ledger.db.transaction(() => {
-        setSessionModel(ledger, work.session, { model: sel.model ?? null, reason: sel.reason }, work);
+        setSessionModel(ledger, work.session, { model: sel.model ?? null, reason: sel.reason, why: sel.why }, work);
         setTaskModel(ledger, work, sel.model, sel.reason);
         ledger.logEvent("model.selected", { session: work.session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, model: sel.model ?? null, tier: sel.tier ?? null, reason: sel.reason }, "supervisor");
     })();
@@ -95,14 +97,14 @@ export function recordDecline(ledger, session, d, at = {}) {
     const held = tier === "top" && at.next ? { task: work.task ?? null, next: at.next } : {};
     ledger.db.transaction(() => {
         if (d.to) {
-            setSessionModel(ledger, session, { model: d.to, reason: `${work.reason ? `${work.reason}; ` : ""}${reason}` });
+            setSessionModel(ledger, session, { model: d.to, reason: `${work.reason ? `${work.reason}; ` : ""}${reason}`, why: declinedText(d.from, d.category) });
             setTaskModel(ledger, work, d.to, `${work.reason ? `${work.reason}; ` : ""}${reason}`);
         }
         if (tier === "top")
             ledger.setSetting(declinedKey(work), new Date().toISOString());
         ledger.logEvent("model.fallback", { session, role: work.role, agent: work.agent ?? null, task: work.task ?? null, stream: work.stream ?? null, from: d.from, to: d.to ?? null, category: d.category ?? null, tier: tier ?? null, ...held }, "supervisor");
         if (d.to)
-            noteStream(ledger, work, d.to, reason, `${modelLabel(d.from)} declined${d.category ? ` (${d.category})` : ""}`, held);
+            noteStream(ledger, work, d.to, reason, declinedText(d.from, d.category), held);
     })();
 }
 /** The schema version that has the model columns (the session-models migration). */
@@ -118,8 +120,8 @@ function recordsModels(ledger) {
 export function orchestratorModel(ledger) {
     if (!recordsModels(ledger))
         return undefined;
-    const row = ledger.db.prepare("SELECT model, model_reason FROM sessions WHERE role = 'orchestrator' AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
-    return row ? { model: row.model, reason: row.model_reason } : undefined;
+    const row = ledger.db.prepare("SELECT model, model_reason, model_why FROM sessions WHERE role = 'orchestrator' AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
+    return row ? { model: row.model, reason: row.model_reason, why: row.model_why } : undefined;
 }
 /**
  * The model a stream's work runs on now: its editor's session's. Undefined while nothing works in
@@ -132,8 +134,8 @@ export function streamModel(ledger, stream) {
     const editor = activeEditor(ledger, stream);
     if (!editor)
         return undefined;
-    const row = ledger.db.prepare("SELECT model, model_reason FROM sessions WHERE agent_id = ? AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get(editor.id);
-    return row ? { model: row.model, reason: row.model_reason } : undefined;
+    const row = ledger.db.prepare("SELECT model, model_reason, model_why FROM sessions WHERE agent_id = ? AND model IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1").get(editor.id);
+    return row ? { model: row.model, reason: row.model_reason, why: row.model_why } : undefined;
 }
 /** The orchestrator's model and each open stream's that has work running, for `orchid status`. */
 export function modelsInUse(ledger) {

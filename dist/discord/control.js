@@ -1,5 +1,5 @@
 import { apiLine } from "../streams/spend.js";
-import { modelLabel } from "../models/label.js";
+import { declinedText, modelLabel } from "../models/label.js";
 import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { BACKUP_FAILED } from "../backup/index.js";
@@ -874,7 +874,7 @@ export class ControlBot {
             case "model.fallback":
                 // A decline that went on with another model is a model.changed; this one ended the turn.
                 if (p.to === null && p.stream)
-                    await this.streamLine(String(p.stream), `${modelLabel(String(p.from))} declined this work${p.category ? ` (${String(p.category)})` : ""}, so its turn ended.${declineHold(p)}`);
+                    await this.streamLine(String(p.stream), `${declinedText(String(p.from), p.category === null || p.category === undefined ? null : String(p.category))}, so its turn ended.${declineHold(p)}`);
                 break;
             case "stream.pr_merged":
                 await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);
