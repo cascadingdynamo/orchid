@@ -4,7 +4,7 @@ import { writeProtected } from "../authority/protected-write.js";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { moveToArchive, requestArchive, saveRequest, type ArchiveRequest } from "../archive/archive.js";
+import { moveToArchive, requestArchive, saveRequest, type ArchiveRecommendation, type ArchiveRequest } from "../archive/archive.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { readSkill, type Skill, type SkillsReport } from "./skills.js";
 import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
@@ -242,23 +242,29 @@ export function formatResidue(r: Residue): string {
 /**
  * Ask to retire a skill: a project skill's folder and its residue move to the archive, a plugin is
  * turned off in the project's settings (its files are not the project's). Nothing happens until the
- * owner approves.
+ * owner approves. `skillOnly` (Orchid's own retire check) looks for no plugin, so a plugin that shares
+ * the skill's name is never turned off.
  */
-export function requestRetire(ledger: Ledger, root: string, report: SkillsReport, input: { name: string; reason: string; by: string }): { request: ArchiveRequest; residue: Residue } {
+export function requestRetire(
+  ledger: Ledger,
+  root: string,
+  report: SkillsReport,
+  input: { name: string; reason: string; by: string; context?: string; recommend?: ArchiveRecommendation; skillOnly?: boolean },
+): { request: ArchiveRequest; residue: Residue } {
   const skill = report.skills.find((s) => s.name === input.name);
-  const plugin = report.plugins.find((p) => p.id === input.name || p.id.split("@")[0] === input.name);
+  const plugin = input.skillOnly ? undefined : report.plugins.find((p) => p.id === input.name || p.id.split("@")[0] === input.name);
   if (!skill && !plugin) throw new Error(`No skill or plugin named ${input.name} (orchid skills lists them).`);
   if (skill?.source === "orchid") throw new Error("Orchid's own skills are part of Orchid; they are not retired per project.");
   if (skill && skill.source === "user") throw new Error(`${input.name} is your personal skill (~/.claude/skills), not the project's. Turn it off here with orchid skills disable ${input.name}.`);
   const dir = skill?.source === "project" ? path.relative(root, path.dirname(skill.path)).split(path.sep).join("/") : undefined;
-  const pluginId = plugin?.id ?? skill?.plugin;
+  const pluginId = plugin?.id ?? (input.skillOnly ? undefined : skill?.plugin);
   const res = residue(ledger, root, { name: input.name, plugin: pluginId, dir });
   const paths = [...(dir ? [dir] : []), ...res.files];
-  const detail = [pluginId ? `The plugin ${pluginId} is turned off for this project (its files are not touched).` : "", formatResidue(res)].filter(Boolean).join("\n");
+  const detail = [input.context ?? "", pluginId ? `The plugin ${pluginId} is turned off for this project (its files are not touched).` : "", formatResidue(res)].filter(Boolean).join("\n");
   if (!paths.length && !pluginId) throw new Error(`${input.name} has nothing in the project to archive.`);
   // A plugin with no residue still needs the question: requestArchive needs a path, so use the settings file's copy.
   const request = paths.length
-    ? requestArchive(ledger, root, { paths, reason: input.reason, by: input.by, kind: `skill:${input.name}`, detail, after: { skill: input.name, disablePlugin: pluginId } })
+    ? requestArchive(ledger, root, { paths, reason: input.reason, by: input.by, kind: `skill:${input.name}`, detail, after: { skill: input.name, disablePlugin: pluginId }, recommend: input.recommend })
     : askPluginOff(ledger, input, pluginId!, detail);
   ledger.setSetting(`skill.retire.refs:${request.id}`, JSON.stringify(res.references));
   return { request, residue: res };
@@ -327,27 +333,69 @@ export function retiredSkills(ledger: Ledger): string[] {
   return JSON.parse(ledger.getSetting("skills.retired") ?? "[]") as string[];
 }
 
-/** Project skills and plugins nobody used for `days`: asked about once each. Returns the names asked. */
-export function suggestRetirements(ledger: Ledger, root: string, report: SkillsReport, days: number, now = new Date()): string[] {
+/**
+ * The project skills Orchid manages (#269): ones it added through a proposal the owner approved
+ * (proposeSkill, then applyProposals), as the ledger records it. A name alone proves nothing: the
+ * owner may hand-write an orchid- skill. Maps each name to its approval question.
+ */
+export function managedSkills(ledger: Ledger): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const e of ledger.eventsSince(0, "skill.added")) {
+    const p = e.payload as { name?: string; extends?: string | null; approved?: { question?: number } };
+    const proposal = p.name ? getProposal(ledger, p.name) : undefined;
+    // A new skill Orchid added: its own proposal, approved, and that approval's question.
+    if (p.name && !p.extends && proposal?.status === "added" && !proposal.extends && p.approved?.question === proposal.question) out.set(p.name, proposal.question);
+  }
+  return out;
+}
+
+/** The latest time Orchid saw a sign of use: a Skill call, a file written under it, or its addition or update. */
+function lastSign(ledger: Ledger, name: string): { calls: number; lastCall?: string; lastWrite?: string; lastChange?: string } {
+  const u = skillUse(ledger, name);
+  const lastWrite = ledger.eventsSince(0, "skill.wrote").filter((e) => (e.payload as { skill?: string }).skill === name).at(-1)?.ts;
+  const lastChange = ledger.eventsSince(0, "skill.added").filter((e) => (e.payload as { name?: string }).name === name).at(-1)?.ts;
+  return { calls: u.count, lastCall: u.last, lastWrite, lastChange };
+}
+
+const day = (iso: string | undefined) => (iso ? iso.slice(0, 10) : undefined);
+
+/** Inactivity alone is no case for archiving (#269): Orchid's own retire question recommends keeping. */
+const KEEP: ArchiveRecommendation = { answer: "reject", why: "No sign of use is not proof the skill is unneeded, and keeping it costs little. Approve if you know it is no longer used." };
+
+/**
+ * Orchid-managed project skills with no sign of use for `days` get one question each, never again
+ * once asked (#269; the owner's rule: Orchid manages the skills it creates and respects the skills it
+ * inherits). Plugins, user skills, hand-written project skills and Orchid's bundled skills are never
+ * offered. Inactivity is shown as what it is, next to the skill's purpose, anything recalled about it,
+ * and what Orchid cannot see; Orchid recommends keeping it. Returns the names asked.
+ */
+export function suggestRetirements(ledger: Ledger, root: string, report: SkillsReport, days: number, now = new Date(), options: { recalled?: (name: string) => string[] } = {}): string[] {
   markSeen(ledger, report.skills, now);
   const asked: string[] = [];
   const cutoff = now.getTime() - days * 86_400_000;
-  const quiet = (names: string[]) => names.every((n) => {
-    const u = skillUse(ledger, n);
-    return Date.parse(u.last ?? u.seen ?? now.toISOString()) < cutoff;
-  });
-  const candidates: { name: string; skills: string[] }[] = [
-    ...projectSkills(report).map((s) => ({ name: s.name, skills: [s.name] })),
-    ...report.plugins.filter((p) => p.enabled && !p.required && !p.id.startsWith("orchid@")).map((p) => ({ name: p.id, skills: report.skills.filter((s) => s.plugin === p.id).map(usageName) })),
-  ];
-  for (const c of candidates) {
-    if (!c.skills.length || !quiet(c.skills) || ledger.getSetting(`skill.retire.asked:${c.name}`)) continue;
-    ledger.setSetting(`skill.retire.asked:${c.name}`, now.toISOString());
+  const managed = managedSkills(ledger);
+  for (const s of projectSkills(report)) {
+    const approval = managed.get(s.name);
+    if (approval === undefined || ledger.getSetting(`skill.retire.asked:${s.name}`)) continue;
+    const sign = lastSign(ledger, s.name);
+    const seen = skillUse(ledger, s.name).seen;
+    const latest = [sign.lastCall, sign.lastWrite, sign.lastChange, seen].filter((x): x is string => Boolean(x)).map(Date.parse).filter(Number.isFinite);
+    if (!latest.length || Math.max(...latest) >= cutoff) continue;
+    // Asked once, whatever the answer: a kept skill is not offered again (time passing is not new evidence).
+    ledger.setSetting(`skill.retire.asked:${s.name}`, now.toISOString());
+    const recalled = (options.recalled?.(s.name) ?? []).slice(0, 3);
+    const context = [
+      `Orchid added it after your approval (#${approval})${sign.lastChange ? ` on ${day(sign.lastChange)}` : ""}. It is for: ${s.description || "(no description)"}`,
+      `What Orchid saw in ${days} days: Skill tool calls: ${sign.calls ? `${sign.calls} in all, the last on ${day(sign.lastCall)}` : "none"}; files written while it was in use: ${sign.lastWrite ? `the last on ${day(sign.lastWrite)}` : "none"}.`,
+      "What Orchid cannot see: a /" + s.name + " you type yourself (Claude Code runs no hook for it, #11), or an agent that reads the skill without the Skill tool. So this is no proof it is unneeded.",
+      ...(recalled.length ? ["Recalled about it:", ...recalled.map((r) => `- ${r}`)] : []),
+      "Say no to keep it; Orchid will not ask about it again.",
+    ].join("\n");
     try {
-      requestRetire(ledger, root, report, { name: c.name, reason: `no agent has used it in ${days} days`, by: "orchid" });
-      asked.push(c.name);
+      requestRetire(ledger, root, report, { name: s.name, reason: `no sign of use by agents in ${days} days`, by: "orchid", context, recommend: KEEP, skillOnly: true });
+      asked.push(s.name);
     } catch {
-      // Nothing to retire in the project (a user skill, say): skip it.
+      // Nothing to archive in the project: skip it.
     }
   }
   return asked;

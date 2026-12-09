@@ -31,7 +31,7 @@ function setup(config: Partial<OrchidConfig> = {}) {
     runner,
     pluginDir: () => PLUGIN,
     serve: (socket, bound) => serveAgents(socket, async (call) => (seen.push(call.identity), 0), { bound }),
-    permissions: () => async () => ({ allow: true }),
+    hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     ended: (e) => ended.push(e),
   });
   onCleanup(() => pool.stopAll().then(() => undefined));
@@ -185,7 +185,7 @@ describe("the worker pool (#106)", () => {
       runner: t.runner,
       pluginDir: () => PLUGIN,
       serve: async (socket, bound) => (await gate, serveAgents(socket, async () => 0, { bound })),
-      permissions: () => async () => ({ allow: true }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     });
     onCleanup(() => pool.stopAll().then(() => undefined));
     t.ledger.registerAgent({ id: "wr", role: "worker", kind: "reviewer", worktree_path: t.a.worktree_path!, status: "queued" });
@@ -262,7 +262,7 @@ describe("the worker pool (#106)", () => {
         const s = await serveAgents(socket, async () => 0, { bound });
         return { path: s.path, close: () => (closed.push(s.path), s.close()) };
       },
-      permissions: () => async () => ({ allow: true }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     });
     onCleanup(() => pool.stopAll().then(() => undefined));
     return { pool, gates, closed };
@@ -335,7 +335,7 @@ describe("the worker pool (#106)", () => {
         if (i === 1) throw new Error("the socket folder is full");
         return serveAgents(socket, async () => 0, { bound });
       },
-      permissions: () => async () => ({ allow: true }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     });
     onCleanup(() => pool.stopAll().then(() => undefined));
     const first = pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
@@ -398,7 +398,7 @@ describe("the worker pool (#106)", () => {
         if (fail) throw new Error("the socket folder is full");
         return serveAgents(socket, async () => 0, { bound });
       },
-      permissions: () => async () => ({ allow: true }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     });
     onCleanup(() => pool.stopAll().then(() => undefined));
     await expect(pool.start({ agent: "wr", type: "orchid:blind-reviewer", prompt: "x" })).rejects.toThrow(/the socket folder is full/);
@@ -468,7 +468,7 @@ describe("the worker pool (#106)", () => {
         if (n++ === 0) throw new Error("the socket folder is full");
         return serveAgents(socket, async () => 0, { bound });
       },
-      permissions: () => async () => ({ allow: true }),
+      hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
     });
     onCleanup(() => pool.stopAll().then(() => undefined));
     await expect(pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).rejects.toThrow("the socket folder is full");

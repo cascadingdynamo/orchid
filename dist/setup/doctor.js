@@ -15,6 +15,7 @@ import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee 
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { emptyDir } from "./empty-dir.js";
 import { defaultDomains, installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
+import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -250,7 +251,20 @@ export function projectChecks(o) {
     out.push(report.missing.length
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` });
+    out.push(...loadedChecks(o.loaded));
     return out;
+}
+/** One line per MCP server that failed and per plugin that did not load cleanly in the last session (#266). */
+export function loadedChecks(loaded) {
+    if (!loaded)
+        return [];
+    const when = `${loaded.at.slice(0, 16).replace("T", " ")} UTC`;
+    return [
+        ...loaded.mcpServers
+            .filter((m) => m.status === "failed")
+            .map((m) => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with \`claude mcp get ${quote(m.name)}\`, or \`/mcp\` in a claude session.` })),
+        ...loaded.pluginErrors.map((e) => ({ name: `Plugin ${e.plugin}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${e.message || e.type}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
+    ];
 }
 /**
  * What the GitHub login Orchid uses may do (#80): GitHub's own answer for the repository, asked
