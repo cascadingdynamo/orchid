@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
@@ -22,6 +22,13 @@ import { withoutAgentGitEnv } from "../src/git/safe.js";
 export const PROTECTED_VAR = "VITEST_ORCHID_PROTECTED";
 /** The suite's own state folder, standing in for ~/.local/state and ~/.config. */
 export const SANDBOX_VAR = "VITEST_ORCHID_SANDBOX";
+
+/**
+ * The temp folder the outermost run started with, before TMPDIR pointed into its sandbox. Every
+ * run makes its sandbox here, so a nested run (isolation.test.ts starts one) sits beside its
+ * parent's sandbox rather than inside the parent's `<sandbox>/tmp`.
+ */
+export const REAL_TMP_VAR = "VITEST_ORCHID_REAL_TMP";
 
 /** The home folder the suite started with, before HOME pointed at the sandbox. */
 export const REAL_HOME_VAR = "VITEST_ORCHID_REAL_HOME";
@@ -107,10 +114,25 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   env.APPDATA = path.join(sandbox, "appdata");
   env.HOME = path.join(sandbox, "home");
   env.USERPROFILE = env.HOME;
+  // A GIT_CONFIG_GLOBAL from the parent would hide the sandbox home's .gitconfig from git.
+  delete env.GIT_CONFIG_GLOBAL;
   mkdirSync(env.HOME, { recursive: true });
+  // The suite's own temp folder (#196): every temp repo, and the tsx cache of each orchid child
+  // process (os.tmpdir()/tsx-<uid>, never cleaned by tsx), lives here and goes at teardown.
+  const tmp = path.join(sandbox, SANDBOX_TEMP);
+  mkdirSync(tmp, { recursive: true });
+  env.TMPDIR = env.TMP = env.TEMP = tmp;
+  // Git runs `git maintenance run --auto --detach` after commit, merge, checkout and more (607 of
+  // the 10,595 git processes of the real-base, merge and supervisor files), some still running
+  // after the test moved on, and free to pack objects a test expects loose (#218, #259).
+  const gitconfig = path.join(env.HOME, ".gitconfig");
+  if (!existsSync(gitconfig)) writeFileSync(gitconfig, GIT_CONFIG);
   env[SANDBOX_VAR] = sandbox;
   return env;
 }
+
+/** The suite's global git config: no background maintenance in fixture repositories. */
+export const GIT_CONFIG = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
 /** The real paths recorded so far, plus the ones `env` and `cwd` point at now. */
 export function guardedPaths(env: NodeJS.ProcessEnv, cwd?: string): string[] {
@@ -128,15 +150,78 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
     env[REAL_HOME_VAR] = homeOf(env);
     env[PROTECTED_VAR] = JSON.stringify(guardedPaths(env, process.cwd()));
   }
-  const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "orchid-test-state-")));
+  if (fresh && !env[REAL_TMP_VAR]) env[REAL_TMP_VAR] = suiteTemp(os.tmpdir());
+  // A nested run makes its sandbox beside the parent's, never inside the parent's <sandbox>/t:
+  // nesting would add a whole layout to every path, past both limits SANDBOX_PREFIX describes.
+  const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(realTemp(env), SANDBOX_PREFIX)));
   isolateEnv(env, sandbox);
   return sandbox;
+}
+
+/**
+ * The suite's temp layout is kept short for two limits. A Unix socket's path holds at most 103
+ * bytes on macOS (107 on Linux), and a test's project socket sits at
+ * <temp>/orchid-t-XXXXXX/t/t-XXXXXX/repo/.orchid/run/agent.sock. Windows refuses paths past
+ * MAX_PATH (259 characters), and fixture paths get long (git packs under
+ * .orchid/staging/<stream>-<pid>-<time>/.git/objects/pack/).
+ *
+ * Measured 2026-12-08, sampling a full run three times a second: the longest path was 167
+ * characters under /tmp (a git pack under .orchid/staging/), so about 203 under a GitHub Windows
+ * runner's 40-character C:\Users\runneradmin\AppData\Local\Temp. The older layout,
+ * orchid-test-state-XXXXXX/tmp/orchid-test-XXXXXX, was 21 characters longer (188 and about 223).
+ */
+export const SANDBOX_PREFIX = "orchid-t-";
+/** The suite's temp folder inside its sandbox: TMPDIR, TMP and TEMP point here. */
+export const SANDBOX_TEMP = "t";
+/** tempDir()'s default prefix (test/helpers.ts). */
+export const TEMP_PREFIX = "t-";
+/** Sandboxes an older layout made; the sweep still removes them. */
+const OLD_SANDBOX_PREFIXES = ["orchid-test-state-"];
+
+/** The most bytes a Unix socket's path may hold: sun_path is 104 bytes on macOS and 108 on Linux, NUL included. */
+export function socketPathMax(platform: NodeJS.Platform = process.platform): number {
+  return platform === "darwin" ? 103 : 107;
+}
+
+/**
+ * Room a test may use below a temp folder for a socket, slash included. The deepest today:
+ * tempRepo()'s /repo/.orchid/run/agent.sock (28) and sandbox-bwrap's /code/proj/.orchid/run/A.sock (29).
+ */
+export const SOCKET_TAIL = 30;
+
+/** The longest socket path a test may make when the suite's temp root is `root` (already real). */
+export function deepestSocket(root: string): string {
+  return path.posix.join(root, `${SANDBOX_PREFIX}XXXXXX`, SANDBOX_TEMP, `${TEMP_PREFIX}XXXXXX`) + "/" + "s".repeat(SOCKET_TAIL - 1);
+}
+
+/** The longest temp folder whose sockets still fit: 46 bytes on macOS, 50 on Linux. */
+export function longestTemp(platform: NodeJS.Platform = process.platform): number {
+  // deepestSocket("") lacks only the slash after the root.
+  return socketPathMax(platform) - Buffer.byteLength(deepestSocket("")) - 1;
+}
+
+/**
+ * Where the suite makes its sandbox: the temp folder `tmp`, unless its real path is too long for
+ * the sockets tests make (macOS's own, /var/folders/xx/.../T, is 56 characters once real), then
+ * `short` (/tmp). Windows has named pipes instead of socket files, so keeps `tmp`.
+ */
+export function suiteTemp(tmp: string, platform: NodeJS.Platform = process.platform, short = "/tmp"): string {
+  if (platform === "win32") return tmp;
+  // A layout simulated for another platform is measured as written: canonical() would resolve it
+  // against this machine (on Windows, "/private/..." becomes "C:\\private\\...", two bytes longer).
+  const real = platform === process.platform ? canonical(tmp) : tmp;
+  return Buffer.byteLength(real) <= longestTemp(platform) ? tmp : short;
+}
+
+/** Where sandboxes go: the outermost run's temp folder, else this process's. */
+export function realTemp(env: NodeJS.ProcessEnv): string {
+  return env[REAL_TMP_VAR] || suiteTemp(os.tmpdir());
 }
 
 /** Sandboxes of earlier runs that were killed before their teardown, a day old or more. */
 function sweepStaleSandboxes(tmp: string, now = Date.now()): void {
   for (const name of readdirSync(tmp)) {
-    if (!name.startsWith("orchid-test-state-")) continue;
+    if (![SANDBOX_PREFIX, ...OLD_SANDBOX_PREFIXES].some((p) => name.startsWith(p))) continue;
     const dir = path.join(tmp, name);
     try {
       if (now - statSync(dir).mtimeMs > 86_400_000) rmSync(dir, { recursive: true, force: true });
@@ -147,11 +232,34 @@ function sweepStaleSandboxes(tmp: string, now = Date.now()): void {
 }
 
 /**
+ * Free space the suite asks of its temp folder before it starts (#196). A full run measured about
+ * 12 MB at its peak (sampled once a second); the rest is room for a run alongside and for whatever
+ * else shares the folder.
+ */
+export const SUITE_TEMP_MB = 256;
+
+/**
+ * Why the suite can't run in `tmp`, or undefined. A temp folder nearly full (a small tmpfs /tmp)
+ * failed a dozen unrelated tests with "database or disk is full", "disk I/O error" or ENOSPC from
+ * git, some runs and not others (#196): the run now stops first and says why.
+ */
+export function tempSpaceProblem(tmp: string, needMb = SUITE_TEMP_MB, stats: { bavail: number; bsize: number } = statfsSync(tmp)): string | undefined {
+  const freeMb = Math.floor((stats.bavail * stats.bsize) / 1024 / 1024);
+  if (freeMb >= needMb) return undefined;
+  return `The temp folder ${tmp} has ${freeMb} MB free, and the test suite needs about ${needMb} MB there. Free some space in it (tsx's cache, ${path.join(tmp, "tsx-*")}, can go), or point TMPDIR at a folder with room whose path is at most ${longestTemp()} characters (a longer one is passed over for /tmp, to keep socket paths short).`;
+}
+
+/**
  * A run killed before its teardown leaves its sandbox behind; the next run removes the ones a day
  * old or more (#178), never a sandbox a run going on now may still use.
  */
 export default function setup(): () => void {
-  sweepStaleSandboxes(os.tmpdir());
+  // A nested run killed before its teardown left its sandbox in the real temp folder too, and an
+  // older layout's sandbox may sit in TMPDIR when the suite now passes it over for /tmp.
+  const tmp = realTemp(process.env);
+  for (const dir of new Set([tmp, os.tmpdir()])) sweepStaleSandboxes(dir);
+  const short = tempSpaceProblem(tmp);
+  if (short) throw new Error(short);
   const sandbox = prepare(process.env, true);
   return () => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
