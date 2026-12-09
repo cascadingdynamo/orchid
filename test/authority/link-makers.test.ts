@@ -127,6 +127,44 @@ const CASES: Record<string, string[][]> = {
   patch: [],
 };
 
+/**
+ * The options a source-and-target program is run with, on a relative link in another folder (d/rl ->
+ * ../f) copied, moved or linked to out/r: a relocation leaves a link at out/r (or out/r/rl) whose text is
+ * still `../f`, read from out/ now.
+ */
+const RELOCATE: Record<string, string[][]> = {
+  ln: [[], ["-P"], ["-f"], ["-L"]],
+  cp: [["-P"], ["-d"], ["-a"], ["-l"], ["-R"], ["--no-dereference"], ["-Pl"], []],
+  mv: [[], ["-f"]],
+  rsync: [["-l"], ["-a"], ["--links"], []],
+  install: [[]],
+};
+
+/** The rest of the table, and why none puts a link's text in another folder. */
+const NO_RELOCATION: Record<string, string> = {
+  tee: "writes content", rm: "removes", unlink: "removes", shred: "writes content", truncate: "writes content", touch: "makes an empty file",
+  dd: "writes content", sed: "writes content", perl: "writes content", ed: "writes content", ex: "writes content", sort: "writes content",
+  uniq: "writes content", find: "a runner: its commands' marks are checked through RUNNERS", tree: "writes content", zip: "writes an archive",
+  xxd: "writes content",
+  // Extracting may make any link: their names are unknown to the line rule (line-disk.ts NAMES_UNKNOWN, "anywhere"),
+  // and the callback asks the owner before any extraction.
+  tar: "extracts names Orchid can't tell", gtar: "extracts names Orchid can't tell", bsdtar: "extracts names Orchid can't tell", patch: "names Orchid can't tell",
+};
+
+/** Whether `words` put d/rl's text (`../f`) at a new name, run for real. */
+function relocates(words: string[]): boolean {
+  const dir = scratch();
+  symlinkSync("../f", path.join(dir, "d", "rl"));
+  spawnSync(words[0]!, words.slice(1), { cwd: dir, timeout: 10_000, stdio: "ignore", env: { ...process.env, HOME: dir, RSYNC_RSH: "false" } });
+  return ["out/r", "out/r/rl"].some((rel) => {
+    try {
+      return lstatSync(path.join(dir, rel)).isSymbolicLink() && readlinkSync(path.join(dir, rel)) === "../f";
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** The runners the table reads, around a command: find's four ways to run one. */
 const RUNNERS = ["-exec", "-execdir", "-ok", "-okdir"].map((primary) => (inner: string[]) => [".", "-maxdepth", "0", primary, ...inner, ";"]);
 
@@ -168,6 +206,30 @@ describe("whether a command makes a link is the table's answer (#317 class 1, ro
     // The link makers do make links here: the guard is not vacuous for them.
     if (["ln", "cp", "mv", "rsync"].includes(program)) expect(seen, `${program}: the harness sees links`).toBeGreaterThan(0);
     expect(missing).toEqual([]);
+  });
+
+  // Round 20 review of 68723c39: a symbolic link's TEXT put in another folder is a link there, read from there.
+  it.skipIf(process.platform === "win32").each(Object.keys(RELOCATE))("%s: every line that relocates a link on disk marks it, directly and under every runner", (program) => {
+    if (!installed(program)) return;
+    const missing: string[] = [];
+    let seen = 0;
+    for (const options of RELOCATE[program]!) {
+      const words = [...options, "d/rl", "out/r"];
+      if (!relocates([program, ...words])) continue;
+      seen++;
+      const marked = (name: string, w: string[]) => {
+        const writes = programWrites(name, args(w));
+        return typeof writes === "string" || writes.some((x) => x.link?.relocates === true);
+      };
+      if (!marked(program, words)) missing.push(`${program} ${words.join(" ")}`);
+      for (const run of RUNNERS) if (!marked("find", run([program, ...words]))) missing.push(`find ${run([program, ...words]).join(" ")}`);
+    }
+    if (program !== "install") expect(seen, `${program}: the harness sees a relocated link`).toBeGreaterThan(0);
+    expect(missing).toEqual([]);
+  });
+
+  it("names every program of the table as one that may relocate a link or one that can't", () => {
+    expect([...Object.keys(RELOCATE), ...Object.keys(NO_RELOCATION)].sort()).toEqual(Object.keys(WRITERS).sort());
   });
 
   it("carries ln's target and the hard links through find", () => {

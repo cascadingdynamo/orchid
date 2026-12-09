@@ -573,11 +573,31 @@ in slices of 25 now, as the agreement test does, so its time no longer grows wit
 word naming another host (`host:/x`, `host:o.tar`) as a local file with a `:` in its name and refused
 it as an alternate data stream. On Linux and macOS it read the same word as a plain file name and
 passed it, leaving the refusal (or, in restricted mode, the owner's question) to the callback.
-remote.ts is now the one reading of such words for both checkers. The hook leaves them to the
+remote.ts is now the one reading of such words for both checkers. The hook leaves rsync's to the
 callback on every host, so every host refuses them for the same reason. Words that start with a
-drive letter, tar's archive with --force-local, and a word that is an option's value in any reading
-are still judged as paths. A made
+drive letter, and a word that is an option's value in any reading, are still judged as paths, and so
+is tar's archive (below). A made
 link's relative target is split only at this host's separators (on Linux `..\x` is one name). The
 other Windows failures were tests writing a temp path raw into a bash command, where bash reads `\`
 as an escape. test/helpers.ts `shq` quotes such paths, and test/env/command-paths.test.ts fails on any
 that is left raw.
+
+**A link's text moved to another folder (round 20, second review).** With `out/a/b/lk ->
+../../../../fh/.ssh/id_ed25519` on disk, `ln out/a/b/lk sub/deeper/h ; cat sub/deeper/h` read the key.
+ln's default (-P, on GNU and BSD) hard-links the symbolic link itself, so h is a symbolic link with
+the same text, and that text is read from sub/deeper. Orchid read h as "the file named" (lk, followed
+from its own folder). The class: any operation that puts a symbolic link's TEXT in a new folder makes
+a link there, and where it leads must be computed from the new folder. The operations are a hard link
+to a symbolic link (ln without -L, cp -l), a copy that keeps links (cp -P/-d/-a/-R, rsync -l/-a) and a
+move. The table marks each such name (`LinkMade.relocates`). For ln, the made link's target is
+recomputed through linkTarget: if the source is a symbolic link on disk, its text is read and placed
+from the new name's real folder. If another command of the line may change that source, the target
+is unknown. For the rest, the target is unknown, so a read through it is refused. An extraction (tar
+-x, unzip) may make any link; the line rule reads its names as unknown, and the callback asks the
+owner before every extraction. test/authority/link-makers.test.ts runs every relocating program and
+option on disk and fails where a relocation lacks the mark, directly or under find. Every other
+program in the table is listed with why it can't relocate a link.
+
+**tar's archive is a local path to the hook.** `tar` may be bsdtar (macOS, Windows), which reads
+`host:file` as a file here: `tar -cf xy:/../ROADMAP.md a.md` writes ROADMAP.md. So only rsync's
+remote words are left to the callback, and the callback's tar reason names both readings.

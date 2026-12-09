@@ -57,7 +57,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/options.ts", holds: 'if (a.startsWith("-") && a.length > 1)', why: "as above" },
   { file: "shell/options.ts", holds: 'rest.startsWith("=")', why: "the value part of an option whose name is fixed" },
   { file: "supervisor/permissions.ts", holds: 'o.value?.startsWith("=")', why: "an option's value; its own judging expands it as a path" },
-  { file: "authority/remote.ts", holds: 'o.value?.startsWith("=")', why: "an option's value, read for whether it names another host; as a path it is judged as written (the callback) or as a write (the hook)" },
+  { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
   {
     file: "supervisor/permissions.ts",
     holds: 'target.startsWith("~/")',

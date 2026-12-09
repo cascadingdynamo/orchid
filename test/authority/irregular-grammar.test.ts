@@ -112,8 +112,11 @@ describe("no option that starts another program (#226 round 9)", () => {
 
   it("refuses a remote tar archive and a remote rsync operand", () => {
     const place = linkedPlace();
-    expectRefused("tar -cf host:o.tar src", place, /rsh/);
-    expectRefused("gtar --file=host:o.tar -c src", place, /rsh/);
+    // `tar` may be bsdtar, which reads host:o.tar as a file here: the hook judges it as one (round 20). On
+    // Windows a `:` in a file name is an alternate data stream, which the hook refuses before the callback's reason.
+    const tarWhy = process.platform === "win32" ? /rsh|alternate data stream/ : /rsh/;
+    expectRefused("tar -cf host:o.tar src", place, tarWhy);
+    expectRefused("gtar --file=host:o.tar -c src", place, tarWhy);
     expectRefused("rsync -a host:.netrc .", place, /ssh/);
     expectRefused("rsync -a src/ host::mod/", place, /ssh/);
     expectAllowed("tar -cf ./o.tar src", place);

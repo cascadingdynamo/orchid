@@ -80,11 +80,19 @@ export interface LinkMade {
   /** "link": a link is made here (ln). "copy": one may be (a copy or move that makes, copies or moves a link). */
   how: "link" | "copy";
   /**
-   * ln: the link's target as written, and the folder the OS reads it from: "link" (a symbolic link's
-   * own folder) or "cwd" (ln -r, and a hard link: the file named from where ln runs). Absent: Orchid
-   * can't tell where it leads. line-disk.ts linkTarget places it.
+   * ln: the link's target as written, and how the OS reads it: "link" (a symbolic link, from its own
+   * folder), "cwd" (ln -r, and a hard link with -L: the file named, from where ln runs), "relocate" (a
+   * hard link without -L: the file named, unless it is a symbolic link, whose TEXT is then put here
+   * and read from this folder). Absent: Orchid can't tell where it leads. line-disk.ts linkTarget places it.
    */
-  target?: { source: Arg; from: "link" | "cwd" };
+  target?: { source: Arg; from: "link" | "cwd" | "relocate" };
+  /**
+   * A link here may carry a source link's text to a new folder (round 20, the review of 68723c39): a hard
+   * link to a symbolic link (ln's default -P, cp -l), or a copy or move of one (cp -P/-d/-a, rsync -l/-a,
+   * mv). Its relative text is read from the NEW folder, so where it leads is recomputed there (ln,
+   * "relocate") or unknown (the rest). test/authority/link-makers.test.ts checks every program on disk.
+   */
+  relocates?: true;
   /** A mv whose options are all on NO_LINK_OPTIONS: a link here only by moving one of these sources. */
   ifMoved?: Arg[];
 }
@@ -569,7 +577,7 @@ function copyWrites(name: string, args: Arg[]): Writes {
 }
 
 /** A name copyWrites marks as one a link may be made at; linkMarks settles how, by the program and its options. */
-const LINK = { link: { how: "copy" } } as const satisfies Pick<Written, "link">;
+const LINK = { link: { how: "copy", relocates: true } } as const satisfies Pick<Written, "link">;
 
 /** Whether some source lands in target `t` as a name of its own (not only a folder's contents, which make `t` a folder). */
 function landsByName(t: Arg, sources: Arg[], parents: boolean, rsync: boolean, relative: boolean): boolean {
@@ -592,7 +600,7 @@ function linkMarks(name: string, args: Arg[], out: Written[]): Written[] {
   if (!onlyNoLinkOptions(name, args)) return out;
   if (name !== "mv") return out.map(({ link: _, ...w }) => w);
   const moved = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
-  return out.map((w) => (w.link && moved.length ? { ...w, link: { how: "copy", ifMoved: moved } } : w));
+  return out.map((w) => (w.link && moved.length ? { ...w, link: { how: "copy", relocates: true, ifMoved: moved } } : w));
 }
 
 /**
@@ -604,12 +612,16 @@ function lnMarks(args: Arg[], out: Written[]): Written[] {
   const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
   const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
   const relative = surelyHas("ln", args, ["-r", "--relative"]);
-  const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+  // A hard link follows a symbolic link it is given only with -L (GNU's and BSD's default is -P: the link itself).
+  const follows = surelyHas("ln", args, ["-L", "--logical"]);
+  const known = (symbolic || (hard && (follows || !mayHave("ln", args, ["-L", "--logical"])))) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+  const from = symbolic ? (relative ? ("cwd" as const) : ("link" as const)) : follows ? ("cwd" as const) : ("relocate" as const);
   const sources = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
   return out.map((w): Written => {
     const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
     const placed = known && source !== undefined && !source.made && !mayExpand(source.source);
-    return { ...w, link: { how: "link", ...(placed ? { target: { source, from: symbolic && !relative ? ("link" as const) : ("cwd" as const) } } : {}) } };
+    const relocates = !symbolic && !follows ? { relocates: true as const } : {};
+    return { ...w, link: { how: "link", ...relocates, ...(placed ? { target: { source, from } } : {}) } };
   });
 }
 

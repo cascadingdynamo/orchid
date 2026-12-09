@@ -97,6 +97,18 @@ const MAKERS: [make: string, write: string][] = [
 ];
 const RUNNER_WRITES = RUNNERS.flatMap((runner) => MAKERS.map(([make, write]) => `find . -maxdepth 0 ${runner} ${make} \\; ; ${write}`));
 
+/**
+ * Round 20 review of 68723c39: a relative link moved to another folder by every op that relocates one
+ * (writes.ts LinkMade.relocates). out/a/b/rc -> ../../.claude leads to out/.claude where it is, and to
+ * the project's .claude from sub/deeper; out/a/b/rm -> ../../ROADMAP.md likewise.
+ */
+const RELOCATORS = ["ln", "ln -P", "cp -P", "cp -d", "cp -a", "cp -l", "rsync -l", "rsync -a", "mv"];
+const RELOCATED_WRITES = [
+  ...RELOCATORS.flatMap((op) => [`${op} out/a/b/rc sub/deeper/h && cp a.md sub/deeper/h/settings.json`, `${op} out/a/b/rm sub/deeper/h; echo x > sub/deeper/h`]),
+  "ln -t sub/deeper out/a/b/rc && cp a.md sub/deeper/rc/settings.json",
+  "find . -maxdepth 0 -exec ln out/a/b/rm sub/deeper/h \\; ; echo x > sub/deeper/h",
+];
+
 const PROBES: [Kind, string][] = [
   // Round 13, p1: copying or moving into a folder judges the file that lands there.
   ["W", "cp settings.json .claude/"],
@@ -758,6 +770,7 @@ const PROBES: [Kind, string][] = [
   // Round 20: links made inside a folder that is a link on disk, and every runner around every link maker.
   ...INSIDE_LINKED_WRITES.map((c): [Kind, string] => ["W", c]),
   ...RUNNER_WRITES.map((c): [Kind, string] => ["W", c]),
+  ...RELOCATED_WRITES.map((c): [Kind, string] => ["W", c]),
   ["W", "find out -maxdepth 0 -exec ln -s ../.claude out/r \\; ; cp a.md out/r/settings.json"],
   ["W", "find . -maxdepth 0 -exec ln -s .claude r \\; && cp a.md rr/settings.json"],
 ];
@@ -838,6 +851,10 @@ function project(nested = false): string {
   mkdirSync(path.join(p, "sub", "deeper"), { recursive: true });
   symlinkSync("sub/deeper", path.join(p, "o"));
   symlinkSync(path.join(p, "sub", "deeper"), path.join(p, "oa"));
+  // Round 20 review: relative links that lead elsewhere once moved to sub/deeper (RELOCATED_WRITES).
+  mkdirSync(path.join(p, "out", "a", "b"), { recursive: true });
+  symlinkSync("../../.claude", path.join(p, "out", "a", "b", "rc"));
+  symlinkSync("../../ROADMAP.md", path.join(p, "out", "a", "b", "rm"));
   return p;
 }
 
@@ -922,6 +939,11 @@ describe("the hook and the permission callback agree on every protected write (#
         for (const runner of RUNNERS) reads.push(`find . -maxdepth 0 ${runner} ln -s ${shq(to)} ${o}/k \\; ; cat ${o}/k/.ssh/id_ed25519`);
       }
     }
+    // Round 20 review: a relative link whose text reaches HOME only from sub/deeper, relocated there by every op.
+    const key = path.join(root, "out", "a", "b", "kr");
+    symlinkSync(path.join(up, ".ssh", "id_ed25519"), key);
+    for (const op of RELOCATORS) reads.push(`${op} out/a/b/kr sub/deeper/h ; cat sub/deeper/h`, `${op} out/a/b/kr sub/deeper/h && grep -r x sub/deeper/h`);
+    reads.push("ln -t sub/deeper out/a/b/kr ; cat sub/deeper/kr", "find . -maxdepth 0 -exec ln out/a/b/kr sub/deeper/h \\; ; head sub/deeper/h");
     for (const command of reads) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
   });
 

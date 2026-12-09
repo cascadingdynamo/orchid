@@ -242,6 +242,19 @@ export function processPath(p: string, use: "write" | "read"): boolean {
  * A path real() refuses (a loop, a per-process link) gives the spellings walked before it stopped;
  * every check refuses it through real() anyway.
  */
+/**
+ * A symbolic link's text as the OS stores it, letter for letter, or undefined when `p` is no link (or
+ * is not there). Read only (round 20: a hard link to a symbolic link carries this text to a new folder,
+ * line-disk.ts relocated). Here so that every look at where a link leads stays in this file.
+ */
+export function linkText(p: string): string | undefined {
+  try {
+    return lstatSync(p).isSymbolicLink() ? readlinkSync(p) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function spellings(p: string): string[] {
   const out = [p];
   try {

@@ -4,7 +4,7 @@ import { commandName } from "../shell/command-name.js";
 import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
-import { pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
+import { linkText, pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
 import { programWrites, WRITERS, type Arg, type LinkMade, type Written } from "./writes.js";
 
 /**
@@ -69,6 +69,8 @@ interface Link {
   to?: string;
   /** The folder a relative target is read from, as written (round 20): where the line may change it, `to` is unknown. */
   from?: string;
+  /** A hard link's source, whose text a relocated link carries (round 20): where the line may change it, `to` is unknown. */
+  of?: string;
 }
 
 /** What one command (or redirect) may do to the disk. */
@@ -274,10 +276,30 @@ export function diskEffect(words: string[], dir: string, dynamic: boolean[] = []
 function madeLinks(w: Written, target: NonNullable<LinkMade["target"]>, dir: string): Link[] {
   const one = nameOf(w, dir, false) ?? [];
   const at = w.made || mayExpand(w.source) ? UNKNOWN : expandPath(dir, w.text);
-  const from = at === UNKNOWN ? UNKNOWN : target.from === "link" ? path.dirname(at) : dir;
-  const to = one.length === 1 ? linkTarget(from, target.source) : UNKNOWN;
+  // A hard link to a symbolic link is that link again, here (round 20): its text is read from THIS folder.
+  const moved = target.from === "relocate" && at !== UNKNOWN ? relocated(target.source, dir) : undefined;
+  const source = moved ?? target.source;
+  const from = at === UNKNOWN ? UNKNOWN : target.from === "link" || moved !== undefined ? path.dirname(at) : dir;
+  const to = one.length === 1 && moved !== null ? linkTarget(from, source) : UNKNOWN;
   if (to === UNKNOWN) return (nameOf(w, dir) ?? []).map((name) => ({ name }));
-  return spellings(at).map((s) => ({ name: namesAt(s, false, false)[0]!, at: s, to, from }));
+  // `of`: the source a relocated link's text was read from, which the line may change too (LineDisk).
+  const of = target.from === "relocate" ? expandPath(dir, target.source.text) : undefined;
+  return spellings(at).map((s) => ({ name: namesAt(s, false, false)[0]!, at: s, to, from, ...(of !== undefined && of !== UNKNOWN ? { of } : {}) }));
+}
+
+/**
+ * For a hard link without -L: the text of the source when it is a symbolic link on disk now (as a word
+ * written out, for linkTarget to place from the new folder), undefined when it is no link, null when
+ * Orchid can't tell.
+ */
+function relocated(source: Arg, dir: string): Arg | undefined | null {
+  const p = source.made || mayExpand(source.source) ? UNKNOWN : expandPath(dir, source.text);
+  if (p === UNKNOWN) return null;
+  const text = linkText(p);
+  if (text === undefined) return undefined;
+  // The link's text is what the OS reads, letter for letter: no `~` or `$` in it is expanded, so one Orchid would read otherwise is unknown.
+  // On Windows `\` is a separator; elsewhere a letter of the name, which bash would read as an escape.
+  return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\]/).test(text) ? null : { text, source: text };
 }
 
 /**
@@ -389,7 +411,7 @@ export class LineDisk {
       if (!e.effect.links.some((l) => l.from !== undefined)) continue;
       const links = e.effect.links.map((l): Link => {
         if (l.from === undefined || l.to === undefined) return l;
-        const from = spellings(l.from).map((s): Name => ({ raw: segs(s), norm: segs(path.resolve(s)), broad: false }));
+        const from = [l.from, ...(l.of === undefined ? [] : [l.of])].flatMap(spellings).map((s): Name => ({ raw: segs(s), norm: segs(path.resolve(s)), broad: false }));
         const moved = this.events.some(
           (o) => o !== e && (o.effect.linksAnywhere || o.effect.links.some((m) => from.some((f) => related(f, m.name, false))) || (o.group !== e.group && !o.effect.makes && o.effect.names.some((m) => from.some((f) => related(f, m, false))))),
         );
