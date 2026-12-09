@@ -15,7 +15,7 @@ import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -116,7 +116,9 @@ export async function startDaemon(options) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         const config = loadConfig(project.paths.root);
         // Agents' orchid commands come here, over a socket only the owner's user can reach; their
-        // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts).
+        // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have
+        // sockets of their own, so every call on this one is the orchestrator session the supervisor
+        // runs now; with none running, a nameless worker's.
         let agents;
         // `orchid agent start` reaches the supervisor made below; a worker's own socket has no way to start workers (#106).
         let starts;
@@ -124,7 +126,7 @@ export async function startDaemon(options) {
         const agentLog = (t) => log(`[${entry.name}] ${t}`);
         if (entry.supervise !== false) {
             try {
-                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, sharedClaims: true });
+                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, bound: () => starts?.orchestratorCaller() });
             }
             catch (err) {
                 log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${err.message}`);
@@ -745,8 +747,8 @@ export async function startDaemon(options) {
  */
 export async function runAsOwner(root, argv) {
     const { runCli } = await import("./cli/app.js");
-    const env = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
-    for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"])
+    const env = { ...process.env, [OWNER_LABEL_VAR]: "owner (Discord)" };
+    for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", SESSION_KEY_VAR, "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"])
         delete env[k];
     const lines = [];
     try {

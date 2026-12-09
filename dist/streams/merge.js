@@ -12,7 +12,6 @@ import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
-import { isAgentEnv } from "../authority/actor.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { GIT_OUTPUT, readText } from "../text/lines.js";
 /** Files that mean the repository runs CI on its forge. */
@@ -365,19 +364,15 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
 }
 /**
  * Why this caller may not merge a stream, or undefined. Merging waits for the owner, and the
- * orchestrator runs it from the main checkout. ORCHID_ROLE alone is not enough (a worker can
- * unset it, and subagents inherit the orchestrator's), so the ledger and the place count too;
- * the pre-tool-use hook refuses it for subagents as well.
+ * orchestrator runs it from the main checkout. Who calls comes from the one authority function
+ * (callerOf: the socket's binding or the session record, never ORCHID_ROLE alone, #318); the place
+ * counts too, and the pre-tool-use hook refuses it for subagents as well.
  */
-export function mergeCallerProblem(ledger, root, env, cwd) {
-    // An agent that does not name the orchestrator is a worker here, whatever else it names (#105).
-    if (isAgentEnv(env) && env.ORCHID_ROLE !== "orchestrator")
+export function mergeCallerProblem(root, who, jobHeld, cwd) {
+    if (who.kind === "worker")
         return "workers do not merge streams";
-    if (env.ORCHID_JOB_HELD === "1")
+    if (jobHeld)
         return "a merge is not a job: run it directly, not inside orchid run";
-    const session = env.ORCHID_SESSION_ID;
-    if (session && ledger.listAgents().some((a) => a.role === "worker" && (a.session_id === session || a.id === session)))
-        return "workers do not merge streams";
     const raw = git(cwd, ["rev-parse", "--show-toplevel"]);
     const top = raw ? (tryReal(raw) ?? raw) : raw;
     if (top && !samePlace(top, root) && !isMainPlace(top, root))

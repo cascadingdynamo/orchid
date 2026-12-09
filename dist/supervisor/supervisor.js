@@ -20,7 +20,7 @@ import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
-import { tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
+import { ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -271,6 +271,14 @@ export class Supervisor {
      * Start a registered worker in a session of its own (`orchid agent start`, #106). Refused while
      * Orchid is paused, stopped for a limit or halted: nothing new runs then.
      */
+    /**
+     * Who a call on the shared agent.sock is: the orchestrator session this supervisor runs now, as it
+     * recorded it (#318, #309). Workers have sockets of their own, so nothing else calls there; with no
+     * session running, undefined, and the call is a nameless worker's.
+     */
+    orchestratorCaller() {
+        return this.session && this.sessionId ? { role: "orchestrator", session: this.sessionId } : undefined;
+    }
     async startWorker(req) {
         if (this._state !== "running" && this._state !== "clearing")
             throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
@@ -566,6 +574,8 @@ export class Supervisor {
         this.pluginPrint = pluginDir ? pluginFingerprint(pluginDir) : undefined;
         this.pluginHeldNoted = false;
         const id = randomUUID();
+        // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
+        const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
         const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions" });
         const session = runner.start(sessionStartOptions({
             config,
@@ -579,7 +589,7 @@ export class Supervisor {
                     ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
                     : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
             plan,
-            env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR] } },
+            env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR], key } },
             pluginDir,
             claudeExecutable: this.options.claudeExecutable,
             // The orchestrator's plan is refreshed before its commands (refreshSandbox): judged against the current one.
@@ -1431,7 +1441,7 @@ export class Supervisor {
         const weekly = info.window?.startsWith("seven_day") ?? false;
         if (weekly) {
             const q = this.ledger.askQuestion({
-                agent_id: "supervisor",
+                agent_id: ORCHID_SUPERVISOR_ASKER,
                 text: `The weekly usage limit is reached. Orchid will resume at ${formatResetTime(resumeAt)}. Wait, or resume now?`,
                 options: [WAIT_FOR_RESET, RESUME_NOW],
                 recommend: WAIT_FOR_RESET,
@@ -1651,7 +1661,7 @@ export class Supervisor {
             return;
         const cutoff = this.now() - minutes * 60_000;
         for (const q of this.ledger.listQuestions("open")) {
-            if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff)
+            if (this.reminded.has(q.id) || q.agent_id === ORCHID_SUPERVISOR_ASKER || Date.parse(q.created_at) > cutoff)
                 continue;
             // Weighed on every look, not once: a question whose work becomes urgent later still pings.
             const taskId = questionTaskId(q, (a) => this.ledger.getAgent(a)?.task_id);

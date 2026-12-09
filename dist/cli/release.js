@@ -1,6 +1,6 @@
 import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
@@ -78,7 +78,7 @@ export function registerReleaseCommands(program, ctx) {
         .option("--no-push", "commit and tag locally only (no push, no GitHub release)")
         .action(async (opts) => {
         if (!opts.dryRun)
-            requireOwner(callerOf(deps.env), "release");
+            requireOwner(callerOf(deps), "release");
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
         if (!config.release.enabled)

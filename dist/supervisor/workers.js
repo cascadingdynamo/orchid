@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { sessionCacheDir } from "../authority/index.js";
+import { recordSession, sessionCacheDir } from "../authority/index.js";
 import { samePlace } from "../authority/real-path.js";
 import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath } from "../daemon/rpc.js";
@@ -190,6 +190,7 @@ export class WorkerPool {
         // From the reservation on, every way out settles r.started: a restart waits on it (unwinding).
         try {
             ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
+            const key = recordSession(ledger, { session, role: "worker", agent: agent.id });
             // A stopped start of this agent may still be serving its socket: its path is free once it has ended.
             const previous = this.unwinding.get(agent.id);
             if (previous)
@@ -207,7 +208,7 @@ export class WorkerPool {
                 systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand),
                 firstMessage: req.prompt,
                 plan,
-                env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path } },
+                env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path, key } },
                 pluginDir,
                 claudeExecutable: this.o.claudeExecutable,
                 tools: type.tools,

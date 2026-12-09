@@ -65,6 +65,26 @@ export function laneFor(src) {
         return "fix";
     return "feature";
 }
+/**
+ * The lane a stream opens in (#315): its tasks' own lane, never a caller's flag, so usage pacing
+ * (fix-only, say) judges the work the stream will do. `--lane` is checked against it: one that
+ * differs is refused, as are tasks from two lanes in one stream. Without tasks there is nothing
+ * to take a lane from, and the asked lane (else feature) stands. #319's finishing rules reuse this.
+ */
+export function streamLane(tasks, asked) {
+    const lanes = [...new Set(tasks.map((t) => t.lane))];
+    if (lanes.length > 1) {
+        const by = lanes.map((l) => `${tasks.filter((t) => t.lane === l).map((t) => t.id).join(", ")} (${l})`).join(" and ");
+        throw new Error(`Refused: ${by} are in different lanes. A stream works in one lane; open one stream per lane.`);
+    }
+    const own = lanes[0];
+    if (own === undefined)
+        return asked ?? "feature";
+    if (asked !== undefined && asked !== own) {
+        throw new Error(`Refused: --lane ${asked} does not match the lane of ${tasks.map((t) => t.id).join(", ")}, which is ${own}. A stream opened for tasks takes their lane; leave out --lane.`);
+    }
+    return own;
+}
 /** The lanes every project has: fix and feature (the default `lanes`), and the weekly sweep's maintenance. */
 export const BUILT_IN_LANES = ["fix", "feature", "maintenance"];
 /**
