@@ -146,19 +146,19 @@ describe("each display shows the reason and the next change", () => {
     const view = (now: number) => projectView({ name: "app", ledger, config, supervisor: sup }, now);
     const page = (v: ProjectView, access: "act" | "read-only") => renderPage({ projects: [v], queue: null, title: "app" } as never, { access, canStop: false });
     // Working inside the hours.
-    expect(view(mon(10)).health.at(-1)).toEqual({ text: "Hours end 18:00", tone: "plain" });
+    expect(view(mon(10)).health.at(-1)).toEqual({ text: "Hours end 18:00", tone: "plain", kind: "hours" });
     enterIdle(ledger, HOURS);
     const v = view(mon(19));
     expect(v).toMatchObject({ control: "idle", reason: "Idle outside working hours; work starts again Tue 09:00.", until: mon(9, 1) });
-    expect(v.health.at(-1)).toEqual({ text: "Back Tue 09:00", tone: "plain" });
+    expect(v.health.at(-1)).toEqual({ text: "Work starts Tue 09:00", tone: "plain", kind: "hours" });
     const html = page(v, "act");
     expect(html).toContain('data-state="idle" aria-label="Idle: switch to Active. Idle outside working hours; work starts again Tue 09:00."><span');
     // Visible, not hover-only: no tooltip on the button; the badge is the last one in the health row.
     expect(html).not.toMatch(/class="state"[^>]*title=/);
-    expect(html).toMatch(/<div class="health" data-region="health">.*<span class="b plain">Back Tue 09:00<\/span><\/div>/);
+    expect(html).toMatch(/<div class="health" data-region="health">.*<span class="b plain hours">Work starts Tue 09:00<\/span><\/div>/);
     // Read-only pages show it and swap it on every update, like the rest of the health row.
-    expect(page(v, "read-only")).toContain('<span class="b plain">Back Tue 09:00</span></div>');
-    expect(renderRegions({ projects: [v], queue: null, title: "app" } as never).projects[0]!.health).toContain("Back Tue 09:00");
+    expect(page(v, "read-only")).toContain('<span class="b plain hours">Work starts Tue 09:00</span></div>');
+    expect(renderRegions({ projects: [v], queue: null, title: "app" } as never).projects[0]!.health).toContain("Work starts Tue 09:00");
     expect(PAGE_SCRIPT).toContain("swap(sec.querySelector('[data-region=health]'),p.health)");
     expect(PAGE_SCRIPT.slice(PAGE_SCRIPT.indexOf("function apply"), PAGE_SCRIPT.indexOf("swap(sec.querySelector('[data-region=health]')"))).not.toContain("disabled");
     // After a Resume outside the hours.
@@ -170,13 +170,15 @@ describe("each display shows the reason and the next change", () => {
     enterIdle(ledger, ROADMAP_DONE);
     const m = view(mon(19));
     expect(m.control).toBe("maintenance");
-    expect(m.health.map((b) => b.text).join()).not.toMatch(/Back|Hours end|Resumed/);
+    expect(m.health.map((b) => b.text).join()).not.toMatch(/Work starts|Hours end|Resumed/);
     expect(page(m, "act")).toMatch(/data-state="maintenance"[^>]*><span class="lamp"><\/span><span class="lbl">Maintenance<\/span>/);
     ledger.setSetting("idle", undefined);
     enterIdle(ledger, "owner");
-    expect(view(mon(19)).health.map((b) => b.text).join()).not.toMatch(/Back|Hours end|Resumed/);
+    expect(view(mon(19)).health.map((b) => b.text).join()).not.toMatch(/Work starts|Hours end|Resumed/);
     // One fixed width for every state, so a longer word moves nothing.
     expect(html).toContain(".sb .state{width:136px}");
+    // The badge too: its text changing cannot change how the health row wraps.
+    expect(html).toContain(".b.hours{min-width:13em;justify-content:center}");
   });
 
   it("the orchestrator: its notice per variant, its prompt and orchid next", async () => {
@@ -222,7 +224,7 @@ describe("Maintenance lets through reproduced bugs and security issues, nothing 
     expect(maintenanceWork(l, t("F-1", { severity: "critical" }))).toBe(false);
     // Reproduced: goes.
     const r = t("FIX-2", { lane: "fix" });
-    recordReproduction(l, r, { command: "npm test", output: "crash", actor: "verifier" });
+    recordReproduction(l, r, { command: "npm test", output: "crash", actor: "verifier" }, { id: "owner", kind: "owner" });
     expect(maintenanceWork(l, l.getTask("FIX-2")!)).toBe(true);
     // A bug or security issue from the forge: its repro gate holds work until a verifier reproduces it.
     expect(maintenanceWork(l, t("SEC-1", { lane: "fix", issue: 12 }))).toBe(true);
@@ -237,9 +239,9 @@ describe("Maintenance lets through reproduced bugs and security issues, nothing 
     p.ledger.registerAgent({ id: "w1", role: "worker", task_id: "FIX-1" });
     enterIdle(p.ledger, ROADMAP_DONE);
     expect(nextWork(p.ledger, DEFAULT_CONFIG, p.paths.dir, repo).action).toBe("wait");
-    expect(workerStartRefusal(p.ledger, "FIX-1", DEFAULT_CONFIG)).toMatch(/Orchid is in Maintenance/);
-    recordReproduction(p.ledger, p.ledger.getTask("FIX-1")!, { command: "npm test", output: "crash", actor: "verifier" });
-    expect(workerStartRefusal(p.ledger, "FIX-1", DEFAULT_CONFIG)).toBeUndefined();
+    expect(workerStartRefusal(p.ledger, "FIX-1", DEFAULT_CONFIG, false)).toMatch(/Orchid is in Maintenance/);
+    recordReproduction(p.ledger, p.ledger.getTask("FIX-1")!, { command: "npm test", output: "crash", actor: "verifier" }, { id: "owner", kind: "owner" });
+    expect(workerStartRefusal(p.ledger, "FIX-1", DEFAULT_CONFIG, false)).toBeUndefined();
     expect(nextWork(p.ledger, DEFAULT_CONFIG, p.paths.dir, repo)).toMatchObject({ action: "open", task: { id: "FIX-1" } });
   });
 });

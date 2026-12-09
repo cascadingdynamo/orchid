@@ -40,6 +40,20 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
     expect(callers).toEqual(["src/cli/app.ts", "src/hooks/handlers.ts", "src/supervisor/spawn.ts", "src/supervisor/supervisor.ts"]);
   });
 
+  it("every caller passes the checking fact Orchid set, never an agent's --kind (#433)", () => {
+    for (const { file, text } of all) {
+      if (file === IDLE) continue;
+      for (const m of text.matchAll(/\bworkerStart(?:Held|Refusal)\(([^;]*)\)/g)) {
+        const args = m[1]!;
+        // isCheckerFor reads the binding `agent register --reproduce/--verify` wrote; app.ts's
+        // `checker` is that command's own --reproduce/--verify, before the row exists.
+        expect(args, `${file}: ${m[0]}`).toMatch(file === "src/cli/app.ts" ? /,\s*checker\s*\)?$/ : /isCheckerFor\(/);
+        expect(args, `${file}: ${m[0]}`).not.toMatch(/\.kind\b|"reviewer"/);
+      }
+    }
+    expect(all.find((s) => s.file === "src/cli/app.ts")!.text).toContain("const checker = !!(opts.verify ?? opts.reproduce);");
+  });
+
   it("spawnProblem, the gate of orchid agent start and the hook, refuses exactly when the rule holds", () => {
     const repo = tempRepo();
     writeFileSync(path.join(repo, "ROADMAP.md"), "# Roadmap\n");
@@ -48,15 +62,15 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
     ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
     // Maintenance lets through reproduced bugs only (#415).
-    recordReproduction(ledger, ledger.getTask("BUG-1")!, { command: "npm test", output: "the crash", actor: "verifier" });
+    recordReproduction(ledger, ledger.getTask("BUG-1")!, { command: "npm test", output: "the crash", actor: "verifier" }, { id: "owner", kind: "owner" });
     ledger.registerAgent({ id: "wf", role: "worker", task_id: "F1" });
     ledger.registerAgent({ id: "wb", role: "worker", task_id: "BUG-1" });
     const ctx = { project, config: DEFAULT_CONFIG };
 
     enterIdle(ledger, ROADMAP_DONE);
-    expect(workerStartHeld(ledger, "F1")).toBe(true);
-    expect(workerStartHeld(ledger, "BUG-1")).toBe(false);
-    expect(spawnProblem(ctx, "wf", "test")).toBe(workerStartRefusal(ledger, "F1", DEFAULT_CONFIG));
+    expect(workerStartHeld(ledger, "F1", false)).toBe(true);
+    expect(workerStartHeld(ledger, "BUG-1", false)).toBe(false);
+    expect(spawnProblem(ctx, "wf", "test")).toBe(workerStartRefusal(ledger, "F1", DEFAULT_CONFIG, false));
     expect(spawnProblem(ctx, "wb", "test")).toBeUndefined();
   });
 
@@ -67,7 +81,7 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
     ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
     ledger.registerAgent({ id: "wb", role: "worker", task_id: "BUG-1" });
     enterIdle(ledger, "owner");
-    expect(workerStartHeld(ledger, "BUG-1")).toBe(true);
+    expect(workerStartHeld(ledger, "BUG-1", false)).toBe(true);
     expect(spawnProblem({ project, config: DEFAULT_CONFIG }, "wb", "test")).toMatch(/^Refused: Orchid is idle, so starting a worker waits/);
   });
 });
