@@ -30,6 +30,8 @@ gate will look for: exit 0, clean tree, exactly that commit.
   the command's process group is ended and the slot freed. SIGINT and SIGTERM are passed on to
   the command's process group.
 - **Re-entrant:** inside an `orchid run` (`ORCHID_JOB_HELD=1`) or with `CI` set, the queue is
-  skipped, but the run is still recorded.
+  skipped, but the run is still recorded. Changed 2026-12-09 (#402): "on CI" now means `CI` is
+  `true` or `1`, or `GITHUB_ACTIONS` is set (src/env/ci.ts, the one reading of it), so a leftover
+  `CI=false` or `CI=0` in a shell no longer skips the queue.
 - `orchid run --queue` lists holders and waiters. Refusing unwrapped test commands is part 3,
   with the enforcement modes; `enforcement` (default `warn`) is already in the config.

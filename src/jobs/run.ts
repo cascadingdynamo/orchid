@@ -9,6 +9,7 @@ import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";
 import type { JobQueue, JobRank } from "./queue.js";
 import { projectExec } from "./exec.js";
+import { onCI } from "../env/ci.js";
 
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
@@ -65,8 +66,8 @@ export function rankFor(ledger: Ledger, taskId?: string): JobRank {
 
 /**
  * Wait for a slot in the kind's pool, run the command, record it in the ledger.
- * Inside another `orchid run` (ORCHID_JOB_HELD) or in CI the queue is skipped, but the
- * run is still recorded.
+ * Inside another `orchid run` (ORCHID_JOB_HELD) or on CI (src/env/ci.ts) the queue is skipped, but
+ * the run is still recorded.
  */
 export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   const env = options.env ?? process.env;
@@ -76,7 +77,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     throw new Error(`Unknown job kind "${options.kind}". Configured kinds: ${Object.keys(options.config.jobKinds).join(", ")}.`);
   }
   const slots = options.config.pools[kind.pool] ?? 1;
-  const skipQueue = env.ORCHID_JOB_HELD === "1" || Boolean(env.CI);
+  const skipQueue = env.ORCHID_JOB_HELD === "1" || onCI(env);
   const start = Date.now();
   let jobId: number | undefined;
 
