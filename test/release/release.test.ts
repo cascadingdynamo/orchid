@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { OWNER } from "../../src/authority/index.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { scratchRoot } from "../../src/git/scratch.js";
 import { releaseConfig, type ReleaseConfig } from "../../src/release/config.js";
 import { approvedProposals, completeMilestones, proposals, proposeReleases } from "../../src/release/propose.js";
 import { FakeReleasePublisher } from "../../src/release/publisher.js";
@@ -327,8 +327,8 @@ describe("checks in a release tree, never in the checkout", () => {
   it("clears a release tree left by a killed run, so its leftovers do not block the next", async () => {
     const r = project();
     const head = git(r, "rev-parse", "HEAD");
-    // A killed run: its temp folder, named for a process that is gone, and its worktree registration.
-    const stale = mkdtempSync(path.join(tmpdir(), `orchid-release-${NO_SUCH_PID}-`));
+    // A killed run: its scratch folder, named for a process that is gone, and its worktree registration.
+    const stale = mkdtempSync(path.join(scratchRoot(), `orchid-release-${NO_SUCH_PID}-`));
     git(r, "worktree", "add", "-q", "--detach", path.join(stale, "wt"), "HEAD");
     symlinkSync(path.join(r, "node_modules"), path.join(stale, "wt", "node_modules"), "junction");
     const ok = await release(r, { checks: [isBumped] });

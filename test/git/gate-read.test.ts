@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { blobAt, changedFiles, GATE_READ_LIMIT } from "../../src/git/gate-read.js";
+import { blobAt, changedFiles, GATE_READ_LIMIT, sameTree } from "../../src/git/gate-read.js";
 import { commitTree, dropObject, git, tempRepo, treeNames } from "../helpers.js";
 
 const write = (repo: string, file: string, text: string | Buffer) => {
@@ -10,6 +10,18 @@ const write = (repo: string, file: string, text: string | Buffer) => {
 };
 
 describe("the gate-git reader (#322)", () => {
+  // #317: Orchid's `git diff --quiet` runs with --ignore-submodules=all and calls these equal.
+  it("calls a tree plus a submodule link at .claude a different tree, and a commit's own tree the same", () => {
+    const repo = tempRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    const linked = commitTree(repo, { ".claude": { gitlink: base } }, { parent: base, ref: "refs/heads/l" });
+    const again = commitTree(repo, {}, { parent: base, ref: "refs/heads/s" });
+    expect(sameTree(repo, base, linked)).toMatchObject({ ok: true, out: false });
+    expect(changedFiles(repo, base, linked)).toMatchObject({ ok: true, out: [".claude"] });
+    expect(sameTree(repo, base, again)).toMatchObject({ ok: true, out: true });
+    expect(sameTree(repo, base, "0".repeat(40)).ok).toBe(false);
+  });
+
   it("lists changed names as they are, not C-quoted: non-ASCII, quotes, tabs, newlines and pathspec magic", () => {
     const repo = tempRepo();
     const base = git(repo, "rev-parse", "HEAD");

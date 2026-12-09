@@ -1,10 +1,11 @@
 import { withViaOrchid } from "../attribution/attribution.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
+import { sameTree } from "../git/gate-read.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { settleProposal } from "./propose.js";
 import { inReleaseTree } from "./tree.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 const KEY = "release.pending";
 export function pendingReleases(ledger) {
     try {
@@ -45,7 +46,7 @@ function run(shell, cwd, args) {
 function must(shell, cwd, args) {
     const r = run(shell, cwd, args);
     if (!r.ok)
-        throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_LINE)[0]}`);
+        throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_OUTPUT)[0]}`);
     return r.out;
 }
 /**
@@ -100,7 +101,7 @@ export async function openReleasePr(o) {
         else if (!tip) {
             const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
             if (!pushed.ok)
-                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_LINE).at(-1)}`);
+                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_OUTPUT).at(-1)}`);
         }
         const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
         pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
@@ -143,7 +144,7 @@ function releaseDifference(o, branch, built, candidate, from) {
     const parents = run(shell, root, ["rev-parse", `${candidate}^@`]);
     if (!parents.ok)
         return UNREAD;
-    const list = parents.out.split(GIT_LINE).filter(Boolean);
+    const list = parents.out.split(GIT_OUTPUT).filter(Boolean);
     if (list.length !== 1)
         return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
     const parent = list[0];
@@ -152,7 +153,12 @@ function releaseDifference(o, branch, built, candidate, from) {
             return `is built on an older ${base} (${short(parent)}); ${base} has moved on to ${short(from)} since`;
         return `is built on ${short(parent)}, which is not on ${base} (${short(from)})`;
     }
-    if (!run(shell, root, ["diff", "--quiet", built, candidate]).ok)
+    // By tree ids, never `git diff --quiet`: Orchid's diff skips submodule links, so a branch adding
+    // one at .claude would compare equal and be merged unheld (#317).
+    const same = sameTree(root, built, candidate);
+    if (!same.ok)
+        return UNREAD;
+    if (!same.out)
         return `has different files from the release commit Orchid would make now on ${base} (${short(from)})`;
     return undefined;
 }
@@ -263,7 +269,7 @@ async function tagAndPublish(env, p) {
         must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
     const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);
     if (!pushed.ok)
-        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_LINE).at(-1)}).`);
+        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_OUTPUT).at(-1)}).`);
     let url;
     let note = "";
     if (config.release.publish && env.publisher) {

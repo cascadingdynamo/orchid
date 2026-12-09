@@ -241,7 +241,9 @@ function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, fold:
 const isTop = (rel: string, name: string, fold: Fold = "host") => pathKey(rel, fold) === pathKey(name, fold);
 
 export const PROTECTED: readonly Protected[] = [
-  { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git.", under: ["config"] },
+  // `.git ` and `.git.` too (PR #283 review): Windows opens them as `.git`, and elsewhere they are a
+  // repository a `.git` file can name (`gitdir: ../.git `) whose config would then be the agent's.
+  { match: (rel) => segments(rel).some((s) => /^\.git[. ]*$/.test(s)), why: () => "Agents do not edit .git.", under: ["config"] },
   // Git's own config can name programs git runs (aliases with !, pagers, hooks).
   { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it.", under: ["config", "git/config"] },
   { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.`, under: ["settings.json"] },

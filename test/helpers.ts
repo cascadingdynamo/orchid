@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, openSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
@@ -237,3 +237,27 @@ export function treeNames(repo: string, rev: string): string[] {
  * one there tests a state that cannot happen (#317, class 4).
  */
 export const SANDBOX_HOST = sandboxSupport(process.platform, () => true).supported;
+
+/**
+ * Write `text` as the whole of a `.git` file, in place when it is there. Git for Windows makes
+ * every `.git` it creates hidden (core.hideDotFiles=dotGitOnly), and Windows refuses to replace a
+ * hidden file (Node's writeFileSync opens with CREATE_ALWAYS: EPERM), so a test that rewrites a
+ * worktree's `.git` failed on Windows alone. Opening the file that is there and truncating it keeps
+ * its attributes. The one way tests write a `.git` file (guard in test/env/git-file-writes.test.ts).
+ */
+export function writeGitFile(file: string, text: string): void {
+  let fd: number;
+  try {
+    fd = openSync(file, "r+");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    writeFileSync(file, text);
+    return;
+  }
+  try {
+    ftruncateSync(fd);
+    writeSync(fd, text, 0);
+  } finally {
+    closeSync(fd);
+  }
+}

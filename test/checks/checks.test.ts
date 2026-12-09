@@ -87,6 +87,21 @@ describe("pattern rules", () => {
     expect(patternFindings([rule], "a.ts", added).map((f) => [f.rule, f.line])).toEqual([["no-console", 2]]);
   });
 
+  it("read an added line of a CRLF file without its CR, as the edit hook reads it (#165)", () => {
+    const r = repo({});
+    write(r, "a.ts", "const ok = 1;\r\ndebugger;\r\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "add");
+    const added = addedLines(r, "main").added.get("a.ts") ?? [];
+    expect(added.map((l) => [l.line, l.text])).toEqual([
+      [1, "const ok = 1;"],
+      [2, "debugger;"],
+    ]);
+    const rule = { id: "no-debugger", pattern: "^debugger;$", message: "No debugger." };
+    expect(patternFindings([rule], "a.ts", added).map((f) => [f.rule, f.line])).toEqual([["no-debugger", 2]]);
+    expect(patternFindings([rule], "a.ts", editedLines("Write", { content: "const ok = 1;\r\ndebugger;\r\n" })).map((f) => f.rule)).toEqual(["no-debugger"]);
+  });
+
   it("are configured by preset name, and an unknown preset is an error", () => {
     const r = tempRepo();
     write(r, "orchid.config.json", JSON.stringify({ checks: { patterns: ["raw-colour", { id: "no-any", pattern: ": any\\b", message: "No any." }] } }));

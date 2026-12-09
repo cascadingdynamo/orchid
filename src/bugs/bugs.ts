@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -265,7 +265,7 @@ function rootCauseTask(ledger: Ledger, bug: Bug, seenIn: string[], why: string):
  * files (#293), which a gate reading them fails closed on.
  */
 export function branchFiles(cwd: string, base = "main"): { files?: string[]; problem?: string } {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   let mergeBase: string | undefined;
   for (const b of baseRefs(base === "main" ? undefined : base)) {
     try {
@@ -278,7 +278,7 @@ export function branchFiles(cwd: string, base = "main"): { files?: string[]; pro
   if (!mergeBase) return {};
   try {
     const out = git("diff", "--name-only", mergeBase, "HEAD");
-    return { files: out ? out.split(GIT_LINE) : [] };
+    return { files: out ? out.split(GIT_OUTPUT) : [] };
   } catch {
     return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };
   }

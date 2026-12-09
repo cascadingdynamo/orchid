@@ -92,7 +92,7 @@ export function branchCreditLines(cwd, a, base) {
         return [];
     const git = (...args) => {
         try {
-            return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+            return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
         }
         catch {
             return "";

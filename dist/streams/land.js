@@ -62,7 +62,7 @@ export function ownerHold(ledger, checks, stream, pr, risky) {
 }
 function gitOut(root, args) {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
         return undefined;
@@ -115,8 +115,12 @@ export function protectedFilesChanged(root, config, headSha, baseSha) {
     if (!files.length)
         return { files: [], stat: "", digest: "" };
     const paths = files.map((f) => f.path);
-    const diff = gitOut(root, ["--literal-pathspecs", "diff", "--no-renames", from, headSha, "--", ...paths]);
-    const stat = gitOut(root, ["--literal-pathspecs", "diff", "--stat", "--no-renames", from, headSha, "--", ...paths]);
+    // diff-tree, as changedFiles reads: `git diff` here skips submodule links (--ignore-submodules=all),
+    // so a gitlink's new commit would digest as nothing and one yes would cover any later target.
+    // --full-index --binary: a binary file's change binds its full blob ids and contents, not
+    // "Binary files differ" between abbreviated ids.
+    const diff = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "-p", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", from, headSha, "--", ...paths]);
+    const stat = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "--stat", "--no-renames", from, headSha, "--", ...paths]);
     if (diff === undefined || stat === undefined)
         return cantShow(paths);
     return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };

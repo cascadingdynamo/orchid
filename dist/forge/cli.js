@@ -3,6 +3,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR, orchidEnvFile, readEnvFile } from "../setup/env.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { urlAccepted } from "../git/remote-url.js";
 // The supervisor removes every GitHub login variable from agent sessions (SECRET_VARS); a gh given
 // Orchid's token drops the others too, so it cannot fall back on a wider login.
 export { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR };
@@ -38,7 +39,8 @@ const NETWORK_GIT = new Set(["push", "fetch", "pull", "ls-remote", "clone"]);
 export const GIT_CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$${GITHUB_TOKEN_VAR}"; }; f`;
 /** Whether `url` is GitHub over https, exactly: https://github.com on the default port. */
 export function isGitHubHttps(url) {
-    if (!url)
+    // WHATWG URL drops a tab, CR or LF where git keeps it: the judge refuses those first (#317).
+    if (!url || !urlAccepted(url))
         return false;
     try {
         const u = new URL(url);

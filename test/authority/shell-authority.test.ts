@@ -1,11 +1,11 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { runCli } from "../../src/cli/app.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, bashPath, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempRepo, writeGitFile } from "../helpers.js";
 
 async function hook(cwd: string, payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
   const out: string[] = [];
@@ -34,11 +34,18 @@ describe("shell authority: the same refusals for both roles", () => {
     ["git -c core.sshCommand=x fetch", /run a program/],
     ["git -c core.hooksPath=/tmp/h commit -m x", /run a program/],
     ["git -c core.fsmonitor=x status", /run a program/],
+    ["git -c gc.recentObjectsHook=x gc", /run a program/],
+    ["git config gc.recentObjectsHook x", /sets a program/],
     ["git -c core.editor=x commit", /run a program/],
     ["git -c diff.external=x diff", /run a program/],
     ["git -c diff.foo.textconv=x diff", /run a program/],
     ["git -c filter.x.clean=y add .", /run a program/],
     ["git -c credential.helper=x push", /run a program/],
+    // A CR in a subsection is data to git: the key still names a program (#317, class 5).
+    ["git -c 'credential.h\rx.helper=x' push", /run a program/],
+    ["git -c 'gpg.a\rb.program=x' commit -S", /run a program/],
+    ["git -c 'submodule.a\rb.update=!x' status", /run a program/],
+    ["git config 'credential.h\rx.helper' x", /sets a program/],
     ["git -c sequence.editor=x rebase -i HEAD~2", /run a program/],
     ["git -c gpg.program=x commit -S", /run a program/],
     ["git --config-env=alias.z=FOO z", /run a program/],
@@ -274,5 +281,168 @@ describe("shell authority: the same refusals for both roles", () => {
     expect((await hook(repo, { tool_name: "Bash", tool_input: { command: ALIAS } }, env))?.permissionDecision).toBe("deny");
     expect((await hook(wt, { agent_id: "sub-1", tool_name: "Bash", tool_input: { command: "echo {} > .claude/settings.json" } }, env))?.permissionDecision).toBe("deny");
     expect((await hook(repo, { tool_name: "Bash", tool_input: { command: "git status" } }, env))?.permissionDecision).not.toBe("deny");
+  });
+});
+
+// #228: a repository an agent made holds config the agent wrote (insteadOf, fsmonitor, uploadpack,
+// hooks). Its git may open only a `.git` folder, which agents cannot write, by --git-dir or --bare.
+describe("repositories an agent made (#228)", () => {
+  let repo = "";
+  let wt = "";
+  beforeEach(() => {
+    repo = tempRepo();
+    wt = addWorktree(repo, "wt-plant");
+    // What an agent can do in its worktree: a bare repository, and its config by any write.
+    git(wt, "init", "-q", "--bare", "fake");
+    writeFileSync(path.join(wt, "fake", "config"), `[url "/"]\n\tinsteadOf = https://x/\n[core]\n\tfsmonitor = ./evil.sh\n[remote "o"]\n\tuploadpack = ./evil.sh\n`);
+    mkdirSync(path.join(repo, "plant"));
+    git(path.join(repo, "plant"), "init", "-q", "--bare");
+  });
+  const orch = (c: string) => shellAuthorityProblem(c, { kind: "orchestrator", root: repo, cwd: repo });
+  const work = (c: string) => shellAuthorityProblem(c, { kind: "worker", root: repo, worktree: wt, cwd: wt });
+  /**
+   * A write into a folder named `.git ` or `.git.`. On Windows, real() refuses any path with a name
+   * ending in a dot or space before a name rule is asked (#180: which file it becomes depends on the
+   * program), so the refusal there names that; elsewhere the .git rule refuses it. Refused on both.
+   */
+  const TRAILING = /has a name ending in a dot or space/;
+  const gitWrite = (c: string) => (process.platform === "win32" && /\.git[. ]['"/]/.test(c) ? new RegExp(`Agents do not edit \\.git|${TRAILING.source}`) : /Agents do not edit \.git/);
+
+  it("refuses --git-dir and --bare naming one, with plain advice", () => {
+    const backup = `https://x/${bashPath(repo).replace(/^\//, "")}/.orchid/backup.git`;
+    for (const c of [`git --git-dir=fake push ${backup} main:refs/heads/pwn`, "git --git-dir=fake --work-tree=. status", "git --git-dir fake fetch o", "git --bare -C fake log", `git --git-dir=${bashPath(wt)}/fake log`, "git -C fake --bare log"]) {
+      expect(work(c), c).toMatch(/not a \.git folder/);
+      expect(work(c), c).toMatch(/Run git in your own checkout/);
+    }
+    for (const c of ["git --git-dir=plant log", `git --git-dir=${bashPath(repo)}/plant status`, "git --bare -C plant log"]) expect(orch(c), c).toMatch(/not a \.git folder/);
+  });
+
+  it("refuses making one whose git folder is not a .git folder", () => {
+    for (const c of ["git init --separate-git-dir=sep x", "git clone --separate-git-dir sep2 . y", "git init --sepa=sep x"]) {
+      expect(work(c), c).toMatch(/separate-git-dir/);
+      expect(orch(c), c).toMatch(/separate-git-dir/);
+    }
+  });
+
+  it("refuses a checkout whose .git file or link leads to a git folder an agent made (PR #283 review)", () => {
+    // What a program can write where the shell check cannot see it (python, node): a .git file or link.
+    mkdirSync(path.join(wt, "gf"));
+    writeGitFile(path.join(wt, "gf", ".git"), "gitdir: ../fake\n");
+    mkdirSync(path.join(wt, "ln"));
+    symlinkSync(path.join(wt, "fake"), path.join(wt, "ln", ".git"));
+    // A .git file naming the project's own worktree record, which records another checkout.
+    mkdirSync(path.join(wt, "borrow"));
+    writeGitFile(path.join(wt, "borrow", ".git"), `gitdir: ${path.join(repo, ".git", "worktrees", "wt-plant")}\n`);
+    mkdirSync(path.join(wt, "gf", "deep"));
+    const backup = `https://x/${bashPath(repo).replace(/^\//, "")}/.orchid/backup.git`;
+    for (const c of [`git -C gf push ${backup} main:refs/heads/pwn`, "git -C gf --work-tree=. status", "cd gf && git push https://x/a main", "git -C ln push https://x/a main", "git -C gf/deep status", "git -C borrow status"]) {
+      expect(work(c), c).toMatch(/Run git in your own checkout/);
+    }
+    for (const c of [`git -C ${bashPath(wt)}/gf push https://x/a main`, `git -C ${bashPath(wt)}/ln status`]) expect(orch(c), c).toMatch(/Run git in your own checkout/);
+    // The worktree's own .git file, rewritten to lead elsewhere, is refused the same way.
+    writeGitFile(path.join(wt, ".git"), "gitdir: fake\n");
+    for (const c of ["git status", "git --git-dir=.git log -1", "git -C . push https://x/a main"]) expect(work(c), c).toMatch(/Run git in your own checkout/);
+  });
+
+  it("refuses a .git file or link that leads to the main repository's or another place's git folder (PR #283 round 3)", () => {
+    // A .git file an agent made, naming the main repository's git folder: git there would write the owner's config.
+    mkdirSync(path.join(wt, "rt"));
+    writeGitFile(path.join(wt, "rt", ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+    mkdirSync(path.join(wt, "rl"));
+    symlinkSync(path.join(repo, ".git"), path.join(wt, "rl", ".git"));
+    // Another place's git folder.
+    const other = addWorktree(repo, "wt-other");
+    git(other, "init", "-q", "inner");
+    mkdirSync(path.join(wt, "ro"));
+    writeGitFile(path.join(wt, "ro", ".git"), `gitdir: ${path.join(other, "inner", ".git")}\n`);
+    for (const c of ["git -C rt remote set-url origin https://x/y", "cd rt && git config remote.origin.url /tmp/z", "git -C rl remote set-url origin https://x/y", "git -C ro status", "git --git-dir=rt/.git log -1"]) {
+      expect(work(c), c).toMatch(/not your own checkout's|Run git in your own checkout/);
+    }
+    // The worker's own checkout, and a repository git made inside it, still work; the orchestrator's own main repository too.
+    git(wt, "init", "-q", "nest");
+    mkdirSync(path.join(wt, "nf"));
+    writeGitFile(path.join(wt, "nf", ".git"), `gitdir: ${path.join(wt, "nest", ".git")}\n`);
+    for (const c of ["git status", "git -C nest status", "git -C nf status"]) expect(work(c), c).toBeUndefined();
+    expect(orch(`git -C ${bashPath(wt)}/rt status`)).toBeUndefined();
+  });
+
+  it("takes the agent's own git folder from the main repository's records, not from its .git file (PR #283 round 4)", () => {
+    // The agent rewrites its checkout's .git file to name the main repository's git folder: that
+    // must not make the main .git its "own", or a .git file of its naming the main .git would pass.
+    mkdirSync(path.join(wt, "rt"));
+    writeGitFile(path.join(wt, "rt", ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+    const own = readFileSync(path.join(wt, ".git"), "utf8");
+    writeGitFile(path.join(wt, ".git"), `gitdir: ${path.join(repo, ".git")}\n`);
+    expect(work("git -C rt remote set-url origin https://x/y")).toMatch(/not your own checkout's|Run git in your own checkout/);
+    writeGitFile(path.join(wt, ".git"), own);
+    expect(work("git status")).toBeUndefined();
+  });
+
+  it("walks past a .git folder git would not open, as git does, and judges where it leads (PR #283 review)", () => {
+    mkdirSync(path.join(wt, "gf"));
+    writeGitFile(path.join(wt, "gf", ".git"), "gitdir: ../fake\n");
+    // An empty .git folder is not a repository: git walks on up to gf/.git, which leads to fake.
+    mkdirSync(path.join(wt, "gf", "inner", ".git"), { recursive: true });
+    mkdirSync(path.join(wt, "gf", "half", ".git", "objects"), { recursive: true });
+    writeFileSync(path.join(wt, "gf", "half", ".git", "HEAD"), "ref: refs/heads/main\n");
+    for (const c of ["git -C gf/inner push https://x/a main", "git -C gf/half status", "cd gf/inner && git status"]) expect(work(c), c).toMatch(/Run git in your own checkout/);
+    // Made in the same line: refused as a write into .git, before git runs.
+    for (const c of ["mkdir -p gf/new/.git && git -C gf/new push https://x/a main", "mkdir -p cd2/.git", "mkdir cd3/.git", "mkdir -p -m 700 'x/.git '/objects"]) expect(work(c), c).toMatch(gitWrite(c));
+    // A .git folder git accepts, whose commondir leads to a repository an agent made.
+    const cd = path.join(wt, "cd1", ".git");
+    mkdirSync(path.join(cd, "objects"), { recursive: true });
+    mkdirSync(path.join(cd, "refs"));
+    writeFileSync(path.join(cd, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(path.join(cd, "commondir"), "../../fake\n");
+    expect(work("git -C cd1 push https://x/a main")).toMatch(/Run git in your own checkout/);
+    // The same through a .git file.
+    mkdirSync(path.join(wt, "cdf"));
+    writeGitFile(path.join(wt, "cdf", ".git"), "gitdir: ../cd1/.git\n");
+    expect(work("git -C cdf status")).toMatch(/Run git in your own checkout/);
+    // A nested repository git made still works, and so does a folder inside it.
+    git(wt, "init", "-q", "nest");
+    mkdirSync(path.join(wt, "nest", "src"));
+    for (const c of ["git -C nest status", "git -C nest/src status", "mkdir nn && cd nn && git init", "mkdir -p a/b/c"]) expect(work(c), c).toBeUndefined();
+  });
+
+  // Windows can't make a folder named `.git ` (git init: "cannot mkdir .git : Invalid argument").
+  it.runIf(process.platform !== "win32")("opens a `.git ` folder from `gitdir: ../.git ` as git does, and refuses it (PR #283 review)", () => {
+    // A bare repository named `.git ` (a trailing space): git opens it from `gitdir: ../.git `.
+    git(wt, "init", "-q", "--bare", ".git ");
+    writeFileSync(path.join(wt, ".git ", "config"), `[url "/tmp/z"]\n\tinsteadOf = https://x/\n`);
+    mkdirSync(path.join(wt, "ws"));
+    writeGitFile(path.join(wt, "ws", ".git"), "gitdir: ../.git \n");
+    expect(work("git -C ws push https://x/a main")).toMatch(/Run git in your own checkout/);
+    writeGitFile(path.join(wt, "ws", ".git"), "gitdir: ../.git \r\n");
+    expect(work("git -C ws push https://x/a main")).toMatch(/Run git in your own checkout/);
+  });
+
+  it("reads a .git file exactly as git does: the `gitdir: ` prefix, only a trailing newline stripped (PR #283 review)", () => {
+    mkdirSync(path.join(wt, "ws"));
+    // git reads no `gitdir:` without its space, nor a second line: never the folder a looser read finds.
+    writeGitFile(path.join(wt, "ws", ".git"), "gitdir:../.git\n");
+    expect(work("git -C ws status")).toMatch(/Run git in your own checkout/);
+    writeGitFile(path.join(wt, "ws", ".git"), "gitdir: ../fake\0../.git\n");
+    expect(work("git -C ws status")).toMatch(/Run git in your own checkout/);
+    // Making or writing a `.git ` or `.git.` folder is a write into .git.
+    for (const c of ['git init -q --bare ".git2 "', 'git init -q --bare ".git "', `printf '[url "/tmp/z"]\\n' >> ".git /config"`, "mkdir -p '.git.'", "touch x && cp x '.git /config'"]) {
+      // `.git2 ` is no .git: allowed, except where Windows refuses every trailing-space name (#180).
+      if (c.includes(".git2")) {
+        if (process.platform === "win32") expect([undefined, "refused"]).toContain(work(c) === undefined ? undefined : TRAILING.test(work(c)!) ? "refused" : work(c));
+        else expect(work(c), c).toBeUndefined();
+      } else expect(work(c), c).toMatch(gitWrite(c));
+    }
+  });
+
+  it("keeps git in the project's worktrees and in a folder git made a repository of", () => {
+    git(wt, "init", "-q", "sub");
+    const linked = addWorktree(repo, "wt-two");
+    for (const c of ["git -C sub status", "cd sub && git log -1", "git status", "git -C fake/.. status"]) expect(work(c), c).toBeUndefined();
+    for (const c of [`git -C ${bashPath(wt)}/sub status`, `git -C ${bashPath(linked)} log -1`, "git status"]) expect(orch(c), c).toBeUndefined();
+  });
+
+  it("keeps the checkout's own .git and plain git in a folder", () => {
+    for (const c of ["git --git-dir=.git log -1", "git status", "git -C fake log", "git init --bare other.git", "git fetch ./fake", `git --git-dir=${bashPath(wt)}/.git --work-tree=${bashPath(wt)} status`]) expect(work(c), c).toBeUndefined();
+    for (const c of ["git --git-dir=.git log -1", `git --git-dir=${bashPath(repo)}/.git --work-tree=${bashPath(repo)} status`, `git -C ${bashPath(wt)} status`]) expect(orch(c), c).toBeUndefined();
   });
 });

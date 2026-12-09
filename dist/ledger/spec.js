@@ -8,7 +8,7 @@ import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { templateComments } from "./plans.js";
 import { effectiveMode } from "./modes.js";
-import { GIT_LINE, LINE_BREAK, readText, toLf } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText, toLf } from "../text/lines.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
 /**
  * A new task's kind: the one asked for, else a foundation when its roadmap section is drafted as
@@ -357,7 +357,7 @@ export function specGate(ledger, config, task, planFile, planText, risk) {
 }
 /** Test files the branch added or changed since it left main. */
 export function changedTests(cwd, base) {
-    const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+    const git = (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
     let mergeBase;
     for (const b of baseRefs(base)) {
         try {
@@ -371,7 +371,7 @@ export function changedTests(cwd, base) {
     if (!mergeBase)
         return undefined;
     return git("diff", "--name-only", "--diff-filter=AM", mergeBase)
-        .split(GIT_LINE)
+        .split(GIT_OUTPUT)
         .filter((f) => f && TEST_FILE.test(f) && existsSync(path.join(cwd, f)));
 }
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */

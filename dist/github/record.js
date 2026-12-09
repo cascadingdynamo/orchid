@@ -19,8 +19,8 @@ import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode } from "../config.js";
 import { roadmapPhase } from "../ledger/plans.js";
 import { getGoal } from "../direction/goals.js";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
+import { scratchDir } from "../git/scratch.js";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
 import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues } from "./issues.js";
 /**
@@ -656,7 +656,7 @@ export class DryRunBoard {
  * `orchid issues sync` would do. The real ledger and GitHub are left as they are.
  */
 export async function previewGitHub(ledger, config, source, options = {}) {
-    const dir = mkdtempSync(path.join(tmpdir(), "orchid-dry-"));
+    const dir = scratchDir("orchid-dry-");
     const file = path.join(dir, "orchid.db");
     try {
         ledger.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);

@@ -814,9 +814,15 @@ describe("a .git folder under another spelling is .git where the file system fol
     });
   });
 
-  it("keeps them distinct names on Linux, where git ignores them", () => {
+  it("keeps another case a distinct name on Linux, where git ignores it", () => {
     as("linux", () => {
-      for (const rel of ["sub/.GIT/config", "sub/.git./config"]) expect(shellWriteProblem(rel, scope), rel).toBeUndefined();
+      expect(shellWriteProblem("sub/.GIT/config", scope)).toBeUndefined();
+    });
+  });
+
+  it("holds `.git.` and `.git ` as .git on Linux too: a .git file can name them (PR #283 review)", () => {
+    as("linux", () => {
+      for (const rel of ["sub/.git./config", "sub/.git /config", ".git  /HEAD"]) expect(shellWriteProblem(rel, scope), rel).toMatch(/Agents do not edit \.git/);
     });
   });
 });

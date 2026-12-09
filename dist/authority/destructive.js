@@ -6,7 +6,7 @@ import { commandName } from "../shell/command-name.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
     const rel = path.relative(dir, p);
@@ -299,7 +299,7 @@ export function destructiveCommand(command, scope) {
 export function gitWorkState(root, input) {
     const git = (args) => {
         try {
-            return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+            return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         }
         catch {
             return "";
@@ -309,8 +309,8 @@ export function gitWorkState(root, input) {
     return {
         changed: input.changed,
         branch: input.branch,
-        tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_LINE).filter(Boolean) : []),
-        commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_LINE).filter(Boolean) : []),
+        tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_OUTPUT).filter(Boolean) : []),
+        commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_OUTPUT).filter(Boolean) : []),
         headPushed: () => (head ? git(["branch", "-r", "--contains", head]) !== "" : false),
         hasStash: () => git(["rev-parse", "-q", "--verify", "refs/stash"]) !== "",
     };

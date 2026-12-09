@@ -8,7 +8,8 @@ import path from "node:path";
 import { ownerAnswered } from "../authority/index.js";
 import { areaOf, emptyBaseline, formatFinding, initialBaseline, judge, measure, plannedRegressions, projectAreas, readBaseline, updateBaseline, writeBaseline, } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
-import { GIT_LINE, readText } from "../text/lines.js";
+import { GIT_OUTPUT, readText } from "../text/lines.js";
+import { fromGit } from "../git/reported-path.js";
 const recordKey = (task) => `health:${task}`;
 const SPIKE_KEY = (task) => `task.kind:${task}`;
 const EXCEPTIONS = "ratchet.exceptions";
@@ -28,7 +29,7 @@ export function healthRecord(ledger, taskId) {
 export function healthOn(config) {
     return METRICS.some((m) => config.health.metrics[m].on);
 }
-const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+const gitIn = (cwd) => (...args) => execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
 /** Where the branch at `cwd` left `base` (main or master by default). */
 export function branchPoint(cwd, base) {
     const git = gitIn(cwd);
@@ -58,7 +59,7 @@ export function branchStart(cwd, base) {
             continue;
         }
         try {
-            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
+            const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_OUTPUT).filter(Boolean);
             return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
         }
         catch {
@@ -75,7 +76,7 @@ export function touchedScopes(cwd, areas, base) {
         return undefined;
     const files = new Set();
     const changed = new Map(); // area → any change other than a deletion
-    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
+    for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_OUTPUT)) {
         const [status, file] = line.split("\t");
         if (!status || !file)
             continue;
@@ -232,7 +233,7 @@ export function branchBaseline(cwd, file, base) {
         return own;
     let atPoint;
     try {
-        const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
+        const rel = path.relative(fromGit(gitIn(cwd)("rev-parse", "--show-toplevel").trim()), file).split(path.sep).join("/");
         const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`));
         atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
     }
@@ -271,7 +272,7 @@ export function runHealthCheck(input) {
     if (input.task) {
         let commit = null;
         try {
-            commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+            commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { cwd: input.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
         }
         catch {
             commit = null;

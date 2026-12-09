@@ -10,7 +10,7 @@ import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from 
 import { handoffPath } from "../../src/streams/heal.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
 import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
-import { onCleanup, tempRepo, testProject } from "../helpers.js";
+import { onCleanup, tempRepo, testProject, writeGitFile } from "../helpers.js";
 
 const PLUGIN = path.resolve("plugin");
 
@@ -495,7 +495,7 @@ describe("the worker pool (#106)", () => {
   it("records why a worker's place gets no git exclude lines when its .git is a file", async () => {
     const t = setup();
     t.runner.script = () => new Promise(() => {});
-    writeFileSync(path.join(t.a.worktree_path!, ".git"), "gitdir: /nowhere\n");
+    writeGitFile(path.join(t.a.worktree_path!, ".git"), "gitdir: /nowhere\n");
     await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
     expect(t.ledger.listEvents({ kind: "worker.git_exclude_skipped" })[0]!.payload).toMatchObject({ agent: "wa", reason: expect.stringContaining("is a file pointing at another git folder") });
   });

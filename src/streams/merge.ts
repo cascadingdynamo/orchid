@@ -18,7 +18,7 @@ import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
 import { isAgentEnv } from "../authority/actor.js";
 import { verifiedBase } from "../authority/real-base.js";
-import { GIT_LINE, readText } from "../text/lines.js";
+import { GIT_OUTPUT, readText } from "../text/lines.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -35,7 +35,7 @@ const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", "
 
 function git(cwd: string, args: string[]): string | undefined {
   try {
-    return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch {
     return undefined;
   }
@@ -183,10 +183,10 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   if (s.branch === base) throw new Error(`Stream ${stream} is on ${base} itself; a PR needs a branch of its own.`);
   const remote = remoteOf(config);
   try {
-    execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     const text = String((err as { stderr?: string }).stderr || (err as Error).message);
-    const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split(GIT_LINE).slice(-3).join(" ");
+    const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split(GIT_OUTPUT).slice(-3).join(" ");
     throw new Error(`Could not push ${s.branch} to ${remote}: ${why}`);
   }
   const tasks = streamTasks(ledger, stream);

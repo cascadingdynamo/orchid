@@ -7,7 +7,7 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { Catalog, CatalogEntry } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
-import { GIT_LINE } from "../text/lines.js";
+import { fileLine, GIT_OUTPUT } from "../text/lines.js";
 
 export { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity-config.js";
 
@@ -143,7 +143,7 @@ export function writePreview(orchidDir: string, root: string, catalog: Catalog, 
 
 function git(cwd: string, ...args: string[]): string | undefined {
   try {
-    return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    return execGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return undefined;
   }
@@ -180,7 +180,7 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
   if (!base) return out;
   const listed = git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`);
   if (listed === undefined) return { ...out, problem: `git could not list the files this branch changes since ${base.slice(0, 7)}` };
-  const status = listed.split(GIT_LINE).filter(Boolean);
+  const status = listed.split(GIT_OUTPUT).filter(Boolean);
   const changed = status.map((l) => {
     const [s, f] = l.split("\t");
     return { status: s!, file: f! };
@@ -200,7 +200,7 @@ export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reu
         out.problem ??= `git could not show what this branch changes in ${c.file}`;
         continue;
       }
-      const added = diff.split(GIT_LINE).filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+      const added = diff.split(GIT_OUTPUT).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map(fileLine);
       for (const l of added) {
         for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
           const key = `${c.file}#${m[1]}`;

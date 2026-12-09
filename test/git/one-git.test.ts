@@ -1,6 +1,11 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+
 import path from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { agentRepoGit, execGit, HARDENED_FETCH, spawnGit } from "../../src/git/daemon-git.js";
+import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
+import { git, tempDir, tempRepo } from "../helpers.js";
 
 const SRC = path.join(__dirname, "..", "..", "src");
 
@@ -14,10 +19,96 @@ function files(dir: string): string[] {
 const rel = (p: string) => path.relative(SRC, p).split(path.sep).join("/");
 
 describe("one way to run git", () => {
+  it("names the folder every git runs in, never the process's own (PR #283 round 5)", () => {
+    // execGit, spawnGit and agentRepoGit take a cwd their callers must give (GitOptions; placedCwd
+    // refuses none at run time). The git started inside daemon-git.ts names one too, or passes on
+    // the options placedCwd checked.
+    const text = readFileSync(path.join(SRC, "git", "daemon-git.ts"), "utf8");
+    const unnamed: string[] = [];
+    for (const m of text.matchAll(/\b(spawnSync|execFileSync)\(\s*"git",/g)) {
+      // Not in a comment.
+      if (/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", m.index) + 1, m.index))) continue;
+      const call = text.slice(m.index, text.indexOf(";", m.index));
+      if (!/\bcwd\b|\.\.\.options\b/.test(call)) unnamed.push(call.slice(0, 120));
+    }
+    expect(unnamed).toEqual([]);
+    expect(text).not.toMatch(/process\.cwd\(\)/);
+  });
+
   it("starts git only through src/git/daemon-git.ts", () => {
     const raw = /\b(execFileSync|spawnSync|execFile|spawn|execSync|exec)\(\s*["'`]git["'`\s]/;
     const offenders = files(SRC).filter((f) => rel(f) !== "git/daemon-git.ts" && raw.test(readFileSync(f, "utf8")));
     expect(offenders.map(rel)).toEqual([]);
+  });
+
+  /**
+   * The check above reads text; this one reads how child_process reaches each file (PR #283 round 3).
+   * A TypeScript AST would be stronger, but the compiler here is the native one (TypeScript 7), which
+   * has no JavaScript API, and some 45 modules start programs (the owner's tools, browsers, claude),
+   * so a short list of modules allowed to import child_process is not feasible. Instead:
+   * - child_process comes in only as named imports, never aliased, a namespace, a default, require() or import();
+   * - an imported function is only ever called, never passed on or renamed (which would hide its calls);
+   * - every call names its program as a literal that is not git, or is one listed here with its reason,
+   *   so a new call that could start git from a variable fails until someone looks at it.
+   */
+  it("starts no program from a variable that could be git, except the calls listed with their reason", () => {
+    const VARIABLE_PROGRAMS: Record<string, string[]> = {
+      // The OS's opener for the dashboard link: open, xdg-open or cmd /c start.
+      "dashboard-link.ts": ["cmd"],
+      // The owner's job and check commands, through their shell.
+      "jobs/exec.ts": ["posixShell("],
+      "maintenance/health.ts": ["posixShell("],
+      // The measured arm's command, the owner's.
+      "measure/grade.ts": ["cmd === \"node\" ? process.execPath : cmd!"],
+      // whoami and icacls on Windows, each by its absolute path (moved here from setup/env.ts by #303).
+      "setup/private-file.ts": ["cmd"],
+      // The claude CLI, and which/where to find it.
+      "supervisor/auth.ts": ["claudePath", "cmd"],
+      "update/versions.ts": ["claudePath"],
+      // The update's shell: git goes to spawnGit on the same line.
+      "update/update.ts": ["cmd"],
+      // The keeper starts the daemon: node itself.
+      "cli/app.ts": ["process.execPath"],
+      // The share check's worker: Orchid's own scan script, forked with node (#288).
+      "ledger/artifact-scan.ts": ["file"],
+    };
+    // A child_process function passed on as a value, with its reason: the forge CLI's runner (gh, glab).
+    const VALUE_USES: Record<string, string[]> = { "forge/cli.ts": ["const exec = promisify(execFile);"] };
+    const problems: string[] = [];
+    for (const f of files(SRC)) {
+      const name = rel(f);
+      if (name === "git/daemon-git.ts") continue;
+      const text = readFileSync(f, "utf8");
+      // A dynamic import is read as a named one when it is destructured by name (`const { spawn } = await import(...)`).
+      const named = /import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["'];?|const\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*["'](?:node:)?child_process["']\s*\);?/g;
+      if (/\brequire\(\s*["'](node:)?child_process["']|import\s+(\*\s+as\s+)?\w+\s+from\s+["'](node:)?child_process["']/.test(text) || /\bimport\(\s*["'](node:)?child_process["']/.test(text.replace(named, "").replace(/import\(["']node:child_process["']\)\.\w+/g, ""))) problems.push(`${name}: child_process imported other than by name`);
+      const fns: string[] = [];
+      for (const m of text.matchAll(named)) {
+        for (const b of (m[1] ?? m[2])!.split(",").map((x) => x.trim()).filter((x) => x && !x.startsWith("type "))) {
+          if (/\sas\s|:/.test(b)) problems.push(`${name}: ${b} renames a child_process function`);
+          else fns.push(b);
+        }
+      }
+      const body = text.replace(named, "");
+      for (const fn of fns) {
+        for (const m of body.matchAll(new RegExp(`\\b${fn}\\b(\\s*\\(\\s*([^,)]*))?`, "g"))) {
+          if (m[1] === undefined) {
+            // Named in a comment, a type or prose is fine; as a value (`= fn`, `(fn)`, `fn,`) it would hide its calls.
+            const after = body.slice(m.index + fn.length).trimStart()[0] ?? "";
+            const before = body.slice(0, m.index).trimEnd().slice(-1);
+            if (!",);]}".includes(after) && !"=(,[:?".includes(before)) continue;
+            const line = body.slice(body.lastIndexOf("\n", m.index) + 1, body.indexOf("\n", m.index));
+            if (!/^\s*(\/\/|\*|\/\*)/.test(line) && !/ReturnType<typeof/.test(line) && !(VALUE_USES[name] ?? []).includes(line.trim())) problems.push(`${name}: ${fn} used other than called: ${line.trim()}`);
+            continue;
+          }
+          const first = m[2]!.trim();
+          if (/^["'`]/.test(first)) {
+            if (/^["'`](git|git\.exe)(["'`]|\s)/i.test(first)) problems.push(`${name}: ${fn}(${first}`);
+          } else if (!(VARIABLE_PROGRAMS[name] ?? []).includes(first)) problems.push(`${name}: ${fn}(${first} starts a program from a variable`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
   });
 
   it("names the base branch in full wherever git is given it", () => {
@@ -35,5 +126,149 @@ describe("one way to run git", () => {
           .filter(({ line }) => !/^\s*(\/\/|\*)/.test(line) && short.test(line) && !/(message|Error|`[^`]*\b(not|on|Fetched|could|of|into)\b)/.test(line)),
       );
     expect(offenders.map((o) => `${o.at}: ${o.line.trim()}`)).toEqual([]);
+  });
+});
+
+// #317, class 2: Orchid's own git running with config or hooks an agent can write. One hardened
+// entry point (agentRepoGit) for every git on, from or into an agent's repository.
+describe("one hardened way into an agent's repository (#317)", () => {
+  it("refuses git that reaches into an agents' area any other way", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
+    const clone = path.join(worktreesRoot(root), "s1", ".git");
+    const head = git(root, "rev-parse", "HEAD");
+    for (const args of [
+      ["-C", root, "push", "-q", clone, `${head}:refs/heads/x`],
+      ["-C", root, "fetch", "-q", clone, "HEAD"],
+      ["-C", root, "fetch", "-q", `file://${clone}`, "HEAD"],
+      ["-C", root, "ls-remote", clone],
+      ["clone", "-q", "--bare", clone, path.join(tempDir(), "c.git")],
+    ]) {
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
+      expect(spawnGit(args, { cwd: root, encoding: "utf8" }).status, args.join(" ")).not.toBe(0);
+    }
+  });
+
+  it("runs the other side with no hook, gc or maintenance of the agent's repository", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s2", "orchid/s2", "HEAD");
+    const place = path.join(worktreesRoot(root), "s2");
+    const proof = path.join(tempDir(), "ran");
+    const hook = path.join(tempDir(), "hook");
+    writeFileSync(hook, `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
+    for (const h of ["pre-receive", "post-receive", "reference-transaction", "post-update"]) writeFileSync(path.join(place, ".git", "hooks", h), `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
+    for (const [k, v] of [["gc.auto", "1"], ["gc.autoPackLimit", "1"], ["gc.autoDetach", "false"], ["gc.recentObjectsHook", hook], ["maintenance.auto", "true"], ["maintenance.autoDetach", "false"], ["receive.unpackLimit", "1"], ["core.alternateRefsCommand", hook], ["core.fsmonitor", hook]]) git(place, "config", k!, v!);
+    const junk = path.join(tempDir(), "junk");
+    writeFileSync(junk, "junk\n");
+    git(place, "hash-object", "-w", junk);
+    writeFileSync(path.join(root, "n.txt"), "new\n");
+    git(root, "add", "n.txt");
+    git(root, "-c", "user.name=a", "-c", "user.email=a@x", "commit", "-qm", "n");
+    agentRepoGit(["-C", root, "push", "-q", "--no-verify", path.join(place, ".git"), "HEAD:refs/heads/pushed"], { cwd: root, stdio: "pipe" });
+    expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/pushed")).toBe(git(root, "rev-parse", "HEAD"));
+    expect(existsSync(proof)).toBe(false);
+  });
+
+  it("never asks git to go into a submodule (PR #283 round 3)", () => {
+    // The overrides keep git out of submodules (submodule.recurse, fetch/push.recurseSubmodules,
+    // diff.ignoreSubmodules, --ignore-submodules=all); an explicit option would beat them. The
+    // shell policy and git-args.ts read these words in agents' commands, they never pass them.
+    // daemon-git.ts names `submodule` to refuse it.
+    const exempt = new Set(["authority/git-args.ts", "authority/bash.ts", "supervisor/restricted.ts", "git/daemon-git.ts"]);
+    const into = /["'`]--recurse-submodules|["'`]--ignore-submodules=(?!all)|["'`]submodule["'`]\s*[,\]]/;
+    const offenders = files(SRC).filter((f) => !exempt.has(rel(f)) && readFileSync(f, "utf8").split("\n").some((l) => !/^\s*(\/\/|\*)/.test(l) && into.test(l)));
+    expect(offenders.map(rel)).toEqual([]);
+  });
+
+  it("is the only code that builds the other side's command or turns lazy fetch and auto gc off", () => {
+    // git-args.ts and config.ts read these options in agents' and the owner's words, they never set them;
+    // scratch.ts pins Orchid's own history copies, which the entry fills.
+    const exempt = new Set(["git/daemon-git.ts", "authority/git-args.ts", "config.ts", "git/scratch.ts"]);
+    const built = /--(upload|receive)-pack=|GIT_NO_LAZY_FETCH["']?\s*[:=]|receive\.autogc|GIT_CONFIG_GLOBAL:/;
+    const offenders = files(SRC).filter((f) => !exempt.has(rel(f)) && readFileSync(f, "utf8").split("\n").some((l) => !/^\s*(\/\/|\*)/.test(l) && built.test(l)));
+    expect(offenders.map(rel)).toEqual([]);
+    // The landing check's probes of an agent's repository run only through the entry.
+    expect(readFileSync(path.join(SRC, "git", "agent-git.ts"), "utf8")).not.toMatch(/\b(execGit|spawnGit)\b/);
+  });
+
+  it("lets git use only the usual transports, and HARDENED_FETCH only local ones (PR #283 round 4)", () => {
+    const root = tempRepo();
+    // A remote helper is a program git finds by the URL's scheme.
+    expect(() => execGit(["-C", root, "ls-remote", "orchidtest::x"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'orchidtest' not allowed/);
+    expect(() => execGit(["-C", root, "fetch", "-q", "ext::sh -c true"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'ext' not allowed/);
+    // Refused before any connection: no network.
+    expect(() => execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", "https://127.0.0.1:9/x.git"], { cwd: root, stdio: "pipe" })).toThrow(/transport 'https' not allowed/);
+    // A local fetch still works.
+    const other = tempRepo();
+    execGit(["-C", root, ...HARDENED_FETCH, "fetch", "-q", other, "HEAD"], { cwd: root, stdio: "pipe" });
+  });
+
+  it("refuses a remote named for an agents' area, however it is named (PR #283 round 3)", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s3", "orchid/s3", "HEAD");
+    const clone = path.join(worktreesRoot(root), "s3", ".git");
+    git(root, "remote", "add", "evil", clone);
+    git(root, "config", "branch.main.remote", "evil");
+    for (const args of [
+      ["-C", root, "push", "-q", "evil", "HEAD:refs/heads/x"],
+      ["-C", root, "fetch", "-q", "evil"],
+      ["-C", root, "-c", `remote.zz.url=${clone}`, "push", "-q", "zz", "HEAD:refs/heads/x"],
+      ["-C", root, "-c", `url.${clone}.insteadOf=agent:`, "push", "-q", "agent:", "HEAD:refs/heads/x"],
+      ["-C", root, "push", "-q", `--repo=evil`, "HEAD:refs/heads/x"],
+      // The remote git would use when none is named.
+      ["-C", root, "fetch", "-q"],
+      ["-C", root, "pull", "-q"],
+      ["-C", root, "remote", "update"],
+    ]) {
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/only through agentRepoGit/);
+    }
+    // pushInsteadOf, which `ls-remote --get-url` does not apply (PR #283 round 4): refused when it leads to this machine.
+    for (const args of [
+      ["-C", root, "-c", `url.${clone}.pushInsteadOf=https://x.invalid/`, "push", "-q", "https://x.invalid/", "HEAD:refs/heads/x"],
+      ["-C", root, "-c", "remote.zz.url=https://x.invalid/", "-c", `url.${clone}.pushInsteadOf=https://x.invalid/`, "push", "-q", "zz", "HEAD:refs/heads/x"],
+    ]) {
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), args.join(" ")).toThrow(/pushInsteadOf/);
+    }
+    // A push URL only: the fetch URL is elsewhere.
+    git(root, "remote", "add", "split", path.join(tempDir(), "x.git"));
+    git(root, "remote", "set-url", "--push", "split", clone);
+    expect(() => execGit(["-C", root, "push", "-q", "split", "HEAD:refs/heads/x"], { cwd: root, stdio: "pipe" })).toThrow(/only through agentRepoGit/);
+  });
+
+  // Windows allows no CR in a file name.
+  it.skipIf(process.platform === "win32")("reads a remote's URL with a CR kept: a repository \"r\\r\" in an area beside a link \"r\" out of it is still refused (#317, class 5)", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s4", "orchid/s4", "HEAD");
+    const place = path.join(worktreesRoot(root), "s4");
+    const repo = path.join(place, "r\r");
+    git(tempDir(), "init", "-q", "--bare", repo);
+    // Read with the CR dropped, the URL would name this link, which leads outside every area.
+    symlinkSync(tempRepo(), path.join(place, "r"));
+    git(root, "remote", "add", "cr", repo);
+    for (const args of [
+      ["-C", root, "push", "-q", "cr", "HEAD:refs/heads/x"],
+      ["-C", root, "-c", `remote.zz.url=${repo}`, "push", "-q", "zz", "HEAD:refs/heads/x"],
+    ]) {
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), JSON.stringify(args)).toThrow(/only through agentRepoGit|control character/);
+    }
+  });
+
+  it("runs git submodule nowhere", () => {
+    const root = tempRepo();
+    expect(() => execGit(["-C", root, "submodule", "update"], { cwd: root, stdio: "pipe" })).toThrow(/submodule/);
+  });
+
+  it("hardens the other side of every local transport, however the remote is named", () => {
+    const root = tempRepo();
+    const proof = path.join(tempDir(), "ran");
+    const bare = path.join(tempDir(), "up.git");
+    git(tempDir(), "init", "-q", "--bare", bare);
+    for (const h of ["pre-receive", "post-receive", "post-update", "pre-upload"]) writeFileSync(path.join(bare, "hooks", h), `#!/bin/sh\necho ran >> ${proof}\n`, { mode: 0o755 });
+    git(root, "remote", "add", "up", bare);
+    execGit(["-C", root, "push", "-q", "up", "HEAD:refs/heads/main"], { cwd: root, stdio: "pipe" });
+    execGit(["-C", root, "push", "-q", bare, "HEAD:refs/heads/other"], { cwd: root, stdio: "pipe" });
+    execGit(["-C", root, "fetch", "-q", "up"], { cwd: root, stdio: "pipe" });
+    expect(git(bare, "rev-parse", "refs/heads/other")).toBe(git(root, "rev-parse", "HEAD"));
+    expect(existsSync(proof)).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
+import { BACKUP_FAILED } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { skillNameOf } from "../skills/skills.js";
@@ -61,6 +62,10 @@ export function hookRole(payload, ctx) {
     }
 }
 /** The linked worktree `cwd` is in, when it is not the main checkout. */
+/** How a hook tells the owner a snapshot failed: a ledger event chat posts in #alerts (the hook has no chat of its own). */
+function snapshotAlert(ctx) {
+    return (text) => ctx.project.ledger.logEvent(BACKUP_FAILED, { text }, "hook");
+}
 function linkedWorktree(cwd, root) {
     if (!cwd)
         return undefined;
@@ -516,7 +521,7 @@ export function preToolUse(payload, ctx) {
     // the owner without waiting (the hook has a time limit): run the same command again once answered.
     if (WRITING_TOOLS.includes(tool) && tool !== "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
         // A file tool can empty or overwrite work too: the places are snapshotted first.
-        before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, () => undefined);
+        before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
     }
     if (tool === "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
         const root = ctx.project.paths.root;
@@ -525,7 +530,7 @@ export function preToolUse(payload, ctx) {
         const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, root)) : undefined;
         const place = worktree ?? root;
         const command = String(input.command ?? "");
-        const watched = before(root, place, ctx.config, () => undefined);
+        const watched = before(root, place, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
         const d = destructiveCommand(command, { root, worktree, cwd: payload.cwd ?? place, base: baseOf(ctx.config), state: watched.state });
         if (d?.class === "never") {
             ctx.project.ledger.logEvent("guard.denied", { tool, rule: "destructive", command: command.slice(0, 300) }, "hook");

@@ -241,6 +241,25 @@ variables or loop in a separate command.
 - Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
   with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
   repository (#164).
+- Naming a repository that is not a `.git` folder (#228): `--git-dir=<dir>` or `--bare`, unless the
+  folder is a `.git` folder or inside one, and `init` or `clone` with `--separate-git-dir`. An agent
+  can make a bare repository anywhere and write its config; `url.<base>.insteadOf` there would send
+  a push where the check never looked, and `core.fsmonitor`, `remote.<n>.uploadpack` or a hook would
+  run a program. Run git in your own checkout (`git -C <dir>`), or name its `.git` folder.
+  The same holds where git finds its repository itself: a `.git` file (`gitdir: ../fake`) or link
+  that leads to a folder that is not a `.git` folder is refused, wherever git would find it from
+  the folder it runs in (`git -C gf push`, `cd gf && git status`), and so is `--git-dir` naming
+  one. A linked worktree's `.git` file may lead only to the record the main repository keeps for
+  that worktree (src/authority/git-repo.ts). A `.git` file or link may lead only into the agent's
+  own checkout or its own git folder: one naming the main repository's `.git`, or another place's,
+  would let `git -C <dir> remote set-url` write config that is not the agent's. The walk looks only
+  for `.git` at each folder, so it relies on `safe.bareRepository=explicit` (above): without it git
+  would open a planted bare repository on the way up. The check finds the repository as git does: a `.git`
+  folder git would not open (an empty `mkdir .git`) is passed by, a `commondir` is followed, and a
+  `.git` file is read with git's exact rules (`gitdir: ../.git ` names `.git `, with the space).
+  `mkdir` of a `.git` folder, and writes to `.git ` or `.git.`, are writes into `.git`. Known limit:
+  any program the check doesn't read (python, node, tar, unzip...), at any time, can plant a
+  repository; the OS sandbox is what confines the agent's own git.
 
 ### Git's programs and arguments
 

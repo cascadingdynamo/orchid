@@ -1,9 +1,11 @@
-/** Remote URLs and the forge a host runs. No imports, so both setup and forge code can use it. */
+/** Remote URLs and the forge a host runs. Imports only the URL judge, so both setup and forge code can use it. */
+import { urlAccepted } from "../git/remote-url.js";
 
 export type ForgeKind = "github" | "gitlab" | "gitea";
 
-/** The host and owner/name of a remote URL (https or ssh). */
+/** The host and owner/name of a remote URL (https or ssh); none for a URL the judge refuses (git/remote-url.ts). */
 export function parseRemote(url: string): { host: string; repo: string; url: string } | undefined {
+  if (!urlAccepted(url.trim())) return undefined;
   const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/]+@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?\/?$/.exec(url.trim());
   return m ? { host: m[1]!, repo: m[2]!, url: url.trim() } : undefined;
 }

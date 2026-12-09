@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { scratchRoot } from "../../src/git/scratch.js";
 import { inReleaseTree, removeReleaseTree, sweepReleaseTrees } from "../../src/release/tree.js";
 import { realShell } from "../../src/update/update.js";
-import { git, NO_SUCH_PID, tempDir, tempRepo } from "../helpers.js";
+import { git, NO_SUCH_PID, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 /**
- * Release trees live in the temp folder and link the checkout's node_modules in (a junction on
+ * Release trees live in Orchid's scratch folder (#239) and link the checkout's node_modules in (a junction on
  * Windows, where CI runs these natively). Removing one must never reach through that link, and the
  * sweep of a killed run's leftovers must touch nothing but a dead run's own folder.
  */
@@ -30,11 +30,11 @@ function packages(): string {
 const intact = (pkgs: string) => expect(readFileSync(path.join(pkgs, "dep", "index.js"), "utf8")).toContain("42");
 
 /**
- * A folder in the temp folder named `name`. With `repo`, its wt is a worktree of that repository,
+ * A folder in the scratch folder named `name`. With `repo`, its wt is a worktree of that repository,
  * as a release makes it; without, a plain folder. A wt/node_modules junction to `pkgs` when given.
  */
 function folder(name: string, pkgs?: string, repo?: string): string {
-  const dir = path.join(tmpdir(), name);
+  const dir = path.join(scratchRoot(), name);
   made.push(dir);
   if (repo) git(repo, "worktree", "add", "-q", "--detach", path.join(dir, "wt"), "HEAD");
   else mkdirSync(path.join(dir, "wt"), { recursive: true });
@@ -64,6 +64,7 @@ describe("removing a release tree", () => {
     };
     inReleaseTree({ shell: realShell, root, from: "HEAD", write: link }, () => undefined);
     expect(path.basename(parent)).toMatch(new RegExp(`^orchid-release-${process.pid}-[A-Za-z0-9]{6}$`));
+    expect(path.dirname(parent)).toBe(scratchRoot());
     expect(existsSync(parent)).toBe(false);
     intact(pkgs);
     expect(() =>
@@ -96,7 +97,7 @@ describe("sweeping release trees left by killed runs", () => {
     expect(existsSync(dead)).toBe(false);
   });
 
-  // #292: every release on the machine sweeps the one temp folder. Another repository's dead tree
+  // #292: every release on the machine sweeps the one scratch folder. Another repository's dead tree
   // (another project's, or another test's, made a moment ago) is not this run's to remove: removing
   // it under a `git worktree add` in progress failed that with "not a git repository".
   it("leaves another repository's dead tree alone", () => {
@@ -120,14 +121,14 @@ describe("sweeping release trees left by killed runs", () => {
   // once it is an hour old no add can still be under way, so it goes.
   it("removes a dead run's folder with nothing in it once it is over an hour old, not before", () => {
     const old = new Date(Date.now() - 61 * 60 * 1000);
-    const aged = path.join(tmpdir(), `orchid-release-${deadPid()}-${suffix()}`);
-    const young = path.join(tmpdir(), `orchid-release-${deadPid()}-${suffix()}`);
+    const aged = path.join(scratchRoot(), `orchid-release-${deadPid()}-${suffix()}`);
+    const young = path.join(scratchRoot(), `orchid-release-${deadPid()}-${suffix()}`);
     for (const d of [aged, young]) {
       mkdirSync(d);
       made.push(d);
     }
     utimesSync(aged, old, old);
-    const alive = path.join(tmpdir(), `orchid-release-${process.pid}-${suffix()}`);
+    const alive = path.join(scratchRoot(), `orchid-release-${process.pid}-${suffix()}`);
     mkdirSync(alive);
     made.push(alive);
     utimesSync(alive, old, old);
@@ -137,18 +138,18 @@ describe("sweeping release trees left by killed runs", () => {
     expect(existsSync(alive)).toBe(true);
   });
 
-  it.runIf(process.platform !== "win32")("never follows a link in the temp folder named like a release tree", () => {
+  it.runIf(process.platform !== "win32")("never follows a link in the scratch folder named like a release tree", () => {
     const repo = tempRepo();
     // A real tree of this repository, elsewhere, reached through a link of the release shape.
     const elsewhere = path.join(tempDir(), "victim");
     git(repo, "worktree", "add", "-q", "--detach", path.join(elsewhere, "wt"), "HEAD");
-    const link = path.join(tmpdir(), `orchid-release-${deadPid()}-${suffix()}`);
+    const link = path.join(scratchRoot(), `orchid-release-${deadPid()}-${suffix()}`);
     symlinkSync(elsewhere, link);
     made.push(link);
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
     const empty = path.join(tempDir(), "empty");
     mkdirSync(empty);
-    const emptyLink = path.join(tmpdir(), `orchid-release-${deadPid()}-${suffix()}`);
+    const emptyLink = path.join(scratchRoot(), `orchid-release-${deadPid()}-${suffix()}`);
     symlinkSync(empty, emptyLink);
     made.push(emptyLink);
     utimesSync(empty, old, old);
@@ -165,7 +166,7 @@ describe("sweeping release trees left by killed runs", () => {
     symlinkSync(path.dirname(repo), via);
     const dead = folder(`orchid-release-${deadPid()}-${suffix()}`, undefined, repo);
     const id = readFileSync(path.join(dead, "wt", ".git"), "utf8").trim().split("/").pop()!;
-    writeFileSync(path.join(dead, "wt", ".git"), `gitdir: ${path.join(via, path.basename(repo), ".git", "worktrees", id)}\n`);
+    writeGitFile(path.join(dead, "wt", ".git"), `gitdir: ${path.join(via, path.basename(repo), ".git", "worktrees", id)}\n`);
     rmSync(path.join(repo, ".git", "worktrees"), { recursive: true, force: true });
     sweepReleaseTrees(realShell, repo);
     expect(existsSync(dead)).toBe(false);

@@ -3,6 +3,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR, orchidEnvFile, readEnvFile } from "../setup/env.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { urlAccepted } from "../git/remote-url.js";
 
 /**
  * The one way Orchid reaches its forge (issue #80): every gh, glab and tea Orchid runs goes through
@@ -66,7 +67,8 @@ export const GIT_CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; echo use
 
 /** Whether `url` is GitHub over https, exactly: https://github.com on the default port. */
 export function isGitHubHttps(url: string | undefined): boolean {
-  if (!url) return false;
+  // WHATWG URL drops a tab, CR or LF where git keeps it: the judge refuses those first (#317).
+  if (!url || !urlAccepted(url)) return false;
   try {
     const u = new URL(url);
     return u.protocol === "https:" && u.hostname === "github.com" && u.port === "";

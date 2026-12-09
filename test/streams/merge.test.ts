@@ -4,7 +4,7 @@ import { OWNER } from "../../src/authority/index.js";
 import { protectedUnder, shellWriteProblem } from "../../src/authority/paths.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { checksState, FakePullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
@@ -18,6 +18,25 @@ import { blindBrief, blindReview, claimReviewerSession, finishBlindReview, pendi
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { loadConfig } from "../../src/config.js";
+/**
+ * The host's own platform, for Orchid's git while a test fakes another (onPlatform below): the
+ * fake is for how Orchid judges names, and git still runs on this host, where a Windows-only rule
+ * (a cwd must be a drive path, #283) would refuse every POSIX folder.
+ */
+const realPlatform = vi.hoisted(() => Object.getOwnPropertyDescriptor(process, "platform")!);
+vi.mock("../../src/git/daemon-git.js", async (actual) => {
+  const real = await actual<typeof import("../../src/git/daemon-git.js")>();
+  const onHost = <T,>(run: () => T): T => {
+    const faked = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", realPlatform);
+    try {
+      return run();
+    } finally {
+      Object.defineProperty(process, "platform", faked);
+    }
+  };
+  return { ...real, execGit: ((...a: Parameters<typeof real.execGit>) => onHost(() => real.execGit(...a))) as typeof real.execGit };
+});
 import { commitTree, dropObject, git, tempDir, tempRepo, testProject, treeNames, type TreeEntry } from "../helpers.js";
 
 /**
@@ -783,6 +802,18 @@ describe("protected files on a branch", () => {
     it("holds a gitlink at .claude", () => {
       const { repo, base, head } = branch((b) => ({ ".claude": { gitlink: b } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude", why: ".claude is a submodule link on the branch, so .claude/settings.json could be anything." }]);
+    });
+
+    // After #283's `--ignore-submodules=all` on Orchid's `git diff`: the hold still sees the link, and
+    // its digest names the commit linked, so a yes to one target never covers another.
+    it("digests which commit a gitlink at .claude names", () => {
+      const { repo, base, head } = branch((b) => ({ ".claude": { gitlink: b } }));
+      const other = commitTree(repo, { ".claude": { gitlink: head } }, { parent: base, ref: "refs/heads/c", message: "other" });
+      const one = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      const two = protectedFilesChanged(repo, DEFAULT_CONFIG, other, base);
+      expect([one.files.length, two.files.length]).toEqual([1, 1]);
+      expect(one.stat).toContain(".claude");
+      expect(one.digest).not.toBe(two.digest);
     });
 
     it("lets a symlink elsewhere through", () => {

@@ -2,6 +2,7 @@ import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { existsSync } from "node:fs";
 import { samePlace } from "./real-path.js";
+import { fromGit } from "../git/reported-path.js";
 /** Set by the CLI for itself while a supervisor runs (src/cli/app.ts): never inherited as power, only as its lack. */
 export const UNCONFIRMED_VAR = "ORCHID_UNCONFIRMED";
 /** The owner, for code that acts for them (a Discord answer, the daemon running an owner action). */
@@ -41,7 +42,7 @@ function toplevel(cwd) {
     if (!existsSync(cwd))
         return undefined;
     try {
-        return execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+        return fromGit(execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()) || undefined;
     }
     catch {
         return undefined;
