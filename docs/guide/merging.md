@@ -159,9 +159,12 @@ Orchid marks each of its own PRs by where its head is (src/streams/verify-stage.
   runs of exactly the head that was sent back, on that branch: the head the findings name, or the
   head the PR was a candidate at. A newer head (a fix pushed before its task is marked done) is the
   next candidate, and its runs are left alone. When the head becomes a candidate the label comes
-  off, which starts its run. Where no label came off (a forge without labels) and the head is one
-  Orchid cancelled, those runs start again, each tried once; one the forge refuses is named in the
-  log for you to rerun. A forge that refuses the label is logged once per head and tried again.
+  off. If that head is one Orchid cancelled (a finding withdrawn with no new push), its cancelled
+  runs start again, each tried once: at once where no label came off, and otherwise on a later
+  pass, unless the label's removal already started a run of that head or its checks reported. One
+  the forge refuses is named in the log for you to rerun. Until they run, the PR's wait says
+  "Orchid cancelled CI on <commit> when it went back for fixes … Rerun them on the forge, or push a
+  new commit", never just "failed". A forge that refuses the label is logged once per head.
 
 Which checks are costly, and which changes make one worth running early, is the project's own say
 in its CI. Orchid only sets the label: a project's CI can read it to run only its cheap checks on
@@ -176,7 +179,9 @@ Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.j
 `scripts/ci-plan.ts`: Linux runs on every push; Windows and macOS run on the candidate, or early
 when the change touches their platform's code (named paths, on either side of a rename, or a
 changed file that names the platform anywhere) or when CI has nothing else queued. A diff that
-can't be read counts as touching every platform. A job that waits is left out of its run, so its
+can't be read, or more than 16 MB of changed text, counts as touching every platform. A changed
+path is read only as a regular file inside the checkout: never a symlink, and never through a
+folder that leads outside. A job that waits is left out of its run, so its
 check never reports and the merge waits for it.
 
 ## Turning it off
