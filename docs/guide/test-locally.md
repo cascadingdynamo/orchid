@@ -11,9 +11,11 @@ before any test runs when there is less. A full run uses about 12 MB at its peak
 headroom. If `/tmp` is a small tmpfs, point the suite at a folder with room and a short path:
 `mkdir -p ~/tmp-orchid && TMPDIR=~/tmp-orchid npm test` (set `TEMP` and `TMP` on Windows). Tests
 make Unix sockets below that folder, and a socket's path holds at most 103 bytes on macOS (107 on
-Linux), so a TMPDIR whose real path is longer than 46 characters on macOS (50 on Linux) is passed
+Linux), so a TMPDIR whose real path is longer than 44 characters on macOS (48 on Linux) is passed
 over for `/tmp`. macOS's own TMPDIR is longer, so there the suite uses `/tmp`. Each run keeps its files in
-one `orchid-t-*` folder and removes it at the end. A run that includes `test/env/isolation.test.ts`
+one `orchid-t-*` folder and removes it at the end. Inside it, each vitest worker has a temp folder
+of its own (`t1`, `t2`, ...), so Orchid's sweep of the temp folder in one test file (a killed
+release run's tree) never reaches a file running at the same time in another worker. A run that includes `test/env/isolation.test.ts`
 starts a second, smaller run of the suite, so a second `orchid-t-*` folder appears beside the first
 for a few seconds.
 

@@ -5,6 +5,7 @@ import { placeKey } from "../git/worktrees.js";
 import { osProcessProbe } from "../jobs/queue.js";
 import { runJob } from "../jobs/run.js";
 import { everyTick } from "../db/ticks.js";
+import { inodeText } from "../fs/identity.js";
 /**
  * Preparing a fresh stream worktree (bug #1). `git worktree add` leaves no node_modules, so the
  * first build or test in a new stream failed on missing packages (TS2688). The project's
@@ -31,11 +32,11 @@ export function worktreeIdentity(worktree) {
     const dotgit = path.join(worktree, ".git");
     try {
         const s = statSync(dotgit, { bigint: true });
-        return s.isDirectory() ? `dir:${s.ino}:${s.birthtimeNs}` : `file:${s.ino}:${s.mtimeNs}`;
+        return s.isDirectory() ? `dir:${inodeText(s)}:${s.birthtimeNs}` : `file:${inodeText(s)}:${s.mtimeNs}`;
     }
     catch {
         const s = statSync(worktree, { bigint: true });
-        return `none:${s.ino}:${s.birthtimeNs}`;
+        return `none:${inodeText(s)}:${s.birthtimeNs}`;
     }
 }
 /**

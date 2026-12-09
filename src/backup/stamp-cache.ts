@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { inodeText } from "../fs/identity.js";
 
 /**
  * The one way Orchid keeps a git answer in memory to spare a git process (#284, #193; the bug
@@ -75,9 +76,9 @@ export function stampPaths(paths: string[]): Stamp {
   let newest = -Infinity;
   const walk = (p: string) => {
     try {
-      const s = lstatSync(p);
-      parts.push(`${p}:${s.mtimeMs}:${s.size}:${s.ino}`);
-      newest = Math.max(newest, s.mtimeMs);
+      const s = lstatSync(p, { bigint: true });
+      parts.push(`${p}:${s.mtimeNs}:${s.size}:${inodeText(s)}`);
+      newest = Math.max(newest, Number(s.mtimeMs));
       if (s.isDirectory()) for (const n of readdirSync(p).sort()) walk(path.join(p, n));
     } catch {
       parts.push(`${p}:-`);
@@ -95,12 +96,12 @@ export function stampIndexFile(file: string): Stamp | undefined {
   let fd: number | undefined;
   try {
     fd = openSync(file, "r");
-    const s = fstatSync(fd);
-    if (s.size < 64) return undefined;
+    const s = fstatSync(fd, { bigint: true });
+    if (s.size < 64n) return undefined;
     const tail = Buffer.alloc(32);
-    readSync(fd, tail, 0, 32, s.size - 32);
+    readSync(fd, tail, 0, 32, Number(s.size) - 32);
     if (tail.subarray(12).every((b) => b === 0)) return undefined;
-    return { text: `${file}:${s.size}:${s.mtimeMs}:${s.ino}:${tail.toString("hex")}`, newest: s.mtimeMs };
+    return { text: `${file}:${s.size}:${s.mtimeNs}:${inodeText(s)}:${tail.toString("hex")}`, newest: Number(s.mtimeMs) };
   } catch {
     return undefined;
   } finally {

@@ -1,0 +1,49 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { SANDBOX_TEMP, SANDBOX_VAR } from "../global-setup.js";
+
+/**
+ * Guards for code that behaves differently by host (#317 class 4). Each names a bug that went red
+ * on Windows only, and refuses the pattern that caused it anywhere in src/ or test/.
+ */
+
+const root = path.join(import.meta.dirname, "..", "..");
+const sources = ["src", "test"].flatMap((top) =>
+  readdirSync(path.join(root, top), { recursive: true })
+    .map(String)
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => path.posix.join(top, f.split(path.sep).join("/"))),
+);
+/** Code lines of `file` matching `re`, as `file:line: text`; comment lines are passed over. */
+function hits(re: RegExp, except: string[] = []): string[] {
+  return sources
+    .filter((f) => !except.includes(f))
+    .flatMap((f) =>
+      readFileSync(path.join(root, f), "utf8")
+        .split("\n")
+        .flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && re.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])),
+    );
+}
+
+describe("host-dependent patterns (#317 class 4)", () => {
+  it("reads a file's inode only through src/fs/identity.ts, which uses exact bigint stats", () => {
+    // A number inode is exact only to 2^53; NTFS file ids are routinely past it, so on Windows two
+    // different files compared equal (after-edit.test.ts, main run 48205712992).
+    expect(hits(/\.ino\b/, ["src/fs/identity.ts", "test/env/host-neutral.test.ts"])).toEqual([]);
+  });
+
+  it("never takes a finished child's pid as a dead pid: NO_SUCH_PID from test/helpers.ts", () => {
+    // Windows reuses pids within moments; the pid of a process that just exited can name a live one.
+    expect(hits(/spawnSync\([^)]*\)\.pid\b/, ["test/env/host-neutral.test.ts"])).toEqual([]);
+    expect(hits(/\b2 \*\* 2[0-9]\b/, ["test/env/host-neutral.test.ts"])).toEqual([]);
+  });
+
+  it("gives this worker a temp folder of its own, so another file's sweep of the temp folder never reaches this one's", () => {
+    // A release test's stale tree was removed mid-creation by another worker's release sweep (PR #296 run 48206433743).
+    const pool = process.env.VITEST_POOL_ID;
+    expect(pool).toMatch(/^\d+$/);
+    expect(tmpdir()).toBe(path.join(process.env[SANDBOX_VAR]!, SANDBOX_TEMP + pool));
+  });
+});

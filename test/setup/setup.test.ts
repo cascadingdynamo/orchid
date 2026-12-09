@@ -11,6 +11,7 @@ import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/se
 import { detectTemplate } from "../../src/setup/wizard.js";
 import type { Shell } from "../../src/update/update.js";
 import { expectMode, tempDir, tempRepo, testProject } from "../helpers.js";
+import { fileIdentity } from "../../src/fs/identity.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh. */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell & { calls: string[] } {
@@ -275,14 +276,14 @@ describe("orchid setup --clear", () => {
     mkdir(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, ".env");
     write(file, "DISCORD_TOKEN=t\nORCHID_GITHUB_TOKEN=g\n", { mode: 0o600 });
-    const inode = statSync(file).ino;
+    const inode = fileIdentity(file);
     const out: string[] = [];
     const code = await runCli(["setup", "--clear", "ORCHID_GITHUB_TOKEN,NTFY_URL"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: file }, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
     expect(code).toBe(0);
     const text = readFileSync(file, "utf8");
     expect(text).toContain("DISCORD_TOKEN=t");
     expect(text).not.toContain("ORCHID_GITHUB_TOKEN");
-    expect(statSync(file).ino).toBe(inode);
+    expect(fileIdentity(file)).toBe(inode);
     expect(out.join("\n")).toContain(`Cleared ORCHID_GITHUB_TOKEN in ${file}`);
     expect(out.join("\n")).toContain("NTFY_URL was not set");
   });
