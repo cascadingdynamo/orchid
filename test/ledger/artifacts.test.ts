@@ -139,21 +139,21 @@ describe("HTML prototypes", () => {
 });
 
 describe("reading a file to share", () => {
-  it("reads it once inside the roots, and refuses a link out of them and a credential path", () => {
+  it("reads it once inside the roots, and refuses a link out of them and a credential path", async () => {
     const root = tempDir();
     const outside = tempDir();
     writeFileSync(path.join(outside, "report.md"), "# Findings\n");
     mkdirSync(path.join(root, "out"), { recursive: true });
     writeFileSync(path.join(root, "out", "report.md"), "# Findings\n");
     const rel = (real: string) => path.relative(root, real).split(path.sep).join("/");
-    expect(readArtifact(path.join(root, "out", "report.md"), [root], rel).bytes.toString()).toBe("# Findings\n");
+    expect((await readArtifact(path.join(root, "out", "report.md"), [root], rel)).bytes.toString()).toBe("# Findings\n");
     symlinkSync(path.join(outside, "report.md"), path.join(root, "out", "linked.md"));
-    expect(() => readArtifact(path.join(root, "out", "linked.md"), [root], rel)).toThrow(/outside the project/);
+    await expect(readArtifact(path.join(root, "out", "linked.md"), [root], rel)).rejects.toThrow(/outside the project/);
     mkdirSync(path.join(root, "secrets"));
     writeFileSync(path.join(root, "secrets", "notes.txt"), "nothing real");
-    expect(() => readArtifact(path.join(root, "secrets", "notes.txt"), [root], rel)).toThrow(/looks like it holds secrets/);
+    await expect(readArtifact(path.join(root, "secrets", "notes.txt"), [root], rel)).rejects.toThrow(/looks like it holds secrets/);
     writeFileSync(path.join(root, ".env"), "FAKE=1");
-    expect(() => readArtifact(path.join(root, ".env"), [root], rel)).toThrow(/looks like it holds secrets/);
+    await expect(readArtifact(path.join(root, ".env"), [root], rel)).rejects.toThrow(/looks like it holds secrets/);
   });
 });
 
@@ -176,13 +176,15 @@ describe("archives are read by what they are, within a real size limit (#136 rev
   it("counts the bytes actually unpacked: a zip that lies about its sizes, many entries, and a gzip are all capped", () => {
     const big = Buffer.alloc(300_000, 0x41);
     // The header says 10 bytes; it inflates to 300 KB, over a 100 KB limit.
-    expect(artifactProblem("bomb.zip", zip({ "a.txt": big }, { declare: 10 }), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("bomb.zip", zip({ "a.txt": big }, { declare: 10 }), 100_000)).toMatch(/too large to check/);
     // Each entry fits; together they do not.
     const parts = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`p${i}.txt`, Buffer.alloc(30_000, 0x42)]));
-    expect(artifactProblem("parts.zip", zip(parts), 100_000)).toMatch(/unpacks to more than/);
-    expect(artifactProblem("parts.zip", zip(parts), 200_000)).toBeUndefined();
-    expect(artifactProblem("big.csv.gz", gzipSync(big), 100_000)).toMatch(/unpacks to more than/);
-    expect(artifactProblem("stored.zip", zip({ "a.txt": big }, { stored: true, declare: 10 }), 100_000)).toMatch(/unpacks to more than/);
+    expect(artifactProblem("parts.zip", zip(parts), 100_000)).toMatch(/too large to check/);
+    // 150 KB unpacked (twice for a moment, as zlib joins its pieces), and each file read once as text
+    // to scan it (#288 review, round 4: what unpacking really holds counts, text too).
+    expect(artifactProblem("parts.zip", zip(parts), 600_000)).toBeUndefined();
+    expect(artifactProblem("big.csv.gz", gzipSync(big), 100_000)).toMatch(/too large to check/);
+    expect(artifactProblem("stored.zip", zip({ "a.txt": big }, { stored: true, declare: 10 }), 100_000)).toMatch(/too large to check/);
   });
 });
 
@@ -280,16 +282,20 @@ describe("nothing in an archive goes unscanned (#222)", () => {
     const brokenDir = Buffer.from(good);
     brokenDir.writeUInt32LE(0, good.length - 22 - 46 - 5);
     expect(artifactProblem("data.bin", Buffer.concat([stub, brokenDir, trailing]))).toMatch(/data\.bin looks like a zip but Orchid can't read it, so it isn't shared/);
-    expect(artifactProblem("notes.txt", Buffer.from("PK\x05\x06 is how a zip ends"))).toMatch(/notes\.txt looks like a zip but Orchid can't read it/);
     // A local header at the start and no end record.
     expect(artifactProblem("a.zip", good.subarray(0, 40))).toMatch(/looks like a zip but Orchid can't read it/);
-    // An end record pointing nowhere, after a real zip: both are checked, so it is refused.
+    // An end record pointing nowhere, after a real zip: no extractor lists a file through it, so
+    // only the real one is read (#229).
     const bogus = Buffer.alloc(22);
     bogus.writeUInt32LE(0x06054b50, 0);
     bogus.writeUInt16LE(1, 10);
     bogus.writeUInt32LE(46, 12);
     bogus.writeUInt32LE(9_999_999, 16);
-    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toMatch(/looks like a zip but Orchid can't read it/);
+    expect(artifactProblem("a.zip", Buffer.concat([good, bogus]))).toBeUndefined();
+    // One pointing at a central directory header that does not parse is read, and refused.
+    const pointing = Buffer.from(bogus);
+    pointing.writeUInt32LE(good.length - 22 - 46 - 5, 16);
+    expect(artifactProblem("a.zip", Buffer.concat([good, pointing]))).toMatch(/looks like a zip but Orchid can't read it/);
   });
 
   it("scans tar entries of types it does not know as files, as POSIX tar extracts them", () => {

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Git Orchid runs to read what an agent's git command would do (#240): the landing check
@@ -149,6 +150,6 @@ export function agentConfig(w: AgentGitWhere, key: string, all = false): string 
   const stored = agentGitOut(w, ["config", all ? "--get-all" : "--get", key]);
   const global = globalConfigValues(key, gitDirOf(w));
   if (!all) return stored ?? global.at(-1);
-  const values = [...global, ...(stored ? stored.split("\n") : []), ...set];
+  const values = [...global, ...(stored ? stored.split(GIT_LINE) : []), ...set];
   return values.length ? values.join("\n") : stored;
 }

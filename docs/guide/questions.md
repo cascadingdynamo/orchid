@@ -24,6 +24,14 @@ message. The orchestrator can also correct its own last answer in place (Discord
 When the orchestrator asks you something, its answer links the question, and the question links
 back to the answer that raised it.
 
+Talking is not ordering. An idea invites exploration, a concern a discussion or a proportionate
+look, "what do you think" an honest analysis that may disagree, and agreeing with its assessment
+is not a go-ahead. While you discuss, the orchestrator challenges assumptions, names what follows,
+checks what exists and was decided, and offers concrete requirements once the idea settles. It
+files tasks, issues or cards only when you clearly mean to act, and asks in its reply when it
+can't tell. Once you say to build, or clearly mean it, it plans and builds within the usual
+boundaries, without waiting for formal wording.
+
 ## Waiting on you
 
 One message pinned in #inbox lists only what blocks on you right now: the exact action (Approve or
@@ -31,7 +39,37 @@ reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a l
 question. It is edited in place, never reposted, and says "Nothing needs you right now" when
 nothing does. The bot's status shows the count ("2 waiting on you") or what Orchid is doing
 ("working", "paused"). Once a question has waited `questionReminderMinutes` while the
-orchestrator is idle, its line gets ⏰ and you get one ping for it; there are no other reminders.
+orchestrator is idle, its line gets ⏰ and you get one ping for it if it holds a task that is not
+minor, a landing, a command waiting for your Allow, the first plan, a release, or an agent's
+question about no task (usually a boundary, such as spending or scope, holding the orchestrator).
+Polls, update offers, skill proposals and retirements, archive requests, decision merges and
+questions holding a minor or finished task stay listed without a ping. This is checked again each
+time, so a question whose task becomes urgent later still gets its one ping. There are no other
+reminders.
+
+## When Orchid asks
+
+You keep the authority without being asked about everything. Agents check `orchid recall` first:
+if one of your answers or a recorded decision covers the question, they act on it and cite it.
+They ask only at a boundary (security, permissions, spending, a release, purpose or scope,
+relaxing a required check) or when the other reading would change the design. Routine, reversible
+choices inside the approved scope they settle themselves, writing down why in the plan, a stream
+note or an ADR. Inbox items wait for your Promote on their card; agents do not ask about them.
+
+An escalation is one card. When a task fails past its retry budget, or the same way three runs in
+a row, Orchid asks what next on the task's card, its one notice: no #alerts post, feed line or
+thread status line repeats it (the stream's thread still records which worker failed). The
+diagnoser's root cause, asked with `--about heal:<task>`, is added to that card ("Finding from
+<agent>"), not a second one. Only an agent working on that task can add it, and it cannot change
+what you are asked: the card keeps its type, runs no command, and keeps Orchid's options in their
+order; a finding only adds options after them and never removes one, so a button on the card as
+it looked before still means the same choice. The finding shows as a quote, cut at 700 characters
+with "(cut)", so it cannot pass for Orchid's own lines and the card fits in one message.
+Escalations recommend an outcome Orchid carries out, never "I'll look at it": a failing task or
+one with too many follow-ups recommends a re-plan (or the diagnoser's fix, once it has one), and
+an issue the verifier could not reproduce recommends a re-plan from its finding. Looking yourself
+stays an option. An answer on an escalation covers the action it named, and nothing more
+([ratchets](quality.md#code-health-budgets-and-ratchets)).
 
 ## How you answer questions
 
@@ -67,7 +105,13 @@ is out of scope, then one choose question per goal or task with Accept, Change a
 
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has
 the same `--about` key updates that card instead of adding another. Restating an answered
-question is refused: the asker acts on your answer. Questions never ask you to run a command;
+question is refused: the asker acts on your answer. So is a question with the same `--about`
+key, kind, options and words in order (case and punctuation aside) as one you answered: it is
+refused with your earlier answer. An answer counts again only in the same scope, so every amount,
+file, commit, version, package or other identifier must match exactly: a yes to "$20" does not
+cover "$200". If its question differs in scope, the agent asks again starting with "Changed since
+#12: ..."; if not, it acts on #12's answer. Orchid's own approvals for one command, terminal run,
+landing commit or ratchet exception, and every action question, are never reused. Questions never ask you to run a command;
 owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs

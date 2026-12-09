@@ -3,6 +3,7 @@ import type { PullRequests } from "../forge/pulls.js";
 import { execGit } from "../git/daemon-git.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 
 /**
  * Where main really is (#89): the forge says, never git. Agents could fast-forward the main
@@ -58,7 +59,7 @@ export async function realBase(root: string, config: Config, pulls: PullRequests
   try {
     sha = await pulls.branchHead(base);
   } catch (err) {
-    return { problem: `Orchid can't read where ${base} really is: asking the forge failed (${String((err as Error).message ?? err).split("\n")[0]}).` };
+    return { problem: `Orchid can't read where ${base} really is: asking the forge failed (${String((err as Error).message ?? err).split(LINE_BREAK)[0]}).` };
   }
   if (!sha || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) return { problem: `Orchid can't read where ${base} really is: the forge has no branch ${base} in ${config.github?.repo ?? "the repository"}.` };
   return { sha };
@@ -82,7 +83,7 @@ const refCommit = (root: string, ref: string) => git(root, ["rev-parse", "--veri
 
 /** One line per commit in `from..to`, newest first, at most `max`. */
 function commitsBetween(root: string, from: string, to: string, max = 5): string[] {
-  const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split("\n").filter(Boolean);
+  const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_LINE).filter(Boolean);
   return lines.length > max ? [...lines.slice(0, max), "..."] : lines;
 }
 

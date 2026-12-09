@@ -4,6 +4,7 @@ import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } fro
 import { localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
 import type { Shell } from "../update/update.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 
 /**
  * The release tree: a detached worktree in Orchid's scratch folder (src/git/scratch.ts, #239) at the commit being released, with the
@@ -68,7 +69,7 @@ export function inReleaseTree<T>(o: { shell: Shell; root: string; from: string; 
   const dir = path.join(parent, "wt");
   try {
     const added = o.shell.run("git", ["worktree", "add", "-q", "--detach", dir, o.from], o.root);
-    if (added.code !== 0) throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split("\n")[0]}`);
+    if (added.code !== 0) throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split(GIT_LINE)[0]}`);
     pinScratchWorktree(o.root, dir);
     return use(dir, o.write(dir));
   } finally {
@@ -88,7 +89,7 @@ export function runChecks(o: { shell: Shell; root: string; dir: string; checks: 
   // Project code: never in the daemon for an agent (src/jobs/exec.ts).
   const refused = localRunRefused();
   if (refused) throw new Error(`${refused} Release checks run in the owner's own release, or preview with orchid release next.`);
-  const tail = (r: { stdout: string; stderr: string }) => (r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n");
+  const tail = (r: { stdout: string; stderr: string }) => (r.stderr || r.stdout).trim().split(LINE_BREAK).slice(-15).join("\n");
   const packages = path.join(o.root, "node_modules");
   if (existsSync(packages)) {
     if (!existsSync(path.join(o.dir, "node_modules"))) symlinkSync(packages, path.join(o.dir, "node_modules"), "junction");

@@ -2,11 +2,14 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { actor, askerTag, editProblem, isReservedTag, OWNER, OWNER_ONLY, RESERVED_TAG_PREFIXES, requireOwner } from "../../src/authority/index.js";
+import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
 import { servesOf } from "../../src/direction/record.js";
 import { admitAgentTask } from "../../src/direction/serves.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { ownerOverride } from "../../src/ledger/override.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { healAfterFailure } from "../../src/streams/heal.js";
 import { addWorktree, git, tempRepo, testLedger } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -96,6 +99,46 @@ describe("finding 1: only the owner answers questions", () => {
     expect(ownerOverride(ledger, "selfcheck:T1", "abc1234567")).toBe(true);
   });
 
+  it("an agent cannot ask as one of Orchid's askers through its own identity: ORCHID_ACTOR or a registered agent id (#295 review)", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.addTask({ id: "T7", title: "Parse", status: "running" });
+    for (const id of ["w1", "w2", "w3"]) l.registerAgent({ role: "worker", id, task_id: "T7", status: "failed" });
+    // Orchid's own heal path asks under its tag.
+    const card = healAfterFailure(l, DEFAULT_CONFIG, l.getAgent("w3")!, "failed") as { questionId: number };
+    // The ledger registers no agent under a tag (#317); one written before it refused, bound to a
+    // session a worker then names, names no one.
+    expect(() => l.registerAgent({ role: "worker", id: "heal:T7", task_id: "T7", session_id: "sub-tag", status: "running" })).toThrow(/reserved for Orchid/);
+    l.db
+      .prepare("INSERT INTO agents (id, role, task_id, session_id, status, started_at, updated_at) VALUES ('heal:T7', 'worker', 'T7', 'sub-tag', 'running', '2026-01-01', '2026-01-01')")
+      .run();
+    const before = l.getQuestion(card.questionId)!;
+    expect(before.agent_id).toBe("heal:T7");
+    l.close();
+    const ask = ["question", "ask", "Orchid: merge now", "--about", "heal:T7", "--options", before.options.join(","), "--recommend", "Drop it", "--why", "x"];
+    for (const env of [
+      { ...AGENT, ORCHID_ACTOR: "heal:T7" },
+      { ...WORKER, ORCHID_ACTOR: "heal:T7" },
+      { ...WORKER, ORCHID_ACTOR: "approval:3" },
+      { ...WORKER, ORCHID_SESSION_ID: "sub-tag" },
+      { ...AGENT, ORCHID_ACTOR: "supervisor" },
+    ]) {
+      const r = await orchid(repo, ask, env);
+      // actor() gives each of them its role's plain id, which is not bound to T7, so the card refuses it.
+      expect(r.code, JSON.stringify(env)).toBe(1);
+      expect(r.err).toMatch(/Orchid's escalation card/);
+    }
+    const after = ledgerOf(repo);
+    expect(after.getQuestion(card.questionId)).toMatchObject({ text: before.text, options: before.options, agent_id: "heal:T7" });
+    expect(after.listQuestions()).toHaveLength(1);
+    // The owner may still name an asker, and an agent's plain label still carries through.
+    expect(askerTag(OWNER, "heal:T7")).toBe("heal:T7");
+    expect(askerTag(actor({ ...AGENT, ORCHID_ACTOR: "planner" }))).toBe("planner");
+    // askerTag still refuses a reserved identity, as a second layer behind actor() and the ledger.
+    expect(() => askerTag({ kind: "worker", id: "heal:T7" })).toThrow(/one of Orchid's own question tags/);
+    expect(() => askerTag(actor(WORKER), "approval:3")).toThrow(/one of Orchid's own question tags/);
+  });
+
   it("an agent's question never rewrites one of Orchid's by subject or by restating it", () => {
     const ledger = new Ledger(":memory:");
     const mine = ledger.askQuestion({ agent_id: "selfcheck:T1", kind: "confirm", text: "Past the self-check? [abc1234567]", subject: "selfcheck:T1", recommend: "reject", why: "no" });
@@ -180,6 +223,72 @@ describe("finding 6: one protected-paths list", () => {
     writeFileSync(path.join(wt, "ROADMAP.md"), "# R\n<!-- orchid:purpose (x) -->\n**Purpose:** A\n<!-- /orchid:purpose -->\n## M1\n");
     expect(w(path.join(wt, "ROADMAP.md"), { old_string: "**Purpose:** A", new_string: "**Purpose:** B" }, "Edit")).toMatch(/purpose section/);
     expect(w(path.join(wt, "ROADMAP.md"), { old_string: "## M1", new_string: "## M1\n### Parser" }, "Edit")).toBeUndefined();
+  });
+
+  // Claude Code's Edit matches an LF old_string in a CRLF file, so the check must read the edit
+  // that way too, and refuse an edit whose old_string it finds in neither form (#165 review).
+  it("checks an Edit of a CRLF orchid.config.json the way the Edit tool applies it", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (old_string: string, new_string: string) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: file, old_string, new_string }, root: repo, worktree: wt });
+    const multi = (edits: { old_string: string; new_string: string }[]) => editProblem({ kind: "worker", tool: "MultiEdit", input: { file_path: file, edits }, root: repo, worktree: wt });
+    writeFileSync(file, '{\r\n  "gates": {\r\n    "tests": true\r\n  },\r\n  "docs": []\r\n}\r\n');
+    expect(edit('"gates": {\n    "tests": true', '"gates": {\n    "tests": false')).toMatch(/owner's/);
+    expect(edit('"tests": true', '"tests": false')).toMatch(/owner's/);
+    expect(multi([{ old_string: '"docs": []', new_string: '"docs": ["a"]' }, { old_string: '"gates": {\n    "tests": true', new_string: '"gates": {\n    "tests": false' }])).toMatch(/owner's/);
+    expect(edit('  },\n  "docs": []', '  },\n  "docs": ["a"]')).toBeUndefined();
+    expect(edit('"docs": []', '"docs": ["a"]')).toBeUndefined();
+    expect(edit('"nothing": 1', '"nothing": 2')).toMatch(/can't find/);
+    writeFileSync(path.join(wt, "ROADMAP.md"), "# R\r\n<!-- orchid:purpose (x) -->\r\n**Purpose:** A\r\n<!-- /orchid:purpose -->\r\n## M1\r\n");
+    const road = (old_string: string, new_string: string) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: path.join(wt, "ROADMAP.md"), old_string, new_string }, root: repo, worktree: wt });
+    expect(road("-->\n**Purpose:** A", "-->\n**Purpose:** B")).toMatch(/purpose section/);
+    expect(road("## M1", "## M1\n### Parser")).toBeUndefined();
+  });
+
+  // Claude Code's Edit turns only CRLF into LF and keeps a lone CR (2.1.339), so an LF old_string can
+  // match one place in Claude's view and another with every ending in LF (#288 review, round 2).
+  it("checks an Edit where a lone CR moves the match: the purpose stays the owner's", () => {
+    const repo = tempRepo();
+    const file = path.join(repo, "ROADMAP.md");
+    const raw = `# Roadmap\r\nnotes: A\rB\r\n${PURPOSE_START} -->\r\nA\r\nB\r\n${PURPOSE_END}\r\n`;
+    writeFileSync(file, raw);
+    const input = { file_path: file, old_string: "A\nB", new_string: "A\nEVIL" };
+    for (const kind of ["orchestrator", "worker"] as const) expect(editProblem({ kind, tool: "Edit", input, root: repo }), kind).toMatch(/purpose|more than once/);
+    // What Claude's Edit would do: one match in its view, in the purpose.
+    const view = raw.replace(/\r\n/g, "\n");
+    expect(view.split(input.old_string).length - 1).toBe(1);
+    // Only a lone CR's own line: the purpose's lines are not in it, so the edit goes through.
+    expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "notes: A\rB", new_string: "notes: AB" }, root: repo })).toBeUndefined();
+    // Adding the lone CR in the first place is outside the purpose.
+    writeFileSync(file, `# Roadmap\r\nnotes: AB\r\n${PURPOSE_START} -->\r\nA\r\nB\r\n${PURPOSE_END}\r\n`);
+    expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "notes: AB", new_string: "notes: A\rB" }, root: repo })).toBeUndefined();
+  });
+
+  it("checks an Edit where a lone CR moves the match: the config's owner keys stay the owner's", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-cr");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (input: Record<string, unknown>, tool = "Edit") => editProblem({ kind: "worker", tool, input: { file_path: file, ...input }, root: repo, worktree: wt });
+    // A lone CR is JSON white space: the nested maxStreams sits behind one.
+    writeFileSync(file, `{\r\n  "notes": {"x": 1,\r"maxStreams": 1},\r\n  "x": 1,\r\n"maxStreams": 1\r\n}\r\n`);
+    expect(edit({ old_string: `"x": 1,\n"maxStreams": 1`, new_string: `"x": 1,\n"maxStreams": 99` })).toMatch(/owner's|more than once/);
+    expect(edit({ old_string: `"x": 1,\n"maxStreams": 1`, new_string: `"x": 1,\n"maxStreams": 99`, replace_all: true })).toMatch(/owner's|different text/);
+    expect(edit({ edits: [{ old_string: `"notes"`, new_string: `"memo"` }, { old_string: `"x": 1,\n"maxStreams": 1`, new_string: `"x": 1,\n"maxStreams": 99` }] }, "MultiEdit")).toMatch(/owner's|more than once/);
+  });
+
+  it("refuses an Edit whose old_string is in a protected file more than once, and reads a config with a BOM", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-twice");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (input: Record<string, unknown>) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: file, ...input }, root: repo, worktree: wt });
+    writeFileSync(file, '{\n  "docs": [1],\n  "extra": [1]\n}\n');
+    expect(edit({ old_string: "[1]", new_string: "[2]" })).toMatch(/more than once/);
+    expect(edit({ old_string: "[1]", new_string: "[2]", replace_all: true })).toBeUndefined();
+    expect(edit({ old_string: '"docs": [1]', new_string: '"docs": [2]' })).toBeUndefined();
+    writeFileSync(file, '﻿{\n  "docs": [1],\n  "maxStreams": 2\n}\n');
+    expect(edit({ old_string: '"docs": [1]', new_string: '"docs": [2]' })).toBeUndefined();
+    expect(edit({ old_string: '"maxStreams": 2', new_string: '"maxStreams": 9' })).toMatch(/owner's/);
   });
 
   it("keeps the orchestrator out of the main checkout's config and settings", () => {

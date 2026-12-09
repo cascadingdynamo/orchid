@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/actor.js";
+import { DISCORD_OWNER_LABEL } from "../../src/authority/applied.js";
 import { measureLedger } from "../../src/measure/ledger.js";
 import { tempDir, testLedger } from "../helpers.js";
 
@@ -80,6 +81,41 @@ describe("measureLedger", () => {
     expect(JSON.stringify(m)).not.toMatch(/SECRET|alpha|Rejected/);
     // Read from a copy: the run's own file is never opened, so it is not changed.
     expect(readFileSync(file).equals(before)).toBe(true);
+  });
+
+  it("adds the owner-load line: questions per kind, refused repeats, inbox clicks, reminders, posts, pushes, ask-to-answer time, tasks held (#285 F7)", () => {
+    const file = path.join(tempDir(), ".orchid", "orchid.db");
+    const clock = clockFrom("2026-12-02T09:00:00.000Z");
+    const ledger = testLedger(file, { now: clock.now });
+    ledger.addTask({ id: "T1", title: "Parse", status: "blocked" });
+    const heal = ledger.askQuestion({ text: "T1 failed 3 times. What next?", agent_id: "heal:T1", options: ["Re-plan the task", "Drop it"], recommend: "Re-plan the task", why: "x" });
+    const ship = ledger.askQuestion({ text: "Ship it?", subject: "ship", recommend: "approve", why: "x" });
+    ledger.askQuestion({ text: "Which day?", kind: "poll", options: ["Mon", "Fri"], recommend: "Fri", why: "x" });
+    clock.advance(4 * 60_000);
+    ledger.answerQuestion(heal.id, "Re-plan the task", OWNER);
+    clock.advance(6 * 60_000);
+    ledger.answerQuestion(ship.id, "Approved", OWNER);
+    expect(() => ledger.askQuestion({ text: "Ship it?", subject: "ship", recommend: "approve", why: "x" })).toThrow(/already settled/);
+    ledger.logEvent("question.reminded", { id: 3, minutes: 30 }, "supervisor");
+    ledger.logEvent("task.promoted", { task: "T2", via: "discord" }, DISCORD_OWNER_LABEL);
+    ledger.logEvent("task.dropped", { task: "T3", via: "discord" }, DISCORD_OWNER_LABEL);
+    ledger.logEvent("task.promoted", { task: "T4", via: "github label" }, "github");
+    for (let i = 0; i < 3; i++) ledger.logEvent("discord.posted", { via: "send" }, "discord");
+    ledger.logEvent("push.sent", {}, "discord");
+
+    const m = measureLedger(file);
+    expect(m.ownerLoad).toEqual({
+      questionsByKind: { choose: 1, confirm: 1, poll: 1 },
+      refusedRepeats: 1,
+      inboxClicks: 2,
+      reminders: 1,
+      posts: 3,
+      pushes: 1,
+      medianAnswerMinutes: 7,
+      tasksHeld: 1,
+    });
+    // An inbox click is the owner acting, like an answer.
+    expect(m.interventionKinds).toMatchObject({ "task.promoted": 1, "task.dropped": 1 });
   });
 
   it("reads a ledger that has no events", () => {

@@ -1,5 +1,6 @@
 import { spawnGit } from "./daemon-git.js";
 import { GitWorktreeSource, gitState, placeKey } from "./worktrees.js";
+import { GIT_LINE } from "../text/lines.js";
 const short = (tip) => tip.slice(0, 7);
 function git(root, args) {
     const r = spawnGit(["-C", root, ...args], { cwd: root, encoding: "utf8", timeout: 120_000 });
@@ -151,7 +152,7 @@ export function tidyBranches(p, o) {
     if (!base)
         return { done: [], left: [`Nothing tidied: ${p.base} could not be read.`], removed: [] };
     const list = (prefix) => git(p.root, ["for-each-ref", "--format=%(refname)", prefix])
-        .out.split("\n")
+        .out.split(GIT_LINE)
         .filter(Boolean)
         .map((r) => r.slice(prefix.length))
         .filter((n) => n && n !== "HEAD");

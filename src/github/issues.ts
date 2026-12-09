@@ -1,7 +1,9 @@
 import { execRunner, type CliRunner } from "../forge/cli.js";
+import { laneFor } from "../streams/lane.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * GitHub issues as the intake inbox's front door (design doc, "GitHub issues"). The
@@ -261,7 +263,7 @@ export class GhIssueSource implements IssueSource {
       scopes = header.split(",").map((x) => x.trim()).filter(Boolean);
       login = /"login":\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;
     } catch (err) {
-      problems.push(`gh is not logged in or not installed (${(err as Error).message.split("\n")[0]}). Run: gh auth login`);
+      problems.push(`gh is not logged in or not installed (${(err as Error).message.split(LINE_BREAK)[0]}). Run: gh auth login`);
       return { login, scopes, canWrite: false, hasIssues: false, projects: false, problems };
     }
     let canWrite = false;
@@ -273,7 +275,7 @@ export class GhIssueSource implements IssueSource {
       if (!canWrite) problems.push(`${login ?? "This login"} cannot write issues in ${this.repo}.`);
       if (!hasIssues) problems.push(`Issues are turned off in ${this.repo} (Settings → General → Features).`);
     } catch (err) {
-      problems.push(`Cannot read ${this.repo}: ${(err as Error).message.split("\n")[0]}`);
+      problems.push(`Cannot read ${this.repo}: ${(err as Error).message.split(LINE_BREAK)[0]}`);
     }
     const projects = scopes.length ? scopes.includes("project") : ("unknown" as const);
     if (projects === false) problems.push("No `project` scope, so the Projects board is off. Add it with: gh auth refresh -s project");
@@ -435,7 +437,8 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
     if (ledger.getSetting(`github.labels:${issue.number}`) !== labels) ledger.setSetting(`github.labels:${issue.number}`, labels);
     if (!task) {
       if (issue.state === "closed") continue;
-      task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
+      // A lane:<x> label decides; else an issue labelled bug, or titled as one, is fix work (#241).
+      task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane: laneFor({ lane, labels: issue.labels, wording: [issue.title] }), severity, milestone: issue.milestone ?? undefined });
       const priority = priorityLabel(issue.labels);
       if (priority !== undefined) task = ledger.updateTask(task.id, { priority });
       result.added.push(id);

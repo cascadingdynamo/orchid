@@ -5,6 +5,7 @@ import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
+import { GIT_LINE } from "../text/lines.js";
 const key = (stream) => `review.blind:${stream}`;
 const preKey = (stream) => `review.premerge:${stream}`;
 export const evidenceKey = (task) => `task.evidence:${task}`;
@@ -141,7 +142,7 @@ export function requestBlindReview(ledger, stream, root) {
     if (existing)
         return existing;
     const branch = ledger.getStream(stream)?.branch;
-    const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root, encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+    const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
     const r = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
     save(ledger, r);
     ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });
@@ -160,8 +161,8 @@ export function reviewedFiles(ledger, stream, root) {
     const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
     if (!r?.start || !to)
         return [];
-    const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { cwd: root, encoding: "utf8" });
-    return out.status === 0 ? (out.stdout ?? "").split("\n").filter(Boolean) : [];
+    const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
+    return out.status === 0 ? (out.stdout ?? "").split(GIT_LINE).filter(Boolean) : [];
 }
 /**
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.

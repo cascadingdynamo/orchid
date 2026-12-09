@@ -1,7 +1,8 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { cleanArea, mappedAreas } from "./hits.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * The cold-agent walk (#101), static: no model calls. A fresh agent starts at the entry file
  * (CLAUDE.md, else README.md) and follows what the docs point at: Markdown links and backticked
@@ -58,7 +59,7 @@ export function pointsAt(root, file, real = realRoot(root)) {
     const dir = path.posix.dirname(file);
     const out = [];
     let fenced = false;
-    for (const line of readFileSync(path.join(root, file), "utf8").split("\n")) {
+    for (const line of readText(path.join(root, file)).split(LINE_BREAK)) {
         if (/^\s*(```|~~~)/.test(line)) {
             fenced = !fenced;
             continue;

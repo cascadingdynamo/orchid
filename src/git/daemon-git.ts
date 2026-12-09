@@ -7,6 +7,7 @@ import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Every git Orchid runs goes through here (a test refuses any other way to start git).
@@ -589,7 +590,7 @@ export function syncMirror(p: AgentPlace, force = false): string {
   // clone does not stand in for the project's.
   const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
   const lines = plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", ...(mainHead ? [mainHead] : [])], p.root);
-  const mainLine = [...new Set(lines.split("\n").filter(Boolean))];
+  const mainLine = [...new Set(lines.split(GIT_LINE).filter(Boolean))];
   if (mainLine.length) plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
   const head = cloneFile(path.join(gitdir, "HEAD")) ?? "";
   const ref = REF.exec(head);
@@ -773,7 +774,7 @@ function agentRemote(args: string[], cwd: string): string | undefined {
 function reachedUrls(global: string[], sub: string, rest: string[], cwd: string, env: NodeJS.ProcessEnv): string[] {
   const ask = (args: string[]): string[] => {
     const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+    return r.status === 0 ? r.stdout.split(GIT_LINE).filter(Boolean) : [];
   };
   const remotes = new Set(ask(["remote"]));
   // The repository word as git reads the subcommand's options (git-args.ts): `--repo=`, else the first plain word.
@@ -821,7 +822,7 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
     // push with any pushInsteadOf that leads to this machine is refused.
     const r = spawnSync("git", [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     for (const entry of (r.stdout ?? "").split("\0").filter(Boolean)) {
-      const key = entry.split("\n", 1)[0]!;
+      const key = entry.split(GIT_LINE, 1)[0]!;
       const base = key.slice("url.".length, -".pushinsteadof".length);
       if (isLocalUrl(base)) throw new Error(`Orchid pushes with no url.<base>.pushInsteadOf that leads to this machine (${base}): git would push there, and Orchid could not judge it (#317).`);
     }
@@ -909,7 +910,7 @@ function worksInArea(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: number
   if (!gitDir) return true;
   // A named repository run from a place: git says whether it has a work tree, and where.
   const r = spawnSync("git", [...inv.args.slice(0, at), "rev-parse", "--is-bare-repository", "--show-toplevel"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  const [bare, top] = (r.stdout ?? "").split("\n");
+  const [bare, top] = (r.stdout ?? "").split(GIT_LINE);
   if (r.status === 0 && top) return inArea(top);
   return bare !== "true";
 }

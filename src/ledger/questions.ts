@@ -1,4 +1,5 @@
 import { ownerAction } from "./owner-actions.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
@@ -270,13 +271,50 @@ function words(text: string): Set<string> {
   return new Set(text.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((w) => w.length > 1 && !STOP.has(w)));
 }
 
-/** Most of the words in common (round 3: #3 repeated #2). */
+/**
+ * The tokens that carry a question's circumstances, in order: backticked code, and words with a
+ * digit, `/`, `.`, `@`, `$`, `_` or `-`, or a capital inside (an amount, a file, a SHA, a version,
+ * a package, an identifier). Two questions that differ in one of these, or in their order, are
+ * different questions, however alike the rest reads (#295 review: "$20" is not "$200", and
+ * "20 dollars, not 200" is not "200 dollars, not 20").
+ */
+function circumstances(text: string): string[] {
+  const out: string[] = [];
+  for (const part of text.split(/(`[^`]*`)/)) {
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 1) {
+      const code = part.slice(1, -1).trim().toLowerCase();
+      if (code) out.push(code);
+      continue;
+    }
+    for (const raw of part.split(/\s+/)) {
+      const w = raw.replace(/^[("'[{]+/, "").replace(/[)"'\]},;:!?]+$/, "").replace(/\.+$/, "");
+      if (/[0-9/.@$_-]/.test(w) || /[a-z][A-Z]/.test(w)) out.push(w.toLowerCase());
+    }
+  }
+  return out;
+}
+
+/** The words in order, lowercased, punctuation dropped. */
+const wordSequence = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+const sameSeq = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => b[i] === x);
+
+/** Most of the words in common (round 3: #3 repeated #2), and the same circumstances exactly. */
 export function similarText(a: string, b: string): boolean {
   const x = words(a);
   const y = words(b);
   if (!x.size || !y.size) return false;
   const common = [...x].filter((w) => y.has(w)).length;
-  return common / (x.size + y.size - common) >= 0.6;
+  return common / (x.size + y.size - common) >= 0.6 && sameSeq(circumstances(a), circumstances(b));
+}
+
+/**
+ * The same words in the same order (case and punctuation aside), and the same circumstances in the
+ * same order. Word sets would take "Rebase main onto release?" for "Rebase release onto main?"
+ * (#295 review F2); a reworded repeat asks again, which is the safe side.
+ */
+export function nearIdentical(a: string, b: string): boolean {
+  return sameSeq(wordSequence(a), wordSequence(b)) && sameSeq(circumstances(a), circumstances(b));
 }
 
 /**
@@ -294,23 +332,156 @@ export interface AskedQuestion {
   status: "open" | "answered" | "cancelled";
   answer: string | null;
   subject: string | null;
+  kind?: QuestionKind;
+  options?: string[];
+  answered_by?: string | null;
 }
 
 export type AskPlan =
   | { do: "new" }
   /** The same decision as an open question: update it in place. */
-  | { do: "update"; id: number; why: string }
+  | { do: "update"; id: number; why: string; finding?: string }
   /** Already asked in these words: keep it as it is. */
   | { do: "same"; id: number };
+
+/**
+ * A question refused because the owner already answered it: it restates the answered question by
+ * number, or it asks the same decision (same subject, kind, options and much the same words) again.
+ */
+export class RepeatRefused extends Error {
+  constructor(
+    readonly id: number,
+    readonly answer: string,
+    readonly how: "restates" | "subject",
+    readonly subject: string | null,
+  ) {
+    super(
+      how === "restates"
+        ? `Refused: question #${id} is already answered ("${answer.slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`
+        : `Refused: #${id} already settled this (${subject}): "${answer.slice(0, 120)}". If your question differs in scope (an amount, file, commit, command or target), ask again starting with \`Changed since #${id}:\`. If it is the same question, act on #${id}'s answer.`,
+    );
+    this.name = "RepeatRefused";
+  }
+}
+
+/**
+ * Orchid's escalation cards that the diagnoser's report replaces (#285 F3): a task's heal card
+ * ("heal:T7"). No gate reads its answer (it goes to the orchestrator), so a report asked with the
+ * same subject updates it in place instead of adding a second card for the same escalation.
+ * Only an agent the ledger binds to that task (its diagnoser or worker) may add a finding, and
+ * the finding never changes what the owner is asked (sharedCardFinding).
+ */
+const SHARED_CARDS = ["heal:"];
+const sharedCard = (subject: string | null) => !!subject && SHARED_CARDS.some((p) => subject.startsWith(p));
+
+/**
+ * Check a finding another agent adds to Orchid's shared card, or refuse it. The asker must be
+ * bound to the card's task; the card keeps its type, runs no command, and keeps its options in
+ * their order (new ones go after, and none is removed), so a click on the card as it looked before
+ * still means the same choice (buttons carry the option's index).
+ */
+function sharedCardFinding(
+  card: AskedQuestion,
+  q: { agent_id?: string; kind?: QuestionKind; options?: string[]; action?: string[] | null },
+  boundTask: (agentId: string) => string | null | undefined,
+): void {
+  const task = card.subject!.slice(card.subject!.indexOf(":") + 1);
+  const bound = !!q.agent_id && !isTagged(q.agent_id) && boundTask(q.agent_id) === task;
+  if (!bound) {
+    throw new Error(
+      `Refused: ${card.subject} is Orchid's escalation card (#${card.id}) for ${task}; only an agent working on ${task} adds its finding there. Ask your own question under another subject.`,
+    );
+  }
+  if ((q.kind ?? "confirm") !== card.kind || q.action) {
+    throw new Error(`Refused: a finding on #${card.id} cannot change its type or add a command. Ask it as a ${card.kind} question without --run or --type action.`);
+  }
+  // Options are only added, never removed (an earlier finding's included): a withdrawn one would
+  // shift the buttons after it.
+  const kept = card.options ?? [];
+  const opts = q.options ?? [];
+  if (opts.length < kept.length || kept.some((o, i) => opts[i] !== o)) {
+    throw new Error(`Refused: a finding on #${card.id} keeps the card's options in their order (${kept.join(" / ")}); options are only added, never removed, so add yours after them.`);
+  }
+}
+
+const FINDING = "\n\nFinding from ";
+/**
+ * The most of a finding a card shows. Discord refuses a message over 2,000 characters; this leaves
+ * room for the header, Orchid's lead line, the reason (MAX_WHY), up to four options of MAX_OPTION
+ * and the footer.
+ */
+export const MAX_FINDING = 700;
+
+/**
+ * Orchid's shared card with an agent's finding under its lead line (#285 F3). The finding is a
+ * quote, each line marked "> " and stripped of the leading heading, subtext and "**Question"
+ * markers, so no line of it passes for Orchid's header, badge or footer; and it is cut to
+ * MAX_FINDING, saying "(cut)", so the card stays under Discord's limit with its options intact.
+ */
+export function withFinding(card: string, who: string, finding: string): string {
+  const marker = /^(?:\s+|-#\s*|#+\s*|\*\*question\b[^*\n]*\*\*|\*\*question\b)/i;
+  const clean = (line: string) => {
+    let l = line;
+    for (let next = l.replace(marker, ""); next !== l; next = l.replace(marker, "")) l = next;
+    return `> ${l.trimEnd()}`;
+  };
+  let quote = finding.trim().split(LINE_BREAK).map(clean).join("\n");
+  if (quote.length > MAX_FINDING) quote = `${quote.slice(0, MAX_FINDING).trimEnd()}\n(cut)`;
+  return `${card.split(FINDING)[0]}${FINDING}${who}:\n${quote}`;
+}
+
+/** "Changed since #7: ...": the asker says what changed since the answered question #7. */
+function changedSince(text: string): number[] {
+  return [...text.matchAll(/\bchanged since #(\d+)\b/gi)].map((m) => Number(m[1]));
+}
+
+const sameOptions = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((o) => b.some((x) => x.toLowerCase() === o.toLowerCase()));
+
+/**
+ * An answered question a new one repeats (#285 F2): only the asker's own kind of question, never
+ * Orchid's tagged ones (an approval for one command, one terminal invocation, one landing SHA,
+ * one ratchet exception) or an action question (one press runs a command once), and only when
+ * the scope and circumstances are equivalent: the same subject, kind and options, the same words
+ * in the same order with every amount, file, SHA and identifier exactly the same (nearIdentical),
+ * and the owner's own answer. A narrow approval never becomes standing permission: anything else
+ * asks. Across askers: a fresh worker repeating the orchestrator's answered question is the same
+ * decision.
+ */
+function answeredRepeat(q: Pick<NormalizedQuestion, "text" | "subject" | "kind" | "options">, tagged: boolean, existing: AskedQuestion[]): AskedQuestion | undefined {
+  if (!q.subject || tagged || q.kind === "action") return undefined;
+  const changed = changedSince(q.text);
+  return [...existing].reverse().find(
+    (x) =>
+      x.status === "answered" &&
+      x.answered_by === "owner" &&
+      x.subject === q.subject &&
+      !isTagged(x.agent_id) &&
+      x.kind === q.kind &&
+      sameOptions(x.options, q.options) &&
+      !changed.includes(x.id) &&
+      nearIdentical(x.text, q.text),
+  );
+}
+
+/** Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already. */
+function isTagged(agentId: string | null | undefined): boolean {
+  return !!agentId && (agentId.includes(":") || agentId === "supervisor");
+}
 
 /**
  * The rule for one question per decision, applied by the ledger to every new question:
  * 1. Restating an open question by number ("Question #7: ...") updates #7.
  * 2. Restating an answered one is refused: act on the answer instead of asking again.
  * 3. An open question with the same subject is the same decision: it is updated.
- * 4. An open question from the same asker in much the same words is kept, and no new one is made.
+ * 4. An answered question it repeats (answeredRepeat) is refused with the earlier answer.
+ * 5. An open question from the same asker in much the same words is kept, and no new one is made.
  */
-export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subject">, existing: AskedQuestion[], rawText = q.text): AskPlan {
+export function planAsk(
+  q: Pick<NormalizedQuestion, "text" | "agent_id" | "subject"> & Partial<Pick<NormalizedQuestion, "kind" | "options" | "action">>,
+  existing: AskedQuestion[],
+  rawText = q.text,
+  boundTask: (agentId: string) => string | null | undefined = () => undefined,
+): AskPlan {
   // Only the asker's own questions are updated: an agent restating or reusing the subject of one
   // of Orchid's questions ("selfcheck:T1") must not rewrite what the owner is asked to approve.
   const mine = (x: AskedQuestion) => asker(x.agent_id) === asker(q.agent_id);
@@ -318,20 +489,23 @@ export function planAsk(q: Pick<NormalizedQuestion, "text" | "agent_id" | "subje
     const ref = existing.find((x) => x.id === id && mine(x));
     if (!ref) continue;
     if (ref.status === "open") return { do: "update", id, why: `it restates #${id}` };
-    if (ref.status === "answered") {
-      throw new Error(
-        `Refused: question #${id} is already answered ("${(ref.answer ?? "").slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`,
-      );
-    }
+    if (ref.status === "answered") throw new RepeatRefused(id, ref.answer ?? "", "restates", ref.subject);
   }
   const open = existing.filter((x) => x.status === "open");
   if (q.subject) {
     const same = open.find((x) => x.subject === q.subject && mine(x));
     if (same) return { do: "update", id: same.id, why: `it has the same subject (${q.subject})` };
+    const card = open.find((x) => x.subject === q.subject && sharedCard(x.subject));
+    if (card) {
+      sharedCardFinding(card, q, boundTask);
+      return { do: "update", id: card.id, why: `it adds a finding to ${q.subject}`, finding: asker(q.agent_id) };
+    }
   }
   // Orchid's own questions ("approval:T7", "supervisor") are keyed by their tag already, and
   // differ only in a task id or a number; word likeness would merge different decisions.
-  const tagged = !!q.agent_id && (q.agent_id.includes(":") || q.agent_id === "supervisor");
+  const tagged = isTagged(q.agent_id);
+  const settled = answeredRepeat({ text: q.text, subject: q.subject, kind: q.kind ?? "confirm", options: q.options ?? [] }, tagged, existing);
+  if (settled) throw new RepeatRefused(settled.id, settled.answer ?? "", "subject", settled.subject);
   const similar = tagged ? undefined : open.find((x) => asker(x.agent_id) === asker(q.agent_id) && similarText(x.text, q.text));
   if (similar) return { do: "same", id: similar.id };
   return { do: "new" };
@@ -371,6 +545,45 @@ export function questionTaskId(q: { agent_id: string | null }, agentTask: (agent
   const i = q.agent_id.indexOf(":");
   if (i > 0) return TASK_TAGS.includes(q.agent_id.slice(0, i)) ? q.agent_id.slice(i + 1) : undefined;
   return agentTask(q.agent_id) ?? undefined;
+}
+
+/**
+ * Orchid's questions that hold no work while they wait: an update offer, a skill proposal or
+ * retirement, an archive request, a decision merge, a maintenance poll.
+ */
+const QUIET_TAGS = ["orchid-update:", "skill-proposal:", "archive:", "decision-merge:", "maintenance-poll:"];
+
+/**
+ * Whether a question that waited `questionReminderMinutes` pings the owner (#285 F5): by the
+ * impact and urgency of the work it holds, from the question's own fields. A poll or a quiet tag
+ * holds nothing. A question about a task holds it, unless the task is finished or minor. Without
+ * a task, every other question pings: Orchid's own hold work by their tag (a landing, a command
+ * approval, the first plan, a release), and an agent's untagged one is usually a boundary question
+ * (spending, authority, scope) that holds the orchestrator, whether or not it says --unblocks. A
+ * question that does not ping still stays in Waiting on you.
+ */
+export function reminderPings(
+  q: { kind: QuestionKind; agent_id: string | null; unblocks: string | null },
+  held: { status: string; severity: string } | undefined,
+): boolean {
+  if (q.kind === "poll") return false;
+  if (q.agent_id && QUIET_TAGS.some((t) => q.agent_id!.startsWith(t))) return false;
+  if (held) return held.status !== "done" && held.status !== "dropped" && held.severity !== "minor";
+  return true;
+}
+
+/**
+ * The tasks an open question holds (#285 F6): the question is their one notice, so a blocked
+ * task with its own open question is not listed or announced a second time.
+ */
+export function tasksWithOpenQuestion(questions: { status: string; agent_id: string | null }[], agentTask: (agentId: string) => string | null | undefined): Set<string> {
+  const held = new Set<string>();
+  for (const q of questions) {
+    if (q.status !== "open") continue;
+    const id = questionTaskId(q, agentTask);
+    if (id) held.add(id);
+  }
+  return held;
 }
 
 /** Whether an answered question is still inside its change window. */

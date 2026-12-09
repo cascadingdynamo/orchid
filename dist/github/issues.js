@@ -1,5 +1,7 @@
 import { execRunner } from "../forge/cli.js";
+import { laneFor } from "../streams/lane.js";
 import { foundBy } from "../direction/record.js";
+import { LINE_BREAK } from "../text/lines.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
 export function isNotFound(err) {
     return /\b404\b|Not Found/i.test(String(err?.stderr ?? err?.message ?? err));
@@ -160,7 +162,7 @@ export class GhIssueSource {
             login = /"login":\s*"([^"]+)"/.exec(stdout)?.[1] ?? null;
         }
         catch (err) {
-            problems.push(`gh is not logged in or not installed (${err.message.split("\n")[0]}). Run: gh auth login`);
+            problems.push(`gh is not logged in or not installed (${err.message.split(LINE_BREAK)[0]}). Run: gh auth login`);
             return { login, scopes, canWrite: false, hasIssues: false, projects: false, problems };
         }
         let canWrite = false;
@@ -175,7 +177,7 @@ export class GhIssueSource {
                 problems.push(`Issues are turned off in ${this.repo} (Settings → General → Features).`);
         }
         catch (err) {
-            problems.push(`Cannot read ${this.repo}: ${err.message.split("\n")[0]}`);
+            problems.push(`Cannot read ${this.repo}: ${err.message.split(LINE_BREAK)[0]}`);
         }
         const projects = scopes.length ? scopes.includes("project") : "unknown";
         if (projects === false)
@@ -321,7 +323,8 @@ export async function syncIssues(ledger, source, label) {
         if (!task) {
             if (issue.state === "closed")
                 continue;
-            task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
+            // A lane:<x> label decides; else an issue labelled bug, or titled as one, is fix work (#241).
+            task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane: laneFor({ lane, labels: issue.labels, wording: [issue.title] }), severity, milestone: issue.milestone ?? undefined });
             const priority = priorityLabel(issue.labels);
             if (priority !== undefined)
                 task = ledger.updateTask(task.id, { priority });

@@ -1,6 +1,7 @@
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readlinkSync, readSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
+import { LINE_BREAK, readText as readLfText } from "../text/lines.js";
 export const LIMITS = { files: 20_000, ms: 2_000 };
 const SKIP = new Set([".git", "node_modules", ".orchid"]);
 const ARCHIVE = ".archive";
@@ -52,7 +53,7 @@ function referrersIn(rel, text, targets) {
     const out = [];
     const doc = DOC.test(rel);
     const config = isConfig(rel);
-    const lines = text.split("\n");
+    const lines = text.split(LINE_BREAK);
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const at = (kind, target) => out.push({ file: rel, line: i + 1, kind, target });
@@ -146,7 +147,7 @@ function readText(full) {
         finally {
             closeSync(fd);
         }
-        return readFileSync(full, "utf8");
+        return readLfText(full);
     }
     catch {
         return undefined;

@@ -9,12 +9,13 @@ import type { CiSource } from "./ci.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
 import { markCreated } from "./issues.js";
 import { createHash } from "node:crypto";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 const closecheckTag = (task: string) => `closecheck:${task}`;
 /** One key per set of unchecked points, so a new verifier report asks again. */
 const closeKey = (points: string[]) => createHash("sha256").update(points.join("\n")).digest("hex").slice(0, 10);
 import { execRunner, type CliRunner } from "../forge/cli.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { bugHits, listBugs } from "../bugs/bugs.js";
 import { gateMode, type OrchidConfig } from "../config.js";
@@ -92,7 +93,7 @@ export interface RecordOptions {
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
 export function recordOptions(root: string, config: OrchidConfig, board?: ProjectBoard): RecordOptions {
   const file = path.join(root, config.roadmap);
-  const roadmap = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  const roadmap = existsSync(file) ? readText(file) : undefined;
   const project = config.github?.project;
   // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).
   const forge = projectForge(root, config);
@@ -184,7 +185,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
     try {
       await fn();
     } catch (err) {
-      r.skipped.push(`${name}: ${(err as Error).message.split("\n")[0]}`);
+      r.skipped.push(`${name}: ${(err as Error).message.split(LINE_BREAK)[0]}`);
     }
   };
 
@@ -641,7 +642,7 @@ export class DryRunIssueSource implements IssueSource {
     this.actions.push(`label #${number}: - ${label}`);
   }
   async comment(number: number, body: string): Promise<void> {
-    this.actions.push(`comment on #${number}: ${body.split("\n")[0]!.slice(0, 100)}`);
+    this.actions.push(`comment on #${number}: ${body.split(LINE_BREAK)[0]!.slice(0, 100)}`);
   }
   async create(title: string, body: string, labels: string[], milestone?: number): Promise<Issue> {
     const number = this.nextNumber++;

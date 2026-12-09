@@ -6,6 +6,7 @@ import { parseShell, type Command } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Reads a shell command for git calls that would land work on main without a PR: merging,
@@ -106,7 +107,7 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   } catch {
     return false;
   }
-  const forMerge = text.split("\n").filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
+  const forMerge = text.split(GIT_LINE).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
   return (
     forMerge.length > 0 &&
     forMerge.every((l) => {
@@ -235,7 +236,7 @@ function pushLands(g: GitAt, plain: string[], has: (...f: string[]) => boolean, 
   if (has("--tags")) return false;
   if (head === base) return true;
   const to = plain[0] ?? (head ? agentConfig(g, `branch.${head}.pushRemote`) || agentConfig(g, "remote.pushDefault") || agentConfig(g, `branch.${head}.remote`) : undefined) ?? remote;
-  const configured = (agentConfig(g, `remote.${to}.push`, true) ?? "").split("\n").filter(Boolean);
+  const configured = (agentConfig(g, `remote.${to}.push`, true) ?? "").split(GIT_LINE).filter(Boolean);
   if (configured.length) return configured.some((s) => s.replace(/^\+/, "") === ":" || isBase(destination(s, head), base));
   const mode = agentConfig(g, "push.default") || "simple";
   if (mode === "matching") return true;

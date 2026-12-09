@@ -1,4 +1,5 @@
 import type { OrchidConfig } from "../config.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /** A quote, an escape, or a redirection's `&` or `|`. */
 const QUOTED = String.raw`\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[<>]&|>\|`;
@@ -23,7 +24,9 @@ function hasComment(command: string): boolean {
   return [...command.matchAll(WORDS.drop)].some((m) => m[0].startsWith("#"));
 }
 
-const split = (masked: string) => masked.split(/&&|\|\||[;|&\n]/).map((p) => p.trim()).filter(Boolean);
+/** The shell's separators: `&&`, `||`, `;`, `|`, `&` and any line break. */
+const SHELL_SEPARATOR = new RegExp(`&&|\\|\\||[;|&]|${LINE_BREAK.source}`);
+const split = (masked: string) => masked.split(SHELL_SEPARATOR).map((p) => p.trim()).filter(Boolean);
 
 /** The simple commands a shell line runs, split at its unquoted `&&`, `||`, `;`, `|`, `&` and newlines, comments dropped. */
 export function shellParts(command: string): string[] {

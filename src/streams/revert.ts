@@ -7,6 +7,7 @@ import type { PullRequestInfo } from "../forge/pulls.js";
 import { DEFAULT_ATTRIBUTION, withViaOrchid } from "../attribution/attribution.js";
 import { baseOf, remoteOf, type MergeEnv } from "./merge.js";
 import { revertKey } from "./landed.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Undoing a landed stream, the git way (owner: nothing Orchid does may be beyond undoing). A
@@ -31,7 +32,7 @@ function lastMerge(env: MergeEnv, stream: string): { pr: number; sha: string; be
  * Without a commit of its own per reverted commit, so empty commits in the range don't stop it.
  */
 function revertArgs(root: string, baseRef: string, m: { sha: string; before?: string }): string[] | undefined {
-  for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split("\n")) {
+  for (const line of git(root, ["rev-list", "--first-parent", "--parents", "-n", "500", baseRef]).out.split(GIT_LINE)) {
     const [commit, first, ...others] = line.split(" ");
     if (first && others.includes(m.sha)) return ["revert", "--no-commit", "-m", "1", commit!];
   }
@@ -72,12 +73,12 @@ export async function revertStream(env: MergeEnv, stream: string): Promise<{ pr:
     const r = git(dir, args);
     if (!r.ok) {
       git(dir, ["revert", "--abort"]);
-      throw new Error(`Reverting PR #${merged.pr} conflicts with later work on ${base}, so nothing was opened. ${r.err.split("\n")[0] ?? ""}`.trim());
+      throw new Error(`Reverting PR #${merged.pr} conflicts with later work on ${base}, so nothing was opened. ${r.err.split(GIT_LINE)[0] ?? ""}`.trim());
     }
     const commit = git(dir, ["commit", "-q", "-m", `Revert ${stream} (PR #${merged.pr})`, "-m", `Reverts what PR #${merged.pr} brought into ${base} (${args.at(-1)}).`]);
     if (!commit.ok) throw new Error(`Reverting PR #${merged.pr} changes nothing on ${base}: its work is already gone.`);
     const push = git(root, ["push", "-q", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
-    if (!push.ok) throw new Error(`Could not push ${branch} to ${remote}: ${push.err.split("\n").at(-1)}`);
+    if (!push.ok) throw new Error(`Could not push ${branch} to ${remote}: ${push.err.split(GIT_LINE).at(-1)}`);
   } catch (err) {
     git(root, ["worktree", "remove", "--force", dir]);
     git(root, ["branch", "-D", branch]);

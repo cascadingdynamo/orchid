@@ -11,7 +11,7 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork } from "../actors/index.js";
+import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerStartRefusal } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -51,6 +51,7 @@ import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree 
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
@@ -84,7 +85,7 @@ import { registerDocsCommands } from "./docs.js";
 import { registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
-import { ratchetFailures } from "../maintenance/ratchet.js";
+import { escalateRatchet, escalationTag, ratchetFailures } from "../maintenance/ratchet.js";
 import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { refusalAdvice } from "../maintenance/health.js";
@@ -92,6 +93,7 @@ import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { describeStreamModes, effectiveMode, setStreamMode, setTaskMode } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE } from "../update/update.js";
+import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused } from "../supervisor/workers.js";
 async function readStdin() {
@@ -389,8 +391,10 @@ export async function runCli(argv, deps) {
             opts.task ??= opts.verify ?? opts.reproduce;
         }
         // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-        const workerTask = opts.task ? p.ledger.getTask(opts.task) : undefined;
-        if (opts.role === "worker" && idleHeld("starting a worker", !!workerTask && isFixWork(workerTask))) {
+        const idle = opts.role === "worker" && me().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root).hookCommand) : undefined;
+        if (idle) {
+            p.ledger.logEvent("idle.refused", { what: "starting a worker" });
+            deps.err(idle);
             taskExit = 1;
             return;
         }
@@ -596,16 +600,8 @@ export async function runCli(argv, deps) {
                 // Ratchet refusals share the task's retry budget, then go to the owner, so an agent does not loop on a metric.
                 const failures = ratchetFailures(p.ledger, id);
                 deps.err(`Refused: ${result.reason} ${refusalAdvice(id, mode === "strict")} (${failures} of ${config.retryBudget} tries used.)`);
-                if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === `ratchet-escalation:${id}`)) {
-                    const q = p.ledger.askQuestion({
-                        agent_id: `ratchet-escalation:${id}`,
-                        kind: "choose",
-                        text: `${id} failed its code-health ratchets ${failures} times: ${result.reason}`,
-                        // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
-                        options: ["Re-plan the task", "Grant an exception", "Drop it"],
-                        recommend: "Re-plan the task",
-                        why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
-                    });
+                if (failures >= config.retryBudget && !p.ledger.listQuestions().some((q) => q.agent_id === escalationTag(id))) {
+                    const q = escalateRatchet(p.ledger, task, failures, result.reason ?? "");
                     p.ledger.updateTask(id, { status: "blocked" });
                     deps.err(`${id} is blocked and the owner is asked (question #${q.id}).`);
                 }
@@ -662,7 +658,7 @@ export async function runCli(argv, deps) {
     const roadmapPhaseOf = (ref) => {
         const p = open();
         try {
-            return roadmapPhase(readFileSync(path.join(p.paths.root, loadConfig(p.paths.root).roadmap), "utf8"), ref);
+            return roadmapPhase(readText(path.join(p.paths.root, loadConfig(p.paths.root).roadmap)), ref);
         }
         catch {
             return undefined;
@@ -694,9 +690,10 @@ export async function runCli(argv, deps) {
         const q = p.ledger.askQuestion({
             agent_id: `followups:${parentId}`,
             text: `${parentId} (${parentTask.title}) has ${children.length} open follow-ups: ${children.map((c) => c.id).join(", ")}. It is paused until you review them. Carry on?`,
-            options: ["Carry on", "Drop the follow-ups", "I'll look"],
-            recommend: "I'll look",
-            why: `${children.length} follow-ups on one task usually means its scope grew; worth a look before more pile up.`,
+            // A re-plan is an outcome Orchid carries out; "I'll look" hands the review back to the owner (#285 F4).
+            options: ["Re-plan with the follow-ups", "Carry on", "Drop the follow-ups", "I'll look"],
+            recommend: "Re-plan with the follow-ups",
+            why: `${children.length} follow-ups on one task usually means its scope grew; a re-plan folds them into its plan, so the scope is checked once.`,
         });
         p.ledger.updateTask(parentId, { status: "blocked" });
         p.ledger.logEvent("task.followup_cap", { task: parentId, children: children.map((c) => c.id), question: q.id });
@@ -728,7 +725,7 @@ export async function runCli(argv, deps) {
         .option("--ref <roadmapRef>", "roadmap section this task comes from")
         .option("--depends <ids>", "comma-separated task ids", list)
         .option("--owner <agentId>")
-        .option("--lane <lane>", "fix or feature", "feature")
+        .option("--lane <lane>", "fix or feature (default: fix for a bug report, else feature)")
         .addOption(new Option("--severity <severity>").choices(SEVERITIES))
         .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
         .option("--parent <id>", "the task this one follows up")
@@ -751,7 +748,9 @@ export async function runCli(argv, deps) {
         // An agent's task goes where admission says (inbox, or planned roadmap work); it never picks ready.
         if (agent && opts.status && opts.status !== "inbox")
             requireOwner(me(), "task.status");
-        const idleInbox = agent && idleHolds(open().ledger, opts.lane === "fix");
+        // With no --lane, a bug report is fix work (#241): its title, or --serves bug:<proof>.
+        const lane = laneFor({ lane: opts.lane ? checkLane(opts.lane, loadConfig(open().paths.root).lanes) : undefined, wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined });
+        const idleInbox = agent && idleHolds(open().ledger, lane === "fix");
         let status = opts.status ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
         let stream = opts.stream;
         if (!stream && opts.area) {
@@ -803,7 +802,7 @@ export async function runCli(argv, deps) {
             depends_on: opts.depends,
             owner_agent: opts.owner,
             status,
-            lane: opts.lane,
+            lane,
             severity: opts.severity,
             priority: opts.priority,
             parent,
@@ -1142,7 +1141,7 @@ export async function runCli(argv, deps) {
         const p = open();
         const config = loadConfig(p.paths.root);
         const file = path.join(p.paths.root, config.roadmap);
-        const previous = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+        const previous = existsSync(file) ? readText(file) : undefined;
         const epics = new Map();
         for (const t of p.ledger.listTasks()) {
             const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
@@ -1154,7 +1153,7 @@ export async function runCli(argv, deps) {
         const text = purpose ? withPurposeSection(rendered, purpose) : rendered;
         if (!opts.write)
             return deps.out(text.trimEnd());
-        writeFileSync(file, text);
+        rewriteText(file, () => text, { missing: "" });
         p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });
         deps.out(`Wrote ${config.roadmap}. It is now generated: edit the issues and milestones on GitHub instead.`);
     });
@@ -1185,7 +1184,7 @@ export async function runCli(argv, deps) {
             const look = (source) => openAdrsFor({ ledger: p.ledger, root: p.paths.root, docs: cfg.docs, source, task: opts.task, topic });
             // If the forge cannot be read, the record may land in docs/decisions/ (below), so check there.
             const found = await look(gh?.source).catch((err) => {
-                deps.err(`Could not list ADRs on the forge (${err.message.split("\n")[0]}); checking docs/decisions/ only.`);
+                deps.err(`Could not list ADRs on the forge (${err.message.split(LINE_BREAK)[0]}); checking docs/decisions/ only.`);
                 return look(undefined);
             });
             const open = found.filter((a) => !supersedes.includes(a.ref));
@@ -1223,7 +1222,7 @@ export async function runCli(argv, deps) {
                 return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
             }
             catch (err) {
-                deps.err(`Could not file the ADR on GitHub (${err.message.split("\n")[0]}); writing it to docs/decisions/ instead.`);
+                deps.err(`Could not file the ADR on GitHub (${err.message.split(LINE_BREAK)[0]}); writing it to docs/decisions/ instead.`);
             }
         }
         const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
@@ -1291,6 +1290,7 @@ export async function runCli(argv, deps) {
         .option("--force", "owner only: open even over the cap (logged)")
         .action(async (name, opts) => {
         const p = open();
+        opts.lane = checkLane(opts.lane, loadConfig(p.paths.root).lanes);
         // A fix stream still opens when the roadmap is done (#130): decided by its tasks alone, every
         // one of them fix work (the --lane flag says nothing about what the stream will do).
         const fixTask = (id) => {
@@ -1641,7 +1641,7 @@ export async function runCli(argv, deps) {
         if (!p.ledger.getStream(name))
             throw new Error(`No stream ${name}`);
         const notes = streamNotesPath(p.paths.dir, name);
-        deps.out(existsSync(notes) ? readFileSync(notes, "utf8").trimEnd() : `Stream ${name} has no notes yet; add one with orchid stream note ${name} "..."`);
+        deps.out(existsSync(notes) ? readText(notes).trimEnd() : `Stream ${name} has no notes yet; add one with orchid stream note ${name} "..."`);
     });
     stream
         .command("list")
@@ -1929,7 +1929,7 @@ export async function runCli(argv, deps) {
         const payload = raw.trim() ? JSON.parse(raw) : {};
         // The same hook can arrive twice: from the plugin and from settings.json, or from two
         // copies of the plugin. Only one may act (see pluginHookDuplicate).
-        if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot))
+        if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot, typeof payload.tool_name === "string" ? payload.tool_name : undefined))
             return;
         const p = open("hook");
         const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
@@ -2101,7 +2101,7 @@ export async function runCli(argv, deps) {
         .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
         .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
         .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
-        .action((file, opts) => {
+        .action(async (file, opts) => {
         const p = open();
         ownTaskOnly(opts.task, "share");
         const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
@@ -2132,7 +2132,7 @@ export async function runCli(argv, deps) {
             return path.basename(real);
         };
         const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
-        const post = shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
+        const post = await shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
         // The record is the stream notes, not the Discord message.
         const notes = streamNotesPath(p.paths.dir, task.stream_id);
         mkdirSync(path.dirname(notes), { recursive: true });
@@ -2255,7 +2255,7 @@ export async function runCli(argv, deps) {
         .action(async (text, opts) => {
         const p = open();
         const config = loadConfig(p.paths.root);
-        const body = opts.file ? readFileSync(agentPath(deps.env, open().paths.root, deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
+        const body = opts.file ? readText(agentPath(deps.env, open().paths.root, deps.cwd, opts.file)) : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
         const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
         const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream, report: true });
         if (r.action === "ignored")

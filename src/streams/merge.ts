@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
@@ -18,6 +18,7 @@ import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
 import { isAgentEnv } from "../authority/actor.js";
 import { verifiedBase } from "../authority/real-base.js";
+import { GIT_LINE, readText } from "../text/lines.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -96,7 +97,7 @@ export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream:
     const file = path.join(orchidDir, "plans", `${t.id}.md`);
     if (!existsSync(file)) continue;
     plans.push(path.relative(root, file).split(path.sep).join("/"));
-    for (const m of readFileSync(file, "utf8").matchAll(/\bADR #(\d+)\b/g)) decisions.add(Number(m[1]));
+    for (const m of readText(file).matchAll(/\bADR #(\d+)\b/g)) decisions.add(Number(m[1]));
   }
   const carried = tasksInBranch(ledger, stream, gitWorkProbe(root, remoteOf(config), baseOf(config)));
   const closes = [...new Set(carried.filter((t) => t.issue).map((t) => t.issue!))];
@@ -185,7 +186,7 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
     execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     const text = String((err as { stderr?: string }).stderr || (err as Error).message);
-    const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split("\n").slice(-3).join(" ");
+    const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split(GIT_LINE).slice(-3).join(" ");
     throw new Error(`Could not push ${s.branch} to ${remote}: ${why}`);
   }
   const tasks = streamTasks(ledger, stream);

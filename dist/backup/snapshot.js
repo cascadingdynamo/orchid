@@ -1,6 +1,7 @@
-import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
+import { agentPlaceOf, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, RECEIVE_PACK, syncMirror } from "../git/daemon-git.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { GIT_LINE } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "./stamp-cache.js";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
@@ -15,8 +16,6 @@ export function backupsConfig(raw, file) {
     }
     return out;
 }
-/** The ledger event a hook writes when a snapshot fails, told once (src/supervisor/sandboxing.ts snapshotFailed); chat posts it in #alerts. */
-export const BACKUP_FAILED = "backup.failed";
 export function backupDir(root) {
     return path.join(root, ".orchid", "backup.git");
 }
@@ -35,18 +34,14 @@ function fromStamp(s) {
 /**
  * git in backup.git, with only the environment it needs (no GIT_* an agent's shell set leaks in).
  * No system config and none of the settings Orchid's git carries from it (exact), on Windows too:
- * core.autocrlf would change the bytes a snapshot stores and writes back. It runs in the project
- * root, never where the process happens to be (a hook's or the orchestrator's place, PR #283
- * round 5): with GIT_DIR named, the root's own repository is not read, and a path is relative to
- * the work tree's top (GIT_WORK_TREE, the root being outside it).
+ * core.autocrlf would change the bytes a snapshot stores and writes back.
  */
-function bgit(root, args, extra = {}, input, run = execGit) {
+function bgit(root, args, extra = {}, input) {
     const env = {};
     for (const [k, v] of Object.entries(process.env))
         if (!k.startsWith("GIT_"))
             env[k] = v;
-    return run(args, {
-        cwd: root,
+    return execGit(args, {
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         input,
@@ -61,7 +56,7 @@ export function ensureBackup(root) {
     if (existsSync(path.join(dir, "HEAD")))
         return;
     mkdirSync(dir, { recursive: true });
-    execGit(["init", "-q", "--bare", dir], { cwd: root, stdio: "ignore" });
+    execGit(["init", "-q", "--bare", dir], { stdio: "ignore" });
     bgit(root, ["config", "core.hooksPath", "/dev/null"]);
     bgit(root, ["config", "gc.auto", "0"]);
 }
@@ -71,7 +66,7 @@ export function worktreeHead(root, worktree) {
     if (place && place.place === path.resolve(worktree)) {
         try {
             if (lstatSync(path.join(worktree, ".git")).isDirectory())
-                return execGit(["-C", worktree, "rev-parse", "--verify", "-q", "HEAD^{commit}"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+                return execGit(["-C", worktree, "rev-parse", "--verify", "-q", "HEAD^{commit}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
         }
         catch {
             return undefined;
@@ -95,7 +90,7 @@ export function worktreeHead(root, worktree) {
         if (!ref)
             return undefined;
         // Resolved in the main repository, whose config agents cannot change.
-        return execGit(["-C", root, "rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+        return execGit(["-C", root, "rev-parse", "--verify", "-q", `${ref}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
     }
     catch {
         return undefined;
@@ -150,7 +145,7 @@ export function latestSnapshots(root, before = Infinity, key) {
     if (!existsSync(backupDir(root)))
         return out;
     const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
-    for (const l of lines ? lines.split("\n") : []) {
+    for (const l of lines ? lines.split(GIT_LINE) : []) {
         const [commit, tree, ref] = l.split(" ");
         const parts = ref.split("/");
         const at = fromStamp(parts.at(-1).replace(/-\d+$/, ""));
@@ -168,32 +163,6 @@ const suffix = (ref) => Number(/-(\d+)$/.exec(ref)?.[1] ?? 1);
 /** The latest snapshot ref of a worktree, with its tree. */
 export function latestSnapshot(root, key, before = Infinity) {
     return latestSnapshots(root, before, key).get(key);
-}
-/** Consecutive write-tree failures (not a missing object) in one place before its snapshot index is made again. */
-export const WRITE_TREE_RETRIES = 3;
-const AT_WRITE_TREE = Symbol("write-tree");
-/** git's empty tree, in both object formats. */
-const isEmptyTree = (tree) => tree === "4b825dc642cb6eb9a060e54bf8d69288fbee4904" || tree === "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
-const readIfExists = (file) => {
-    try {
-        return readFileSync(file, "utf8");
-    }
-    catch {
-        return "";
-    }
-};
-/**
- * An empty tree is a snapshot of nothing. When files that `add -A` should have taken are there (it
- * leaves none of them behind), the tree is wrong and must never become the latest snapshot: the
- * failure is told and every delete asks until a snapshot works.
- */
-export function refuseEmptySnapshot(root, worktree, work, skipped, nested) {
-    const left = new Set([...skipped, ...nested]);
-    const files = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--exclude-standard", "--", ":(top)"], work)
-        .split("\0")
-        .filter((f) => f && !left.has(f) && !left.has(f.replace(/\/$/, "")));
-    if (files.length)
-        throw new Error(`Orchid's snapshot of ${worktree} came out empty, but ${files.length} file${files.length === 1 ? " is" : "s are"} there (${files[0]}${files.length > 1 ? ", ..." : ""}); it was not stored.`);
 }
 /**
  * Snapshot a worktree's files into backup.git: its HEAD commit (fetched in) as the parent, the
@@ -213,83 +182,26 @@ export function snapshotWorktree(root, worktree, options = {}) {
     const index = path.join(indexDir, key);
     const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
     const max = (options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb) * 1024 * 1024;
-    // Everything below is read from the files and the index as they are NOW, and is read again whole
-    // after the index was removed (`capture(true)`): nothing decided before a rebuild is reused after
-    // it (PR #283 review: a listing made against the old index let `add` be skipped, and an empty tree
-    // became the latest snapshot).
-    const capture = (rebuilt) => {
-        // Gitlinks are dropped from Orchid's own index first, read again on every snapshot (PR #283 round
-        // 5): git compares none, an ignored one cannot make `add` fail on its exclusion, and a nested
-        // repository replaced by plain files is snapshotted again.
-        dropGitlinks(root, work);
-        const candidates = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--modified", "--exclude-standard", "--", ":(top)"], work)
-            .split("\0")
-            .filter(Boolean);
-        const skipped = candidates.filter((f) => {
-            try {
-                const s = statSync(path.join(worktree, f));
-                return s.isFile() && s.size > max;
-            }
-            catch {
-                return false;
-            }
-        });
-        // The worktree's own .git file is not work to keep, nor is a nested repository (ls-files lists
-        // one as `dir/`): its files are its own repository's, and git would keep only a gitlink, which
-        // later snapshots leave out (Orchid's git compares no gitlink, src/git/daemon-git.ts noNestedRepos).
-        // Nothing else untracked and nothing modified (ls-files checks racily clean entries by content):
-        // `add` would change nothing, and is not run (unless the index was just made again: then it holds
-        // nothing, and the listing says nothing about what it should). It would still rewrite the index
-        // whenever an entry is racily clean (a file's mtime in the index's own second), which drops the
-        // index's cached trees and the cached answer below with it.
-        const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
-        if (rebuilt || candidates.length > nested.length)
-            bgit(root, ["add", "-A", "--", ":(top)", ":(top,exclude,literal).git", ...[...skipped, ...nested].map((f) => `:(top,exclude,literal)${f}`)], work);
-        let tree;
+    const candidates = bgit(root, ["ls-files", "-z", "--others", "--modified", "--exclude-standard"], work)
+        .split("\0")
+        .filter(Boolean);
+    const skipped = candidates.filter((f) => {
         try {
-            tree = indexTree(root, index, work);
+            const s = statSync(path.join(worktree, f));
+            return s.isFile() && s.size > max;
         }
-        catch (err) {
-            throw Object.assign(err, { [AT_WRITE_TREE]: true });
+        catch {
+            return false;
         }
-        if (isEmptyTree(tree))
-            refuseEmptySnapshot(root, worktree, work, skipped, nested);
-        return { tree, skipped };
-    };
-    // The index is only a cache of file stats: it is made again from the files when it names objects a
-    // failed snapshot left behind (would fail every snapshot from now on), and when write-tree failed
-    // WRITE_TREE_RETRIES times running for any other reason (a damaged index would not mend by itself
-    // before the daily prune). Any other failure would come back the same, and rehashing every file
-    // each time would not mend it.
-    const failsFile = `${index}.fails`;
-    const remake = () => {
-        rmSync(index, { force: true });
-        rmSync(failsFile, { force: true });
-        return capture(true);
-    };
-    let tree;
-    let skipped;
-    try {
-        ({ tree, skipped } = capture(false));
-        rmSync(failsFile, { force: true });
-    }
-    catch (err) {
-        if (missingObject(err)) {
-            ({ tree, skipped } = remake());
-        }
-        else if (err?.[AT_WRITE_TREE]) {
-            const n = (Number(readIfExists(failsFile)) || 0) + 1;
-            if (n < WRITE_TREE_RETRIES) {
-                writeFileSync(failsFile, String(n));
-                throw err;
-            }
-            options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String(err.message).split("\n")[0]}`);
-            ({ tree, skipped } = remake());
-        }
-        else {
-            throw err;
-        }
-    }
+    });
+    // The worktree's own .git file and nested repositories' .git are not work to keep. Nothing
+    // untracked and nothing modified (ls-files checks racily clean entries by content): `add` would
+    // change nothing, and is not run. It would still rewrite the index whenever an entry is racily
+    // clean (a file's mtime in the index's own second), which drops the index's cached trees and
+    // the cached answer below with it.
+    if (candidates.length)
+        bgit(root, ["add", "-A", "--", ".", ":(exclude).git", ...skipped.map((f) => `:(exclude,literal)${f}`)], work);
+    const tree = indexTree(root, index, work);
     const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
     if (last && !options.force && last.tree === tree) {
         return { ref: last.ref, commit: last.commit, tree, skipped, stored: false };
@@ -320,53 +232,9 @@ export function snapshotWorktree(root, worktree, options = {}) {
         }
     }
 }
-/** Why a snapshot failed, as a fixed category: the alert's text and its dedupe key. The raw stderr goes to the ledger only. */
-export const FAILURE_CATEGORIES = ["index-write", "lock", "missing-object", "permission", "gate-refusal", "other"];
-export function failureCategory(err) {
-    const e = err;
-    const text = `${e?.message ?? ""}\n${e?.stderr ?? ""}`;
-    if (/Orchid runs no git|its index could not be read|came out empty|was not stored/.test(text))
-        return "gate-refusal";
-    if (missingObject(err))
-        return "missing-object";
-    if (/\.lock\b|cannot lock|could not lock|unable to lock|another git process/i.test(text))
-        return "lock";
-    if (/permission denied|operation not permitted|\bEACCES\b|\bEPERM\b|insufficient permission/i.test(text))
-        return "permission";
-    if (/unable to write (?:new )?index|index file|could not write (?:the )?index|\bindex\b.*\b(?:corrupt|signature|checksum)/i.test(text))
-        return "index-write";
-    return "other";
-}
-/** Whether a git failure says an object is missing (an index naming one: `invalid object <mode> <id> for <path>`). */
-function missingObject(err) {
-    const e = err;
-    return /\binvalid object [0-7]+ [0-9a-f]{40,64}\b|\bunable to read [0-9a-f]{40,64}\b|\bmissing (?:blob|tree) [0-9a-f]{40,64}\b/.test(`${e?.message ?? ""}\n${e?.stderr ?? ""}`);
-}
 /** The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees). */
 function indexTree(root, index, work) {
     return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree"], work));
-}
-/**
- * Take every gitlink out of a snapshot index (`work`'s GIT_INDEX_FILE). Read and written as data,
- * with no work tree: `ls-files --stage` and `update-index --index-info` compare nothing, so no git
- * starts in a nested repository.
- */
-function dropGitlinks(root, work) {
-    const file = work.GIT_INDEX_FILE;
-    if (!existsSync(file))
-        return;
-    gitlinkFree.get(file, () => stampIndexFile(file), () => {
-        const index = { GIT_INDEX_FILE: file };
-        // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
-        const gitlinks = bgit(root, ["ls-files", "-z", "--stage"], index)
-            .split("\0")
-            .filter((e) => e.startsWith("160000 "));
-        if (gitlinks.length) {
-            const removals = gitlinks.map((e) => `0 ${"0".repeat(e.split(" ")[1].length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
-            bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
-        }
-        return true;
-    });
 }
 function refExists(root, ref) {
     try {
@@ -388,7 +256,7 @@ export function pruneBackups(root, retentionDays, now = new Date()) {
         return 0;
     const cutoff = now.getTime() - retentionDays * 86_400_000;
     const out = bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/", "refs/tips/", "refs/undo/"]);
-    const old = (out ? out.split("\n") : []).filter((ref) => {
+    const old = (out ? out.split(GIT_LINE) : []).filter((ref) => {
         const part = ref.startsWith("refs/tips/") || ref.startsWith("refs/undo/") ? ref.split("/")[2] : ref.split("/").pop().replace(/-\d+$/, "");
         const at = fromStamp(part.replace(/-\d+$/, ""));
         return Number.isFinite(at) && at < cutoff;
@@ -407,13 +275,10 @@ export function pruneBackups(root, retentionDays, now = new Date()) {
     // gc deleted what no ref names: blobs and trees the snapshot indexes may still list for files
     // unchanged since (add skips them by their stat data), so write-tree would fail on them. The
     // indexes start again (the next add of each worktree hashes every file once), and so do the
-    // cached trees. A restore's index (restore-<pid>) is its own run's, and is left to it.
+    // cached trees.
     const indexDir = path.join(backupDir(root), "orchid-index");
-    for (const name of existsSync(indexDir) ? readdirSync(indexDir) : [])
-        if (!name.startsWith("restore-"))
-            rmSync(path.join(indexDir, name), { recursive: true, force: true });
-    for (const cache of [indexTrees, gitlinkFree])
-        cache.forget((index) => index.startsWith(indexDir + path.sep) && !path.basename(index).startsWith("restore-"));
+    rmSync(indexDir, { recursive: true, force: true });
+    indexTrees.forget((index) => index.startsWith(indexDir + path.sep));
     return old.length;
 }
 /** Write a snapshot's files back into `worktree` (made again when it was deleted). Files it lacks are left alone. */
@@ -423,14 +288,14 @@ export function restoreFiles(root, commit, worktree) {
     const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
     bgit(root, ["read-tree", commit], work);
     bgit(root, ["checkout-index", "-a", "-f"], work);
-    return bgit(root, ["ls-files"], work).split("\n").filter(Boolean).length;
+    return bgit(root, ["ls-files"], work).split(GIT_LINE).filter(Boolean).length;
 }
 /** Saved tips of `ref` (refs/heads/x), oldest first, for restoring a rewritten or deleted branch. */
 export function savedTips(root, ref) {
     if (!existsSync(backupDir(root)))
         return [];
     const out = bgit(root, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/tips/"]);
-    return (out ? out.split("\n") : [])
+    return (out ? out.split(GIT_LINE) : [])
         .map((l) => {
         const [commit, saved] = l.split(" ");
         const parts = saved.split("/");
@@ -454,13 +319,12 @@ export function restoreRef(root, ref, commit) {
         const problem = cloneProblem(place);
         if (problem)
             throw new Error(`Not restoring into ${place}: ${problem}.`);
-        // Into the clone, through the one hardened entry (#317): its receive-pack runs no hook, gc or maintenance of the clone's.
-        bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`], {}, undefined, agentRepoGit);
+        bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", RECEIVE_PACK, path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`]);
         return;
     }
-    execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { cwd: root, stdio: "ignore" });
-    execGit(["-C", root, "update-ref", ref, commit], { cwd: root, stdio: "ignore" });
-    execGit(["-C", root, "update-ref", "-d", "refs/orchid/restored"], { cwd: root, stdio: "ignore" });
+    execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { stdio: "ignore" });
+    execGit(["-C", root, "update-ref", ref, commit], { stdio: "ignore" });
+    execGit(["-C", root, "update-ref", "-d", "refs/orchid/restored"], { stdio: "ignore" });
 }
 /** Worktrees backed up so far (their keys). */
 export function snapshotKeys(root) {
@@ -470,14 +334,14 @@ export function snapshotKeys(root) {
     }
     catch {
         const out = existsSync(backupDir(root)) ? bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/"]) : "";
-        return [...new Set((out ? out.split("\n") : []).map((r) => r.split("/")[2]))];
+        return [...new Set((out ? out.split(GIT_LINE) : []).map((r) => r.split("/")[2]))];
     }
 }
 /** What a snapshot holds that its HEAD does not: modified (M), deleted (D) and new, never committed (A). */
 export function snapshotChanges(root, commit) {
     // One git: against its parent, or (--root) every file added when it has none.
     const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "--root", commit]);
-    return (out ? out.split("\n") : []).map((l) => {
+    return (out ? out.split(GIT_LINE) : []).map((l) => {
         const [s, p] = l.split("\t");
         return { path: p, status: (s === "D" ? "D" : s === "A" ? "A" : "M") };
     });
@@ -529,13 +393,13 @@ function cloneTips(root, key, place) {
     catch {
         return {};
     }
-    const lines = listRefs(resolveGitDirs(mirror, true), mirror, ["refs/heads"], () => execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { cwd: root, encoding: "utf8" }).trim());
-    return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref.slice(5)}`, sha]));
+    const lines = listRefs(resolveGitDirs(mirror, true), mirror, ["refs/heads"], () => execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim());
+    return Object.fromEntries((lines ? lines.split(GIT_LINE) : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref.slice(5)}`, sha]));
 }
 /** Every branch and tag tip of the main repository now, and every branch of the agents' clones. */
 export function currentTips(root) {
-    const lines = listRefs(resolveGitDirs(root), root, ["refs/heads", "refs/tags"], () => execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { cwd: root, encoding: "utf8" }).trim());
-    const out = Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
+    const lines = listRefs(resolveGitDirs(root), root, ["refs/heads", "refs/tags"], () => execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim());
+    const out = Object.fromEntries((lines ? lines.split(GIT_LINE) : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
     for (const [key, place] of clonePlaces(root))
         Object.assign(out, cloneTips(root, key, place));
     return out;
@@ -560,14 +424,9 @@ export function currentTips(root) {
  *   mtime, inode and git's own checksum at its end). `add -A` runs whenever ls-files sees a change
  *   and rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
  *   indexes themselves, when pruneBackups lets git delete objects.
- * - `gitlinkFree`: a snapshot index found to hold no gitlink (dropGitlinks), against the same stamp.
- *   Only a write changes what an index holds, and every write changes the stamp; one that dropped
- *   gitlinks rewrote the index while it was read, so that answer is not kept and the next snapshot
- *   reads it again.
  */
 const refLists = new StampCache("for-each-ref listings");
 const indexTrees = new StampCache("snapshot index trees");
-const gitlinkFree = new StampCache("snapshot indexes with no gitlink");
 /** `list()` (a for-each-ref of `prefixes`), or its last answer while no ref file in `dirs` changed; nothing is kept when `dirs` could not be resolved. */
 function listRefs(dirs, repo, prefixes, list) {
     return refLists.get(`${dirs?.common ?? repo}\0${dirs?.gitdir ?? ""}\0${prefixes.join(" ")}`, () => stampRefs(dirs, prefixes), list);

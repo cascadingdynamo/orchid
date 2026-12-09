@@ -4,15 +4,15 @@ import { BACKUP_FAILED } from "../backup/index.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { loadConfig } from "../config.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
-import { changeable, noteable, pollAnswer, recommendationLine, widgetFor } from "../ledger/questions.js";
+import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
-import { discordActor, OWNER, ownerOnlyProblem } from "../authority/index.js";
-import { withOwnerInteraction } from "../authority/applied.js";
+import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authority/index.js";
+import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
@@ -27,6 +27,7 @@ import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
 import { Links, linkingClient } from "./links.js";
+import { recordingClient, recordingNotifier } from "./record.js";
 import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
@@ -40,6 +41,8 @@ import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
 import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes } from "../ledger/agent-images.js";
 import { everyTick } from "../db/ticks.js";
+import { LINE_BREAK } from "../text/lines.js";
+import { SENT_EVENTS } from "../measure/ledger.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
@@ -277,10 +280,15 @@ export class ControlBot {
     archivedAt = 0;
     /** This project's claims among the projects on the server, when several Orchids may share it. */
     scope;
+    /** The push fallback, counted (recordingNotifier). */
+    notifier;
     constructor(client, options) {
         this.options = options;
         if (!options.ownerId)
             throw new Error("ownerId is required");
+        // One event per post and per push, for the owner-load measure (#285 F7).
+        client = recordingClient(client, (via) => this.recordSent(SENT_EVENTS[0], { via }));
+        this.notifier = options.notifier && recordingNotifier(options.notifier, () => this.recordSent(SENT_EVENTS[1], {}));
         const web = options.links ?? projectLinks(options.project.paths.root);
         this.scope = options.projects ? new ProjectScope(options.projects, client, options.project.paths.root, this.projectName) : undefined;
         const events = this.scope ? scopedClient(client, this.scope) : client;
@@ -296,6 +304,15 @@ export class ControlBot {
             taskName: (task) => this.taskName(task),
         }, options.agentImages);
     }
+    /** A record of something sent to the owner; a closed ledger (a late timer after stop) records nothing. */
+    recordSent(kind, payload) {
+        try {
+            this.ledger.logEvent(kind, payload, "discord");
+        }
+        catch {
+            // Counting never fails a post.
+        }
+    }
     showAgentImages() {
         try {
             return loadConfig(this.options.project.paths.root).discord.showAgentImages;
@@ -303,6 +320,15 @@ export class ControlBot {
         catch {
             return true;
         }
+    }
+    /**
+     * Whether a task is blocked with its own open question (an escalation): the question's card in
+     * #inbox is its one notice, so #alerts, the feed and the thread do not repeat it (#285 F6).
+     */
+    escalated(taskId) {
+        if (!taskId || this.ledger.getTask(taskId)?.status !== "blocked")
+            return false;
+        return tasksWithOpenQuestion(this.ledger.listQuestions("open"), (a) => this.ledger.getAgent(a)?.task_id).has(taskId);
     }
     /** Whether finished streams land through PRs that Orchid opens and merges itself. */
     landsItself() {
@@ -438,9 +464,9 @@ export class ControlBot {
             return true;
         }
         catch (err) {
-            if (fallback && this.options.notifier) {
+            if (fallback && this.notifier) {
                 try {
-                    await this.options.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
+                    await this.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
                     console.error(`Discord send to #${this.names[channel]} failed; sent by push instead:`, err.message);
                     return true;
                 }
@@ -895,6 +921,15 @@ export class ControlBot {
             case "worktree.orphan":
                 await this.post("alerts", `Orphan worktree: ${p.path}${p.branch ? ` (${p.branch})` : ""}. No agent owns it. Orchid will not delete it; decide what to do.`);
                 break;
+            case EDIT_RESTORED: {
+                // The check after an edit (src/authority/after-edit.ts) caught a change to the owner's part of a file.
+                const what = p.kind === "purpose" ? "the purpose in ROADMAP.md" : p.kind === "config" ? "your keys in orchid.config.json" : String(p.rel);
+                const by = p.agent ? ` (${String(p.agent)})` : "";
+                await this.post("alerts", p.restored
+                    ? `An agent's ${String(p.tool)}${by} changed ${what} at ${String(p.file)}. Orchid put the file back as it was ${String(p.restored)}${p.saved ? `; the agent's version is in ${String(p.saved)}` : ""}.`
+                    : `An agent's ${String(p.tool)}${by} changed ${what} at ${String(p.file)}, and Orchid has no earlier version to put back. Check the file${p.saved ? `; the agent's version is also in ${String(p.saved)}` : ""}.`);
+                break;
+            }
             case "checkpoint":
                 await this.post("activity", `Checkpoint ${p.id} saved (${p.source === "auto" ? "automatic" : "by the orchestrator"}).`);
                 break;
@@ -933,7 +968,10 @@ export class ControlBot {
             if (text) {
                 // A handoff shows as one line in the stream's thread, and in #activity under the stream's name.
                 await this.streamLine(agent.stream_id, `${agent.kind} ${agent.id} ${text}`);
-                await this.postAsStream(to.status === "failed" || to.status === "stalled" ? "alerts" : "activity", agent, `${agent.id} ${text}`);
+                // A failure that escalated has one notice, its question card (#285 F6).
+                const failure = to.status === "failed" || to.status === "stalled";
+                if (!(failure && this.escalated(agent.task_id)))
+                    await this.postAsStream(failure ? "alerts" : "activity", agent, `${agent.id} ${text}`);
                 return;
             }
         }
@@ -954,7 +992,8 @@ export class ControlBot {
                 await this.post("inbox", `${id} is stalled: it was running but its session is gone.${agent?.worktree_path ? ` Worktree: ${agent.worktree_path}` : ""}`);
                 break;
             case "failed":
-                await this.post("alerts", `${id} failed${summary}`);
+                if (!this.escalated(agent?.task_id))
+                    await this.post("alerts", `${id} failed${summary}`);
                 break;
             case "abandoned":
                 await this.post("alerts", `${id} was abandoned${summary}`);
@@ -1048,6 +1087,9 @@ export class ControlBot {
      * finished and waits to be merged.
      */
     async feedLine(task, status) {
+        // A task blocked with its own open question has one notice: that question's card (#285 F6).
+        if (status === "blocked" && this.escalated(task.id))
+            return;
         const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
         const line = {
             running: `Started ${this.taskName(task)}${where}.`,
@@ -1360,8 +1402,8 @@ export class ControlBot {
             catch (err) {
                 // Mark it so the push goes out once, not on every poll.
                 this.ledger.setQuestionMessage(q.id, "push-fallback");
-                if (this.options.notifier) {
-                    await this.options.notifier.push(`Orchid${this.label}: question #${q.id}`, q.text).catch(() => { });
+                if (this.notifier) {
+                    await this.notifier.push(`Orchid${this.label}: question #${q.id}`, q.text).catch(() => { });
                 }
                 console.error("posting question failed:", err.message);
             }
@@ -1568,7 +1610,7 @@ export class ControlBot {
         finally {
             this.runningActions.delete(q.id);
         }
-        const first = result.output.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
+        const first = result.output.trim().split(LINE_BREAK).filter(Boolean).at(-1)?.slice(0, 300) ?? "";
         this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
         if (result.code === 0) {
             this.ledger.setSetting(`qran:${q.id}`, new Date().toISOString());
@@ -1770,7 +1812,7 @@ export class ControlBot {
                     console.error("archiving task post failed:", err.message);
                 }
             }
-            if (to.status)
+            if (to.status && !(to.status === "blocked" && this.escalated(id)))
                 await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
             return;
         }
@@ -1797,7 +1839,8 @@ export class ControlBot {
         try {
             await this.client.setPostArchived(threadId, false);
             await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
-            await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
+            if (!(to.status === "blocked" && this.escalated(task.id)))
+                await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
             if (to.status === "done" || to.status === "dropped")
                 await this.client.setPostArchived(threadId, true);
         }
@@ -2113,22 +2156,24 @@ export class ControlBot {
             return reply(`${id} is already ${task.status}; nothing changed.`);
         const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}");
         let badge;
+        // The owner's click, recorded like a question answer: their event, tied to the interaction (#285 F7).
         if (action === "promote") {
             this.ledger.updateTask(id, { status: "planned" });
-            this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, "discord");
+            this.ledger.logEvent("task.promoted", { task: id, via: "discord" }, DISCORD_OWNER_LABEL);
             markPromoted(this.ledger, id, "discord");
             badge = "✅ Promoted";
         }
         else if (action === "merge" && card.like) {
             this.ledger.updateTask(id, { status: "dropped" });
-            this.ledger.logEvent("task.merged", { task: id, into: card.like }, "discord");
+            this.ledger.logEvent("task.merged", { task: id, into: card.like, via: "discord" }, DISCORD_OWNER_LABEL);
             badge = `↪️ Merged into ${card.like}`;
         }
         else {
             this.ledger.updateTask(id, { status: "dropped" });
-            this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop" }, "discord");
+            this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop", via: "discord" }, DISCORD_OWNER_LABEL);
             badge = "❌ Dropped";
         }
+        this.ledger.ownerApplied(`inbox:${id}:${action === "merge" && card.like ? "merge" : action === "promote" ? "promote" : "drop"}`);
         this.options.project.snapshot();
         // The card's badge is the confirmation; a reply would only repeat it.
         if (card.message) {
@@ -2242,7 +2287,7 @@ export class ControlBot {
         lines.push(questions.length ? `Open questions: ${questions.map((q) => this.links.message(`#${q.id}`, this.ids.inbox, q.discord_message_id)).join(", ")}.` : "No open questions.");
         const cp = this.ledger.latestCheckpoint();
         if (cp)
-            lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split("\n")[0].slice(0, 200)}`);
+            lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split(LINE_BREAK)[0].slice(0, 200)}`);
         return lines.join("\n");
     }
     /** Whether a channel is one of this project's. */

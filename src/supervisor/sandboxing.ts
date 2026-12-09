@@ -9,6 +9,7 @@ import { lastVerified } from "../authority/real-base.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
@@ -111,7 +112,7 @@ export function snapshotFailed(ledger: Ledger, root: string, place: string, err:
     .sort((x, y) => y[1] - x[1])
     .slice(0, TOLD_PER_PLACE - 1);
   ledger.setSetting(toldKey(place), JSON.stringify({ ...Object.fromEntries(kept), [key]: now }));
-  ledger.logEvent("backup.failure_detail", { place, category, error: String((err as { stderr?: unknown }).stderr ?? "").trim().slice(0, 2000) || err.message.split("\n")[0] }, "hook");
+  ledger.logEvent("backup.failure_detail", { place, category, error: String((err as { stderr?: unknown }).stderr ?? "").trim().slice(0, 2000) || err.message.split(GIT_LINE)[0] }, "hook");
   const cause = CATEGORY_WORDS[category];
   return (
     `Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +

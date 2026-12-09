@@ -27,7 +27,9 @@ of these. On Windows, macOS or without /proc, the variables and the lock decide.
 Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
 tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
 its ledger agent id in front of every command a worker runs (the PreToolUse hook does it, and the
-supervisor's permission callback when the hook is not installed). Only an agent whose
+supervisor's permission callback when the hook is not installed). The hook also holds an Agent
+spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
+`[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
 `ORCHID_ROLE` is exactly `orchestrator` is the orchestrator; an agent with no role or any other
 role is a worker, never more. Independence checks (a verifier
 never verified its own work) use that agent, never the folder it runs in alone, and refuse a
@@ -89,8 +91,11 @@ Only your answers count. An agent's `orchid question answer` is refused, the led
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own
 name: `--agent` with one of Orchid's tags (`selfcheck:`, `closecheck:`, `plan:`, `landing:`,
-`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused, and an
-agent's question never rewrites one of Orchid's by restating it or sharing its subject.
+`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
+own name is never such a tag or a reserved name (`supervisor`, `owner`, `orchid`, `hook`,
+`github`, `daemon`): `ORCHID_ACTOR` set to one falls back to the plain `orchestrator` or `worker`,
+and `orchid agent register --id` refuses one. Orchid's tags come only from Orchid itself. An agent's question never
+rewrites one of Orchid's by restating it or sharing its subject.
 
 ## Files no agent edits
 
@@ -376,6 +381,26 @@ put back afterwards is that tree's text.
 This also catches you: if you edit the owner keys of orchid.config.json or Claude Code's settings
 by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the change in Discord.
 
+## The check after an edit
+
+The check before an edit predicts what Claude Code's Edit will do to a protected file, and a
+prediction can be wrong (Edit with an empty `new_string` also removes the line break after the
+match, which once let two allowed edits join a forged purpose marker). So the prediction is a first
+filter, and the control is the file on disk (#317). Before an edit the hook lets through to a
+protected file, Orchid keeps the file's text in the ledger; after the edit (the PostToolUse hook, for
+Edit, Write, MultiEdit and NotebookEdit) it reads the file again. When the protected part changed (the
+purpose, the owner's config keys, or a wholly protected file), the file goes back to the text kept
+before the edit, the agent's version is saved under `.orchid/restored/`, the agent is told, and you
+get an alert. With nothing kept (the hook before did not run), the reference is the file at the
+checkout's HEAD, and for ROADMAP.md in the main checkout also the purpose you set. A wholly protected
+file with no commit to go back to is reported, not put back (src/authority/after-edit.ts). An edit
+of a protected file too big to keep a copy of (over 4 MB) is refused before it runs.
+
+The check needs the post-tool-use hook for the edit tools. A project set up with an older Orchid may
+lack it in `.claude/settings.json`: `orchid doctor` fails and names the missing hook, `orchid update`
+says so, and `orchid init` adds it (keeping your own hooks). Orchid's plugin runs its copy of a hook
+whenever the settings lack that group (src/hooks/hook-set.ts).
+
 ## At a glance
 
 | What | Enforced (refused before it runs) | Detected and put back | The limit |
@@ -383,6 +408,7 @@ by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the 
 | Owner-only commands from an agent | Yes, by variables, and on Linux by process tree and service | `owner.action` events the daemon did not run | An agent that leaves the tree and the service (`systemd-run --user`, a double fork) and forges the lock is only detected |
 | Your answers | Only you answer; gates read only your answers | Changed answers, and answers acted on that you never gave | A gate may act in the seconds before the check |
 | Idle, purpose, goals, config owner keys, Claude Code settings | Agents' edits and shell writes | Any change the daemon did not make | Same window |
+| A protected file an Edit changed past the check before it | The check before the edit | Read after every edit and put back, with an alert | Needs Orchid's hooks installed |
 | Git running programs, or writing the main checkout | Options, subcommands and config keys above | | A program an agent may run (node, python) can run git itself |
 | Protected files on a branch | Held for your yes before landing | | |
 | The lock | | Put back within seconds, with an alert | |

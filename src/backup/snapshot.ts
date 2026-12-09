@@ -2,6 +2,7 @@ import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirr
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { GIT_LINE } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "./stamp-cache.js";
 
 /**
@@ -192,7 +193,7 @@ export function latestSnapshots(root: string, before = Infinity, key?: string): 
   const out = new Map<string, LatestSnapshot>();
   if (!existsSync(backupDir(root))) return out;
   const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
-  for (const l of lines ? lines.split("\n") : []) {
+  for (const l of lines ? lines.split(GIT_LINE) : []) {
     const [commit, tree, ref] = l.split(" ");
     const parts = ref!.split("/");
     const at = fromStamp(parts.at(-1)!.replace(/-\d+$/, ""));
@@ -332,7 +333,7 @@ export function snapshotWorktree(root: string, worktree: string, options: Snapsh
         writeFileSync(failsFile, String(n));
         throw err;
       }
-      options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String((err as Error).message).split("\n")[0]}`);
+      options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String((err as Error).message).split(GIT_LINE)[0]}`);
       ({ tree, skipped } = remake());
     } else {
       throw err;
@@ -434,7 +435,7 @@ export function pruneBackups(root: string, retentionDays: number, now = new Date
   if (!existsSync(backupDir(root))) return 0;
   const cutoff = now.getTime() - retentionDays * 86_400_000;
   const out = bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/", "refs/tips/", "refs/undo/"]);
-  const old = (out ? out.split("\n") : []).filter((ref) => {
+  const old = (out ? out.split(GIT_LINE) : []).filter((ref) => {
     const part = ref.startsWith("refs/tips/") || ref.startsWith("refs/undo/") ? ref.split("/")[2]! : ref.split("/").pop()!.replace(/-\d+$/, "");
     const at = fromStamp(part.replace(/-\d+$/, ""));
     return Number.isFinite(at) && at < cutoff;
@@ -465,14 +466,14 @@ export function restoreFiles(root: string, commit: string, worktree: string): nu
   const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
   bgit(root, ["read-tree", commit], work);
   bgit(root, ["checkout-index", "-a", "-f"], work);
-  return bgit(root, ["ls-files"], work).split("\n").filter(Boolean).length;
+  return bgit(root, ["ls-files"], work).split(GIT_LINE).filter(Boolean).length;
 }
 
 /** Saved tips of `ref` (refs/heads/x), oldest first, for restoring a rewritten or deleted branch. */
 export function savedTips(root: string, ref: string): { at: number; commit: string; saved: string }[] {
   if (!existsSync(backupDir(root))) return [];
   const out = bgit(root, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/tips/"]);
-  return (out ? out.split("\n") : [])
+  return (out ? out.split(GIT_LINE) : [])
     .map((l) => {
       const [commit, saved] = l.split(" ");
       const parts = saved!.split("/");
@@ -511,7 +512,7 @@ export function snapshotKeys(root: string): string[] {
     return readdirSync(dir);
   } catch {
     const out = existsSync(backupDir(root)) ? bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/"]) : "";
-    return [...new Set((out ? out.split("\n") : []).map((r) => r.split("/")[2]!))];
+    return [...new Set((out ? out.split(GIT_LINE) : []).map((r) => r.split("/")[2]!))];
   }
 }
 
@@ -519,7 +520,7 @@ export function snapshotKeys(root: string): string[] {
 export function snapshotChanges(root: string, commit: string): { path: string; status: "M" | "D" | "A" }[] {
   // One git: against its parent, or (--root) every file added when it has none.
   const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "--root", commit]);
-  return (out ? out.split("\n") : []).map((l) => {
+  return (out ? out.split(GIT_LINE) : []).map((l) => {
     const [s, p] = l.split("\t");
     return { path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A" };
   });
@@ -569,13 +570,13 @@ function cloneTips(root: string, key: string, place: string): Record<string, str
     return {};
   }
   const lines = listRefs(resolveGitDirs(mirror, true), mirror, ["refs/heads"], () => execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { cwd: root, encoding: "utf8" }).trim());
-  return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref!.slice(5)}`, sha!]));
+  return Object.fromEntries((lines ? lines.split(GIT_LINE) : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref!.slice(5)}`, sha!]));
 }
 
 /** Every branch and tag tip of the main repository now, and every branch of the agents' clones. */
 export function currentTips(root: string): Record<string, string> {
   const lines = listRefs(resolveGitDirs(root), root, ["refs/heads", "refs/tags"], () => execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { cwd: root, encoding: "utf8" }).trim());
-  const out: Record<string, string> = Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref!, sha!]));
+  const out: Record<string, string> = Object.fromEntries((lines ? lines.split(GIT_LINE) : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref!, sha!]));
   for (const [key, place] of clonePlaces(root)) Object.assign(out, cloneTips(root, key, place));
   return out;
 }
