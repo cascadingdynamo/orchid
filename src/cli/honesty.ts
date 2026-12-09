@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import type { Command } from "commander";
 import path from "node:path";
-import { actor, agentPath } from "../authority/index.js";
+import { agentPath, callerOf } from "../authority/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
 import { gitState } from "../git/worktrees.js";
@@ -29,12 +29,12 @@ interface Ctx {
   fail: () => void;
 }
 
-/** Who runs the command: a worker is named by its session or worktree, so independence holds. */
-const callerHere = (deps: CliDeps, p?: Project) =>
-  actor(deps.env, p ? { agents: () => p.ledger.listAgents(), root: p.paths.root, cwd: deps.cwd } : {});
+/** Who runs the command (callerOf): a worker is named by its binding, its session record or its worktree, so independence holds. */
+const callerHere = (deps: CliDeps, _p?: Project) => callerOf(deps);
+/** The label the command's records carry: the caller's id, or "cli" for the owner's own terminal. */
 const actorOf = (deps: CliDeps, p?: Project) => {
   const who = callerHere(deps, p);
-  return who.kind === "owner" && !deps.env.ORCHID_ACTOR ? "cli" : who.id;
+  return who.kind === "owner" && who.id === "owner" ? "cli" : who.id;
 };
 
 /** Work for fresh agents that `orchid next` mentions beside its answer: verifiers and blind reviewers. */

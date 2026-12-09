@@ -173,8 +173,11 @@ describe("every task names what it serves", () => {
     const red = (await ciSync(repo, ["--stream", "s1", "--sha", sha], on)).run!;
     const fixed = await orchid(repo, ["task", "add", "F1", "Parser rejects empty input", "--serves", `bug:run:${red.id}`], on);
     expect(fixed.err).toContain(`F1 is planned work for the goal "M3": it fixes a failure in P1's work (${ciFailed(sha, red.id)}). The owner gets a notice and can drop it.`);
-    // --lane fix is the agent's own word: without proof it waits for Promote, whatever goal it cites.
-    await orchid(repo, ["task", "add", "F2", "Parser edge cases", "--serves", "goal:M3", "--lane", "fix"], on);
+    // --lane fix is the agent's own word, and the task is not a fix by what it is: refused (#315).
+    const chosen = await orchid(repo, ["task", "add", "F2", "Parser edge cases", "--serves", "goal:M3", "--lane", "fix"], on);
+    expect(chosen.err).toMatch(/takes its lane from what it is/);
+    // Without proof it waits for Promote, whatever goal it cites.
+    await orchid(repo, ["task", "add", "F2", "Parser edge cases", "--serves", "goal:M3"], on);
     // Proof, but not a plain fix: a spike still waits.
     await orchid(repo, ["task", "add", "F4", "Try a faster parser", "--serves", `bug:run:${red.id}`, "--kind", "spike"], on);
     const l = ledgerOf(repo);

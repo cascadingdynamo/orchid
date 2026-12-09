@@ -1,5 +1,5 @@
 import { tryReal } from "../authority/real-path.js";
-import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
+import { agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
@@ -253,7 +253,7 @@ function reachable(context, config) {
     const project = context.root ? agentReach(context.root, projectWritable(context.root, extraWrite)) : extraWrite.map((p) => expandHome(p));
     return [...project, context.worktree, context.cwd].filter((p) => !!p);
 }
-const READERS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead"]);
+const READERS = READ_TOOLS;
 export function decidePermission(tool, input, context, config) {
     const worker = Boolean(context.agentId);
     const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
@@ -272,6 +272,10 @@ export function decidePermission(tool, input, context, config) {
         const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env, reachable(context, config)) : undefined;
         if (hit)
             return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
+        // Other processes' environments hold their session keys and secrets: no read tool goes there.
+        const proc = readToolProcessProblem(tool, input, context.cwd ?? context.root ?? process.cwd());
+        if (proc)
+            return { allow: false, reason: proc };
     }
     if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool))
         return { allow: true };

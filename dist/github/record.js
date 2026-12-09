@@ -115,7 +115,7 @@ function lastPassingRun(ledger, taskId) {
 export async function syncGitHub(ledger, config, source, options = {}) {
     const gh = config.github;
     const label = gh.label ?? "orchid";
-    const pulled = await syncIssues(ledger, source, label);
+    const pulled = await syncIssues(ledger, source, label, config.lanes);
     const links = options.links ?? forgeLinks("github", gh.repo);
     const r = { ...pulled, created: [], linked: [], unverified: [], waiting: [], unchecked: [], regressed: [], closedIssues: [], reopened: [], milestones: [], epics: [], boardItems: 0, prLinks: [], skipped: [] };
     // Degrade, don't fail: without write access only the intake runs, and without the project

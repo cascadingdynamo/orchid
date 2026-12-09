@@ -3,7 +3,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
 import { assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
-import { AGENT_MARKERS } from "./actor.js";
+import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
@@ -671,7 +671,7 @@ const DECLARES = new Set(["declare", "typeset", "local"]);
 /** One command as the walk sees it; `dynamic` marks the words that hold an expansion. */
 function commandProblem(words, at, scope, dynamic) {
     const env = Object.keys(at.env);
-    const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === "ORCHID_ACTOR");
+    const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === OWNER_LABEL_VAR || k === SESSION_KEY_VAR);
     if (marker)
         return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
     const name = commandName(words[0] ?? "");
