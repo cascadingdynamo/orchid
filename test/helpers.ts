@@ -16,7 +16,17 @@ import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 const cleanups: (() => void | Promise<void>)[] = [];
 // Timed against the test's own budget (hookBudget), not vitest's per-hook timeout, which cannot
 // follow a test's stated budget: a test that builds a large tree may take as long to remove it.
-afterEach((ctx) => withinBudget(() => runCleanups(cleanups), hookBudget(ctx.task.timeout), "The cleanup after this test"), 0);
+afterEach((ctx) => runOwnCleanups(cleanups, hookBudget(ctx.task.timeout)), 0);
+
+/**
+ * Run this test's cleanups within `limit` ms. The list is taken and emptied first, so each hook owns
+ * only its own cleanups: a timeout does not cancel a slow cleanup, and one that finishes late must
+ * never pop the shared list and remove the next test's folders while that test runs.
+ */
+export function runOwnCleanups(list: (() => void | Promise<void>)[], limit: number): Promise<void> {
+  const mine = list.splice(0);
+  return withinBudget(() => runCleanups(mine), limit, "The cleanup after this test");
+}
 
 /**
  * Run and empty `list`, last registered first. Every cleanup runs even when one throws, so one

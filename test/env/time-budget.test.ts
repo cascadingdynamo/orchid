@@ -82,7 +82,7 @@ describe("the suite's time budget (#218, #336)", () => {
     };
     await expect(withinBudget(busy, 10, "Synchronous work")).rejects.toThrow(/Synchronous work took longer/);
     // test/helpers.ts's cleanup hook is the one timed this way, with no fixed vitest hook timeout.
-    expect(readFileSync(path.join(testDir, "helpers.ts"), "utf8")).toMatch(/afterEach\(\(ctx\) => withinBudget\(\(\) => runCleanups\(cleanups\), hookBudget\(ctx\.task\.timeout\)/);
+    expect(readFileSync(path.join(testDir, "helpers.ts"), "utf8")).toMatch(/afterEach\(\(ctx\) => runOwnCleanups\(cleanups, hookBudget\(ctx\.task\.timeout\)\), 0\)/);
   });
 
   // The guard itself, live, where it fails a test: this test states a budget and uses 80% of it.
