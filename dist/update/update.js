@@ -6,11 +6,24 @@ import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { programPath } from "../fs/program.js";
 export const realShell = {
     run(cmd, args, cwd, env) {
         const options = { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
-        // git goes through the one safe runner (src/git/daemon-git.ts), like every git Orchid starts.
-        const r = cmd === "git" ? spawnGit(args, options) : spawnSync(cmd, args, options);
+        // git goes through the one safe runner (src/git/daemon-git.ts), like every git Orchid starts;
+        // anything else by its absolute path (src/fs/program.ts), never one found in `cwd` (#237).
+        if (cmd === "git") {
+            const r = spawnGit(args, options);
+            return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
+        }
+        let program;
+        try {
+            program = programPath(cmd);
+        }
+        catch (err) {
+            return { code: 1, stdout: "", stderr: err.message };
+        }
+        const r = spawnSync(program, args, options);
         return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
     },
 };

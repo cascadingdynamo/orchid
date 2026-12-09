@@ -72,7 +72,7 @@ export function syncClaudeAttribution(root: string, a: Pick<AttributionConfig, "
   const before = readJson(file);
   const after = applyClaudeAttribution(before, a);
   if (JSON.stringify(after) === JSON.stringify(before)) return false;
-  writeProtected(file, JSON.stringify(after, null, 2) + "\n");
+  writeProtected(file, JSON.stringify(after, null, 2) + "\n", root);
   return true;
 }
 

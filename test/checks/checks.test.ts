@@ -73,14 +73,15 @@ describe("pattern rules", () => {
     expect(editedLines("MultiEdit", { edits: [{ new_string: "a\nb" }] })).toEqual([{ line: 0, text: "a" }, { line: 0, text: "b" }]);
   });
 
-  it("see every added line after a line holding a lone CR (git keeps it inside the line, so `\\r+++ x` is no file header)", () => {
+  it("see every added line after a line holding a lone CR, split there as the edit hook splits it (`\\r+++ x` is no file header; #341)", () => {
     const r = repo({});
     write(r, "a.ts", 'const ok = 1;\r+++ x\nconsole.log("forbidden");\n');
     git(r, "add", ".");
     git(r, "commit", "-q", "-m", "add");
     const added = addedLines(r, "main").added.get("a.ts") ?? [];
     expect(added.map((l) => [l.line, l.text])).toEqual([
-      [1, "const ok = 1;\r+++ x"],
+      [1, "const ok = 1;"],
+      [1, "+++ x"],
       [2, 'console.log("forbidden");'],
     ]);
     const rule = { id: "no-console", pattern: "console\\.log", message: "No console.log." };

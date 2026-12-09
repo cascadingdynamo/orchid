@@ -385,7 +385,7 @@ export function applyAdopt(root: string): { copied: string[]; kept: string[]; se
       kept.push(rel);
       continue;
     }
-    if (rel === CONFIG_FILE) writeProtected(to, readFileSync(from, "utf8"));
+    if (rel === CONFIG_FILE) writeProtected(to, readFileSync(from, "utf8"), root);
     else {
       mkdirSync(path.dirname(to), { recursive: true });
       copyFileSync(from, to);

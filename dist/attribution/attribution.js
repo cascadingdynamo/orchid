@@ -53,7 +53,7 @@ export function syncClaudeAttribution(root, a) {
     const after = applyClaudeAttribution(before, a);
     if (JSON.stringify(after) === JSON.stringify(before))
         return false;
-    writeProtected(file, JSON.stringify(after, null, 2) + "\n");
+    writeProtected(file, JSON.stringify(after, null, 2) + "\n", root);
     return true;
 }
 /** Why the project's .claude/settings.json does not match `attribution.claude`, or undefined. */

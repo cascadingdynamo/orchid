@@ -38,6 +38,8 @@ export const SECURITY_CODE: SecurityCode[] = [
   { code: ["src/docs/docs-config.ts", "src/docs/review-coverage.ts"], why: "the review field's meaning, and this list" },
   { code: ["src/release/**", "src/cli/release.ts"], why: "releases: taking over a release, tagging and publishing" },
   { code: ["src/fs/identity.ts"], why: "which file a name is (device and inode), behind protected-file and snapshot comparisons" },
+  { code: ["src/fs/program.ts"], why: "the one resolver that names every program Orchid starts by its absolute path, so none is found in an agent's working folder" },
+  { code: ["src/fs/daemon-write.ts"], why: "the one way the daemon writes where agents could leave a link: an agent's place and the protected files" },
   { code: ["src/setup/private-file.ts", "src/setup/env.ts", "src/setup/user-paths.ts"], why: "the secrets file and Orchid's private files, and the home paths the sandbox keeps agents out of" },
   { code: ["src/dashboard-access.ts", "src/dashboard-link.ts"], why: "who may use the dashboard: the access key, sessions and the one-time link" },
   { code: ["src/ledger/agent-images.ts", "src/ledger/images.ts", "src/ledger/artifacts.ts", "src/ledger/artifact-scan.ts", "src/ledger/artifact-scan-child.ts", "src/ledger/artifact-scan-worker.ts", "src/ledger/embedded.ts", "src/ledger/scan-budget.ts"], why: "the share check: which files and pictures may leave the machine, and the secrets found in them" },
@@ -81,6 +83,8 @@ export const GATE_PRIMITIVES: GatePrimitive[] = [
   { module: "src/git/remote-url.ts", names: ["judgeUrl", "urlAccepted", "judgeRewrite", "judgeRemoteName"], why: "whether a remote, a URL rewrite or a remote name is local or may be reached" },
   { module: "src/authority/git-repo.ts", names: ["discoveredRepoProblem", "namedRepoProblem"], why: "refuses git in a repository planted outside the agent's own checkout" },
   { module: "src/authority/sandbox.ts", via: ["src/authority/index.ts"], names: ["sandboxPlan"], why: "the OS sandbox plan an agent starts under" },
+  { module: "src/fs/program.ts", names: ["programPath", "tryProgramPath"], why: "which program file Orchid starts for a name: never one found in an agent's working folder or a relative PATH entry" },
+  { module: "src/fs/daemon-write.ts", names: ["replaceFile", "safeFolder", "removeName"], why: "the daemon's writes where agents could leave a link: never through one" },
 ];
 
 /** A comparison with the owner's Discord id, wherever it is written. */
