@@ -1,11 +1,12 @@
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
-import { mayHave } from "../shell/options.js";
+import { mayHave, surelyHas } from "../shell/options.js";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { pathKey } from "./real-path.js";
-import { programWrites, WRITERS, type Arg } from "./writes.js";
+import { programWrites, WRITERS, type Arg, type Written } from "./writes.js";
 
 /**
  * THE RULE for a line that changes the disk it is judged by (#226 round 15, #317 class 1). The
@@ -26,8 +27,19 @@ import { programWrites, WRITERS, type Arg } from "./writes.js";
  *   every judgment of p that read the disk falls back to the one that doesn't: a glob is judged by
  *   its pattern, a copy's target both as its name and as `<target>/<name>`, and a path both where
  *   its links lead now and as written (links are no proof of safety).
+ *   `relinked(p)` is the same less what mkdir and touch only make (round 16): they make no link and
+ *   put nothing under a name, so a path is judged as written past its links only where it holds.
  * - `linkedAt(p)`: another command may make a link at p or a folder above it (for a whole tree,
- *   under it too). No judgment can follow a link that is not there yet, so the write is refused.
+ *   under it too). No judgment can follow a link that is not there yet, so the write is refused. A
+ *   read is judged where the link leads when ln's target is written out (`through`, round 16), and
+ *   a copy or move of plain files makes no link (round 16).
+ *
+ * What a command whose names Orchid can't tell (npm, make, python, a script) does NOT count as: a
+ * link maker. Its effect is `anywhere` (it disturbs every path), never `linksAnywhere`, so `python3 -c
+ * 'os.symlink(".claude", "d")'; cp evil d/settings.json` is not refused here. That is no worse than
+ * the same program writing .claude/settings.json itself, which no line rule can see either; the OS
+ * sandbox is the control for both (#337, round 16 F-1). Only a line Orchid can't read at all is read
+ * as making links anywhere.
  *
  * Both checkers use this: the hook (bash.ts) for every write and the callback
  * (src/supervisor/permissions.ts) for its redirects and its reads.
@@ -41,6 +53,14 @@ interface Name {
   broad: boolean;
 }
 
+/** A link a command may make: its name, and where it leads when Orchid can tell (ln with a target written out). */
+interface Link {
+  name: Name;
+  /** The link's path, absolute, and the path it leads to: a read through it is judged there too (round 16). */
+  at?: string;
+  to?: string;
+}
+
 /** What one command (or redirect) may do to the disk. */
 interface Effect {
   /** Names Orchid can't tell: it may change anything. */
@@ -48,7 +68,14 @@ interface Effect {
   names: Name[];
   /** A link maker whose names Orchid can't tell: a link may be anywhere. */
   linksAnywhere: boolean;
-  links: Name[];
+  links: Link[];
+  /** Names it only makes (mkdir, touch): never a link, and nothing under them changes. */
+  makes?: boolean;
+  /**
+   * A copy or move makes its links only by copying links (round 16): when every source is a plain file
+   * now, these are the sources, and `links` count only where another command of the line may change one.
+   */
+  linksIfChanged?: Name[];
 }
 
 /** What the other commands of the line may do, for judging one command. */
@@ -57,10 +84,24 @@ export interface DiskView {
   disturbed(abs: string): boolean;
   /** Another command may make a link at `abs` or a folder above it (`tree`: or under it). */
   linkedAt(abs: string, tree?: boolean): boolean;
+  /**
+   * Another command may change where `abs` leads, or what is under it (round 16): `disturbed`, less a
+   * folder or empty file mkdir or touch only makes, which is no link and holds nothing new. A path is
+   * judged as written, links not followed, only where this holds.
+   */
+  relinked(abs: string): boolean;
+  /**
+   * For a read (round 16): where `abs` leads through each link another command may make at it or
+   * above it (`tree`: or under it), or undefined for a link Orchid can't follow. Empty: none.
+   * `whole`: the link lies under `abs`, so everything at its target is read.
+   */
+  through(abs: string, tree?: boolean): ({ path: string; whole: boolean } | undefined)[];
+  /** The other commands of the line that may change the disk, as written, for a refusal to name. */
+  changers: string[];
 }
 
 /** Nothing else on the line changes the disk. */
-export const STEADY: DiskView = { disturbed: () => false, linkedAt: () => false };
+export const STEADY: DiskView = { disturbed: () => false, linkedAt: () => false, relinked: () => false, through: () => [], changers: [] };
 
 const NONE: Effect = { anywhere: false, names: [], linksAnywhere: false, links: [] };
 const ANYWHERE: Effect = { anywhere: true, names: [], linksAnywhere: false, links: [] };
@@ -124,22 +165,73 @@ export function diskEffect(words: string[], dir: string, dynamic: boolean[] = []
   if (SHELLS.has(name)) return !sources.slice(1).some((x) => mayExpand(x)) && words.slice(1).some((w) => /^-[a-z]*c[a-z]*$/.test(w)) ? NONE : ANYWHERE;
   if (readOnlyProblem([name, ...words.slice(1)], sources) === undefined) return NONE;
   const args = argsOf(words, dynamic, sources);
-  let written: Arg[];
+  let written: Written[];
   // Every word that may be a name: one bash may turn into an option counts as a name too.
-  if (name === "mkdir" || name === "touch") written = args.filter((a) => a.made || mayExpand(a.source) || !a.text.startsWith("-"));
+  const makes = name === "mkdir" || name === "touch";
+  if (makes) written = args.filter((a) => a.made || mayExpand(a.source) || !a.text.startsWith("-"));
   else if (Object.hasOwn(WRITERS, name) && !NAMES_UNKNOWN.has(name)) {
     const w = programWrites(name, args);
     if (typeof w === "string") return ANYWHERE;
     written = w;
   } else return ANYWHERE;
   const names: Name[] = [];
+  const landed: Name[] = [];
   for (const a of written) {
-    const n = nameOf(a, dir);
-    if (n === undefined) return ANYWHERE;
+    const found = nameOf(a, dir);
+    if (found === undefined) return ANYWHERE;
+    // A folder another's contents land in (`cp -R dist/. out/`) changes under it: anything there, as a glob's names.
+    const n = a.contents ? found.map((x) => ({ ...x, broad: true })) : found;
     names.push(...n);
+    const target = a.lands === undefined && !a.contents;
+    // mv's own sources are removed, not made; a target only folders' contents land in is a folder, no link.
+    if (target && name === "mv" && a.unlessFolder === undefined && a.tree === undefined && a.treeIf === undefined) continue;
+    if (target && !written.some((w) => w.lands)) continue;
+    landed.push(...n);
   }
   const linker = name === "ln" || name === "mv" || name === "rsync" || (name === "cp" && mayHave("cp", args, CP_LINKS));
-  return { anywhere: false, names, linksAnywhere: false, links: linker ? names : [] };
+  if (!linker) return { anywhere: false, names, linksAnywhere: false, links: [], ...(makes ? { makes } : {}) };
+  if (name === "ln") return { anywhere: false, names, linksAnywhere: false, links: lnLinks(written, args, dir) };
+  // cp, mv and rsync make a link only by copying one, or a folder that may hold one (round 16:
+  // `mv a.md b.md && cp b.md c.md` reads no link). A source that is a plain file now is no link unless
+  // another command of the line may change it, which the line decides (LineDisk).
+  const moved = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+  const plain = moved.length > 0 && moved.every((src) => plainFile(src, dir));
+  const sourceNames = plain ? moved.flatMap((src) => nameOf(src, dir) ?? []) : [];
+  return { anywhere: false, names, linksAnywhere: false, links: landed.map((name) => ({ name })), ...(plain ? { linksIfChanged: sourceNames } : {}) };
+}
+
+/**
+ * The links ln makes, each with where it leads when the target is written out (round 16: `ln -s dist d
+ * && ls d` reads dist). A symbolic link's target is read from the link's own folder (with -r, from
+ * where ln runs); a hard link is the file named. Undefined where Orchid can't tell: a target bash may
+ * rewrite, more than one, or options whose reading differs.
+ */
+function lnLinks(written: Written[], args: Arg[], dir: string): Link[] {
+  const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
+  const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
+  const relative = surelyHas("ln", args, ["-r", "--relative"]);
+  const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+  const sources = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+  return written.flatMap((w) => {
+    const names = nameOf(w, dir) ?? [];
+    const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
+    const at = w.made || mayExpand(w.source) ? UNKNOWN : expandPath(dir, w.text);
+    const target = !known || source === undefined || source.made || mayExpand(source.source) || at === UNKNOWN ? UNKNOWN : expandPath(symbolic && !relative ? path.dirname(at) : dir, source.text);
+    return names.map((name) => (target === UNKNOWN || names.length !== 1 ? { name } : { name, at, to: target }));
+  });
+}
+
+/** Whether a source word names a plain file now, no link and no folder: one bash leaves as written, placed. */
+function plainFile(word: Arg, dir: string): boolean {
+  if (word.made || mayExpand(word.source) || dir === UNKNOWN) return false;
+  const p = expandPath(dir, word.text);
+  if (p === UNKNOWN) return false;
+  try {
+    const st = lstatSync(p);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 /** A redirect's effect: the file it writes (never a link: bash writes through one that is there). */
@@ -154,6 +246,11 @@ function under(inner: string[], outer: string[]): boolean {
   return outer.length <= inner.length && outer.every((s, i) => s === inner[i]);
 }
 
+function sameName(a: Name, b: Name): boolean {
+  const eq = (x: string[], y: string[]) => x.length === y.length && x.every((s, i) => s === y[i]);
+  return eq(a.raw, b.raw) || eq(a.norm, b.norm);
+}
+
 function related(a: Name, b: Name, either: boolean): boolean {
   const forms = (n: Name) => [n.raw, n.norm];
   return forms(a).some((x) => forms(b).some((y) => under(x, y) || (either && under(y, x))));
@@ -165,29 +262,29 @@ function related(a: Name, b: Name, either: boolean): boolean {
  */
 export class LineDisk {
   /** Per event of the walk (a visit or a redirect): its command's number and effect. */
-  private readonly events: { group: number; effect: Effect }[] = [];
+  private readonly events: { group: number; effect: Effect; text: string }[] = [];
 
   constructor(command: string, cwd: string, options: { cdpath?: boolean } = {}) {
     let group = -1;
     let last: Where | undefined;
-    const add = (effect: Effect, at: Where | undefined) => {
+    const add = (effect: Effect, at: Where | undefined, text: string) => {
       // Every view of one command (`env cp ...` and `cp ...`) shares its Where: one command.
       if (at === undefined || at !== last) group++;
       last = at;
-      this.events.push({ group, effect });
+      this.events.push({ group, effect, text });
     };
     try {
       walkCommands<true>(
         command,
         cwd,
         (words, at, _depth, dynamic, _patterns, sources) => {
-          add(diskEffect(words, at.dir, dynamic, sources), at);
+          add(diskEffect(words, at.dir, dynamic, sources), at, words.join(" ").slice(0, 80));
           return undefined;
         },
         () => undefined as unknown as true,
         0,
         (r, at) => {
-          add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir), undefined);
+          add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir), undefined, `${r.op} ${r.target.text}`);
           return undefined;
         },
         undefined,
@@ -195,7 +292,14 @@ export class LineDisk {
       );
     } catch {
       // A line the walk can't read: everything may change (the checkers refuse it anyway).
-      this.events.push({ group: -2, effect: { ...ANYWHERE, linksAnywhere: true } });
+      this.events.push({ group: -2, effect: { ...ANYWHERE, linksAnywhere: true }, text: "" });
+    }
+    // A copy of plain files makes links only where another command may change a source first.
+    for (const e of this.events) {
+      const sources = e.effect.linksIfChanged;
+      if (!sources) continue;
+      const changed = this.events.some((o) => o.group !== e.group && (o.effect.anywhere || o.effect.names.some((m) => sources.some((n) => related(n, m, true)))));
+      if (!changed) e.effect = { ...e.effect, links: [] };
     }
   }
 
@@ -209,15 +313,41 @@ export class LineDisk {
     const effects = this.events.filter((e) => e.group !== group).map((e) => e.effect);
     if (!effects.some((e) => e.anywhere || e.names.length || e.linksAnywhere)) return STEADY;
     const name = (abs: string): Name | undefined => (abs === UNKNOWN ? undefined : { raw: segs(abs), norm: segs(path.resolve(abs)), broad: false });
+    const through = (abs: string, tree = false) => {
+      const n = name(abs);
+      const out: ({ path: string; whole: boolean } | undefined)[] = [];
+      for (const e of effects) {
+        if (e.linksAnywhere) out.push(undefined);
+        for (const l of e.links) {
+          if (n !== undefined && !related(n, l.name, tree || l.name.broad)) continue;
+          // A glob's or a folder's contents are under the folder, never the folder itself: read alone, it is no link.
+          if (n !== undefined && l.name.broad && !tree && sameName(n, l.name)) continue;
+          if (n === undefined || l.at === undefined || l.to === undefined) {
+            out.push(undefined);
+            continue;
+          }
+          // Through it (`d/x` with d a link to dist is dist/x), or, for a link under a folder read whole, all of its target.
+          const rel = path.relative(path.resolve(l.at), path.resolve(abs));
+          if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) out.push({ path: path.join(l.to, rel), whole: false });
+          else if (tree || l.name.broad) out.push({ path: l.to, whole: true });
+          else out.push(undefined);
+        }
+      }
+      return out;
+    };
     return {
       disturbed: (abs) => {
         const n = name(abs);
         return n === undefined || effects.some((e) => e.anywhere || e.names.some((m) => related(n, m, true)));
       },
-      linkedAt: (abs, tree = false) => {
+      relinked: (abs) => {
         const n = name(abs);
-        return effects.some((e) => e.linksAnywhere || (n !== undefined && e.links.some((m) => related(n, m, tree || m.broad))));
+        // mkdir and touch make a folder or an empty file, or leave one there as it is: no link, nothing new under it.
+        return n === undefined || effects.some((e) => e.anywhere || (!e.makes && e.names.some((m) => related(n, m, true))));
       },
+      linkedAt: (abs, tree = false) => through(abs, tree).length > 0,
+      through,
+      changers: [...new Set(this.events.filter((e) => e.group !== group && (e.effect.anywhere || e.effect.names.length > 0)).map((e) => e.text).filter((t) => t !== ""))],
     };
   }
 

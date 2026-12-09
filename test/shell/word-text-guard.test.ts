@@ -363,9 +363,18 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // Round 15: the same-line disk rule and the per-process links.
   ...([
     ["authority/bash.ts", 'if (rel.startsWith("..") || path.isAbsolute(rel)) continue;'],
-    ["authority/real-path.ts", 'if (s[0] === "dev" && s[1] === "fd") rest = 2;'],
-    ["authority/real-path.ts", 'else if (s[0] === "proc" && s[1] !== undefined) {'],
+    // Round 16: a placed path's parts, as processPath and LineDisk.through read them.
+    ["authority/real-path.ts", 'if (s[0] === "dev") return s[1] === "fd" || (use === "write" && s[1] === "stdin");'],
+    ["authority/real-path.ts", 'if (use === "write" ? WRITE_STREAMS.test(text) : STREAMS.test(text)) return false;'],
+    ["authority/line-disk.ts", 'if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) out.push({ path: path.join(l.to, rel), whole: false });'],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a placed path's parts (expandPath, path.relative), not a command word" })),
+  // From main (#296): sandbox paths and the agent's printed output, read after a command ran; no permission decision.
+  ...([
+    ["supervisor/supervisor.ts", "const under = (p: string, dir: string) => p === dir || p.startsWith(dir + path.posix.sep);"],
+    ["authority/sandbox.ts", "const inside = (p: string, dir: string) => p.startsWith(dir + path.sep);"],
+    ["authority/sandbox.ts", 'const expand = (word: string) => posix.resolve(word.startsWith("~") ? posix.join(home, word.slice(1)) : word);'],
+    ["authority/sandbox.ts", "const under = (p: string, dir: string) => p === dir || p.startsWith(dir + posix.sep);"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a resolved path compared with a folder, or a path word in a command's output read after it ran (the hidden-read record), never a word judged before it runs" })),
   ...([
     ["authority/bash.ts", 'const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);'],
     ["authority/line-disk.ts", 'if (k === 0 && !alt.startsWith("/")) {'],

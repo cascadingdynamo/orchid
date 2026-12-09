@@ -274,14 +274,20 @@ How the list of your logins and Orchid's folder is matched against what an agent
   patch. A copy to a name that is no folder writes that name alone, so `cp ROADMAP.md
   ROADMAP.md.bak` runs; into a folder it writes `<folder>/<name>` for each source. rsync -R and
   --files-from land each source's path after its last `/./` under the target, and rsync's long
-  options may be abbreviated. ROADMAP.md and orchid.config.json are protected only inside the
-  checkout or a place.
+  options may be abbreviated. ROADMAP.md and orchid.config.json are protected only at the top of
+  the checkout or a place (round 16): a ROADMAP.md in a subfolder is the project's own file.
 - The disk is read only where no other command on the same line may change it first (round 15,
   src/authority/line-disk.ts). Where one may, a glob is judged by its pattern, a target both as
   its name and as a folder, a path as written as well as where its links lead, and a write
-  through a link the line itself makes (`ln -s .claude y && cp settings.json y`) is refused.
-  Paths through /proc/self/cwd and its kin (/proc/<pid>/cwd, root, fd, /dev/fd) lead where the
-  checker runs, so they are judged by name as if in the checkout.
+  through a link the line itself makes (`ln -s .claude y && cp settings.json y`) is refused. A
+  read through one is judged where it leads when ln's target is written out (`ln -s dist d && ls
+  d`). mkdir and touch only make names, and a move or copy of plain files makes no link, so
+  `mkdir -p x && mv a.md x/` and `mv a.md b.md && cp b.md c.md` run. A refusal that holds only
+  because of another command says so first and names it: run the command on a line of its own.
+- A write to any path under /proc, /dev/fd (but /dev/fd/1 and 2) or /dev/stdin is refused
+  outright (round 16): /proc/self/cwd and its kin lead to wherever the process that opens them
+  is, so Orchid never judges what follows them. A read through one of those links is refused
+  with that reason.
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
 - An option that moves a program to another folder moves its relative words too: git's `-C`

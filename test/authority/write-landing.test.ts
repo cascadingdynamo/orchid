@@ -229,7 +229,9 @@ describe("the disk rule: a copy to a name that is no folder writes that name alo
     symlinkSync(".claude", path.join(root, "lc"));
     symlinkSync(".", path.join(root, "dot"));
     writeFileSync(path.join(root, "src", "ROADMAP.md"), "x\n");
-    for (const command of ["cp -R src/* docs/", "cp settings.json lc", "cp ROADMAP.md dot/", "cp ./R* docs/"]) for (const p of judge(command, root)) expect(p, command).toBeTruthy();
+    for (const command of ["cp -R src/* .", "cp settings.json lc", "cp ROADMAP.md dot/", "cp ./R* dot/"]) for (const p of judge(command, root)) expect(p, command).toBeTruthy();
+    // Round 16: ROADMAP.md is the checkout's own only at its top; docs/ROADMAP.md is the project's file.
+    for (const command of ["cp -R src/* docs/", "cp ./R* docs/"]) for (const p of judge(command, root)) expect(p, command).toBeUndefined();
   });
 
   it("does not judge ROADMAP.md or orchid.config.json by name outside the project", () => {
@@ -241,7 +243,8 @@ describe("the disk rule: a copy to a name that is no folder writes that name alo
 
   it("names a candidate bash makes without dotglob first, and says when one needs dotglob", () => {
     const root = project();
-    expect(judge("tee docs/*", root)[0]).toMatch(/may be docs\/orchid\.config\.json once bash expands it\./);
+    expect(judge("tee ./*", root)[0]).toMatch(/may be \.\/orchid\.config\.json once bash expands it\./);
+    expect(judge("tee docs/*", root)[0]).toMatch(/may be docs\/\.git once bash expands it with dotglob on/);
     expect(judge("tee src/*/config", root)[0]).toMatch(/may be src\/\.git\/config once bash expands it with dotglob on/);
   });
 });

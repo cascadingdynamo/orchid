@@ -11,7 +11,7 @@ import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type Gi
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { LineDisk, STEADY, type DiskView } from "./line-disk.js";
-import { magicRest, pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
+import { pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
 import { programWrites, WRITER_NAMES, type Arg, type Written } from "./writes.js";
 
 /**
@@ -132,7 +132,7 @@ function holdsProtected(word: string, dir: string, scope: ShellScope): boolean {
   const at = tryReal(p);
   if (at === undefined) return true;
   // Where another command of the line may change the links on it, also as written (line-disk.ts).
-  const places = disk(scope).disturbed(p) ? [at, path.resolve(p)] : [at];
+  const places = disk(scope).relinked(p) ? [at, path.resolve(p)] : [at];
   return [scope.root, scope.worktree].some((top) => {
     const tops = top ? [tryReal(top), path.resolve(top)] : [];
     return tops.some((t) => t !== undefined && places.some((a) => HELD.some((h) => {
@@ -168,12 +168,11 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
   if (unplaced) return unplaced;
   const named = expandPath(dir, word);
   if (named !== UNKNOWN) {
-    // /proc/self/cwd and its kin lead where Orchid's check runs, not the command (round 15).
-    const rest = magicRest(named);
-    if (rest !== undefined) return magicProblem(word, rest, scope, asTree);
+    // /proc/self/cwd and its kin: an irregular form, refused outright, never modelled (round 16).
+    if (processPath(named, "write")) return processRefusal(word);
     if (disk(scope).linkedAt(named, asTree)) return `\`${word}\` may be a link another command on this line makes (or a path through one), which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     // Links are no proof of safety where another command may change them: judged as written too.
-    if (disk(scope).disturbed(named)) {
+    if (disk(scope).relinked(named)) {
       const problem = writtenAsNamed(named, scope, asTree);
       if (problem) return problem;
     }
@@ -189,7 +188,7 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
   if (direct || !asTree) return direct;
   const settings = shellWriteProblem(path.join(file, SETTINGS_FILE), scope);
   // What a folder holds now is no proof where another command of the line may change it.
-  const steady = named === UNKNOWN || !disk(scope).disturbed(named);
+  const steady = named === UNKNOWN || !disk(scope).relinked(named);
   if (settings || !path.isAbsolute(file) || (steady && !existsSync(file))) return settings;
   // A directory (`git checkout -- .`) restores everything under it, the protected files too.
   for (const name of [...PROTECTED_FILES, "ROADMAP.md"]) {
@@ -202,29 +201,24 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
   return undefined;
 }
 
-/** `rel` judged by its name, as a path of the checkout (relative paths are judged so), and as a folder written whole. */
+/** `rel`, a path of the checkout, judged by its name (links not followed), and as a folder written whole: what lands under it by name. */
 function nameProblem(rel: string, scope: ShellScope, asTree: boolean): string | undefined {
   const names = asTree ? [rel, path.posix.join(rel, SETTINGS_FILE), ...[...PROTECTED_FILES, "ROADMAP.md"].map((n) => path.posix.join(rel, n))] : [rel];
   for (const n of names) {
-    const problem = shellWriteProblem(n, scope);
+    const problem = shellWriteProblem(n, scope, "checkout");
     if (problem) return problem;
   }
   return undefined;
 }
 
 /**
- * A path through /proc/<pid>/cwd, root or fd, or /dev/fd (round 15): it leads where the process
- * reading it is, so Orchid can place it nowhere. Never "outside both trees": every tail of what
- * follows the link is judged by its name, as if it were in the checkout (`/proc/self/cwd/../ROADMAP.md`
- * may be the checkout's ROADMAP.md from any folder in it).
+ * THE refusal for a write through /proc/<pid>/cwd, root, exe, fd or map_files, /proc/thread-self,
+ * /dev/fd or /dev/stdin (round 16, the irregular-path class): it leads to wherever the process that
+ * opens it is, which no check can place. Refused whatever follows it; rounds 14 and 15 modelled it
+ * and each opened a new hole.
  */
-function magicProblem(word: string, rest: string[], scope: ShellScope, asTree: boolean): string | undefined {
-  for (let i = 0; i <= rest.length; i++) {
-    const problem = nameProblem(rest.slice(i).join("/") || ".", scope, asTree);
-    if (problem) return `\`${word}\` goes through a per-process link (/proc/<pid>/cwd, root or fd), which leads where the command runs; Orchid judges it by its name: ${problem}`;
-  }
-  return undefined;
-}
+export const processRefusal = (word: string) =>
+  `\`${word}\` ${PROCESS_WHY}, so Orchid can't tell which file it writes. Write the path from the folder the command runs in, or as an absolute path.`;
 
 /** A path judged as written, its links not followed (round 15): by its name in whichever checkout it names. */
 function writtenAsNamed(abs: string, scope: ShellScope, asTree: boolean): string | undefined {
@@ -678,7 +672,7 @@ const CANDIDATE_CAP = 2000;
  * R*` and `rm R*` are refused as `cp a.ts ROADMAP.md` is. The hook and the permission callback both
  * judge writes here (src/supervisor/permissions.ts judgeBash runs shellAuthorityProblem).
  */
-function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = false): string | undefined {
+function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = false, plantedIn?: string): string | undefined {
   const refuse = (why: string) => `\`${word.text}\` ${why}, so Orchid can't tell whether it names a protected file. Write the file's name out.`;
   const plain = (text: string) => {
     const unplaced = unplaceable(text);
@@ -711,6 +705,10 @@ function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = fals
     }
     // The names bash makes without dotglob first, so a refusal names one it surely may.
     for (const c of [...candidates.filter((x) => !x.dotglob), ...candidates.filter((x) => x.dotglob)]) {
+      // A name another command may put in a glob source's folder is judged where it is put (round 16):
+      // one protected there too is refused when a command Orchid reads writes it, and a command whose
+      // names Orchid can't tell could write it here itself (#337). What is there now is judged by name.
+      if (plantedIn !== undefined && writeProblem(c.path === "" ? "." : c.path, plantedIn, { ...scope, disk: STEADY }, asTree)) continue;
       const problem = writeProblem(c.path === "" ? "." : c.path, base, scope, asTree);
       if (problem) return `\`${word.text}\` may be ${[prefix, c.path].filter((x) => x !== "").join("/") || "."} once bash expands it${c.dotglob ? " with dotglob on (a glob matches a name that starts with a dot only then, and the owner's shell settings may turn it on)" : ""}. ${problem}`;
     }
@@ -785,22 +783,31 @@ function landedProblem(file: Written, dir: string, scope: ShellScope): string | 
   const changing = globChanges(l.source, dir, scope);
   // A target another command may make a folder (`mkdir -p out && cp src/* out/`) takes the names the source matches as one that is.
   const placed = folder === true || (folder === undefined && !l.target.made && !mayExpand(l.target.source) && expandPath(dir, l.target.text) !== UNKNOWN);
-  if (placed && l.how === "name" && !l.source.made && mayExpand(l.source.source) && !changing) {
+  const glob = placed && l.how === "name" && !l.source.made && mayExpand(l.source.source);
+  if (glob) {
+    // What the glob matches now, each judged where it lands.
     const expanded = expandWord(dir, l.source.source);
     const found = "paths" in expanded ? expanded.paths.filter((p) => !hasGlob(p) && existsSync(globUnescape(p))) : [];
-    if (found.length) {
-      const into = globEscape(l.target.text.replace(/\/+$/, ""));
-      for (const p of found) {
-        const name = globEscape(path.basename(globUnescape(p)));
-        const source = `${into}/${name}${l.suffix?.source ?? ""}`;
-        const problem = writtenProblem({ text: globUnescape(source), source }, dir, scope, file.tree === true);
-        if (problem) return problem;
-      }
-      return undefined;
+    const into = globEscape(l.target.text.replace(/\/+$/, ""));
+    for (const p of found) {
+      const name = globEscape(path.basename(globUnescape(p)));
+      const source = `${into}/${name}${l.suffix?.source ?? ""}`;
+      const problem = writtenProblem({ text: globUnescape(source), source }, dir, scope, file.tree === true);
+      if (problem) return problem;
     }
+    if (found.length && !changing) return undefined;
   }
-  const problem = writtenProblem(file, dir, scope, file.tree === true);
-  return problem && changing ? `${problem} (Another command on this line may change what \`${l.source.text}\` matches before this runs, so Orchid judged it by its pattern, not by the files there now: run the copy on a line of its own.)` : problem;
+  // Another command may change what the glob matches (round 15): judged by its pattern, each name where it is put too.
+  return writtenProblem(file, dir, scope, file.tree === true, glob && changing ? plantFolder(l.source, dir) : undefined);
+}
+
+/** The folder a glob source's names are in, when only its last part may expand (`dist/*` is dist), or undefined. */
+function plantFolder(source: Arg, dir: string): string | undefined {
+  const parts = source.source.split("/");
+  if (parts.slice(0, -1).some((p) => mayExpand(p))) return undefined;
+  const prefix = globUnescape(parts.slice(0, -1).join("/"));
+  const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);
+  return base === UNKNOWN ? undefined : base;
 }
 
 /** Whether another command of the line may change what a glob source matches: anything in the folder it is read from (round 15). */
@@ -893,7 +900,9 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   // The one table of what a program writes (src/authority/writes.ts), shared with the callback's read-only check.
   const writes = programWrites(name, argWords);
   if (typeof writes === "string") return writes;
-  for (const file of writes) {
+  for (const written of writes) {
+    // A move is written whole where what it moves may be a folder (writes.ts treeIf).
+    const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;
     if (file.unlessFolder && folderNow(file, at.dir, scope) === true) continue;
     if (file.unplaced && !path.isAbsolute(file.text)) return `\`${name}\` writes ${file.text} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
     const problem = file.lands ? landedProblem(file, at.dir, scope) : file.contents ? contentsProblem(file, at.dir, scope) : writtenProblem(file, at.dir, scope, file.tree === true);
@@ -921,6 +930,16 @@ const UNSURE: Record<Unsure, string> = {
 };
 
 /**
+ * A refusal that holds only because of the other commands on the line (round 16): said first, plainly,
+ * with the fix (split the line), then what Orchid judged. One that holds without them is left as it is.
+ */
+function becauseOfLine(problem: string, view: DiskView, command: string, alone: string | undefined): string {
+  if (alone !== undefined) return problem;
+  const others = view.changers.slice(0, 2).map((c) => `\`${c}\``).join(" and ") || "another command";
+  return `Another command on this line (${others}) may change the files \`${command.slice(0, 80)}\` uses before it runs, so Orchid judged it without the files there now. Run \`${command.slice(0, 80)}\` on a line of its own, after the other command. Judged that way: ${problem}`;
+}
+
+/**
  * Why an agent may not run `command`, or undefined. A line that may run git is first held to the
  * grammar of git-line.ts; shell Orchid cannot read is judged by judgeBash, unless it may run git.
  */
@@ -936,7 +955,11 @@ export function shellAuthorityProblem(command: string, scope: ShellScope): strin
   return walkCommands<string | undefined>(
     command,
     start,
-    (words, at, _depth, dynamic, _patterns, sources) => commandProblem(words, at, { ...scope, disk: line.visit(at) }, dynamic, sources),
+    (words, at, _depth, dynamic, _patterns, sources) => {
+      const view = line.visit(at);
+      const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
+      return problem && view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem;
+    },
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).
     (why) => (git ? "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it." : unreadableLine(UNSURE[why])),
     0,
@@ -944,8 +967,10 @@ export function shellAuthorityProblem(command: string, scope: ShellScope): strin
       const view = line.redirect();
       if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) return undefined;
       // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
-      const problem = writtenProblem({ text: r.target.text, source: r.target.source ?? r.target.text }, at.dir, { ...scope, disk: view });
-      return problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
+      const target = { text: r.target.text, source: r.target.source ?? r.target.text };
+      const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
+      const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
+      return said && view !== STEADY ? becauseOfLine(said, view, `${r.op} ${r.target.text}`, writtenProblem(target, at.dir, { ...scope, disk: STEADY })) : said;
     },
   );
 }

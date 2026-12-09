@@ -247,9 +247,9 @@ const foldPath = (rel: string) => pathKey(rel);
  * project's own files matched by name (ROADMAP.md, orchid.config.json: the `partial` rules) are not
  * it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
  */
-function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, outside = false): Protected | undefined {
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, outside = false, partialAt: "top" | "any" = "any"): Protected | undefined {
   const folded = foldPath(rel);
-  return PROTECTED.find((p) => !(outside && p.partial) && p.match(folded, kind, mainCheckout));
+  return PROTECTED.find((p) => !(outside && p.partial) && !(partialAt === "top" && p.partial && folded.includes("/")) && p.match(folded, kind, mainCheckout));
 }
 
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
@@ -313,8 +313,8 @@ function relativeTo(file: string, root: string, worktree?: string): { rel: strin
  * whole here. `file` is absolute, or relative when Orchid cannot tell where the command runs: it
  * is then judged by its name.
  */
-export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
-  return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }, relative: "unplaced" | "checkout" = "unplaced"): string | undefined {
+  return refuseUnresolvable(() => shellWriteProblemIn(file, scope, relative));
 }
 
 /** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
@@ -327,11 +327,15 @@ function refuseUnresolvable(judge: () => string | undefined): string | undefined
   }
 }
 
-function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
+function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }, relative: "unplaced" | "checkout"): string | undefined {
   const device = deviceProblem(file);
   if (device) return device;
+  const placed = path.isAbsolute(file) || relative === "checkout";
   const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
-  const hit = protectedHit(rel, scope.kind, mainCheckout, outside);
+  // The checkout's own ROADMAP.md and orchid.config.json are at its top (round 16), as editProblem and
+  // protectedChange read them: docs/ROADMAP.md is the project's own file. A path Orchid can't place
+  // (relative to an unknown folder) may be the top one.
+  const hit = protectedHit(rel, scope.kind, mainCheckout, outside, placed ? "top" : "any");
   return hit ? hit.why(rel) : undefined;
 }
 

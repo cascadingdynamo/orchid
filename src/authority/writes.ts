@@ -49,8 +49,14 @@ export interface Landing {
 
 /** A path a command writes, as bash.ts judges it. */
 export interface Written extends Arg {
-  /** A folder may be written whole there (a recursive copy, a move, -T). */
+  /** A folder may be written whole there (a recursive copy, -T). */
   tree?: boolean;
+  /**
+   * mv (round 16): written whole only when one of these sources may be a folder (bash.ts folderNow). A
+   * move takes what it moves whole, so a file moved into a folder another command makes is that file,
+   * judged as cp judges it: `<target>/<its name>` and the target's name.
+   */
+  treeIf?: Arg[];
   /** A folder another folder's contents land in (`cp -r src/. dst`, `rsync -a src/ dst/`): judged by what it holds. */
   contents?: boolean;
   /** A source landing in a target folder. */
@@ -373,7 +379,9 @@ function copyWrites(name: string, args: Arg[]): Writes {
     const writes: Written[] = [];
     // The reader keeps each word as given, so a word Orchid made stays marked.
     const ops: Arg[] = read.operandWords;
-    const recursive = name === "mv" || given(read.options, rsync ? ["-r", "-a", "--recursive", "--archive"] : ["-r", "-R", "-a", "--recursive", "--archive"]).length > 0;
+    const recursive = name !== "mv" && given(read.options, rsync ? ["-r", "-a", "--recursive", "--archive"] : ["-r", "-R", "-a", "--recursive", "--archive"]).length > 0;
+    // A move is whole where what it moves is a folder: judged so where a source may be one (bash.ts).
+    const whole = (moved: Arg[]) => (name === "mv" ? { treeIf: moved } : {});
     const filesFrom = rsync && given(read.options, ["--files-from"]).length > 0;
     const relative = rsync && (filesFrom || given(read.options, ["-R", "--relative"]).length > 0);
     const mkpath = rsync && given(read.options, ["--mkpath"]).length > 0;
@@ -413,7 +421,7 @@ function copyWrites(name: string, args: Arg[]): Writes {
     const suffixes = given(read.options, ["-S", "--suffix"]).map(valueArg);
     for (const t of targets) {
       // The target itself: written whole with -T, or by a recursive copy, when it is no folder now.
-      writes.push({ ...t, tree: recursive || noTarget, ...(noTarget ? {} : { unlessFolder: true }) });
+      writes.push({ ...t, tree: recursive || (noTarget && name !== "mv"), ...whole(sources), ...(noTarget ? {} : { unlessFolder: true }) });
       for (const suffix of suffixes) writes.push({ text: t.text + suffix.text, source: t.source + suffix.source, ...(noTarget ? {} : { unlessFolder: true }) });
       if (noTarget) continue;
       // rsync names Orchid can't see land anywhere under the target.
@@ -429,7 +437,7 @@ function copyWrites(name: string, args: Arg[]): Writes {
           }
           const how = parents || relative ? ("path" as const) : ("name" as const);
           const base = { target: t, source: s, how, ...(always ? { always } : {}), ...(rsync ? { ifSourceFolder: true } : {}) };
-          writes.push({ ...l, tree: recursive, lands: base });
+          writes.push({ ...l, tree: recursive, ...whole([s]), lands: base });
           for (const suffix of suffixes) writes.push({ text: l.text + suffix.text, source: l.source + suffix.source, lands: { ...base, suffix } });
         }
       }

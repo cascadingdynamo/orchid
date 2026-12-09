@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { tryReal } from "../authority/real-path.js";
+import { PROCESS_WHY, processPath, standardStream, tryReal } from "../authority/real-path.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -119,7 +119,7 @@ function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined,
   if (!WRITES.has(r.op) || DEVICES.has(target)) return undefined;
   const file = resolveTarget(target, cwd);
   // Where a command of the line may change the links on the way, they are no proof: inside as written too (round 15).
-  if (scope.worktree && file && writesInside(scope.worktree, file) && (!disk.disturbed(file) || namedInside(scope.worktree, file))) return undefined;
+  if (scope.worktree && file && writesInside(scope.worktree, file) && (!disk.relinked(file) || namedInside(scope.worktree, file))) return undefined;
   return scope.worktree
     ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
     : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
@@ -609,11 +609,19 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
         if ("paths" in pattern && pattern.paths.some((p) => view.disturbed(globBase(p)))) expanded = pattern;
       }
       // A link another command of the line may make there leads where Orchid can't see before it is made.
+      // A link ln makes with its target written out is judged where it leads, as well as as written (round 16:
+      // `ln -s dist d && ls d`); one Orchid can't follow, or one that leads through another such link, is refused.
       if ("paths" in expanded) {
-        const linked = expanded.paths.find((p) => view.linkedAt(globBase(p), hasGlob(p)));
-        if (linked !== undefined) {
+        const ways = expanded.paths.map((p) => view.through(globBase(p), hasGlob(p)));
+        const lost = expanded.paths.some((p, i) => ways[i]!.length > 0 && (hasGlob(p) || ways[i]!.some((w) => w === undefined || view.through(w.path, w.whole).length > 0)));
+        if (lost) {
           found(`${shown} (another command on this line may make a link there, which may lead anywhere)`, "reach", `\`${shown}\` may go through a link another command on this line makes, which Orchid can't follow before it is there, so it may reach the owner's credentials. Run the command that makes the link on a line of its own first.`);
           continue;
+        }
+        for (const w of ways.flat()) {
+          const to = globEscape(w!.path);
+          if (processPath(w!.path, "read")) found(`${shown} (it leads to ${w!.path}, which ${PROCESS_WHY})`, "reach", `\`${shown}\` leads to ${w!.path}, which ${PROCESS_WHY}, so Orchid can't tell what it reads. Write the path from the folder the command runs in, or as an absolute path.`);
+          else if (judge(to) || ((w!.whole || reach.whole) && judge(everythingUnder(to)))) found(`${shown} (it leads to ${w!.path} through a link another command on this line makes)`);
         }
       }
       if ("why" in expanded) {
@@ -638,6 +646,13 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
       }
       for (const p of expanded.paths) {
         const text = globUnescape(p);
+        // The command's own input or output: no file, and nothing under it.
+        if (standardStream(text)) continue;
+        // A per-process link (round 16): an irregular form, refused with its own reason, not as a credential.
+        if (processPath(text, "read")) {
+          found(`${text} (it ${PROCESS_WHY})`, "reach", `\`${shown}\` ${PROCESS_WHY}, so Orchid can't tell what it reads, and it may be the owner's credentials. Write the path from the folder the command runs in, or as an absolute path.`);
+          continue;
+        }
         if (judge(p)) found(text);
         if (reach.whole && judge(everythingUnder(p))) found(text);
         if (reach.follows && (hasGlob(p) || isDirectory(text))) follows(text, reach);

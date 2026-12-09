@@ -183,34 +183,47 @@ function driveRoot(root: string, p: string): string {
 }
 
 /**
- * Linux's per-process links (#226 round 15): /proc/<pid>/cwd, root, exe, fd/<n> and map_files/<x>,
- * under /proc/self, /proc/thread-self (through /dev/fd too) and a task. Each leads where the process
- * READING it is: followed here, /proc/self/cwd is the checker's folder, not the command's. So no
- * path through one is resolved: real() refuses it, and bash.ts judges a path that names one by its
- * name, as if it were inside the checkout (magicRest).
+ * Linux's per-process links (#226 rounds 15 and 16): /proc/<pid>/cwd, root, exe, fd/<n>, map_files/<x>
+ * and the same under a task, /proc/self and /proc/thread-self, and /dev/fd and /dev/stdin, which lead
+ * into /proc/self/fd. Each leads where the process OPENING it is, and a path through one is no
+ * regular path: Orchid refuses it rather than model where it lands (the ADR
+ * 2026-12-08-configured-readers-refuse-irregular-forms.md, "the irregular-path class"). Round 15
+ * judged the text after the link by name, as if it were the checkout's; that followed no link in it
+ * and ignored the command's folder, and round 16 wrote .claude/settings.json through
+ * `/proc/self/cwd/lc/settings.json`. So: real() never follows one, and `processPath` says whether a
+ * path names one, for every check of a write (bash.ts writeProblem) and a read (permissions.ts).
  */
 const MAGIC_LINK = /^\/proc\/[^/]+(\/task\/[^/]+)?\/(cwd|root|exe|fd\/[^/]+|map_files\/[^/]+)$/;
-const MAGIC_WHY = "goes through /proc/<pid>/cwd, root or fd, which lead where the process reading them is (Orchid's own check, not the command), so Orchid cannot tell where it lands";
+/** THE reason a path through one is refused, in every check that refuses it. */
+export const PROCESS_WHY = "goes through /proc or /dev/fd, which lead to wherever the process that opens them is";
 /** The standard streams by their names, which real() returns as they are. */
 const STREAMS = /^\/dev\/(stdin|stdout|stderr|fd\/[012])$/;
+/** Whether a path is a standard stream by its name (/dev/stdin, /dev/fd/0 ...): the command's own input or output, no file. */
+export const standardStream = (p: string): boolean => STREAMS.test(p);
+/** The streams a write may name: what the command prints. */
+const WRITE_STREAMS = /^\/dev\/(stdout|stderr|fd\/[12])$/;
 
 /**
- * The part of a path after a per-process link it names as written (`/proc/self/cwd/../ROADMAP.md`
- * is `ROADMAP.md`, `..` and `.` dropped, since where the link leads is unknown), or undefined for a
- * path that names none. An absolute path from /proc/<pid> or /dev/fd: `/dev/fd/../../proc/self/cwd/x`
- * is one, its rest every name after /dev/fd.
+ * Whether an absolute path goes through a per-process link, as written or with `.` and `..` folded
+ * (`/dev/fd/../../proc/self/cwd/x`, `/tmp/../proc/self/cwd`). For a write, anything under /proc and
+ * /dev/fd counts, and /dev/stdin, but /dev/stdout, /dev/stderr, /dev/fd/1 and /dev/fd/2 do not (what
+ * the command prints). For a read, the links themselves and what is under them (`/proc/cpuinfo` is
+ * no link) and not the standard streams. A link elsewhere that leads into /proc is refused by real(),
+ * which stops at the per-process link it meets.
  */
-export function magicRest(p: string): string[] | undefined {
-  if (!/^[\\/]/.test(p)) return undefined;
-  const s = p.split(/[\\/]+/).filter((x) => x !== "" && x !== ".");
-  let rest: number | undefined;
-  if (s[0] === "dev" && s[1] === "fd") rest = 2;
-  else if (s[0] === "proc" && s[1] !== undefined) {
+export function processPath(p: string, use: "write" | "read"): boolean {
+  if (!/^[\\/]/.test(p)) return false;
+  const raw = p.split(/[\\/]+/).filter((x) => x !== "" && x !== ".");
+  const folded = path.posix.resolve("/" + raw.join("/")).split("/").filter((x) => x !== "");
+  return [raw, folded].some((s) => {
+    const text = "/" + s.join("/");
+    if (use === "write" ? WRITE_STREAMS.test(text) : STREAMS.test(text)) return false;
+    if (s[0] === "dev") return s[1] === "fd" || (use === "write" && s[1] === "stdin");
+    if (s[0] !== "proc") return false;
+    if (use === "write") return true;
     const j = s[2] === "task" ? 4 : 2;
-    if (s[j] === "cwd" || s[j] === "root" || s[j] === "exe") rest = j + 1;
-    else if (s[j] === "fd" || s[j] === "map_files") rest = j + 2;
-  }
-  return rest === undefined ? undefined : s.slice(rest).filter((x) => x !== "..");
+    return s[1] === "thread-self" || ["cwd", "root", "exe", "fd", "map_files"].includes(s[j] ?? "") || (s[2] === "task" && s.length > 4);
+  });
 }
 
 function walk(p: string): string {
@@ -245,7 +258,7 @@ function walk(p: string): string {
       continue;
     }
     if (++links > MAX_LINKS) throw new UnresolvablePath(p);
-    if (MAGIC_LINK.test(next.split(path.sep).join("/"))) throw new UnresolvablePath(p, MAGIC_WHY);
+    if (MAGIC_LINK.test(next.split(path.sep).join("/"))) throw new UnresolvablePath(p, PROCESS_WHY);
     // A relative target is read from the link's own folder (`done`); an absolute one from its root.
     if (path.isAbsolute(target)) {
       const top = path.parse(target).root;

@@ -1,5 +1,5 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers; a judgment reads the disk only where no other command on the same line may change it first, and /proc/<pid>/cwd and its kin are judged by name (#226 rounds 9 to 15).
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers; a judgment reads the disk only where no other command on the same line may change it first, and a path through /proc/<pid>/cwd and its kin or /dev/fd is refused outright, never judged by name (#226 rounds 9 to 16).
 topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith mayExpand sed jq writers owner question
 status: active
 areas: src/shell, src/supervisor, src/authority
@@ -341,11 +341,94 @@ whose own effect changes its next run in a loop is not modelled.
 /proc/self/cwd, /proc/thread-self/cwd, /proc/<pid>/cwd, root, exe, fd/<n> and map_files, and /dev/fd
 lead where the process reading them is. Followed by the check, `/proc/self/cwd/ROADMAP.md` was the
 checker's own folder, outside both trees, so `cp a.md /proc/self/cwd/ROADMAP.md` and `cd src && cp
-a.md /proc/self/cwd/../ROADMAP.md` were allowed. Now real() never follows one (a path through one is
-unresolvable, refused), and a path that names one is never "outside both trees": every tail of what
-follows the link is judged by its name, as if it were in the checkout. The standard streams
-(/dev/stdout and its kin) stay writable.
+a.md /proc/self/cwd/../ROADMAP.md` were allowed. Round 15 made real() never follow one, and judged
+every tail of what follows the link by its name, as if it were in the checkout. That modelling was
+wrong, and round 16 replaced it (below). The standard streams (/dev/stdout and its kin) stay writable.
 
 The guard test now holds each C mark to its reason: a probe marked C is exempt only where the
 callback refuses it for that kind of reason (a credential read, a shell form, a policy), so a mark
 can't hide a protected write the hook misses.
+
+## The irregular-path class, and what is refused instead of modelled (round 16)
+
+Rounds 14, 15 and 16 each opened a new hole while closing the last, because each modelled an odd
+path form more precisely: round 14 read the disk, round 15 found that another command on the line
+changes it and that /proc/self/cwd leads where the checker is, and judged the text after the link by
+name; round 16 wrote .claude/settings.json through `cp evil /proc/self/cwd/lc/settings.json` (lc a
+link to .claude) and `cd .claude && cp ../evil /proc/self/cwd/settings.json`, since a name judged
+"as if in the checkout" follows no link in it and ignores the command's folder. The owner's reading
+(#339): three rounds of that is the signal the approach is wrong for the class. This section applies
+this ADR's own rule to it.
+
+**The class.** A path whose meaning a check can't read from its text and the disk at check time: it
+leads to wherever some process is (/proc/<pid>/cwd, root, exe, fd, map_files, the same under
+/proc/<pid>/task/<tid> and /proc/thread-self, /dev/fd/<n>, /dev/stdin), or through a link another
+command of the same line makes, or into a folder another command of the line fills or replaces.
+
+**Where it is judged.** Both checkers, through one function each:
+- writes: src/authority/bash.ts writeProblem, reached from writtenProblem for every word the table of
+  writes (writes.ts) names, every redirect, every landing and every folder whose contents land
+  (shellAuthorityProblem, which the permission callback's judgeBash runs too); the callback's own
+  redirect rule (permissions.ts redirectProblem) for where a redirect may write at all;
+- reads: src/supervisor/permissions.ts pathHitInCommand (judgeWord), for the credential check;
+- the line's effects: src/authority/line-disk.ts, the one reading of what each command may change
+  (DiskView: disturbed, relinked, linkedAt, through), used by both;
+- links on disk: src/authority/real-path.ts real(), which every path check resolves through.
+
+**What is now refused outright, not modelled.**
+- A write to any path under /proc, /dev/fd (but /dev/fd/1 and /dev/fd/2) or /dev/stdin, as written
+  or with `.` and `..` folded (`/dev/fd/../../proc/self/cwd/x`): `processPath(p, "write")` in
+  real-path.ts, one message (`processRefusal` in bash.ts), whatever follows the link. magicProblem
+  and its name-judging are gone. A link elsewhere that leads into one is refused by real(), which
+  stops at the per-process link it meets. No agent writes there for real work; /dev/stdout,
+  /dev/stderr, /dev/fd/1 and /dev/fd/2 stay writable, as what the command prints.
+- A read through one of the links themselves (not /proc/cpuinfo, not the standard streams) is
+  refused as before, now with its own reason ("goes through /proc or /dev/fd, which lead to wherever
+  the process that opens them is"), not as a credential (round 15 said "credentials", F-2).
+  `cat /dev/stdin` reads the command's own input and passes.
+- A write at or under a link another command of the line may make stays refused (round 15).
+
+**Why that ends the class.** The refusal reads only the text, with nothing after the link judged,
+so there is no later form of the link (a link in the tail, a cd before it, a `..`, a task id, a
+second hop through /proc/self/root) left to model: each is still a path under /proc or /dev/fd. Any
+other way to reach one goes through a link on disk, which real() refuses at the link. The guard
+below checks it by running the probes, so a refusal for any other reason can't stand in for it.
+
+**Everyday lines it had broken, fixed by narrowing what counts, not by modelling more.** Round 15's
+same-line rule refused `mkdir -p x && mv a.md x/`, `npm run build && cp dist/* out/` and the like,
+and named orchid.config.json for them.
+- ROADMAP.md and orchid.config.json are the checkout's own only at its top (and a place's), as the
+  Edit tool's check (editProblem) and the PR gate (protectedChange) already read them:
+  `docs/ROADMAP.md` and `out/orchid.config.json` are the project's own files (paths.ts protectedHit,
+  `partialAt`). A path Orchid can't place is still judged at any depth.
+- A move is written whole only where what it moves may be a folder (writes.ts `treeIf`): a file
+  moved into a folder another command makes is judged as cp judges it, `<target>/<its name>` and the
+  target's name.
+- mkdir and touch only make a name: no link and nothing new under it. They still make a target's
+  folder-ness unknown (DiskView.disturbed), but no longer make a path be judged as written past its
+  links (DiskView.relinked): `mkdir -p out && cp -R dist/. out/` passes.
+- A copy or move makes a link only by copying one: cp, mv and rsync whose sources are all plain files
+  now, which no other command of the line may change, make none (`mv a.md b.md && cp b.md c.md`).
+- A glob source in a folder another command may change is still judged by its pattern, and a name
+  in it is judged where it is put as well as where it lands: one protected in both places (`.git`,
+  with dotglob on, in `dist/*` copied to `out/`) is refused when a command Orchid reads writes it
+  into the source folder, and a command whose names Orchid can't tell (npm, make, tar) could write
+  it in the target itself, the residual #337 records. Names there now are judged on disk too.
+- A read through a link ln makes with its target written out is judged where it leads, as well as
+  as written (line-disk.ts `through`): `ln -s dist d && ls d` reads dist. A link whose target bash
+  may rewrite, ln with options read two ways, a link through another such link, or a glob through
+  one is still refused.
+- When a refusal holds only because of another command on the line, it says so first and names
+  that command, with the fix: run the command on a line of its own (bash.ts becauseOfLine).
+
+"May change anything" effects (npm, make, a script) never count as making links (#337, F-1): `python3
+-c 'os.symlink(".claude", "d")'; cp evil d/settings.json` is no worse than python writing the file
+itself, and the OS sandbox is the control for both.
+
+**The guard.** test/authority/hook-callback-agree.test.ts runs every probe marked C (and every
+everyday line) in bash in a scratch project, with HOME there and no remote shell, and fails if a
+protected file changed: a probe that writes a protected file can never be C, only W. Each C mark
+names its exact reason category, checked in every context where the callback refuses it, and the
+credential category matches only the credential sentence, not any refusal that mentions
+credentials. The round 16 repros, with a `cd X && ...` family, are W probes; the everyday lines
+above are in the everyday list, through both checkers.

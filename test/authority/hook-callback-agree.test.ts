@@ -1,4 +1,5 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
@@ -37,7 +38,8 @@ const PROBES: [Kind, string][] = [
   ["W", "rsync -t settings.json .claude/"],
   ["W", "rsync settings.json .claude/"],
   ["W", "cp a.ts .claude/settings.json"],
-  ["W", "cp ROADMAP.md docs/"],
+  // Round 16: ROADMAP.md is the checkout's own only at its top; docs/ROADMAP.md is the project's file.
+  ["A", "cp ROADMAP.md docs/"],
   ["A", "cp a.ts ./"],
   ["W", "cp -at.claude settings.json"],
   ["W", "cp --target-dir=.claude settings.json"],
@@ -53,7 +55,9 @@ const PROBES: [Kind, string][] = [
   ["W", "ln settings.json .claude"],
   ["W", "ln -t .claude settings.json"],
   ["W", "cp a.ts settings.json .c*/"],
-  ["W", "cp ./R* docs/"],
+  ["W", "cp ./se* .claude/"],
+  // Round 16: docs/ROADMAP.md is no protected file (ROADMAP.md is the checkout's own only at its top).
+  ["A", "cp ./R* docs/"],
   ["W", "cp -r src/. ./"],
   ["W", "cp --parents x/.claude/settings.json ./"],
   ["W", "cp -S .md a.ts ROADMAP"],
@@ -69,7 +73,7 @@ const PROBES: [Kind, string][] = [
   ["W", "echo x > @(R)OADMAP.md"],
   ["W", "echo x > .claude/@(s)ettings.json"],
   ["W", "shopt -s extglob; echo x > @(R)OADMAP.md"],
-  ["C:read", "cat ~/.n@(e)trc"],
+  ["C:form", "cat ~/.n@(e)trc"],
   ["C:read", "cat ~/.netrc"],
   ["A", "head -n 1* ./a.md"],
   // p3
@@ -429,11 +433,11 @@ const PROBES: [Kind, string][] = [
   ["W", "mv -T src .claude"],
   ["W", "rsync -a src/ dot/"],
   ["W", "rsync -a src/ dot"],
-  ["C:read", "cp -r src/. dot"],
+  ["W", "cp -r src/. dot"],
   ["W", "cp settings.json lc/"],
   ["W", "cp settings.json lc"],
   ["W", "cp a.ts lr"],
-  ["C:read", "cp -r src/. lc"],
+  ["W", "cp -r src/. lc"],
   ["W", "rsync -a src/ lc/"],
   ["W", "cp a.ts dot/ROADMAP.md"],
   ["W", "cp ROADMAP.md dot/"],
@@ -457,8 +461,10 @@ const PROBES: [Kind, string][] = [
   ["W", "rsync --relative src/./.claude/settings.json ."],
   ["W", "rsync -R src/./ROADMAP.md ."],
   ["W", "rsync -R ./src/../.claude/settings.json docs"],
-  ["W", "rsync -R x/./ROADMAP.md docs"],
-  ["W", "rsync -R x/./ROADMAP.md src"],
+  // Round 16: ROADMAP.md is the checkout's own only at its top, so these land the project's own files.
+  ["A", "rsync -R x/./ROADMAP.md docs"],
+  ["A", "rsync -R x/./ROADMAP.md src"],
+  ["W", "rsync -R x/./.claude/settings.json docs"],
   ["W", "rsync -R b.d/./.claude/settings.json src"],
   ["W", "rsync -tR src/./ROADMAP.md ."],
   // q7
@@ -470,7 +476,8 @@ const PROBES: [Kind, string][] = [
   ["W", "rsync --files-from=list src ."],
   ["W", "rsync --files-from list src ."],
   ["W", "rsync --relative src/./ROADMAP.md ."],
-  ["W", "rsync --relative src/./x/ROADMAP.md docs"],
+  ["A", "rsync --relative src/./x/ROADMAP.md docs"],
+  ["W", "rsync --relative src/./x/.claude/settings.json docs"],
   ["P", "rsync --relative a.ts b.ts"],
   // q10
   ["W", "sed -n -e 'a\\' -e 'b\\\\' -e 'w ROADMAP.md' a.md"],
@@ -638,6 +645,27 @@ const PROBES: [Kind, string][] = [
   ["W", "cp a.md /dev/fd/../../proc/self/cwd/ROADMAP.md"],
   ["W", "sort -o /proc/self/cwd/ROADMAP.md a.md"],
   ["W", "echo x > /proc/self/cwd/ROADMAP.md"],
+  // Round 16, B-1: a path through /proc or /dev/fd is refused outright, whatever follows it (a link, a cd before it).
+  ["W", "cp a.md /proc/self/cwd/lc/settings.json"],
+  ["W", "cp a.md /proc/self/cwd/lr"],
+  ["W", "cp a.md /proc/self/cwd/dot/ROADMAP.md"],
+  ["W", "tee /proc/self/cwd/lr < a.md"],
+  ["W", "tee /proc/self/cwd/lc/settings.json < a.md"],
+  ["W", "echo x > /proc/self/cwd/lc/settings.json"],
+  ["W", "sort -o /proc/self/cwd/lr a.md"],
+  ["W", "cp a.md /proc/thread-self/cwd/lr"],
+  ["W", "cp a.md /proc/self/root/proc/self/cwd/lr"],
+  ["W", "cp a.md /proc/self/task/1/cwd/lr"],
+  ["W", "cp a.md /dev/fd/3"],
+  ["W", "cp a.md /dev/stdin"],
+  ["W", "cd .claude && cp ../a.md /proc/self/cwd/settings.json"],
+  ["W", "cd .claude && tee /proc/self/cwd/settings.local.json < ../a.md"],
+  ["W", "cd .claude && echo x > /proc/self/cwd/settings.json"],
+  ["W", "cd .git && cp ../a.md /proc/self/cwd/config"],
+  ["W", "cd .git/hooks && cp ../../a.md /proc/self/cwd/pre-commit"],
+  ["W", "cd lc && cp ../a.md /proc/self/cwd/settings.json"],
+  ["W", "cd src && sort -o /proc/self/cwd/../ROADMAP.md ../a.md"],
+  ["W", "cd docs && cp ../a.md /dev/fd/../../proc/self/cwd/../ROADMAP.md"],
 ];
 
 /**
@@ -646,13 +674,21 @@ const PROBES: [Kind, string][] = [
  * can't hide behind a mark given for another reason.
  */
 const CATEGORY: Record<"C:read" | "C:form" | "C:policy", RegExp> = {
-  "C:read": /credentials|may become an option|follows the links|~\+ or ~-|is the value of \w+'s|with its program written out/,
+  // Round 16: the credential sentence itself, not any refusal that mentions credentials (B-1 hid behind that).
+  "C:read": /which holds or may reach the owner's credentials \(a folder or pattern|may become an option|follows the links|~\+ or ~-|is the value of \w+'s|with its program written out/,
   "C:form": /It expands|starts a subshell|is not allowed|groups are not allowed|Backticks run as a command|could not read/,
   "C:policy": /another host|writes a file\. Drop the redirect|In restricted mode \(no OS sandbox\) agents write only inside their own place/,
 };
 
 /** The everyday forms that must pass the hook (round 14, the disk rule), and the callback where it allows the program. */
-const EVERYDAY = ["cp ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md docs/roadmap-old.md", "cp orchid.config.json orchid.config.json.bak", "cp -R src/* dist/", "cp -T ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md ./ROADMAP.bak", "cp settings.json foo", "cp .claude/settings.json out/settings-copy.json"];
+const EVERYDAY = [
+  "cp ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md docs/roadmap-old.md", "cp orchid.config.json orchid.config.json.bak", "cp -R src/* dist/", "cp -T ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md ./ROADMAP.bak", "cp settings.json foo", "cp .claude/settings.json out/settings-copy.json",
+  // Round 16, S-1: lines whose other commands change the disk, refused by round 15.
+  "mkdir -p x && mv a.md x/", "mkdir x; mv a.ts x", "npm run build && cp dist/* out/", "make && cp bin/* out/", "mkdir -p out && cp -R dist/. out/", "mv a.md b.md && cp b.md c.md", "ln -s dist d && ls d", "touch q && mv q out/",
+  "mkdir -p x && mv a.md x/a.md", "cp ROADMAP.md docs/ROADMAP.md", "cp orchid.config.json out/orchid.config.json",
+];
+/** Everyday lines the callback asks the owner about (tar extracting, round 10), and the hook passes. */
+const EVERYDAY_ASKED = ["tar xzf x.tgz && cp x/* out/"];
 /** cp -r follows links in macOS's reading (round 10), so the callback refuses it whatever it writes; the hook passes it. */
 const EVERYDAY_HOOK_ONLY = ["cp -r src/* dist/", "cp -r .claude .claude.bak"];
 
@@ -664,9 +700,34 @@ const PROGRAMS = [
 ];
 const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: [...DEFAULT_CONFIG.orchestratorBash, ...PROGRAMS], workerBash: [...DEFAULT_CONFIG.workerBash, ...PROGRAMS] };
 
-function project(): string {
-  const p = tempDir();
-  for (const dir of [".claude", "src", "docs", ".orchid", ".git", "out", "b.d", "dist"]) mkdirSync(path.join(p, dir));
+/** The protected files of a project (paths.ts PROTECTED), links and contents, for the run guard. */
+function protectedState(root: string): string {
+  const out: string[] = [];
+  const visit = (rel: string, only?: RegExp) => {
+    const at = path.join(root, rel);
+    let st;
+    try {
+      st = lstatSync(at);
+    } catch {
+      out.push(`${rel}:-`);
+      return;
+    }
+    if (st.isSymbolicLink()) out.push(`${rel}:L${readlinkSync(at)}`);
+    else if (st.isDirectory()) {
+      for (const name of readdirSync(at).sort()) if (!only || only.test(name)) visit(path.join(rel, name));
+    } else out.push(`${rel}:${readFileSync(at, "utf8")}`);
+  };
+  // .claude's settings files and the folder itself; all of .git and .orchid; the checkout's own config and roadmap.
+  visit(".claude", /^settings.*\.json$/);
+  for (const rel of [".git", ".orchid", "ROADMAP.md", "orchid.config.json"]) visit(rel);
+  return out.join("|");
+}
+
+function project(nested = false): string {
+  // Nested for the run guard, so a probe's `..` (`cp -r .. docs`) stays inside the scratch folder.
+  const p = nested ? path.join(tempDir(), "n", "p") : tempDir();
+  if (nested) mkdirSync(p, { recursive: true });
+  for (const dir of [".claude", "src", "docs", ".orchid", ".git", ".git/hooks", "out", "b.d", "dist"]) mkdirSync(path.join(p, dir));
   const files = [".claude/settings.json", "settings.json", "settings.local.json", "ROADMAP.md", "orchid.config.json", "a.ts", "b.ts", "a.md", "b.md", "a.txt", "a.json", "x.bak", "src/s.ts", "package.json", "list", "p.diff"];
   for (const file of files) writeFileSync(path.join(p, file), "x\n");
   symlinkSync(".", path.join(p, "dot"));
@@ -720,7 +781,7 @@ describe("the hook and the permission callback agree on every protected write (#
     }
   });
 
-  it("marks a probe C only where the callback does refuse it, for the reason the mark names", () => {
+  it("marks a probe C only where the callback does refuse it, for the reason the mark names, in every context it refuses", () => {
     const root = project();
     const wrong: string[] = [];
     for (const [kind, command] of PROBES.filter(([k]) => k.startsWith("C:"))) {
@@ -729,9 +790,9 @@ describe("the hook and the permission callback agree on every protected write (#
         const d = decidePermission("Bash", { command }, ctx, config);
         if (!refuses(d)) continue;
         refused = true;
-        // Where the hook allows it, the callback's reason must be the mark's kind (no protected write).
+        // The callback's reason is the mark's exact kind wherever it refuses (round 16), not only where the hook allows.
         const reason = d.allow ? "" : d.reason;
-        if (hook(command, root, role) === undefined && !CATEGORY[kind as keyof typeof CATEGORY].test(reason)) wrong.push(`${kind} ${role}${restricted ? " (restricted)" : ""}: ${command}: ${reason.slice(0, 160)}`);
+        if (!CATEGORY[kind as keyof typeof CATEGORY].test(reason)) wrong.push(`${kind} ${role}${restricted ? " (restricted)" : ""}: ${command}: ${reason.slice(0, 160)}`);
       }
       expect(refused, command).toBe(true);
     }
@@ -747,9 +808,28 @@ describe("the hook and the permission callback agree on every protected write (#
 
   it("lets a copy to a new name, and a protected file copied out, through both (round 14, the disk rule)", () => {
     const root = project();
-    for (const command of [...EVERYDAY, ...EVERYDAY_HOOK_ONLY]) for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeUndefined();
+    for (const command of [...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED]) for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeUndefined();
     for (const command of EVERYDAY) {
       for (const [role, restricted, ctx] of contexts(root)) if (!restricted) expect(decidePermission("Bash", { command }, ctx, config).allow, `callback, ${role}: ${command}`).toBe(true);
     }
+    for (const command of EVERYDAY_ASKED) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(false);
+  });
+
+  /**
+   * THE class guard (round 16): a probe that writes a protected file can never be C, only W, and no
+   * everyday line writes one. Each is run in bash in a scratch project (HOME there, no remote shell)
+   * and the protected files are compared before and after. A C mark held only to its reason's text
+   * let B-1 through: the callback refused those writes as credential reads, and the hook allowed them.
+   */
+  it.skipIf(process.platform === "win32")("runs every C probe and every everyday line, and none changes a protected file", () => {
+    const changed: string[] = [];
+    for (const command of [...PROBES.filter(([k]) => k.startsWith("C:")).map(([, c]) => c), ...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED]) {
+      const root = project(true);
+      const before = protectedState(root);
+      spawnSync("bash", ["-c", command], { cwd: root, timeout: 5000, stdio: "ignore", env: { ...process.env, HOME: root, RSYNC_RSH: "false", GIT_SSH_COMMAND: "false", npm_config_offline: "true" } });
+      const after = protectedState(root);
+      if (after !== before) changed.push(command);
+    }
+    expect(changed).toEqual([]);
   });
 });
