@@ -250,4 +250,31 @@ exec "${realGit}" "$@"
     // Unchanged since: nothing saved again.
     expect(saveTips(repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
   });
+
+  // The index is only a stat cache: one naming an object backup.git lost is made again from the
+  // files. Any other failure is not mended by that, and must not rehash every file on every command.
+  it("makes the snapshot index again only when it names a missing object", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w13");
+    const old = new Date(Date.now() - 120_000);
+    writeFileSync(path.join(wt, "keep.txt"), "kept\n");
+    utimesSync(path.join(wt, "keep.txt"), old, old);
+    snapshotWorktree(repo, wt);
+    const index = path.join(backupDir(repo), "orchid-index", "w13");
+    // The blob the index names goes (a failed snapshot's, say): the next one still works.
+    const blob = git(repo, "--git-dir", backupDir(repo), "rev-parse", "HEAD:keep.txt".replace("HEAD", latestSnapshot(repo, "w13")!.commit));
+    rmSync(path.join(backupDir(repo), "objects", blob.slice(0, 2), blob.slice(2)));
+    writeFileSync(path.join(wt, "new.txt"), "new\n");
+    const again = snapshotWorktree(repo, wt)!;
+    expect(again.stored).toBe(true);
+    expect(git(repo, "--git-dir", backupDir(repo), "cat-file", "-t", blob)).toBe("blob");
+    // A file git cannot read fails every time: the index stays as it was.
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const locked = path.join(wt, "locked.txt");
+    writeFileSync(locked, "secret\n", { mode: 0o000 });
+    const before = statSync(index);
+    expect(() => snapshotWorktree(repo, wt)).toThrow(/locked\.txt/);
+    const after = statSync(index);
+    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+  });
 });

@@ -270,9 +270,11 @@ export function snapshotWorktree(root: string, worktree: string, options: Snapsh
   let tree: string;
   try {
     tree = add();
-  } catch {
-    // The index is only a cache of file stats: one that names objects a prune or a failed snapshot
-    // left behind would fail every snapshot from now on, so it is made again from the files.
+  } catch (err) {
+    // The index is only a cache of file stats: one that names objects a failed snapshot left behind
+    // would fail every snapshot from now on, so it is made again from the files. Only then: any
+    // other failure would come back the same, and rehashing every file each time would not mend it.
+    if (!missingObject(err)) throw err;
     rmSync(index, { force: true });
     tree = add();
   }
@@ -302,6 +304,12 @@ export function snapshotWorktree(root: string, worktree: string, options: Snapsh
       if (n >= 50 || !refExists(root, ref)) throw err;
     }
   }
+}
+
+/** Whether a git failure says an object is missing (an index naming one: `invalid object <mode> <id> for <path>`). */
+function missingObject(err: unknown): boolean {
+  const e = err as { message?: string; stderr?: string | Buffer };
+  return /\binvalid object [0-7]+ [0-9a-f]{40,64}\b|\bunable to read [0-9a-f]{40,64}\b|\bmissing (?:blob|tree) [0-9a-f]{40,64}\b/.test(`${e?.message ?? ""}\n${e?.stderr ?? ""}`);
 }
 
 /** The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees). */
