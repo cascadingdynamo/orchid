@@ -37,6 +37,8 @@ export interface ForgeFeatures {
   subIssues: "native" | "links" | "comments";
   board: boolean;
   ci: boolean;
+  /** Orchid can cancel a superseded CI run of its own PR (#339 P5). */
+  cancelCi: boolean;
   releases: boolean;
   prereleases: boolean;
 }
@@ -97,7 +99,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       host,
       repo,
       cli: { bin: "glab", login: host === "gitlab.com" ? "glab auth login" : `glab auth login --hostname ${host}`, install: "https://gitlab.com/gitlab-org/cli#installation" },
-      features: { issues: true, milestones: true, subIssues: "links", board: false, ci: true, releases: true, prereleases: false },
+      features: { issues: true, milestones: true, subIssues: "links", board: false, ci: true, cancelCi: true, releases: true, prereleases: false },
       notes: ["GitLab has no Projects board like GitHub's: the board is off.", "Epics link their tasks as related issues.", "GitLab releases have no prerelease flag: a prerelease is marked in its name."],
       compareUrl: (from, to) => `https://${host}/${repo}/-/compare/${from}...${to}`,
       links: forgeLinks(kind, repo, host),
@@ -114,8 +116,8 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
       host,
       repo,
       cli: { bin: "tea", login: `tea login add --url https://${host}`, install: "https://gitea.com/gitea/tea#installation" },
-      features: { issues: true, milestones: true, subIssues: "comments", board: false, ci: true, releases: true, prereleases: true },
-      notes: ["Gitea and Forgejo have no Projects API: the board is off.", "There are no sub-issues: epics list their tasks in comments."],
+      features: { issues: true, milestones: true, subIssues: "comments", board: false, ci: true, cancelCi: false, releases: true, prereleases: true },
+      notes: ["Gitea and Forgejo have no Projects API: the board is off.", "There are no sub-issues: epics list their tasks in comments.", "Gitea and Forgejo have no API to cancel an Actions run: a superseded run of Orchid's PR finishes."],
       compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
       links: forgeLinks(kind, repo, host),
       issues: () => new TeaIssueSource(repo, o),
@@ -129,7 +131,7 @@ export function makeForge(kind: ForgeKind, repo: string, host = DEFAULT_HOST[kin
     host,
     repo,
     cli: { bin: "gh", login: host === "github.com" ? "gh auth login" : `gh auth login --hostname ${host} (and set GH_HOST=${host})`, install: "https://cli.github.com" },
-    features: { issues: true, milestones: true, subIssues: "native", board: true, ci: true, releases: true, prereleases: true },
+    features: { issues: true, milestones: true, subIssues: "native", board: true, ci: true, cancelCi: true, releases: true, prereleases: true },
     notes: [],
     compareUrl: (from, to) => `https://${host}/${repo}/compare/${from}...${to}`,
     links: forgeLinks(kind, repo, host),

@@ -15,6 +15,7 @@ import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { clearWait, recordWait, type Wait, type WaitKind } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { clearStage, syncVerifyStages } from "./verify-stage.js";
 
 /**
  * Orchid lands its own work (first self-run: the owner had to merge every PR by hand). A
@@ -203,6 +204,7 @@ export async function finishMerge(env: LandEnv, stream: string): Promise<string[
   const s = ledger.getStream(stream)!;
   ledger.updateStream(stream, { status: "merged" });
   afterMerged(ledger, stream, root);
+  clearStage(ledger, stream);
   const after = [await syncBase(root, config, env.pulls, ledger)];
   if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
     const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
@@ -306,5 +308,8 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
     if (report.action === "waiting") ledger.logEvent("stream.land_waiting", { stream: s.id, pr: report.pr ?? null, why: report.lines }, "supervisor");
     out.push(report);
   }
+  // Each of Orchid's PRs is marked ready to land or not, from the waits just recorded, and a head
+  // sent back for fixes has its CI runs cancelled (verify-stage.ts, #339). Logged, not reported.
+  await syncVerifyStages(env);
   return out;
 }

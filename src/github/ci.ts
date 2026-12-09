@@ -25,11 +25,29 @@ export interface CiFailure {
   url?: string;
 }
 
+/** One CI run (a GitHub workflow run, a GitLab pipeline) that Orchid cancelled or starts again. */
+export interface CiRun {
+  id: number;
+  name: string;
+}
+
 export interface CiSource {
   checkRuns(sha: string): Promise<CheckRun[]>;
   /** The failures the failed checks on `sha` reported, where the forge says which tests failed. */
   failures?(sha: string): Promise<CiFailure[]>;
+  /**
+   * Cancel the queued and running CI runs of exactly commit `sha` on `branch` (the branch of
+   * Orchid's PR `pr`), and say which (#339 P5). Keyed by the commit, never "the latest run": a run
+   * of another commit, another branch or a fork is never touched. Optional: a forge with no API
+   * for it lets superseded runs finish.
+   */
+  cancelRuns?(o: { sha: string; branch: string; pr: number }): Promise<CiRun[]>;
+  /** Start again runs that cancelRuns cancelled, when their commit turns out to land after all. */
+  rerunRuns?(ids: number[]): Promise<void>;
 }
+
+/** GitHub run statuses that have not finished. */
+const GH_UNFINISHED = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 
 export class GhCiSource implements CiSource {
   constructor(
@@ -47,6 +65,27 @@ export class GhCiSource implements CiSource {
       if (body.check_runs.length < 100) break;
     }
     return out;
+  }
+
+  async cancelRuns(o: { sha: string; branch: string; pr: number }): Promise<CiRun[]> {
+    const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/actions/runs`, "-f", `head_sha=${o.sha}`, "-f", "per_page=100"]);
+    const body = JSON.parse(stdout) as { workflow_runs?: { id: number; name?: string; status: string; head_sha: string; head_branch: string | null; head_repository?: { full_name?: string } | null }[] };
+    const repo = this.repo.toLowerCase();
+    const live = (body.workflow_runs ?? []).filter((r) => r.head_sha === o.sha && r.head_branch === o.branch && r.head_repository?.full_name?.toLowerCase() === repo && GH_UNFINISHED.has(r.status));
+    const done: CiRun[] = [];
+    for (const r of live) {
+      try {
+        await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${r.id}/cancel`]);
+        done.push({ id: r.id, name: r.name ?? `run ${r.id}` });
+      } catch {
+        // It finished meanwhile (409), or this login may not cancel: it runs on, which costs only time.
+      }
+    }
+    return done;
+  }
+
+  async rerunRuns(ids: number[]): Promise<void> {
+    for (const id of ids) await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
   }
 
   async failures(sha: string): Promise<CiFailure[]> {
