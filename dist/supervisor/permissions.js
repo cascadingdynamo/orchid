@@ -1,4 +1,5 @@
 import { tryReal } from "../authority/real-path.js";
+import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine } from "../authority/index.js";
@@ -70,12 +71,18 @@ function writesInside(worktree, file) {
 }
 const WRITES = new Set([">", ">>", ">|", "&>", "&>>"]);
 const DEVICES = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
-function redirectProblem(r, scope, cwd) {
+/** Whether `file` is in the worktree as written, no link followed (not its .git). */
+function namedInside(worktree, file) {
+    const rel = path.relative(path.resolve(worktree), path.resolve(file));
+    return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".git";
+}
+function redirectProblem(r, scope, cwd, disk) {
     const target = r.target.text;
     if (!WRITES.has(r.op) || DEVICES.has(target))
         return undefined;
     const file = resolveTarget(target, cwd);
-    if (scope.worktree && file && writesInside(scope.worktree, file))
+    // Where a command of the line may change the links on the way, they are no proof: inside as written too (round 15).
+    if (scope.worktree && file && writesInside(scope.worktree, file) && (!disk.disturbed(file) || namedInside(scope.worktree, file)))
         return undefined;
     return scope.worktree
         ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
@@ -124,6 +131,7 @@ export function judgeBash(command, scope, worker = true) {
     if (authority)
         return { ok: false, problem: authority };
     let cwd = scope.cwd;
+    const disk = new LineDisk(command, cwd ?? UNKNOWN).any();
     // Where a redirect writes after a cd: the one rule every walk uses (src/shell/walk.ts PlaceRule).
     const places = new PlaceRule(cwd ?? UNKNOWN);
     for (const pipeline of s.list.pipelines) {
@@ -147,7 +155,7 @@ export function judgeBash(command, scope, worker = true) {
         for (const [k, c] of commands.entries()) {
             if (c.words[0]?.text === "cd")
                 return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-            const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
+            const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
             if (problem)
                 return { ok: false, problem };
         }
@@ -464,6 +472,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
      * reads whole is judged as `<folder>/*`. A word Orchid cannot judge (too many alternatives or
      * matches, a `~name` it cannot look up, a relative path from an unknown folder) is a hit.
      */
+    let view = STEADY;
     const judgeWord = (dir, source, reach) => {
         const alts = braceWords(source);
         if (alts === undefined) {
@@ -485,7 +494,21 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             // A bare name on Windows is the file Win32 makes of it: trailing dots and spaces dropped, a `:` stream its file.
             if (win && !/[\\/]/.test(w) && !/^\.+$/.test(w))
                 w = w.replace(/:.*$/, "").replace(/[. ]+$/, "") || w;
-            const expanded = expandWord(dir, w);
+            let expanded = expandWord(dir, w);
+            // A glob another command of the line may change the matches of is judged by its pattern (round 15).
+            if ("paths" in expanded && hasGlob(w)) {
+                const pattern = expandWord(dir, w, { match: false });
+                if ("paths" in pattern && pattern.paths.some((p) => view.disturbed(globBase(p))))
+                    expanded = pattern;
+            }
+            // A link another command of the line may make there leads where Orchid can't see before it is made.
+            if ("paths" in expanded) {
+                const linked = expanded.paths.find((p) => view.linkedAt(globBase(p), hasGlob(p)));
+                if (linked !== undefined) {
+                    found(`${shown} (another command on this line may make a link there, which may lead anywhere)`, "reach", `\`${shown}\` may go through a link another command on this line makes, which Orchid can't follow before it is there, so it may reach the owner's credentials. Run the command that makes the link on a line of its own first.`);
+                    continue;
+                }
+            }
             if ("why" in expanded) {
                 if (expanded.why === "home") {
                     found(`${shown} (a ~name whose home folder Orchid cannot look up)`);
@@ -517,7 +540,10 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
     };
     const plain = { program: "", recursive: false, whole: false, follows: false };
     try {
+        // What the other commands of the line may do to the disk (round 15): the same reading as the hook's.
+        const line = new LineDisk(command, cwd, options).tracker();
         walkCommands(command, cwd, (words, at, _depth, dynamic, _patterns, sources) => {
+            view = line.visit(at);
             current = words.join(" ").slice(0, 80);
             // Each word's glob source for the option reader: a word Orchid made (xargs' input) may be anything.
             const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? w) ? "*" : (sources[k] ?? globEscape(w))));
@@ -610,6 +636,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             }
             return undefined;
         }, () => undefined, 0, (r, at) => {
+            view = line.redirect();
             current = `${r.op} ${r.target.text}`.slice(0, 80);
             judgeWord(at.dir, expandDirs(r.target.source ?? r.target.text), plain);
             return undefined;
