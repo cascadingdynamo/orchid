@@ -11,6 +11,7 @@ import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS, type ChecksConfig, type PatternRule } from "./checks/rules.js";
 import { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES, type UsageConfig } from "./streams/usage-config.js";
 import type { ClaudeCodeConfig } from "./update/versions.js";
+import type { GateName } from "./ledger/gate-names.js";
 import type { SandboxConfig } from "./sandbox/sandbox.js";
 import { backupsConfig, DEFAULT_BACKUPS, type BackupOptions } from "./backup/index.js";
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } from "./authority/sandbox.js";
@@ -629,7 +630,7 @@ export function configPaths(config: OrchidConfig): [string, string][] {
  * Gates added after the first block-mode projects, which stay in warn until a project sets them
  * itself, whatever its `enforcement` (Marc: "keep warn mode as the default for new gates").
  */
-export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution", "evidence_command"]);
+export const WARN_BY_DEFAULT: ReadonlySet<GateName> = new Set<GateName>(["ratchet_vanity", "redo_better", "docs", "identity", "doc_read", "spec", "acceptance", "modularity", "comments", "attribution", "evidence_command"]);
 
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
@@ -637,13 +638,13 @@ export const WARN_BY_DEFAULT: ReadonlySet<string> = new Set(["ratchet_vanity", "
  * points the verifier has not checked (the first self-run went past 1,199 warn-mode warnings).
  * Past these, only the owner decides, through a question; an agent's reason does not count.
  */
-export const BLOCK_BY_DEFAULT: ReadonlySet<string> = new Set(["delete", "selfcheck", "close_verify"]);
+export const BLOCK_BY_DEFAULT: ReadonlySet<GateName> = new Set<GateName>(["delete", "selfcheck", "close_verify"]);
 
 /** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). Checked before WARN_BY_DEFAULT, so one a project turns on still stays advisory. */
-export const OFF_BY_DEFAULT: ReadonlySet<string> = new Set(["redo_better"]);
+export const OFF_BY_DEFAULT: ReadonlySet<GateName> = new Set<GateName>(["redo_better"]);
 
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */
-export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: string): Enforcement {
+export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, gate?: GateName): Enforcement {
   const own = gate && config.gates?.[gate];
   if (own) return own;
   if (gate && BLOCK_BY_DEFAULT.has(gate)) return "block";

@@ -1,4 +1,5 @@
 import { gateMode, WARN_BY_DEFAULT } from "../config.js";
+import { isGateName } from "./gate-names.js";
 import { ALL, streamMode } from "./modes.js";
 const NEVER_OFFER_WHY = {
     security: "A security or permission guard",
@@ -8,7 +9,7 @@ const NEVER_OFFER_WHY = {
  * Each gate the report always lists, with what it guards against, for the quiet-guard review
  * (#103 rule 5). A quiet guard is reviewed with what it protects, never retired for being quiet,
  * and one marked `neverOffer` is never offered for turning off at all: the only question is
- * whether its threat is gone. Every gate the code names has a row (test/ledger/modes.test.ts).
+ * whether its threat is gone. Keyed by GateName, so every gate the code names has a row (#191).
  */
 export const GATES = {
     promote: { protects: "work starting on a task the owner never promoted from the inbox", neverOffer: "security" },
@@ -115,7 +116,9 @@ export function gatesReport(ledger, config, days, now = Date.now()) {
                 counts.set(k, (counts.get(k) ?? 0) + 1);
         }
         const top = [...counts].sort((a, c) => c[1] - a[1]).slice(0, 3).map(([k, n]) => ({ what: k, count: n }));
-        const mode = gateMode(config, gate);
+        // A name from the config or an old event that is no gate (a typo, a retired gate) has only its own setting.
+        const known = isGateName(gate) ? gate : undefined;
+        const mode = known ? gateMode(config, known) : (config.gates?.[gate] ?? config.enforcement);
         const advice = mode === "off"
             ? "off"
             : mode === "block"
@@ -123,11 +126,11 @@ export function gatesReport(ledger, config, days, now = Date.now()) {
                     ? `forced past ${f.length} times: check the rule still fits`
                     : "in block mode"
                 : w.length === 0
-                    ? WARN_BY_DEFAULT.has(gate) && !config.gates?.[gate]
+                    ? known && WARN_BY_DEFAULT.has(known) && !config.gates?.[gate]
                         ? `quiet for ${days} days; it warns by default, a mechanism that informs, so it is not suggested for block (#140)`
                         : `ready for block: nothing would have been refused in ${days} days (set "gates": { "${gate}": "block" })`
                     : `keep warning: block mode would have refused ${w.length} time${w.length === 1 ? "" : "s"}`;
-        const { protects = "", neverOffer } = GATES[gate] ?? {};
+        const { protects = "", neverOffer } = known ? GATES[known] : {};
         const last = lastEver.get(gate);
         const quiet = w.length + b.length + f.length === 0 && (mode === "block" || mode === "strict");
         const review = quiet

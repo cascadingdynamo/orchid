@@ -26,7 +26,7 @@ export const pieceTag = (id) => `piece:${id}`;
 export const goalPieceId = (name) => `goal/${goalKey(name)}`;
 export const taskPieceId = (task) => `task/${task}`;
 export function listPieces(ledger) {
-    const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'piece:%'").all();
+    const rows = ledger.settingsWithPrefix("piece:");
     return rows.map((r) => JSON.parse(r.value)).sort((a, b) => a.n - b.n);
 }
 export function getPiece(ledger, id) {

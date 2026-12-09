@@ -174,8 +174,11 @@ export interface Precision {
 /** How many of the issues and tasks Orchid found itself were worth fixing. */
 export function precision(ledger: Ledger): Precision {
   const p: Precision = { fixed: 0, dropped: 0, open: 0 };
-  for (const t of ledger.listTasks()) {
-    if (foundBy(ledger, t.id) !== "orchid") continue;
+  // Only the tasks Orchid found, by their task.found keys: not a pass over every task (#248).
+  for (const { key, value } of ledger.settingsWithPrefix(FOUND(""))) {
+    if (value !== "orchid") continue;
+    const t = ledger.getTask(key.slice(FOUND("").length));
+    if (!t) continue;
     const state = workState(ledger, t);
     if (state === "landed" || state === "verified") p.fixed++;
     else if (t.status === "dropped") p.dropped++;

@@ -31,8 +31,13 @@ export interface Statement {
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
-  iterate(...params: unknown[]): IterableIterator<unknown>;
 }
+
+/**
+ * How many prepared statements one database keeps. Orchid's SQL texts are a few hundred fixed
+ * strings; the bound only matters for text built per call, and then the oldest goes first.
+ */
+const STATEMENT_CACHE = 256;
 
 type Mode = "deferred" | "immediate" | "exclusive";
 
@@ -45,32 +50,60 @@ export type Transaction<A extends unknown[], T> = ((...args: A) => T) & {
 export default class Database {
   readonly raw: DatabaseSyncType;
   private savepoints = 0;
+  /** Prepared statements by SQL text, oldest first (#248: preparing dominated per-row lookups). */
+  private statements = new Map<string, Statement>();
 
   /**
-   * With `shared` (a file several processes open at once), the busy timeout is set first, then WAL
-   * is turned on. Switching a file to WAL needs an exclusive lock, and SQLite answers "database is
-   * locked" at once, without its busy wait, when two openers each hold a read lock and want it; so
-   * the switch is retried until the timeout, as the busy wait would have.
+   * `shared` is required, so a bare open is a type error (#174): every Orchid file is one several
+   * processes open at once. Only the files listed in test/authority/supervised-ledger.test.ts may
+   * construct this; a ledger is opened through `openLedgerDb` (src/ledger/open.ts).
+   *
+   * The busy timeout is set first, then WAL is turned on. Switching a file to WAL needs an exclusive
+   * lock, and SQLite answers "database is locked" at once, without its busy wait, when two openers
+   * each hold a read lock and want it; so the switch is retried until the timeout, as the busy wait
+   * would have.
    */
-  constructor(file: string, shared?: { busyTimeoutMs: number }) {
+  constructor(file: string, shared: { busyTimeoutMs: number }) {
+    const { busyTimeoutMs } = shared; // read before opening, so a bare open leaves no handle behind
     this.raw = new DatabaseSync(file);
-    if (shared) {
-      this.pragma(`busy_timeout = ${shared.busyTimeoutMs}`);
-      const deadline = Date.now() + shared.busyTimeoutMs;
-      for (;;) {
-        try {
-          this.pragma("journal_mode = WAL");
-          break;
-        } catch (err) {
-          if (!/database is locked|busy/i.test((err as Error).message) || Date.now() >= deadline) throw err;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + Math.random() * 40);
-        }
+    this.pragma(`busy_timeout = ${busyTimeoutMs}`);
+    const deadline = Date.now() + busyTimeoutMs;
+    for (;;) {
+      try {
+        this.pragma("journal_mode = WAL");
+        break;
+      } catch (err) {
+        if (!/database is locked|busy/i.test((err as Error).message) || Date.now() >= deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + Math.random() * 40);
       }
     }
   }
 
+  /**
+   * The statement for `sql`, prepared once per database and reused. A statement only runs to
+   * completion (run, get, all; there is no iterate), so a reused one is never caught half-read.
+   */
   prepare(sql: string): Statement {
-    return this.raw.prepare(sql) as unknown as Statement;
+    const hit = this.statements.get(sql);
+    if (hit) {
+      this.statements.delete(sql);
+      this.statements.set(sql, hit);
+      return hit;
+    }
+    const st = this.raw.prepare(sql);
+    const out: Statement = {
+      run: (...p) => st.run(...(p as never[])) as ReturnType<Statement["run"]>,
+      get: (...p) => st.get(...(p as never[])),
+      all: (...p) => st.all(...(p as never[])),
+    };
+    this.statements.set(sql, out);
+    if (this.statements.size > STATEMENT_CACHE) this.statements.delete(this.statements.keys().next().value!);
+    return out;
+  }
+
+  /** How many prepared statements are kept (for tests). */
+  get cachedStatements(): number {
+    return this.statements.size;
   }
 
   exec(sql: string): void {
@@ -78,6 +111,7 @@ export default class Database {
   }
 
   close(): void {
+    this.statements.clear();
     if (this.raw.isOpen) this.raw.close();
   }
 

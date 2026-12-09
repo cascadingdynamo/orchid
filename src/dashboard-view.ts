@@ -192,8 +192,8 @@ export function waitingRows(src: ViewSource, now: number): WaitingRow[] {
   }
   // A blocked task with its own open question is listed once, as that question.
   const asked = tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id);
-  for (const t of ledger.listTasks()) {
-    if (t.status !== "blocked" || asked.has(t.id)) continue;
+  for (const t of ledger.tasksWithStatus(["blocked"])) {
+    if (asked.has(t.id)) continue;
     rows.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", minutes: minutesSince(t.updated_at, now), command: `orchid task show ${arg(t.id)}` });
   }
   // Critical first, then the longest wait.

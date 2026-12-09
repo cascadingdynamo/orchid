@@ -11,7 +11,7 @@ export function notNow(ledger, config, root, streamId, actor = "owner") {
         throw new Error(`${streamId} is already stopped.`);
     const result = { stream: streamId, moved: [], ...(stream.branch ? { branch: stream.branch } : {}) };
     ledger.transaction(() => {
-        for (const t of ledger.listTasks().filter((x) => x.stream_id === streamId && x.status !== "done" && x.status !== "dropped")) {
+        for (const t of ledger.streamTasks(streamId).filter((x) => x.status !== "done" && x.status !== "dropped")) {
             ledger.updateTask(t.id, { status: "inbox", milestone: NEXT_RELEASE, stream_id: null });
             result.moved.push(t.id);
         }
