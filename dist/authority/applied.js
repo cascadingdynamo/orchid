@@ -56,10 +56,11 @@ export function watching(ledger, on) {
         notes.delete(ledger);
 }
 /**
- * Ledger settings only the owner changes: Idle, the pause, spending freely (#232), the purpose and
- * the release goals. The daemon's watch puts back any write to them it did not make itself.
+ * Ledger settings only the owner changes: Idle, the owner's Resume outside working hours (#415),
+ * the pause, spending freely (#232), the purpose and the release goals. The daemon's watch puts
+ * back any write to them it did not make itself.
  */
-export const OWNER_SETTINGS = ["idle", "paused", "usage.free", "purpose"];
+export const OWNER_SETTINGS = ["idle", "idle.hours.override", "paused", "usage.free", "purpose"];
 export function isOwnerSetting(key) {
     return OWNER_SETTINGS.includes(key) || key.startsWith("goal:");
 }

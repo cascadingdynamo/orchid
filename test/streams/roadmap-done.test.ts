@@ -1,7 +1,8 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { actorRuns, idleState, isIdle, leaveIdle, ROADMAP_DONE } from "../../src/actors/index.js";
+import { actorRuns, enterIdle, HOURS, idleState, isIdle, leaveIdle, maintenanceWork, ROADMAP_DONE, workerStartRefusal, workingHours } from "../../src/actors/index.js";
+import { hoursConfig } from "../../src/actors/hours.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
@@ -9,9 +10,11 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { FakeIssueSource, GhIssueSource } from "../../src/github/issues.js";
 import { makeForge } from "../../src/forge/forge.js";
 import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
+import { isCheckerFor, recordReproduction } from "../../src/streams/verify.js";
+import { spawnProblem } from "../../src/supervisor/spawn.js";
 import { nextWork } from "../../src/streams/next.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { tempDir, tempRepo, testProject } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
@@ -39,6 +42,11 @@ function doneProject(issueState: "open" | "closed" = "closed") {
   // check() asks the fake forge; check(other) asks another lookup, or none.
   const check = (...l: [IssueLookup | undefined] | []) => checkRoadmapDone(project.ledger, DEFAULT_CONFIG, project.paths.dir, repo, l.length ? l[0] : lookup);
   return { repo, project, ledger: project.ledger, issues, check };
+}
+
+/** A verifier's reproduction for `id`: Maintenance lets through only reproduced bugs (#415). */
+function reproduce(ledger: ReturnType<typeof testProject>["ledger"], id: string) {
+  recordReproduction(ledger, ledger.getTask(id)!, { command: "npm test", output: "the crash", actor: "verifier" }, { id: "owner", kind: "owner" });
 }
 
 describe("Idle when the roadmap is done (#130)", () => {
@@ -146,6 +154,7 @@ describe("Idle when the roadmap is done (#130)", () => {
     const t = doneProject();
     await t.check();
     t.ledger.addTask({ id: "BUG-1", title: "Crash on empty input", lane: "fix", status: "ready" });
+    reproduce(t.ledger, "BUG-1");
     const next = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo);
     expect(next).toMatchObject({ action: "open", lane: "fix", task: { id: "BUG-1" } });
     const opened = await orchid(t.repo, AGENT, undefined, "stream", "open", "crash", "--lane", "fix", "--task", "BUG-1");
@@ -165,10 +174,10 @@ describe("Idle when the roadmap is done (#130)", () => {
     t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     const next = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo);
     expect(next.action).toBe("wait");
-    expect(next.action === "wait" && next.reason).toMatch(/^The roadmap is done, so only bug and security fixes start \(1 other task\(s\) wait\)\./);
+    expect(next.action === "wait" && next.reason).toMatch(/^Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start \(1 other task\(s\) wait\)\./);
     const opened = await orchid(t.repo, AGENT, undefined, "stream", "open", "dark", "--task", "F1");
     expect(opened.code).toBe(1);
-    expect(opened.err).toMatch(/^Refused: the roadmap is done, so opening stream dark waits\. Only bug and security fixes run/);
+    expect(opened.err).toMatch(/^Refused: Orchid is in Maintenance \(the roadmap is done\), so opening stream dark waits\. Only reproduced bug and security fixes run/);
     const start = await orchid(t.repo, AGENT, undefined, "task", "update", "F1", "--status", "running");
     expect(start.code).toBe(1);
     expect(start.err).toMatch(/starting F1 waits/);
@@ -179,6 +188,7 @@ describe("Idle when the roadmap is done (#130)", () => {
     await t.check();
     t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     t.ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
+    reproduce(t.ledger, "BUG-1");
     const laneOnly = await orchid(t.repo, AGENT, undefined, "stream", "open", "dark", "--lane", "fix", "--task", "F1");
     expect(laneOnly.code).toBe(1);
     // The lane is F1's own, so --lane fix is refused before anything else (#315).
@@ -230,8 +240,8 @@ describe("Idle when the roadmap is done (#130)", () => {
   it("`orchid next` enters it, tells the terminal once, and then offers only fixes", async () => {
     const t = doneProject();
     const first = await orchid(t.repo, AGENT, t.issues, "next");
-    expect(first.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed, so Orchid is idle \(roadmap done\)\./);
-    expect(first.out).toMatch(/The roadmap is done, so only bug and security fixes start/);
+    expect(first.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed, so Orchid is in Maintenance\./);
+    expect(first.out).toMatch(/Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start/);
     const second = await orchid(t.repo, AGENT, t.issues, "next");
     expect(second.err).toBe("");
   });
@@ -245,9 +255,9 @@ describe("Idle when the roadmap is done (#130)", () => {
     await t.check();
     await bot.sync();
     await bot.sync();
-    const notices = client.inChannel("alerts").filter((m) => m.content.includes("**Idle**"));
+    const notices = client.inChannel("alerts").filter((m) => m.content.includes("**Maintenance**"));
     expect(notices).toHaveLength(1);
-    expect(notices[0]!.content).toMatch(/the roadmap is done, and every ROADMAP task's issue is closed\. Bug and security fixes still run/);
+    expect(notices[0]!.content).toMatch(/the roadmap is done, and every ROADMAP task's issue is closed\. Reproduced bug and security fixes still run/);
     expect(notices[0]!.buttons?.map((b) => b.label)).toEqual(["Resume work"]);
     await bot.stop();
   });
@@ -260,6 +270,7 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     await t.check();
     t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     t.ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
+    reproduce(t.ledger, "BUG-1");
     t.ledger.registerAgent({ id: "wf", role: "worker", task_id: "F1" });
     t.ledger.registerAgent({ id: "wb", role: "worker", task_id: "BUG-1" });
     return t;
@@ -276,13 +287,13 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     };
     const feature = await start("wf");
     expect(feature.code).toBe(1);
-    expect(feature.err).toMatch(/Refused: the roadmap is done, so starting a worker waits\./);
+    expect(feature.err).toMatch(/Refused: Orchid is in Maintenance \(the roadmap is done\), so starting a worker waits\./);
     expect(await start("wb")).toEqual({ code: 0, err: "" });
     expect(started).toEqual(["wb"]);
     expect(t.ledger.getTask("BUG-1")!.status).toBe("running");
     expect(t.ledger.getTask("F1")!.status).toBe("ready");
     // An id that names no registered worker has no task to judge, so it waits too.
-    expect((await start("nobody")).err).toMatch(/the roadmap is done, so starting a worker waits/);
+    expect((await start("nobody")).err).toMatch(/Orchid is in Maintenance \(the roadmap is done\), so starting a worker waits/);
   });
 
   it("the supervisor starts no worker as a subagent: a tagged spawn goes to orchid agent start", async () => {
@@ -307,10 +318,176 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     };
     const feature = await hook("[orchid:wf] build dark mode");
     expect(feature.decision).toBe("deny");
-    expect(feature.reason).toMatch(/^Refused: the roadmap is done, so starting a worker waits\./);
+    expect(feature.reason).toMatch(/^Refused: Orchid is in Maintenance \(the roadmap is done\), so starting a worker waits\./);
     const fix = await hook("[orchid:wb] fix the crash");
     expect(fix.decision).not.toBe("deny");
     expect(t.ledger.getTask("BUG-1")!.status).toBe("running");
     expect(t.ledger.getTask("F1")!.status).toBe("ready");
+  });
+});
+
+describe("Maintenance and working hours (#415)", () => {
+  it("replaces the schedule's Idle on the real path: checkRoadmapDone judges through it", async () => {
+    const t = doneProject();
+    enterIdle(t.ledger, HOURS);
+    expect(await t.check()).toEqual({ changed: "entered" });
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+    expect(t.ledger.listEvents({ kind: "idle.entered" }).at(-1)!.payload).toEqual({ by: ROADMAP_DONE, replaced: HOURS });
+    // The start of working hours leaves Maintenance alone.
+    const hours = { idle: { hours: hoursConfig(["daily 00:00-00:00"], "orchid.config.json")! }, timeZone: "UTC" };
+    expect(workingHours(t.ledger, hours)).toBeUndefined();
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+  });
+
+  it("the owner's critical security task with no issue gets its reproduction, then its fix; it never ends Maintenance", async () => {
+    const t = doneProject();
+    await t.check();
+    expect((await orchid(t.repo, {}, undefined, "task", "add", "SEC-1", "Token leaks into the logs", "--severity", "critical")).code).toBe(0);
+    const sec = t.ledger.getTask("SEC-1")!;
+    expect(sec.issue).toBeNull();
+    // Kept by Maintenance: queuing it does not end it.
+    expect(await t.check()).toEqual({});
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+    // Step 1: a checking agent may start; the fix may not, unreproduced.
+    expect(workerStartRefusal(t.ledger, "SEC-1", DEFAULT_CONFIG, true)).toBeUndefined();
+    expect(workerStartRefusal(t.ledger, "SEC-1", DEFAULT_CONFIG, false)).toMatch(/Orchid is in Maintenance/);
+    expect(maintenanceWork(t.ledger, sec)).toBe(false);
+    // The checker records its proof, issue or not.
+    const repro = await orchid(t.repo, {}, undefined, "task", "repro", "SEC-1", "--command", "grep token app.log", "--output", "the token in plain text");
+    expect(repro.out).toBe("SEC-1: the problem reproduced with `grep token app.log`.");
+    // Step 2: the fix runs.
+    expect(workerStartRefusal(t.ledger, "SEC-1", DEFAULT_CONFIG, false)).toBeUndefined();
+    expect(nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo)).toMatchObject({ action: "open", task: { id: "SEC-1" } });
+  });
+
+  it("an unreproduced fix-lane task still cannot start its fix, and a feature has nothing to reproduce", async () => {
+    const t = doneProject();
+    await t.check();
+    t.ledger.addTask({ id: "FIX-9", title: "Fix the crash on save", lane: "fix", status: "ready" });
+    expect(workerStartRefusal(t.ledger, "FIX-9", DEFAULT_CONFIG, false)).toMatch(/Orchid is in Maintenance/);
+    expect(nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo).action).toBe("wait");
+    t.ledger.addTask({ id: "F-9", title: "Dark mode", status: "inbox" });
+    expect((await orchid(t.repo, {}, undefined, "task", "repro", "F-9", "--command", "x", "--output", "y")).err).toMatch(/is not a bug or security fix; there is nothing to reproduce/);
+    expect(workerStartRefusal(t.ledger, "F-9", DEFAULT_CONFIG, true)).toMatch(/Orchid is in Maintenance/);
+  });
+});
+
+// Who may check, and record the check, in Maintenance (#433): only what Orchid set decides it.
+describe("Maintenance's checking agents are the ones Orchid registered (#415, #433)", () => {
+  const ORCH = { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" };
+  const asWorker = (session: string) => ({ PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session });
+  async function hook(cwd: string, input: Record<string, unknown>, name = "pre-tool-use", payload: Record<string, unknown> = { tool_name: "Task", tool_input: input }) {
+    const out: string[] = [];
+    await runCli(["hook", name], { cwd, env: ORCH, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s-orch", ...payload }) });
+    const text = out.join("\n");
+    return text ? (JSON.parse(text).hookSpecificOutput as { permissionDecision?: string; permissionDecisionReason?: string }) : undefined;
+  }
+  async function securityTask() {
+    const t = doneProject();
+    await t.check();
+    git(t.repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    t.ledger.addTask({ id: "SEC-1", title: "Token leaks into the logs", severity: "critical", status: "ready" });
+    return t;
+  }
+
+  it("register --reproduce, the hook lets it start, it records the proof, then the implementer starts", async () => {
+    const t = await securityTask();
+    const reg = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--reproduce", "SEC-1", "--json");
+    expect(reg.code, reg.err).toBe(0);
+    const checker = JSON.parse(reg.out) as { id: string };
+    // The orchestrator's spawn of it, tagged with its id: the hook lets it start.
+    expect((await hook(t.repo, { description: `Reproduce SEC-1 [orchid:${checker.id}]`, prompt: "reproduce" }))?.permissionDecision).not.toBe("deny");
+    // Its session comes from Claude Code's SubagentStart, never from the one that registered it.
+    await hook(t.repo, {}, "subagent-start", { agent_id: "sub-r", agent_type: "orchid:verifier" });
+    expect(t.ledger.getAgent(checker.id)?.session_id).toBe("sub-r");
+    // The orchestrator cannot record the proof itself.
+    const made = await orchid(t.repo, ORCH, undefined, "task", "repro", "SEC-1", "--command", "true", "--output", "made up");
+    expect(made.code).toBe(1);
+    expect(made.err).toMatch(/^orchid: Only you or a checking agent Orchid registered for SEC-1 .* orchestrator is not one\.$/);
+    // The implementer still waits.
+    expect((await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--task", "SEC-1")).err).toMatch(/Orchid is in Maintenance/);
+    // The checker records it: registered for the task, it is not one who worked on it.
+    const proof = await orchid(t.repo, asWorker("sub-r"), undefined, "task", "repro", "SEC-1", "--command", "grep token app.log", "--output", "the token in plain text");
+    expect(proof.err).toBe("");
+    expect(proof.out).toBe("SEC-1: the problem reproduced with `grep token app.log`.");
+    const impl = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--task", "SEC-1");
+    expect(impl.code, impl.err).toBe(0);
+  });
+
+  it("a forged --kind reviewer without --reproduce is refused, at register and at the hook", async () => {
+    const t = await securityTask();
+    const forged = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--kind", "reviewer", "--task", "SEC-1");
+    expect(forged.code).toBe(1);
+    expect(forged.err).toMatch(/Orchid is in Maintenance/);
+    // A row written as a reviewer some other way is still no checking agent Orchid registered.
+    t.ledger.registerAgent({ id: "fake", role: "worker", kind: "reviewer", task_id: "SEC-1", worktree_path: path.join(tempDir(), "repro-SEC-1") });
+    const spawn = await hook(t.repo, { description: "Reproduce SEC-1 [orchid:fake]", prompt: "reproduce" });
+    expect(spawn?.permissionDecision).toBe("deny");
+    expect(spawn?.permissionDecisionReason).toMatch(/Orchid is in Maintenance/);
+    // Nor may it record a proof.
+    expect((await orchid(t.repo, asWorker("sub-fake"), undefined, "task", "repro", "SEC-1", "--command", "true", "--output", "x")).code).toBe(1);
+  });
+
+  it("a checking agent's binding ends when its row changes, and --reproduce cannot point at another task", async () => {
+    const t = await securityTask();
+    t.ledger.addTask({ id: "F-1", title: "Dark mode", status: "ready" });
+    expect((await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--reproduce", "SEC-1", "--task", "F-1")).err).toMatch(/name different tasks/);
+    const reg = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--reproduce", "SEC-1", "--json");
+    const id = (JSON.parse(reg.out) as { id: string }).id;
+    expect((await orchid(t.repo, ORCH, undefined, "agent", "update", id, "--task", "F-1")).err).toMatch(/stay as registered/);
+    expect(isCheckerFor(t.ledger, id, "SEC-1")).toBe(true);
+    // The orchestrator cannot record "does not reproduce" either.
+    expect((await orchid(t.repo, ORCH, undefined, "task", "repro", "SEC-1", "--cant", "no steps")).err).toMatch(/Only you or a checking agent Orchid registered for SEC-1/);
+    // agent start's gate: the checker starts, and leaves the task as it was (a checker never starts the task).
+    expect(spawnProblem({ project: t.project, config: DEFAULT_CONFIG }, id, "test")).toBeUndefined();
+    expect(t.ledger.getTask("SEC-1")).toMatchObject({ status: "ready", owner_agent: null });
+    // Moved some other way, the row is no longer the one Orchid bound.
+    t.ledger.updateAgent(id, { worktree_path: tempDir() });
+    expect(isCheckerFor(t.ledger, id, "SEC-1")).toBe(false);
+    expect(spawnProblem({ project: t.project, config: DEFAULT_CONFIG }, id, "test")).toMatch(/Orchid is in Maintenance/);
+  });
+
+  it("checkers are registered under the blind reviewers' rule: the orchestrator or the owner, and only the owner picks the session", async () => {
+    const t = await securityTask();
+    for (const check of ["--reproduce", "--verify"]) {
+      // A worker never registers a checker, of its own work or any other.
+      const byWorker = await orchid(t.repo, { PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, undefined, "agent", "register", "--role", "worker", check, "SEC-1");
+      expect(byWorker.code).toBe(1);
+      expect(byWorker.err).toMatch(/Only the owner or the orchestrator registers a checking agent/);
+      // An agent does not pick a checker's session, another one's or its own.
+      for (const session of ["sub-x", "s-orch"]) {
+        const picked = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--session", session);
+        expect(picked.code).toBe(1);
+        expect(picked.err).toMatch(/--session is for the owner/);
+      }
+      // The owner may.
+      const owner = await orchid(t.repo, { PATH: process.env.PATH }, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--session", `sub-owner${check}`, "--json");
+      expect(owner.code, owner.err).toBe(0);
+      expect(JSON.parse(owner.out)).toMatchObject({ session_id: `sub-owner${check}`, task_id: "SEC-1", kind: "reviewer" });
+      // The orchestrator's normal registration works.
+      const normal = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--json");
+      expect(normal.code, normal.err).toBe(0);
+      expect(isCheckerFor(t.ledger, (JSON.parse(normal.out) as { id: string }).id, "SEC-1")).toBe(true);
+    }
+  });
+
+  it("throughHours sees through the schedule's Idle only: any other Idle still waits", async () => {
+    const t = doneProject();
+    t.ledger.addTask({ id: "F-2", title: "Dark mode", status: "ready" });
+    for (const by of ["owner", "idle.after (v1.0.0)", HOURS]) {
+      leaveIdle(t.ledger, "owner");
+      enterIdle(t.ledger, by);
+      const n = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo, { throughHours: true });
+      expect(n.action, by).toBe(by === HOURS ? "open" : "wait");
+    }
+  });
+
+  it("a forge issue labelled bug outside the fix lane is not Maintenance's work", () => {
+    const t = doneProject();
+    const task = t.ledger.addTask({ id: "GH-20", title: "Odd export", status: "ready", issue: 20, lane: "feature" });
+    t.ledger.setSetting("github.labels:20", JSON.stringify(["bug"]));
+    expect(maintenanceWork(t.ledger, task)).toBe(false);
+    t.ledger.updateTask("GH-20", { lane: "fix" });
+    expect(maintenanceWork(t.ledger, t.ledger.getTask("GH-20")!)).toBe(true);
   });
 });

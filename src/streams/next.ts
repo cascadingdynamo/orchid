@@ -1,6 +1,6 @@
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
-import { fixesAllowed, isFixWork, isIdle } from "../actors/index.js";
+import { fixesAllowed, HOURS, idleStatus, maintenanceWork } from "../actors/index.js";
 import { existsSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
@@ -206,12 +206,22 @@ export function suggestName(ledger: Ledger, task: Pick<Task, "title" | "roadmap_
 /** The wait reason when nothing is left: where src/streams/roadmap-done.ts checks whether the roadmap is done. */
 export const ROADMAP_MAY_BE_DONE = "Nothing is ready. The roadmap may be done.";
 
-export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string): NextResult {
+/**
+ * `throughHours`: judge as if a working-hours Idle were not on. Only checkRoadmapDone asks this, to
+ * see whether the roadmap is done while the schedule's Idle holds (#415): Maintenance replaces
+ * that Idle, and the Idle's own "wait" would otherwise hide that the roadmap is done. nextWork
+ * writes nothing, so asking starts nothing.
+ */
+export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string, options: { throughHours?: boolean } = {}): NextResult {
   // Idle (src/actors/idle.ts): nothing new starts, so there is nothing next until the owner resumes.
-  // When the roadmap is done (#130), fix work still comes next; everything else waits.
+  // In Maintenance, the roadmap-done Idle (#130, #415), reproduced bug and security fixes still come next; everything else waits.
   const fixOnly = fixesAllowed(ledger);
-  if (isIdle(ledger) && !fixOnly) return { action: "wait", reason: `Orchid is idle: no new development until the owner resumes. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
-  const allowed = (t: Task) => !fixOnly || isFixWork(t);
+  const idle = fixOnly ? undefined : idleStatus(ledger, config);
+  if (idle?.idle && !(options.throughHours && idle.idle.by === HOURS)) {
+    const until = idle.idle.by === HOURS && idle.untilText ? `until working hours start at ${idle.untilText}, or the owner resumes` : "until the owner resumes";
+    return { action: "wait", reason: `Orchid is idle${idle.idle.by === HOURS ? " outside working hours" : ""}: no new development ${until}. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
+  }
+  const allowed = (t: Task) => !fixOnly || maintenanceWork(ledger, t);
   const tasks = ledger.listTasks();
   const byRank = taskOrder(tasks);
 
@@ -288,7 +298,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     const held = tasks.filter((t) => !allowed(t) && (t.status === "ready" || t.status === "planned" || t.status === "paused")).length;
     return {
       action: "wait",
-      reason: `The roadmap is done, so only bug and security fixes start${held ? ` (${held} other task(s) wait)` : ""}. New features, planning from roadmap gaps and upkeep wait until a new ROADMAP task is merged or the owner resumes.`,
+      reason: `Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start${held ? ` (${held} other task(s) wait)` : ""}. New features, planning from roadmap gaps and upkeep wait until a new ROADMAP task is merged or the owner resumes.`,
     };
   }
   const busy = open.filter((s) => activeEditor(ledger, s.id)).map((s) => s.id);

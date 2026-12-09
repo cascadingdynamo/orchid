@@ -54,7 +54,8 @@ import { recall } from "./recall/recall.js";
 import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
-import { actorRuns, idleAfter, trace, type ActorName, type OwnerYes, type TraceMode } from "./actors/index.js";
+import { hoursAt } from "./actors/hours.js";
+import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYes, type TraceMode } from "./actors/index.js";
 import type { Ledger } from "./ledger/ledger.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
@@ -162,6 +163,8 @@ export interface Daemon {
   releases(now?: Date): Promise<void>;
   /** Run the scheduled jobs that are due (also every minute). */
   schedules(now?: number): void;
+  /** Enter or leave the working-hours Idle where idle.hours says so (also every minute, and once at start). */
+  workingHours(now?: Date): void;
   /** Act on what the owner approved: archive requests, skill proposals, decision merges; ask about unused skills (also every hour). */
   approvals(now?: Date): void;
   /** Merge finished streams whose PRs may land (also every 5 minutes). */
@@ -530,6 +533,40 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
   };
+  // Working hours (#415): the schedule's Idle, judged every minute from the daemon, the only
+  // process whose owner-setting writes the watch trusts. A routine change goes to the ledger and the
+  // orchestrator, never to Discord. A failure is said once through the alert path until a tick works.
+  const hoursFailed = new Set<string>();
+  const hoursTick = (now = new Date()) => {
+    for (const r of running) {
+      let cfg: ReturnType<typeof loadConfig>;
+      try {
+        cfg = loadConfig(r.project.paths.root);
+      } catch {
+        // A config that does not load is reported by the jobs that read it each minute; it is not a failed change of Idle.
+        continue;
+      }
+      try {
+        if (!actorRuns(r.project.ledger, cfg, "idleTrigger")) continue;
+        const change = workingHours(r.project.ledger, cfg, now);
+        hoursFailed.delete(r.entry.name);
+        if (!change) continue;
+        act(r, "idleTrigger", change === "entered" ? "Outside working hours: Idle is on." : "Working hours started: Idle is off.", { to: "ledger" });
+        r.supervisor?.noticeIdle();
+      } catch (err) {
+        if (hoursFailed.has(r.entry.name)) continue;
+        hoursFailed.add(r.entry.name);
+        // Said by direction, so the owner knows which way it stuck and what to send.
+        const inside = !cfg.idle.hours || hoursAt(cfg.idle.hours, now.getTime(), cfg.timeZone).inside;
+        const text = inside
+          ? `Orchid stayed idle when working hours started: ${(err as Error).message}. It tries again every minute without another alert. To work now, send /orchid resume.`
+          : `Orchid did not go idle when working hours ended: ${(err as Error).message}. It tries again every minute without another alert. To stop new work now, send /orchid idle.`;
+        log(`[${r.entry.name}] ${text}`);
+        void r.bot?.alert(text);
+      }
+    }
+  };
+  hoursTick();
   const every5 = () => {
     claims();
     pacing();
@@ -735,6 +772,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   timers.push(everyTick("daemon schedules", () => {
+    hoursTick();
     schedules();
     approvals();
   }, 60_000, { live, onError: onError("daemon schedules") }));
@@ -753,6 +791,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     releases,
     offerUpdates,
     schedules,
+    workingHours: hoursTick,
     approvals,
     land,
     tidyBranches: tidy,

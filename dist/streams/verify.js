@@ -1,6 +1,6 @@
 import { servesOf } from "../direction/record.js";
 import { uncovered } from "./checklist.js";
-import { verification, workState } from "./work-state.js";
+import { verification, verifiedKey, workState } from "./work-state.js";
 import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
@@ -46,10 +46,62 @@ export function isBugTask(ledger, task) {
 export function needsReproduction(ledger, task) {
     return !!task.issue && isBugTask(ledger, task) && !reproduction(ledger, task.id) && !ledger.getSetting(cantKey(task.id));
 }
+const checkKey = (agent) => `check.agent:${agent}`;
+/** Bind `agent`, just registered with --reproduce or --verify, to `task` and the worktree Orchid made for it. */
+export function bindChecker(ledger, agent, task, as) {
+    const row = ledger.getAgent(agent);
+    if (!row?.worktree_path || row.task_id !== task)
+        throw new Error(`${agent} is not registered for ${task} in a worktree Orchid made.`);
+    ledger.setSetting(checkKey(agent), JSON.stringify({ task, as, worktree: row.worktree_path }));
+}
+/**
+ * Whether `agent` is a checking agent Orchid registered for `task` (--reproduce or --verify), its
+ * row unchanged since: the one fact every Maintenance start site and every check record asks.
+ */
+export function isCheckerFor(ledger, agent, task) {
+    return !!checkerAs(ledger, agent, task);
+}
+/** What `agent` was registered to do for `task` (reproduce or verify), when it is a checking agent Orchid registered for it. */
+function checkerAs(ledger, agent, task) {
+    if (!agent || !task)
+        return undefined;
+    let b;
+    try {
+        b = JSON.parse(ledger.getSetting(checkKey(agent)) ?? "null");
+    }
+    catch {
+        return undefined;
+    }
+    const row = ledger.getAgent(agent);
+    const holds = !!b && !!row && b.task === task && row.task_id === task && !!b.worktree && row.worktree_path === b.worktree && row.kind === "reviewer";
+    return holds && (b.as === "reproduce" || b.as === "verify") ? b.as : undefined;
+}
+/**
+ * Why `who` may not record a check result for `task`, or undefined when it may (#433): the one rule
+ * for every check result, a reproduction, that it does not reproduce, and a verification. Only the
+ * owner, or a checking agent Orchid registered for this task to do this check (`--reproduce` for
+ * the first two, `--verify` for the last), and never one that worked on the task. The orchestrator
+ * and every other agent are refused, so no result is made up by the one who wants the work to move.
+ */
+export function checkRecorderProblem(ledger, task, who, check) {
+    if (who.kind !== "owner" && checkerAs(ledger, who.agent, task.id) !== check) {
+        const what = check === "reproduce" ? "whether it reproduces" : "its verification";
+        return `Only you or a checking agent Orchid registered for ${task.id} (\`orchid agent register --role worker --${check} ${task.id}\`) records ${what}; ${who.agent ?? who.id} is not one.`;
+    }
+    return independenceProblem(ledger, task, who);
+}
+/** The one place a check result is written: after checkRecorderProblem lets `who` record it (a test keeps it so). */
+function writeCheckRecord(ledger, task, who, check, key, value) {
+    const problem = checkRecorderProblem(ledger, task, who, check);
+    if (problem)
+        throw new Error(problem);
+    ledger.setSetting(key, value);
+}
 /**
  * Why `who` may not check `task` (reproduce it or verify it), or undefined when it may: the agent
  * or session of anyone who worked on it is never its verifier. Who worked on it: the task's
- * owner, the agents registered for it, and the implementers of its stream.
+ * owner, the agents registered for it (less its own checking agents, which only check it), and
+ * the implementers of its stream.
  */
 export function independenceProblem(ledger, task, who) {
     // A worker is judged by the agent the ledger names for its session, never by where it runs: one it cannot name could be anyone.
@@ -57,7 +109,7 @@ export function independenceProblem(ledger, task, who) {
         return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify as a registered agent the orchestrator started (orchid agent start).`;
     const workers = ledger
         .listAgents()
-        .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
+        .filter((a) => a.id === task.owner_agent || (a.task_id === task.id && !isCheckerFor(ledger, a.id, task.id)) || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
     const ids = new Set([task.owner_agent, ...workers.map((a) => a.id)].filter((x) => !!x));
     const sessions = new Set(workers.map((a) => a.session_id).filter((x) => !!x));
     const me = [who.id, who.agent].filter((x) => !!x);
@@ -66,13 +118,9 @@ export function independenceProblem(ledger, task, who) {
     }
     return undefined;
 }
-export function recordReproduction(ledger, task, r, who = { id: r.actor }) {
-    // The implementer is never the one who proves the problem exists.
-    const problem = independenceProblem(ledger, task, who);
-    if (problem)
-        throw new Error(problem);
+export function recordReproduction(ledger, task, r, who) {
     const full = { ...r, at: new Date().toISOString() };
-    ledger.setSetting(reproKey(task.id), JSON.stringify(full));
+    writeCheckRecord(ledger, task, who, "reproduce", reproKey(task.id), JSON.stringify(full));
     ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: r.command, test: r.test ?? null }, r.actor);
     return full;
 }
@@ -81,10 +129,10 @@ export function recordReproduction(ledger, task, r, who = { id: r.actor }) {
  * sync labels it `orchid:cant-reproduce` with one comment saying why. The owner's: the task is
  * blocked and the owner is asked what to do; it is never dropped.
  */
-export function recordCantReproduce(ledger, task, why, actor, ownerFiled) {
+export function recordCantReproduce(ledger, task, why, actor, ownerFiled, who) {
     // An issue whose author Orchid cannot tell is not the owner's, but it is said so, not dropped quietly.
     const author = task.issue ? issueAuthor(ledger, task.issue) : "unknown";
-    ledger.setSetting(cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled, author }));
+    writeCheckRecord(ledger, task, who, "reproduce", cantKey(task.id), JSON.stringify({ why, actor, at: new Date().toISOString(), ownerFiled, author }));
     ledger.logEvent("task.cant_reproduce", { task: task.id, issue: task.issue, why, ownerFiled, author }, actor);
     if (ownerFiled) {
         const q = ledger.askQuestion({
@@ -175,4 +223,11 @@ export function parseVerification(text) {
             points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence });
     }
     return { proof, points };
+}
+/** Record the verifier's check of landed work: only through checkRecorderProblem's rule (#433). */
+export function recordVerification(ledger, task, v, who) {
+    const full = { ...v, at: new Date().toISOString() };
+    writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
+    ledger.logEvent("task.verified", { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
+    return full;
 }

@@ -13,7 +13,7 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerStartRefusal } from "../actors/index.js";
+import { actorRuns, idleHolds, idleRefusalNow, maintenanceWork, workerStartRefusal } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { kindFor, recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind, type TaskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -67,7 +67,7 @@ import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
-import { needsReproduction } from "../streams/verify.js";
+import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
@@ -355,7 +355,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const ledger = open().ledger;
     if (who().kind === "owner" || !idleHolds(ledger, fix)) return false;
     ledger.logEvent("idle.refused", { what });
-    deps.err(idleRefusal(what, loadConfig(open().paths.root).hookCommand, fixesAllowed(ledger)));
+    deps.err(idleRefusalNow(ledger, what, loadConfig(open().paths.root)));
     return true;
   };
   /** This project's jobs held for memory, for `orchid status`; nothing when the machine has no queue yet. */
@@ -510,7 +510,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       // A checking agent works in a worktree of its own, never the main checkout or a clone elsewhere.
       if (opts.review || opts.verify || opts.reproduce) {
-        if (opts.review) requireReviewRegistrar(who(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
+        // One rule for every checking agent, blind reviewer or verifier (#433): the owner or the orchestrator registers it.
+        requireReviewRegistrar(who(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
         const cfg = loadConfig(p.paths.root);
         const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
         if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { cwd: p.paths.root, stdio: "ignore" });
@@ -518,10 +519,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
         opts.worktree = checkWorktree(p.ledger, p.paths.root, name, rev);
         opts.kind = "reviewer";
-        opts.task ??= opts.verify ?? opts.reproduce;
+        const checks = opts.verify ?? opts.reproduce;
+        if (checks && opts.task && opts.task !== checks) throw new Error(`--task ${opts.task} and --${opts.verify ? "verify" : "reproduce"} ${checks} name different tasks: a checking agent checks the task it is registered for.`);
+        opts.task ??= checks;
       }
+      // Set by Orchid, never by --kind: this command registers a checking agent for its task.
+      const checker = !!(opts.verify ?? opts.reproduce);
       // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root).hookCommand) : undefined;
+      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root), checker) : undefined;
       if (idle) {
         p.ledger.logEvent("idle.refused", { what: "starting a worker" });
         deps.err(idle);
@@ -547,6 +552,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         last_summary: opts.summary,
       });
       if (opts.review) bindReviewer(p.ledger, created.id, opts.review);
+      if (checker) bindChecker(p.ledger, created.id, opts.task, opts.verify ? "verify" : "reproduce");
       refresh();
       if (opts.json) json(created);
       else deps.out(created.id);
@@ -565,6 +571,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--json", "print the agent as JSON")
     .action((id: string, opts) => {
       const p = open();
+      // A checking agent's task, worktree and session are the ones Orchid registered it with (#433).
+      if ((opts.session !== undefined || opts.worktree !== undefined || opts.task !== undefined) && isCheckerFor(p.ledger, id, p.ledger.getAgent(id)?.task_id)) {
+        throw new Error(`${id} is a checking agent Orchid registered for ${p.ledger.getAgent(id)!.task_id}: its task, worktree and session stay as registered. Register a fresh one with --reproduce or --verify.`);
+      }
       // Session and worktree are who an agent is (src/authority/actor.ts): only the owner or the orchestrator moves them.
       if (opts.session !== undefined || opts.worktree !== undefined) {
         requireIdentityEdit(who());
@@ -640,7 +650,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const task = p.ledger.getTask(id);
     if (!task) throw new Error(`No task with id ${id}`);
     if (opts.force) requireOwner(who(), "force");
-    if (to === "running" && idleHeld(`starting ${id}`, isFixWork(task))) return false;
+    if (to === "running" && idleHeld(`starting ${id}`, maintenanceWork(p.ledger, task))) return false;
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
     const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
     let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
@@ -1427,7 +1437,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // one of them fix work (the --lane flag says nothing about what the stream will do).
       const fixTask = (id: string) => {
         const t = p.ledger.getTask(id);
-        return !!t && isFixWork(t);
+        return !!t && maintenanceWork(p.ledger, t);
       };
       const named = (opts.task ?? []) as string[];
       const forFix = named.length > 0 && named.every(fixTask);

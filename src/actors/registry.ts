@@ -1,5 +1,5 @@
 import type { Ledger } from "../ledger/ledger.js";
-import { fixesAllowed, isIdle } from "./idle.js";
+import { HOURS, idleState, ROADMAP_DONE, type IdleConfig } from "./idle.js";
 import { isPaused } from "./pause.js";
 
 /**
@@ -55,7 +55,7 @@ export const ACTORS = [
   { name: "discordSync", label: "Discord sync", kind: "plumbing", trace: "ledger", every: "2 seconds", does: "Mirrors the ledger to Discord: questions, polls, tags, archiving, Waiting on you, change windows.", off: "Discord shows no new ledger changes; commands and chat still work." },
   { name: "hooks", label: "hooks", kind: "plumbing", trace: "ledger", every: "each tool call", does: "Claude Code hooks: refusals and guards (landing, delete, skill writes, Discord, source edits), the sandbox rewrite of Bash, agent and task status.", off: "Always on: these are safety rules.", safety: true },
   { name: "usagePacing", label: "usage pacing", kind: "plumbing", trace: "activity", every: "5 minutes", does: "Lowers the stream cap when usage runs ahead of pace.", off: "Streams use maxStreams until the hard limit." },
-  { name: "idleTrigger", label: "idle trigger", kind: "plumbing", trace: "ledger", every: "5 minutes", does: "Turns on Idle once the release in idle.after exists.", off: "idle.after is ignored." },
+  { name: "idleTrigger", label: "idle trigger", kind: "plumbing", trace: "ledger", every: "5 minutes; working hours every minute", does: "Turns on Idle once the release in idle.after exists, and outside idle.hours; ends only the Idle the working hours began.", off: "idle.after and idle.hours are ignored." },
 ] as const satisfies readonly ActorSpec[];
 
 export type ActorName = (typeof ACTORS)[number]["name"];
@@ -103,17 +103,33 @@ const RUNS_WHILE_PAUSED: ReadonlySet<string> = new Set(["hooks", "discordSync"])
 const RUNS_WHEN_ROADMAP_DONE: ReadonlySet<string> = new Set(["autoLand", "releases"]);
 
 /**
+ * With idle.hours.landing on, the one development actor a working-hours Idle lets run (#415): the
+ * existing auto-land pass, so already-approved work lands with every review, check, approval and
+ * merge rule it always has. Releases, sweeps and everything else wait, as in the owner's Idle.
+ */
+const RUNS_IN_HOURS_WITH_LANDING: ReadonlySet<string> = new Set(["autoLand"]);
+
+/** Whether the Idle that holds now lets development actor `name` run: the one rule for every Idle variant. */
+function idleLets(ledger: Ledger, config: { idle?: IdleConfig }, name: string): boolean {
+  const by = idleState(ledger)?.by;
+  if (by === undefined) return true;
+  if (by === ROADMAP_DONE) return RUNS_WHEN_ROADMAP_DONE.has(name);
+  if (by === HOURS) return config.idle?.hours?.landing === true && RUNS_IN_HOURS_WITH_LANDING.has(name);
+  return false;
+}
+
+/**
  * Whether an actor may run now: its switch is on, and neither the owner's pause nor Idle holds it. `kind` overrides
  * the actor's kind for one run (a scheduled summary is plumbing; a scheduled sweep is not).
  */
-export function actorHeld(ledger: Ledger, config: { actors?: ActorSwitches }, name: ActorName, kind: ActorKind = actorSpec(name).kind): Held | undefined {
+export function actorHeld(ledger: Ledger, config: { actors?: ActorSwitches; idle?: IdleConfig }, name: ActorName, kind: ActorKind = actorSpec(name).kind): Held | undefined {
   if (!actorOn(config, name)) return "off";
   if (!RUNS_WHILE_PAUSED.has(name) && isPaused(ledger)) return "paused";
-  if (kind === "development" && isIdle(ledger) && !(RUNS_WHEN_ROADMAP_DONE.has(name) && fixesAllowed(ledger))) return "idle";
+  if (kind === "development" && !idleLets(ledger, config, name)) return "idle";
   return undefined;
 }
 
-export function actorRuns(ledger: Ledger, config: { actors?: ActorSwitches }, name: ActorName, kind?: ActorKind): boolean {
+export function actorRuns(ledger: Ledger, config: { actors?: ActorSwitches; idle?: IdleConfig }, name: ActorName, kind?: ActorKind): boolean {
   return actorHeld(ledger, config, name, kind) === undefined;
 }
 

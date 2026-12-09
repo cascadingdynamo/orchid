@@ -255,7 +255,7 @@ describe("shell authority: the same refusals for both roles", () => {
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
     const orchEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
     const out: string[] = [];
-    const code = await runCli(["agent", "register", "--role", "worker", "--reproduce", "T7", "--session", "sub-r", "--json"], { cwd: repo, env: orchEnv, out: (t) => out.push(t), err: (t) => out.push(t) });
+    const code = await runCli(["agent", "register", "--role", "worker", "--reproduce", "T7", "--json"], { cwd: repo, env: orchEnv, out: (t) => out.push(t), err: (t) => out.push(t) });
     expect(code, out.join("\n")).toBe(0);
     const agent = JSON.parse(out.join("\n"));
     const dir = agent.worktree_path as string;
