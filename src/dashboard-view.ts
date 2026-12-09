@@ -66,8 +66,11 @@ export interface StreamRow {
   stage: number;
   stageLabel: string;
   stages: { label: string; tasks: StreamTask[] }[];
-  /** The model its work runs on now (#256), as a badge; null while nothing works in it. */
-  model: { text: string; title: string } | null;
+  /**
+   * The model its work runs on now (#256), as a badge, and why in plain words ("raised for
+   * high-risk work"), shown when the row is open; null while nothing works in it.
+   */
+  model: { text: string; why: string | null } | null;
 }
 
 export interface ProjectView {
@@ -231,7 +234,7 @@ export function streamRows(rows: BoardRow[], ledger: Ledger): StreamRow[] {
         stage,
         stageLabel: current ? (blocked(current) ? "blocked" : STAGE_LABELS[BOARD_STAGES[stage]!]) : (stream?.status ?? r.status),
         stages: BOARD_STAGES.map((st) => ({ label: STAGE_LABELS[st], tasks: r.stages[st].map(toTask) })),
-        model: model ? { text: modelLabel(model.model), title: `${model.model}${model.reason ? `: ${model.reason}` : ""}` } : null,
+        model: model ? { text: modelLabel(model.model), why: model.why } : null,
       };
     });
 }

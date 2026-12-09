@@ -97,7 +97,7 @@ describe("dashboard project view", () => {
     expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toBeNull();
     ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "brand", status: "running" });
     recordSelection(ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "brand" }, { model: "claude-sonnet-5", tier: "standard", reason: "role default (implementer: standard)", why: "the implementer default" });
-    expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toEqual({ text: "Sonnet 5", title: "claude-sonnet-5: role default (implementer: standard)" });
+    expect(projectView({ name: "app", ledger, config: DEFAULT_CONFIG }, NOW).streams[0]!.model).toEqual({ text: "Sonnet 5", why: "the implementer default" });
   });
 
   it("says when the top tier is on, and nothing while it is off (#256)", () => {

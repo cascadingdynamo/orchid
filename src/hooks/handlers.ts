@@ -731,6 +731,17 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     }
   }
 
+  // Under the supervisor, workers run in sessions of their own (#106): the orchestrator starts only
+  // read-only subagents, and a worker's session none. canUseTool refuses the same; this holds it
+  // where an allow rule skips that.
+  if (SPAWN_TOOLS.has(tool) && ctx.env.ORCHID_SUPERVISED === "1") {
+    const problem = supervisedSpawnProblem(input, hookRole(payload, ctx), ctx.config.hookCommand);
+    if (problem) {
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? "") }, "hook");
+      return deny(`Orchid: ${problem}`);
+    }
+  }
+
   // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
   // Settings that would move a subagent off the orchestrator's model are read from the files, and,
   // in a session Orchid started, from the environment Claude Code gives its hooks (settings applied).
@@ -742,18 +753,8 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     return deny(modelRefusal);
   }
 
-  // Under the supervisor, workers run in sessions of their own (#106): the orchestrator starts only
-  // read-only subagents, and a worker's session none. canUseTool refuses the same; this holds it
-  // where an allow rule skips that.
-  if (SPAWN_TOOLS.has(tool) && ctx.env.ORCHID_SUPERVISED === "1") {
-    const problem = supervisedSpawnProblem(input, hookRole(payload, ctx), ctx.config.hookCommand);
-    if (problem) {
-      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? "") }, "hook");
-      return deny(`Orchid: ${problem}`);
-    }
-    // An Explore or Plan subagent: no worker, so no ledger entry and no idle hold (agent start has those).
-    return OK;
-  }
+  // An Explore or Plan subagent under the supervisor: no worker, so no ledger entry and no idle hold (agent start has those).
+  if (SPAWN_TOOLS.has(tool) && ctx.env.ORCHID_SUPERVISED === "1") return OK;
 
   if (hookRole(payload, ctx) !== "orchestrator") return tagged(OK);
 

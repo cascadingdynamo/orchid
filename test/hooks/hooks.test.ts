@@ -222,13 +222,29 @@ describe("PreToolUse hook", () => {
       const r = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "orchid:blind-reviewer", model: "haiku", prompt: `[orchid:${id}] Review T1.` } });
       if (models) {
         expect(decision(r.out)).toBe("deny");
-        expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toBe("Orchid picks the model per role; leave `model` out.");
+        expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toBe("Orchid: the model is picked per role; leave `model` out.");
         const without = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "orchid:blind-reviewer", prompt: `[orchid:${id}] Review T1.` } });
         expect(decision(without.out)).toBeUndefined();
       } else {
         expect(decision(r.out)).toBeUndefined();
       }
     }
+  });
+
+  it("#256 under the supervisor: the sessions-of-their-own refusal comes before the model refusal", async () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ models: {} }));
+    const reason = (r: { out: string }) => JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason as string;
+    const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" };
+    // A worker type that also names a model: told workers run in sessions of their own.
+    const typed = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "orchid:implementer", model: "haiku", prompt: "go" } }, orch);
+    expect(reason(typed)).toMatch(/^Orchid: Orchid's workers run in sessions of their own/);
+    // A worker's session starts none, model or not.
+    const fromWorker = await hook(repo, "pre-tool-use", { session_id: "w-s", tool_name: "Agent", tool_input: { subagent_type: "Explore", model: "haiku", prompt: "x" } }, { ...orch, ORCHID_ROLE: "worker" });
+    expect(reason(fromWorker)).toMatch(/^Orchid: Workers do not start subagents/);
+    // An Explore spawn the supervisor allows still may not name its own model.
+    const explore = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "Explore", model: "haiku", prompt: "look" } }, orch);
+    expect(reason(explore)).toBe("Orchid: the model is picked per role; leave `model` out.");
   });
 
   it("#256: while models are set, refuses any spawn while a settings file or the session's environment would move subagents off the orchestrator's model", async () => {
@@ -242,7 +258,7 @@ describe("PreToolUse hook", () => {
     expect(decision((await hook(repo, "pre-tool-use", spawn, { HOME: home })).out)).toBeUndefined();
     expect(decision((await hook(repo, "pre-tool-use", explore, { HOME: home, ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" })).out)).toBeUndefined();
     // Supervised, the environment Claude Code gives its hooks must hold subagents to the model.
-    const unforced = await hook(repo, "pre-tool-use", spawn, { HOME: home, ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: "haiku" });
+    const unforced = await hook(repo, "pre-tool-use", explore, { HOME: home, ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1", CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1", CLAUDE_CODE_SUBAGENT_MODEL: "haiku" });
     expect(decision(unforced.out)).toBe("deny");
     expect(JSON.parse(unforced.out).hookSpecificOutput.permissionDecisionReason).toContain("CLAUDE_CODE_SUBAGENT_MODEL");
     // A settings file that sets one is refused by name, supervised or not.

@@ -23,7 +23,7 @@ const project = (over: Partial<ProjectView> = {}): ProjectView => ({
         { label: "ready", tasks: [{ id: "T2", title: "Palette", critical: true, blocked: false }] },
         { label: "running", tasks: [{ id: "T1", title: "Favicon", critical: false, blocked: false }] },
       ],
-      model: { text: "Sonnet 5", title: "claude-sonnet-5: role default (implementer: standard)" },
+      model: { text: "Sonnet 5", why: "raised for high-risk work" },
     },
   ],
   ...over,
@@ -58,11 +58,31 @@ describe("dashboard page", () => {
 
   it("shows a stream's model as a badge in a cell that is there with or without one (#256)", () => {
     const html = renderRegions(view()).projects[0]!.streams;
-    expect(html).toContain('<span class="mdl"><span class="b" title="claude-sonnet-5: role default (implementer: standard)" aria-label="Model Sonnet 5"><span>Sonnet 5</span></span></span>');
+    expect(html).toContain('<span class="mdl"><span class="b" aria-label="Model Sonnet 5"><span>Sonnet 5</span></span></span>');
+    // No hover-only reason, and no model id or internal reason anywhere in the row.
+    expect(html).not.toMatch(/claude-sonnet-5|role default|title="[^"]*Sonnet/);
     // The badge is inline-flex, so the ellipsis sits on the label's own span (#256 review).
     expect(renderPage(view(), { access: "act", canStop: true })).toContain(".mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
     const none = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: null }] }))).projects[0]!.streams;
     expect(none).toContain('<span class="mdl"></span>');
+    expect(none).not.toContain('class="mwhy"');
+  });
+
+  it("says why a stream runs on its model in plain words, in its opened row, without hover (#256 review)", () => {
+    const html = renderRegions(view()).projects[0]!.streams;
+    expect(html).toMatch(/<div class="tasks" id="tasks-0-0" hidden><p class="mwhy">Why Sonnet 5: raised for high-risk work\.<\/p>/);
+    const older = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: { text: "Sonnet 5", why: null } }] }))).projects[0]!.streams;
+    expect(older).not.toContain('class="mwhy"');
+  });
+
+  it("keeps the model column on desktop and drops an empty model cell's line only in the stacked layout (#256 review)", () => {
+    const html = renderPage(view(), { access: "act", canStop: true });
+    // Desktop: the 96px column is reserved whether or not a badge is in it.
+    expect(html).toContain(".st{display:grid;grid-template-columns:200px minmax(0,1fr) auto 96px 180px;");
+    const css = html.slice(html.indexOf("@media (max-width:900px)"));
+    expect(css.slice(0, css.indexOf("}}") + 2)).toContain(".st .mdl:empty{display:none}");
+    expect(html.indexOf(".mdl:empty")).toBeGreaterThan(html.indexOf("@media (max-width:900px)"));
+    expect(html.match(/\.mdl:empty/g)).toHaveLength(1);
   });
 
   it("makes each stream a button that opens its tasks in place", () => {

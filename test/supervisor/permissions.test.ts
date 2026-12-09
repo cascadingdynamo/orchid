@@ -123,7 +123,7 @@ describe("decidePermission", () => {
     const models = { ...config, models: { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: {}, floor: "strong" as const, criticalAreas: [], allowTop: false } };
     for (const tool of ["Agent", "Task"]) {
       const r = decidePermission(tool, { subagent_type: "orchid:blind-reviewer", prompt: "x", model: "haiku" }, {}, models);
-      expect(r).toEqual({ allow: false, reason: "Orchid picks the model per role; leave `model` out." });
+      expect(r).toEqual({ allow: false, reason: "Orchid: the model is picked per role; leave `model` out." });
       expect(decidePermission(tool, { subagent_type: "orchid:blind-reviewer", prompt: "x" }, {}, models)).toEqual({ allow: true });
       expect(orch(tool, { prompt: "x", model: "haiku" })).toEqual({ allow: true });
     }

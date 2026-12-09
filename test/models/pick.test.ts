@@ -69,7 +69,7 @@ describe("pickModel (#256)", () => {
 
   it("raises critical work to the floor even when the config asks for less", () => {
     const c = load({ models: { roles: { implementer: "small", reviewer: "small" } } });
-    expect(pickModel(c, { role: "implementer", critical: "high-risk work" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: small); raised to the floor for high-risk work (strong)", why: "high-risk work" });
+    expect(pickModel(c, { role: "implementer", critical: "high-risk work" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (implementer: small); raised to the floor for high-risk work (strong)", why: "raised for high-risk work" });
     expect(pickModel(c, { role: "reviewer", critical: "release work" }).tier).toBe("strong");
     // Not critical: the override stands.
     expect(pickModel(c, { role: "implementer" }).tier).toBe("small");
@@ -105,5 +105,14 @@ describe("the SDK options for a session's model (#256)", () => {
     expect(unset.fallbackModel).toBeUndefined();
     const top = sdkOptions({ ...base, model: "fable", fallbackModel: "opus" });
     expect(top).toMatchObject({ model: "fable", fallbackModel: "opus" });
+  });
+});
+
+describe("plain words for the owner (#256 review)", () => {
+  it("never shows a raw refusal category; a known one is said plainly, an unknown one left out", async () => {
+    const { declinedText } = await import("../../src/models/label.js");
+    expect(declinedText("fable", "cyber")).toBe("Fable declined this work as security-sensitive");
+    expect(declinedText("fable", "new-thing")).toBe("Fable declined this work");
+    expect(declinedText("claude-opus-5-5", null)).toBe("Opus 5.5 declined this work");
   });
 });

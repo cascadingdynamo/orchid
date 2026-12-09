@@ -2,6 +2,7 @@ import type { OrchidConfig } from "../config.js";
 import { modelLabel } from "./label.js";
 import { settingsModelOverride } from "./subagent.js";
 import { ROLE_DEFAULTS, tierRank, type ModelRole, type Tier } from "./config.js";
+import { AREAS_UNKNOWN } from "./critical.js";
 
 /**
  * Which model a session starts on, and why in one line (#256). Pure: the caller says what the
@@ -25,7 +26,7 @@ export interface Selection {
   /** Undefined while models are not configured. */
   tier?: Tier;
   reason: string;
-  /** The reason in a few plain words, for a stream's thread: "high-risk work", "your implementer setting". */
+  /** The reason in a few plain words, for the owner (a stream's thread, the dashboard): "raised for high-risk work", "your implementer setting". */
   why: string;
 }
 
@@ -43,7 +44,7 @@ export function pickModel(config: Pick<OrchidConfig, "model" | "models">, input:
   if (input.critical && tierRank(tier) < tierRank(m.floor)) {
     tier = m.floor;
     steps.push(`raised to the floor for ${input.critical} (${tier})`);
-    why = input.critical;
+    why = input.critical === AREAS_UNKNOWN ? "raised, since Orchid can't tell which areas the work touches" : `raised for ${input.critical}`;
   }
   if (tier === "top" && !m.allowTop) {
     tier = BELOW_TOP;
@@ -58,7 +59,7 @@ export function pickModel(config: Pick<OrchidConfig, "model" | "models">, input:
 }
 
 /** What a spawn that names its own model is told while Orchid picks models per role. */
-export const SPAWN_MODEL_REFUSAL = "Orchid picks the model per role; leave `model` out.";
+export const SPAWN_MODEL_REFUSAL = "Orchid: the model is picked per role; leave `model` out.";
 
 /** Where a spawn is judged: the folders the session's settings come from, and whose environment. */
 export interface SpawnPlace {
@@ -86,6 +87,6 @@ export function spawnModelRefusal(config: Pick<OrchidConfig, "models">, tool: st
 /** What a spawn is told while a setting would move subagents off the orchestrator's model. */
 export function settingsRefusal(key: string, file?: string): string {
   return file
-    ? `Orchid runs subagents on the orchestrator's model, and ${key} in the env of ${file} would change that. Ask the owner to remove it.`
-    : `Orchid runs subagents on the orchestrator's model, and this session's environment doesn't hold them to it (${key}). A settings file may set it; once it's removed, the next session picks that up.`;
+    ? `Orchid: subagents run on the orchestrator's model, and ${key} in the env of ${file} would change that. Ask the owner to remove it.`
+    : `Orchid: subagents run on the orchestrator's model, and this session's environment doesn't hold them to it (${key}). A settings file may set it; once it's removed, the next session picks that up.`;
 }

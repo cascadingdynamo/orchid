@@ -48,7 +48,7 @@ orchestrator's and each worker's, with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and
 a built-in agent's (`claude-code-guide` pins haiku), a plugin's (`feature-dev:code-reviewer` pins
 sonnet), or one in `.claude/agents/`. Orchid also refuses:
 
-- an Agent call that names its own `model` ("Orchid picks the model per role; leave `model` out.");
+- an Agent call that names its own `model` ("Orchid: the model is picked per role; leave `model` out.");
 - any Agent call while the `env` of a Claude Code settings file sets one of those variables the
   other way (`~/.claude/settings.json`, `~/.claude.json`, the project's `.claude/settings.json` or
   `.claude/settings.local.json`, or managed settings). Claude Code applies that `env` over the
@@ -78,6 +78,9 @@ Work is critical when it is:
 
 The floor is `small`, `standard` or `strong`, never `top`, because the top tier can decline work.
 
+The code that picks models (`src/models`) is a before-merge area of `docs/doc-map.json`: a
+change to it waits for a blind review before it merges ([Review before merge](honesty.md#review-before-merge-for-critical-areas)).
+
 ## The top tier
 
 `models.allowTop` is `false` by default, and the ladder then ends at `strong`: a role set to `top`
@@ -94,17 +97,18 @@ shows "Fable on" (the top tier's model) while it is on.
 
 - `orchid status` prints `Models: orchestrator Opus 5.5, Parser Sonnet 5.`, and `--json` has a
   `models` object with each model and why it was picked.
-- The dashboard shows a badge on each stream whose work runs in a session of its own, and the
-  reason in its tooltip.
+- The dashboard shows a badge on each stream whose work runs in a session of its own. Opening the
+  stream's line says why, in plain words ("Why Opus 5.5: raised for high-risk work.").
 - The Discord board shows the badge after the stream's name.
 - A stream's thread gets one line when its implementer's model changes ("Now on Opus 5.5, was
-  Sonnet 5: high-risk work.").
+  Sonnet 5: raised for high-risk work."). A model that declined work is said plainly ("Fable
+  declined this work as security-sensitive"), never by its raw category.
 
 ## What the ledger keeps
 
 Each session's row records its model, the reason in one line ("role default (implementer:
 standard)", "owner override (verifier: small)", "raised to the floor for high-risk work (strong)"),
-its role, agent and task. The model is first the one Orchid asked for, then the one Claude Code
+the same in plain words for you ("raised for high-risk work"), its role, agent and task. The model is first the one Orchid asked for, then the one Claude Code
 reports running. With the session's spend (`cost_usd`) and the task's outcome, that gives one
 measurement row per session for [#107](https://github.com/cascadingdynamo/orchid/issues/107). The
 task row keeps its implementer's latest model. The events are `model.selected` (each start),

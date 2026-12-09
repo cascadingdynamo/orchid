@@ -69,10 +69,11 @@ The design and its reasons are in
   from and how long it has waited, and the `orchid` command that answers it. Answering from the
   page is [#167](https://github.com/cascadingdynamo/orchid/issues/167).
 - **Streams**: one line per stream that is not merged, with its current task, the model its work
-  runs on while it runs in a session of its own ([Models per role](models.md); the reason is in its
-  tooltip), a six-step track (ready, running, in review, built, landed, verified) and the stage.
-  Below 900px wide, a line stacks: name, task, model and track one under another. Click a line, or press Enter
-  or Space on it, to see its tasks by stage.
+  runs on while it runs in a session of its own ([Models per role](models.md)), a six-step track
+  (ready, running, in review, built, landed, verified) and the stage. Below 900px wide, a line
+  stacks: name, task, model and track one under another, and a stream with no model shows no line
+  for it. Click a line, or press Enter or Space on it, to see its tasks by stage, under a line that
+  says why it runs on its model ("Why Opus 5.5: raised for high-risk work.").
 - **The footer** has the test queue, a link to the raw status as JSON (`/api/status`, for tools;
   the full state stays in `orchid status`) and when the page last updated. In that JSON,
   `snapshot.tasks` is the bounded list a fresh session sees (60 rows, more only when more

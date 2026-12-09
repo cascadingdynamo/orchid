@@ -219,11 +219,11 @@ describe("the model shown per stream, and a change noted once (#256)", () => {
   it("shows the editor's session model; a subagent editor shows none, so rows don't repeat the orchestrator's", () => {
     const { project, config, ledger } = setup({});
     start(new FakeSessionRunner(), sessionModel(project, config, { session: "o1", role: "orchestrator" }), "o1").close();
-    expect(orchestratorModel(ledger)).toEqual({ model: "opus", reason: "role default (orchestrator: strong)" });
+    expect(orchestratorModel(ledger)).toEqual({ model: "opus", reason: "role default (orchestrator: strong)", why: "the orchestrator default" });
     worker(ledger);
     expect(streamModel(ledger, "s1")).toBeUndefined();
     start(new FakeSessionRunner(), sessionModel(project, config, { session: "w-s1", agent: "w1", workerType: "orchid:implementer" }), "w-s1").close();
-    expect(streamModel(ledger, "s1")).toEqual({ model: "sonnet", reason: "role default (implementer: standard)" });
+    expect(streamModel(ledger, "s1")).toEqual({ model: "sonnet", reason: "role default (implementer: standard)", why: "the implementer default" });
     ledger.updateAgent("w1", { status: "done" });
     expect(streamModel(ledger, "s1")).toBeUndefined();
   });
@@ -241,7 +241,7 @@ describe("the model shown per stream, and a change noted once (#256)", () => {
     worker(ledger, { task: "T3", id: "w3", risk: "high" });
     start(runner, sessionModel(project, config, { session: "c", agent: "w3", workerType: "orchid:implementer" }), "c").close();
     const changed = ledger.listEvents({ kind: "model.changed" });
-    expect(changed.map((e) => e.payload)).toEqual([{ stream: "s1", from: "sonnet", to: "opus", reason: "owner override (implementer: standard); raised to the floor for high-risk work (strong)", why: "high-risk work", session: "c" }]);
+    expect(changed.map((e) => e.payload)).toEqual([{ stream: "s1", from: "sonnet", to: "opus", reason: "owner override (implementer: standard); raised to the floor for high-risk work (strong)", why: "raised for high-risk work", session: "c" }]);
   });
 
   it("notes only the implementer's changes: other roles' sessions in the stream are not the board's model", () => {
@@ -260,7 +260,7 @@ describe("the model shown per stream, and a change noted once (#256)", () => {
     ledger.updateTask("T1", { risk: "high" });
     run("i3", "w1", "orchid:implementer");
     run("v3", "v1", "orchid:verifier");
-    expect(ledger.listEvents({ kind: "model.changed" }).map((e) => e.payload)).toMatchObject([{ from: "sonnet", to: "opus", why: "high-risk work" }]);
+    expect(ledger.listEvents({ kind: "model.changed" }).map((e) => e.payload)).toMatchObject([{ from: "sonnet", to: "opus", why: "raised for high-risk work" }]);
   });
 });
 

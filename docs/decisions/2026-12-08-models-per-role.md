@@ -36,7 +36,7 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
 - **A spawn doesn't pick its own model (review).** The Agent tool's `model` input overrides the
   agent file and the default, so an orchestrator could spawn `orchid:blind-reviewer` with
   `model: "haiku"` and run it below the floor. While `models` is set, Orchid refuses any Agent or
-  Task call that sets `model`, with "Orchid picks the model per role; leave `model` out." One rule
+  Task call that sets `model`, with "Orchid: the model is picked per role; leave `model` out." One rule
   (`spawnModelRefusal`, src/models/pick.ts) is enforced in both places a spawn is judged: the
   session's permission check (src/supervisor/permissions.ts) and the PreToolUse hook
   (src/hooks/handlers.ts), which also covers a spawn that `allowedTools` lets past the first.
@@ -88,8 +88,10 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   that runs as the orchestrator's subagent (without the supervisor, workers are subagents) shows no
   badge: it runs on the orchestrator's model, which `orchid status` names once, and repeating it on
   every row would say the same thing in many places. The dashboard puts it in a fixed-width cell of
-  the stream row, present when empty, so a badge coming or going moves nothing; the reason is the
-  tooltip. The Discord board puts the badge after the stream's name. `orchid status` prints one
+  the stream row, present when empty, so a badge coming or going moves nothing (in the stacked
+  phone layout an empty cell takes no line). Why it runs on that model is said in plain words
+  (`model_why`) when the row is opened, not in a hover-only tooltip with the model id and the
+  recorded reason, which the owner can't see on a phone. The Discord board puts the badge after the stream's name. `orchid status` prints one
   line, and `--json` has the reasons. The header says "Fable on" (the top tier's model) only while
   the top tier is on.
 - **A change is noted once.** `model.changed` is logged only when the model Claude Code reports for
@@ -97,8 +99,9 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   one, so an alias and the model it stands for are no change, the first model is none, and a
   verifier or reviewer on another tier taking turns with it is none either. The Discord bot posts
   each event once in the stream's thread, with display names and a short reason ("Now on Opus 4.8,
-  was Fable: Fable declined (cyber). T1 runs on Opus for the next 7 days."; "Now on Opus 5.5, was
-  Sonnet 5: high-risk work."). A decline that went on with another model is that change; a decline
+  was Fable: Fable declined this work as security-sensitive. T1 runs on Opus for the next 7
+  days."; "Now on Opus 5.5, was Sonnet 5: raised for high-risk work."). Claude Code's refusal
+  category is an open string: known ones are said plainly, an unknown one is left out, never shown raw. A decline that went on with another model is that change; a decline
   that ended the turn gets its own line. Both say how long a top-tier decline holds the work below.
 - **One call at session start, no routing subsystem.** `sessionModel()` (src/models/session.ts)
   picks, records and returns `model`, `fallbackModel` and an `onModel` callback that the SDK

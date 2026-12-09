@@ -577,7 +577,7 @@ describe("ControlBot", () => {
     await t.bot.sync();
     await t.bot.sync();
     const added = t.client.posts[0]!.messages.slice(before);
-    expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: Sonnet 5 declined (cyber)."]);
+    expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: Sonnet 5 declined this work as security-sensitive."]);
   });
 
   it("says how long a top-tier decline that went on with another model holds (#256 review)", async () => {
@@ -592,7 +592,7 @@ describe("ControlBot", () => {
     const before = t.client.posts[0]!.messages.length;
     recordDecline(t.ledger, "s1", { from: "fable", to: "claude-opus-4-8", category: "cyber" }, { tier: "top", next: "opus" });
     await t.bot.sync();
-    expect(t.client.posts[0]!.messages.slice(before)).toEqual(["Now on Opus 4.8, was Fable: Fable declined (cyber). T1 runs on Opus for the next 7 days."]);
+    expect(t.client.posts[0]!.messages.slice(before)).toEqual(["Now on Opus 4.8, was Fable: Fable declined this work as security-sensitive. T1 runs on Opus for the next 7 days."]);
   });
 
   it("says once in the thread when a top-tier decline ended the turn (#256)", async () => {
@@ -604,7 +604,7 @@ describe("ControlBot", () => {
     recordSelection(t.ledger, { session: "s1", role: "implementer", agent: "w1", task: "T1", stream: "parser" }, { model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (implementer: top)", why: "your implementer setting" });
     recordDecline(t.ledger, "s1", { from: "fable", category: "cyber" }, { tier: "top", next: "opus" });
     await t.bot.sync();
-    expect(t.client.posts[0]!.messages.at(-1)).toBe("Fable declined this work (cyber), so its turn ended. T1 runs on Opus for the next 7 days.");
+    expect(t.client.posts[0]!.messages.at(-1)).toBe("Fable declined this work as security-sensitive, so its turn ended. T1 runs on Opus for the next 7 days.");
   });
 
   it("posts in a stream's thread under the stream's name, and falls back to the bot without webhooks", async () => {
