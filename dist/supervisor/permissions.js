@@ -227,11 +227,15 @@ export function unplacedInCommand(command, cwd) {
             hit ??= named;
     };
     walkCommands(command, cwd, (words, _at, _depth, _dynamic, _patterns, sources) => {
-        // A word that names another host is no path here, drive letter or not (remote.ts remoteWords, #317).
+        // An operand that names another host is no path here, drive letter or not (remote.ts remoteWords, #317). An option
+        // word is judged in every reading, as pathHitInCommand judges it: rsync reads `--exclude-from=h:x` after an operand
+        // as an option naming the file h:x here, whatever a reading that stops at the first operand makes of it.
         const local = localPathWords(words, sources);
-        for (const word of words.slice(1))
-            if (local(word))
-                check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
+        for (const [k, word] of words.entries()) {
+            if (k === 0 || (!mayStartWith(sources[k] ?? globEscape(word), "-") && !local(word)))
+                continue;
+            check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
+        }
         return undefined;
     }, () => undefined, 0, (r) => {
         check(r.target.text);

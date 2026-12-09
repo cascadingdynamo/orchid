@@ -1,5 +1,5 @@
 import { commandName } from "../shell/command-name.js";
-import { mayExpand } from "../shell/glob.js";
+import { globEscape, mayExpand, mayStartWith } from "../shell/glob.js";
 import { readings } from "../shell/options.js";
 /**
  * Words that may name ANOTHER HOST, not a file here (#226 round 9; one reading for both checkers since
@@ -23,8 +23,15 @@ const DRIVE = /^[A-Za-z]:/;
 export const tarRemote = (could, value) => (could.includes("-f") || could.includes("--file")) && value !== undefined && REMOTE.test(value)
     ? `the tar archive "${value}" (GNU tar reads an archive named host:file on that host, through rsh, and bsdtar as a file here, so Orchid can't tell which: write it as ./${value})`
     : undefined;
-/** Why an rsync operand names another host, or undefined. */
-export const rsyncRemote = (operand) => REMOTE.test(operand) ? `the rsync path "${operand}" (rsync copies to or from another host for host:path, and starts ssh for it: copy between folders here)` : undefined;
+/**
+ * Why an rsync operand names another host, or undefined. A word that looks like an option (`--include=h:x`
+ * after a path) is one only in the reading that stops at the first operand, so it is said so, not called a path.
+ */
+export const rsyncRemote = (operand) => !REMOTE.test(operand)
+    ? undefined
+    : mayStartWith(globEscape(operand), "-")
+        ? `the word "${operand}" after a path (an rsync that stops reading options at the first path reads it as host:path, a path on another host, and starts ssh for it: put the options before the paths)`
+        : `the rsync path "${operand}" (rsync copies to or from another host for host:path, and starts ssh for it: copy between folders here)`;
 /** The programs whose words name another host for sure, by how: rsync's operands. (tar's archive may be local: bsdtar.) */
 const HOW = { rsync: "operand" };
 /**
