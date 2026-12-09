@@ -26,7 +26,7 @@ import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
 import { DISCORD_ERRORS, discordError, splitMessage, type ChannelInfo, type ChannelKind, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand, type CommandInvocation } from "./chat.js";
 import path from "node:path";
-import { listSkills, skillsEmbeds } from "../skills/skills.js";
+import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
 import { orchidRoot } from "../update/update.js";
 import { isFromOwner } from "./hello.js";
@@ -1987,6 +1987,7 @@ export class ControlBot {
           orchidPlugin: path.join(orchidRoot(), "plugin"),
           required: loadConfig(root).requiredPlugins,
           filter: options.filter ? String(options.filter) : undefined,
+          loaded: readLoaded(this.options.project.ledger),
         });
         return reply("", { embeds: skillsEmbeds(report) });
       }
