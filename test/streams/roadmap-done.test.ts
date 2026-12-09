@@ -376,9 +376,9 @@ describe("Maintenance and working hours (#415)", () => {
 describe("Maintenance's checking agents are the ones Orchid registered (#415, #433)", () => {
   const ORCH = { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" };
   const asWorker = (session: string) => ({ PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session });
-  async function hook(cwd: string, input: Record<string, unknown>) {
+  async function hook(cwd: string, input: Record<string, unknown>, name = "pre-tool-use", payload: Record<string, unknown> = { tool_name: "Task", tool_input: input }) {
     const out: string[] = [];
-    await runCli(["hook", "pre-tool-use"], { cwd, env: ORCH, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s-orch", tool_name: "Task", tool_input: input }) });
+    await runCli(["hook", name], { cwd, env: ORCH, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s-orch", ...payload }) });
     const text = out.join("\n");
     return text ? (JSON.parse(text).hookSpecificOutput as { permissionDecision?: string; permissionDecisionReason?: string }) : undefined;
   }
@@ -392,11 +392,14 @@ describe("Maintenance's checking agents are the ones Orchid registered (#415, #4
 
   it("register --reproduce, the hook lets it start, it records the proof, then the implementer starts", async () => {
     const t = await securityTask();
-    const reg = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--reproduce", "SEC-1", "--session", "sub-r", "--json");
+    const reg = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--reproduce", "SEC-1", "--json");
     expect(reg.code, reg.err).toBe(0);
     const checker = JSON.parse(reg.out) as { id: string };
     // The orchestrator's spawn of it, tagged with its id: the hook lets it start.
     expect((await hook(t.repo, { description: `Reproduce SEC-1 [orchid:${checker.id}]`, prompt: "reproduce" }))?.permissionDecision).not.toBe("deny");
+    // Its session comes from Claude Code's SubagentStart, never from the one that registered it.
+    await hook(t.repo, {}, "subagent-start", { agent_id: "sub-r", agent_type: "orchid:verifier" });
+    expect(t.ledger.getAgent(checker.id)?.session_id).toBe("sub-r");
     // The orchestrator cannot record the proof itself.
     const made = await orchid(t.repo, ORCH, undefined, "task", "repro", "SEC-1", "--command", "true", "--output", "made up");
     expect(made.code).toBe(1);
@@ -442,7 +445,30 @@ describe("Maintenance's checking agents are the ones Orchid registered (#415, #4
     t.ledger.updateAgent(id, { worktree_path: tempDir() });
     expect(isCheckerFor(t.ledger, id, "SEC-1")).toBe(false);
     expect(spawnProblem({ project: t.project, config: DEFAULT_CONFIG }, id, "test")).toMatch(/Orchid is in Maintenance/);
-    expect((await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", "--reproduce", "SEC-1", "--session", "s-orch")).err).toMatch(/your own session/);
+  });
+
+  it("checkers are registered under the blind reviewers' rule: the orchestrator or the owner, and only the owner picks the session", async () => {
+    const t = await securityTask();
+    for (const check of ["--reproduce", "--verify"]) {
+      // A worker never registers a checker, of its own work or any other.
+      const byWorker = await orchid(t.repo, { PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, undefined, "agent", "register", "--role", "worker", check, "SEC-1");
+      expect(byWorker.code).toBe(1);
+      expect(byWorker.err).toMatch(/Only the owner or the orchestrator registers a checking agent/);
+      // An agent does not pick a checker's session, another one's or its own.
+      for (const session of ["sub-x", "s-orch"]) {
+        const picked = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--session", session);
+        expect(picked.code).toBe(1);
+        expect(picked.err).toMatch(/--session is for the owner/);
+      }
+      // The owner may.
+      const owner = await orchid(t.repo, { PATH: process.env.PATH }, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--session", `sub-owner${check}`, "--json");
+      expect(owner.code, owner.err).toBe(0);
+      expect(JSON.parse(owner.out)).toMatchObject({ session_id: `sub-owner${check}`, task_id: "SEC-1", kind: "reviewer" });
+      // The orchestrator's normal registration works.
+      const normal = await orchid(t.repo, ORCH, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--json");
+      expect(normal.code, normal.err).toBe(0);
+      expect(isCheckerFor(t.ledger, (JSON.parse(normal.out) as { id: string }).id, "SEC-1")).toBe(true);
+    }
   });
 
   it("throughHours sees through the schedule's Idle only: any other Idle still waits", async () => {
