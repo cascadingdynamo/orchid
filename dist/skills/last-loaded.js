@@ -13,7 +13,8 @@ export function lastLoaded(cwd, env) {
         const db = projectPaths(cwd, env).db;
         if (!existsSync(db))
             return undefined;
-        ledger = new Ledger(db);
+        // Read for `orchid skills` and `orchid doctor`: only read (#332), never migrate.
+        ledger = Ledger.openReadOnly(db);
         return readLoaded(ledger);
     }
     catch {

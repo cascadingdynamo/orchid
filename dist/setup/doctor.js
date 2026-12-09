@@ -508,7 +508,8 @@ function sharedBranchCheck(root) {
         return [];
     let shared;
     try {
-        const ledger = new Ledger(db);
+        // A diagnostic only reads (#332): no migration or backup, and SQLite refuses any write.
+        const ledger = Ledger.openReadOnly(db);
         try {
             shared = ledger.sharedBranches();
         }

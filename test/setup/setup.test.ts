@@ -11,6 +11,11 @@ import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/se
 import { detectTemplate } from "../../src/setup/wizard.js";
 import type { Shell } from "../../src/update/update.js";
 import { expectMode, tempDir, tempRepo, testProject } from "../helpers.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { openLedgerDb } from "../../src/ledger/open.js";
+import { projectPaths } from "../../src/ledger/project.js";
+import { migrate, SCHEMA_VERSION, schemaVersionOf } from "../../src/ledger/schema.js";
+import { lastLoaded } from "../../src/skills/last-loaded.js";
 import { expectSameFile, knownIdentity } from "../same-file.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh. */
@@ -75,6 +80,34 @@ describe("orchid doctor", () => {
     expect(doctor()).toBeUndefined();
     ledger.db.prepare("UPDATE streams SET branch = 'refs/heads/orchid/x' WHERE id = 'b'").run();
     expect(doctor()).toMatchObject({ level: "warn", detail: expect.stringContaining("streams a and b share branch orchid/x") });
+  });
+
+  it("reads the ledger without writing it: no migration, no backup, the file unchanged (#332)", () => {
+    const repo = tempRepo();
+    initProject({ root: repo, template: "default" });
+    const file = projectPaths(repo, {}).db;
+    // A ledger one schema version behind, as an older Orchid left it, with two streams on one branch.
+    const old = openLedgerDb(file);
+    migrate(old, SCHEMA_VERSION - 1);
+    old.prepare("INSERT INTO streams (id, display_name, lane, status, branch, created_at, updated_at) VALUES ('a', 'a', 'feature', 'open', 'orchid/x', '1', '1'), ('b', 'b', 'feature', 'open', 'Orchid/X', '1', '1')").run();
+    old.pragma("wal_checkpoint(TRUNCATE)");
+    old.close();
+    const bytes = readFileSync(file);
+    const sides = () => ["-wal", "-shm", "-journal"].filter((x) => existsSync(file + x));
+    expect(sides()).toEqual([]);
+    const found = runDoctor({ root: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: fakeShell(), home: tempDir(), loaded: lastLoaded(repo, {}) }).find((c) => c.name === "Stream branches");
+    expect(found).toMatchObject({ level: "warn", detail: expect.stringContaining("streams a and b share branch orchid/x") });
+    expect(readFileSync(file).equals(bytes)).toBe(true);
+    // No side files either: a doctor run as another user (sudo) leaves none it owns.
+    expect(sides()).toEqual([]);
+    expect(existsSync(path.join(path.dirname(file), "backups"))).toBe(false);
+    const after = openLedgerDb(file);
+    expect(schemaVersionOf(after)).toBe(SCHEMA_VERSION - 1);
+    after.close();
+    // The one read-only opener refuses a write outright.
+    const ro = Ledger.openReadOnly(file);
+    expect(() => ro.setSetting("x", "y")).toThrow(/readonly/);
+    ro.close();
   });
 
   it("refuses an API-key login", () => {
