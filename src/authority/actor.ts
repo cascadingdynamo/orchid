@@ -253,13 +253,17 @@ export function actor(src: CallerSource, where: Where = {}): Actor {
     return recorded({ role: record.role, session: record.session, agent: record.agent }, where, env.ORCHID_TASK_ID || undefined);
   }
   // A supervisor runs and has no record of this session: an agent process Orchid cannot name.
-  if (where.supervised?.()) return NAMELESS;
+  // Orchid can't tell whether a supervisor runs (no project to ask, say a bogus ORCHID_ROOT), or
+  // one runs and has no record of this session: an agent process Orchid cannot name. Fails closed.
+  if (!where.supervised || where.supervised()) return NAMELESS;
   // No supervisor: a plain Claude Code session's subagents, told apart only by the ledger and the place.
   const agents = where.agents?.() ?? [];
   const bySession = session ? agents.find((a) => a.role === "worker" && (a.session_id === session || a.id === session)) : undefined;
   const top = where.cwd && where.root ? toplevel(where.cwd) : undefined;
   // Only the main checkout (or the orchestrator's own place, src/git/admin.ts) is the orchestrator's;
   // anywhere else, a folder outside git or one that is gone included, is a worker's (#309).
+  // Past the check above Orchid has looked for a supervisor and found none; a caller that gives no
+  // place (a hook payload without one) is read as at the main checkout, as before.
   const atMain = !where.cwd || !where.root || (!!top && isMainPlace(top, where.root));
   const byPlace = !atMain && top ? agents.find((a) => a.worktree_path && same(a.worktree_path, top)) : undefined;
   // Only an agent that names the orchestrator is it: no role or an unknown one is a worker (#105).

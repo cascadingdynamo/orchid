@@ -198,7 +198,8 @@ orchid reconcile
 orchid agent register --role worker --task T1 --worktree ../wt-a --branch feat/a [--pid N]
 orchid agent update <id> --status done --summary "merged"
 orchid task add T1 "Build the parser" --ref "Phase 2" [--lane fix] [--severity critical] [--area src/parser]
-                           # no --lane: fix for a bug report ("Bug: ...", "fix the crash"), else feature
+                           # no --lane: fix for a bug report ("Bug: ...", "fix the crash"), else feature;
+                           # an agent's --lane must match that, only the owner chooses (#315)
 orchid task promote T1     # owner: inbox -> planned (files a GitHub issue if github is set)
 orchid task ready T1       # planned -> ready: checks .orchid/plans/T1.md
 orchid task done T1        # verifying -> done: needs a passing orchid run on the head commit
@@ -208,7 +209,8 @@ orchid run test --task T1 -- npm test    # through the machine-wide queue, recor
 orchid run --queue
 orchid next                # what to work on: continue a stream, open one, or wait
 orchid stream open parser --lane feature --task T1 --owns "src/parser/**" --branch feat/parser --worktree ../wt-parser
-                           # with --task, the lane is the tasks' own; a different --lane is refused (#315)
+                           # with --task, the lane is the tasks' own; a different --lane is refused, and an
+                           # agent's --lane needs --task (#315); the owner may choose any lane
 orchid stream list|update|note ...
 orchid issues sync         # GitHub both ways: issues in, tasks, phases and progress out (also: orchid github sync)
 orchid github doctor       # what the gh login may do, and which parts of the sync will run

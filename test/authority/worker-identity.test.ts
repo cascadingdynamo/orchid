@@ -8,7 +8,8 @@ import { independenceProblem } from "../../src/streams/verify.js";
 import { addWorktree, tempRepo } from "../helpers.js";
 
 /** The caller as actor() names it from an environment alone (no socket binding). */
-const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, where);
+// Plain unit calls: Orchid has checked and no supervisor runs, unless the case says otherwise.
+const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, { supervised: () => false, ...where });
 
 async function hook(cwd: string, payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
   const out: string[] = [];

@@ -19,7 +19,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -216,6 +216,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
+    // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
+    const forgotten = forgetAllSessions(project.ledger);
+    if (forgotten) log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
     const config = loadConfig(project.paths.root);
     // Agents' orchid commands come here, over a socket only the owner's user can reach; their
     // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have

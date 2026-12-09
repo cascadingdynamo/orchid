@@ -56,7 +56,7 @@ import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree 
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
-import { checkLane, laneFor, streamLane } from "../streams/lane.js";
+import { checkLane, streamLane, taskLane } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
 import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
@@ -877,7 +877,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // An agent's task goes where admission says (inbox, or planned roadmap work); it never picks ready.
       if (agent && opts.status && opts.status !== "inbox") requireOwner(who(), "task.status");
       // With no --lane, a bug report is fix work (#241): its title, or --serves bug:<proof>.
-      const lane = laneFor({ lane: opts.lane ? checkLane(opts.lane, loadConfig(open().paths.root).lanes) : undefined, wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined });
+      // The owner's --lane stands; an agent's lane comes from the task itself (#315).
+      const lane = taskLane({ wording: [title], serves: typeof opts.serves === "string" && opts.serves.startsWith("bug:") ? { kind: "bug" } : undefined }, opts.lane ? checkLane(opts.lane, loadConfig(open().paths.root).lanes) : undefined, { owner: !agent });
       const idleInbox = agent && idleHolds(open().ledger, lane === "fix");
       let status = (opts.status as TaskStatus | undefined) ?? (agent ? (opts.ref ? "planned" : "inbox") : "ready");
       let stream: string | undefined = opts.stream;
@@ -1416,10 +1417,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       // The lane comes from the tasks, not the flag (#315): pacing and slots judge the work the stream does.
       const asked = opts.lane === undefined ? undefined : checkLane(opts.lane, loadConfig(p.paths.root).lanes);
-      opts.lane = streamLane(((opts.task ?? []) as string[]).flatMap((t) => {
+      const withLanes = ((opts.task ?? []) as string[]).map((t) => {
         const task = p.ledger.getTask(t);
-        return task ? [{ id: task.id, lane: task.lane }] : [];
-      }), asked);
+        if (!task) throw new Error(`Refused: no task ${t}. A stream opens for tasks in the ledger.`);
+        return { id: task.id, lane: task.lane };
+      });
+      // The owner may choose the lane; an agent's comes from the tasks (#315).
+      const owner = who().kind === "owner";
+      opts.lane = streamLane(withLanes, asked, { owner });
+      if (owner && asked !== undefined && withLanes.some((t) => t.lane !== asked)) p.ledger.logEvent("stream.lane_chosen", { stream: name, lane: asked, tasks: withLanes });
       // A fix stream still opens when the roadmap is done (#130): decided by its tasks alone, every
       // one of them fix work (the --lane flag says nothing about what the stream will do).
       const fixTask = (id: string) => {

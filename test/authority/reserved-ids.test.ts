@@ -8,7 +8,8 @@ import { healAfterFailure } from "../../src/streams/heal.js";
 import { tempRepo, testLedger } from "../helpers.js";
 
 /** The caller as actor() names it from an environment alone (no socket binding). */
-const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, where);
+// Plain unit calls: Orchid has checked and no supervisor runs, unless the case says otherwise.
+const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, { supervised: () => false, ...where });
 
 /**
  * Identities that carry authority (Orchid's own askers: "heal:T7", "approval:3", "supervisor")

@@ -35,10 +35,16 @@ read the environment themselves.
      role and agent, plus a hash of a random key. The key goes only into that session's
      environment (`ORCHID_SESSION_KEY`). This covers what runs in the session's own process
      rather than through the socket, such as hooks. A session id without its key names no
-     one. The ledger is readable to workers, so the id alone is not proof.
+     one. The ledger is readable to workers, so the id alone is not proof. A record counts only
+     while its session runs (the orchestrator's session row has not ended; the worker's agent
+     row still holds the session and is running). Every teardown forgets it, and the daemon
+     forgets them all as it starts. The read tools (Read, Grep, Glob, LS) are refused anything
+     under /proc's process folders, where another session's key sits in its `environ`.
    - **No agent variables:** the owner's terminal, or `unconfirmed` while a supervisor runs, as
      before.
-   - **An agent process with no record while a supervisor runs:** a worker with no name.
+   - **An agent process with no record while a supervisor runs, or where Orchid can't tell
+     whether one runs** (no project to open, say a bogus `ORCHID_ROOT`): a worker with no name.
+     The role variable never counts unless Orchid has checked that no supervisor runs.
    - **No supervisor at all** (a plain Claude Code session and its subagents): the ledger's rows
      by session, and the role variable, placed by folder as before. There is no OS boundary and
      no daemon to protect in that case.
@@ -53,7 +59,10 @@ read the environment themselves.
    file reads an identity variable from an environment.
 4. **The lane comes from the task** (`streamLane` in src/streams/lane.ts). With `--task`, the
    stream's lane is its tasks' lane. A `--lane` that differs is refused, and so are tasks in two
-   lanes. #319's T4 reuses the same function. An unknown `lane:<x>` issue label falls back to
+   lanes, a `--lane` with no task to take a lane from, and a task id not in the ledger. An
+   agent's `orchid task add` takes its lane from the task (`taskLane`: its wording, or a bug it
+   serves), and a `--lane` that differs is refused. The owner may choose any lane; the choice is
+   logged as `stream.lane_chosen`. #319's T4 reuses the same function. An unknown `lane:<x>` issue label falls back to
    `laneFor`'s default, and the fallback is logged.
 
 ## Not done here, and why

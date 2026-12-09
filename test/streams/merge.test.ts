@@ -1272,6 +1272,7 @@ describe("review before merge for critical areas (#110)", () => {
     await subagentStart(w, ORCH, forged, { supervision: () => RUNNING });
     expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
     // Claude Code runs the hook with the orchestrator's environment, which holds its session's key.
+    env.ledger.startSession("orch-s", "startup");
     const key = recordSession(env.ledger, { session: "orch-s", role: "orchestrator" });
     await subagentStart(w, { ...ORCH, ORCHID_SESSION_KEY: key }, { agent_id: "sub-1", agent_type: BLIND }, { supervision: () => RUNNING });
     expect((await rev.done("sub-1")).code).toBe(0);

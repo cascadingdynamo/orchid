@@ -13,7 +13,7 @@ import type { OrchidConfig } from "../config.js";
 import { effectiveUsage, LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFor, type Account } from "../streams/account.js";
 import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
-import { spentKey } from "../ledger/ledger.js";
+import { spentKey, type Ledger } from "../ledger/ledger.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
@@ -25,7 +25,7 @@ import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type 
 import { SOCKET_VAR, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
-import { ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand, type BoundCaller } from "../authority/index.js";
+import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand, type BoundCaller } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -410,6 +410,12 @@ export class Supervisor {
    * recorded it (#318, #309). Workers have sockets of their own, so nothing else calls there; with no
    * session running, undefined, and the call is a nameless worker's.
    */
+  /** End an orchestrator session in the ledger and forget its record, so its key names no one any more. */
+  private endRecordedSession(id: string, reason: Parameters<Ledger["endSession"]>[1], tokens?: number): void {
+    this.ledger.endSession(id, reason, tokens);
+    forgetSession(this.ledger, id);
+  }
+
   orchestratorCaller(): BoundCaller | undefined {
     return this.session && this.sessionId ? { role: "orchestrator", session: this.sessionId } : undefined;
   }
@@ -606,7 +612,7 @@ export class Supervisor {
       this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
     }
     const stale = this.ledger.openSessions();
-    for (const s of stale) this.ledger.endSession(s.id, "crash");
+    for (const s of stale) this.endRecordedSession(s.id, "crash");
     if (stale.length) {
       this.emit("alert", `Found ${stale.length} orchestrator session(s) that never ended cleanly; marked them crashed.`);
     }
@@ -1064,7 +1070,7 @@ export class Supervisor {
   }
 
   private async onCrash(error?: string): Promise<void> {
-    if (this.sessionId) this.ledger.endSession(this.sessionId, "crash");
+    if (this.sessionId) this.endRecordedSession(this.sessionId, "crash");
     this.session = undefined;
     // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
     if (isPaused(this.ledger)) {
@@ -1235,7 +1241,7 @@ export class Supervisor {
     const usage = (await session.contextUsage()) ?? this.lastUsage;
     this.intentionalClose.add(session);
     session.close();
-    this.ledger.endSession(from, "clear", usage?.totalTokens);
+    this.endRecordedSession(from, "clear", usage?.totalTokens);
     this.launch("clear");
     this.emit("cleared", { reason, from, to: this.sessionId!, checkpoint });
     // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
@@ -1638,7 +1644,7 @@ export class Supervisor {
             (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
           next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
         });
-        this.ledger.endSession(from, end, usage?.totalTokens);
+        this.endRecordedSession(from, end, usage?.totalTokens);
       }
       record();
     });
@@ -1895,7 +1901,7 @@ export class Supervisor {
       session.close();
       const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
       // Closed already (a shutdown out of order, a test's teardown): nothing to record it in.
-      if (this.ledger.isOpen) this.ledger.endSession(this.sessionId, "stop", usage?.totalTokens);
+      if (this.ledger.isOpen) this.endRecordedSession(this.sessionId, "stop", usage?.totalTokens);
     }
     this.session = undefined;
   }

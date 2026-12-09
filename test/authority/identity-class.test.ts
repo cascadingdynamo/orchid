@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { actor, isAgentLabel, isReservedTag, recordSession, type BoundCaller } from "../../src/authority/index.js";
+import { actor, forgetAllSessions, isAgentLabel, isReservedTag, recordSession, sessionRecord, type BoundCaller } from "../../src/authority/index.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
 import { runThroughDaemon } from "../../src/cli/agent-client.js";
 import { runCli } from "../../src/cli/app.js";
 import { agentCliHandler } from "../../src/daemon/agent-call.js";
 import { serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
 import { agentIdProblem, Ledger } from "../../src/ledger/ledger.js";
-import { streamLane } from "../../src/streams/lane.js";
+import { streamLane, taskLane } from "../../src/streams/lane.js";
 import { tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
 
 /**
@@ -95,6 +97,7 @@ describe("a worker claiming to be the orchestrator acts as itself", () => {
   it("in its own process: the orchestrator's role and session id without the session's key name no one (#309)", async () => {
     const repo = world();
     const l = ledgerOf(repo);
+    l.startSession("s-orch", "startup");
     const orchKey = recordSession(l, { session: "s-orch", role: "orchestrator" });
     const aKey = recordSession(l, { session: "s-A", role: "worker", agent: "A" });
     l.close();
@@ -150,7 +153,7 @@ describe("a worker claiming to be another worker acts as itself", () => {
     expect(after.listEvents({ kind: "authority.reserved_id_declined" })).toHaveLength(1);
     after.close();
     // The same legacy row with an inherited orchestrator role, no supervisor: a worker, not the orchestrator.
-    expect(actor({ env: { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-tag" } }, { agents: () => [{ id: "heal:T7", role: "worker", session_id: "s-tag", worktree_path: null }] })).toMatchObject({
+    expect(actor({ env: { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-tag" } }, { agents: () => [{ id: "heal:T7", role: "worker", session_id: "s-tag", worktree_path: null }], supervised: () => false })).toMatchObject({
       kind: "worker",
       id: "worker",
       declined: "heal:T7",
@@ -173,7 +176,8 @@ describe("the lane comes from the task, not the caller (#315)", () => {
     expect(streamLane([{ id: "X", lane: "fix" }], "fix")).toBe("fix");
     expect(() => streamLane([{ id: "F", lane: "feature" }], "fix")).toThrow(/--lane fix does not match the lane of F, which is feature/);
     expect(() => streamLane([{ id: "F", lane: "feature" }, { id: "X", lane: "fix" }], undefined)).toThrow(/different lanes/);
-    expect(streamLane([], "fix")).toBe("fix");
+    expect(() => streamLane([], "fix")).toThrow(/names none/);
+    expect(streamLane([], "feature")).toBe("feature");
     expect(streamLane([], undefined)).toBe("feature");
   });
 
@@ -216,5 +220,109 @@ describe("the lane comes from the task, not the caller (#315)", () => {
     expect(ledger.getTask("GH-5")?.lane).toBe("feature");
     expect(ledger.listEvents({ kind: "task.lane_label_unknown" })).toHaveLength(1);
     ledger.close();
+  });
+});
+
+describe("fails closed where Orchid can't tell (review of #351)", () => {
+  it("names an agent environment a nameless worker when there is no project to ask, whatever role it claims", async () => {
+    expect(actor({ env: { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" } }, {})).toEqual({ kind: "worker", id: "worker" });
+    // Without knowing whether a supervisor runs, the ledger's rows and the place decide nothing either.
+    expect(actor({ env: { ORCHID_ROLE: "orchestrator" } }, { agents: () => [], root: "/r", cwd: "/r" })).toEqual({ kind: "worker", id: "worker" });
+    const err: string[] = [];
+    await runCli(["agent", "start", "B", "--type", "orchid:implementer", "--prompt", "go"], {
+      cwd: tempDir(),
+      env: { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch", ORCHID_ROOT: path.join(tempDir(), "no", "such", "project") },
+      out: () => {},
+      err: (t) => err.push(t),
+    });
+    expect(err.join("\n")).toMatch(/Workers do not start workers/);
+  });
+
+  it("a session record stops naming its session once the session ends, and the daemon forgets every record as it starts", () => {
+    const l = new Ledger(":memory:");
+    l.startSession("s-orch", "startup");
+    recordSession(l, { session: "s-orch", role: "orchestrator" });
+    l.registerAgent({ role: "worker", id: "A", session_id: "s-A", status: "running" });
+    recordSession(l, { session: "s-A", role: "worker", agent: "A" });
+    expect(sessionRecord(l, "s-orch")).toMatchObject({ role: "orchestrator" });
+    expect(sessionRecord(l, "s-A")).toMatchObject({ role: "worker", agent: "A" });
+    // Ended without anyone forgetting the record: it names no one.
+    l.endSession("s-orch", "crash");
+    l.updateAgent("A", { status: "done" });
+    expect(sessionRecord(l, "s-orch")).toBeUndefined();
+    expect(sessionRecord(l, "s-A")).toBeUndefined();
+    // A row that moved to another session does not revive the old one.
+    l.updateAgent("A", { status: "running", session_id: "s-A2" });
+    expect(sessionRecord(l, "s-A")).toBeUndefined();
+    expect(forgetAllSessions(l)).toBe(2);
+    expect(l.settingsWithPrefix("session.record:")).toEqual([]);
+    l.close();
+  });
+
+  it("keeps the read tools out of other processes' environments and memory (/proc)", () => {
+    const root = tempDir();
+    const ctx = { root, cwd: root, agentId: "sub-1" };
+    for (const [tool, input] of [
+      ["Read", { file_path: "/proc/1/environ" }],
+      ["Read", { file_path: "/proc/self/environ" }],
+      ["Read", { file_path: "/proc/thread-self/cmdline" }],
+      ["Read", { file_path: "/proc/4242/task/4243/environ" }],
+      ["Read", { file_path: "/proc//1/mem" }],
+      ["Grep", { pattern: "ORCHID_SESSION_KEY", path: "/proc" }],
+      ["Grep", { pattern: "x", path: "/proc/1" }],
+      ["Glob", { pattern: "/proc/*/environ" }],
+      ["LS", { path: "/proc/self" }],
+    ] as const) {
+      const d = decidePermission(tool, input, ctx, DEFAULT_CONFIG);
+      expect(d.allow, `${tool} ${JSON.stringify(input)}`).toBe(false);
+      expect(d.allow ? "" : d.reason).toMatch(/another process's memory, command line or environment/);
+    }
+    expect(decidePermission("Read", { file_path: "/proc/cpuinfo" }, ctx, DEFAULT_CONFIG).allow).toBe(true);
+  });
+});
+
+describe("no lane an agent chooses (review of #351, #315)", () => {
+  it("an agent's --lane needs tasks to take it from, and names only tasks in the ledger; the owner may choose", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.addTask({ id: "F", title: "Add an export button", status: "ready", lane: "feature" });
+    l.close();
+    const run = async (env: NodeJS.ProcessEnv, ...argv: string[]) => {
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: () => {}, err: (t) => err.push(t) });
+      return { code, err: err.join("\n") };
+    };
+    const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" };
+    const none = await run(orch, "stream", "open", "s1", "--lane", "fix");
+    expect(none.code).not.toBe(0);
+    expect(none.err).toMatch(/takes its lane from its tasks, and this one names none/);
+    const unknown = await run(orch, "stream", "open", "s1", "--lane", "fix", "--task", "NOPE");
+    expect(unknown.code).not.toBe(0);
+    expect(unknown.err).toMatch(/no task NOPE/);
+    // The owner chooses, and the choice is logged.
+    const owner = await run({}, "stream", "open", "s2", "--lane", "fix", "--task", "F");
+    expect(owner.code, owner.err).toBe(0);
+    const after = ledgerOf(repo);
+    expect(after.getStream("s2")?.lane).toBe("fix");
+    expect(after.listEvents({ kind: "stream.lane_chosen" })).toHaveLength(1);
+    expect(after.getStream("s1")).toBeUndefined();
+    after.close();
+    expect(streamLane([], "fix", { owner: true })).toBe("fix");
+    expect(() => streamLane([], "fix")).toThrow(/names none/);
+  });
+
+  it("an agent's task add takes its lane from the task, not --lane; the owner's --lane stands", async () => {
+    expect(() => taskLane({ wording: ["Add an export button"] }, "fix", { owner: false })).toThrow(/this one is feature work/);
+    expect(taskLane({ wording: ["Fix the crash on save"] }, "fix", { owner: false })).toBe("fix");
+    expect(taskLane({ wording: ["Add an export button"], serves: { kind: "bug" } }, "fix", { owner: false })).toBe("fix");
+    expect(taskLane({ wording: ["Add an export button"] }, "fix", { owner: true })).toBe("fix");
+    const repo = tempRepo();
+    const err: string[] = [];
+    const code = await runCli(["task", "add", "F9", "Add an export button", "--lane", "fix"], { cwd: repo, env: { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" }, out: () => {}, err: (t) => err.push(t) });
+    expect(code).not.toBe(0);
+    expect(err.join("\n")).toMatch(/takes its lane from what it is/);
+    const l = ledgerOf(repo);
+    expect(l.getTask("F9")).toBeUndefined();
+    l.close();
   });
 });
