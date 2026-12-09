@@ -1,6 +1,6 @@
 import { holderGone, isOwnProcess, ownHolder, parseHolder, type Holder } from "../fs/process-holder.js";
 import type { Ledger } from "./ledger.js";
-import { inWriteTransaction } from "./open.js";
+import { inWriteTransaction, waitingUntil } from "./open.js";
 
 /**
  * A lease in the project's ledger between Orchid's processes (#324, #369; #317 class 3): the
@@ -84,17 +84,21 @@ export function withLease<T>(ledger: Ledger, name: string, fn: () => T, options:
   let last: string | undefined;
   for (;;) {
     try {
-      last = ledger.getSetting(key);
-      if (heldHere(last)) break;
-      if (free(last, options.startOf)) {
-        const took = ledger.transaction(() => {
+      // A ledger write waits while other writers keep committing (src/db/sqlite.ts waitForLock), but
+      // never past this wait's own deadline: then "database is locked" comes back here, and the
+      // deadline check below reports the lease wait.
+      const done = waitingUntil(deadline, () => {
+        last = ledger.getSetting(key);
+        if (heldHere(last)) return true;
+        if (!free(last, options.startOf)) return false;
+        return ledger.transaction(() => {
           const now = ledger.getSetting(key);
           if (!free(now, options.startOf)) return false;
           ledger.setSetting(key, text);
           return true;
         });
-        if (took) break;
-      }
+      });
+      if (done) break;
     } catch (err) {
       if (!busy(err)) throw unavailable(err);
     }
