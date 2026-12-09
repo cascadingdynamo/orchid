@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
+import type { DocArea } from "../docs/docs-config.js";
 import { ownsPath } from "../streams/next.js";
 import { templateComments } from "./plans.js";
 import type { Ledger, Question, Task } from "./ledger.js";
@@ -76,9 +77,26 @@ reading would change the design; otherwise record the reading here and go on.
 ## Easier next time
 What would make this kind of change easier in future. If it is a foundation worth doing
 first, say "Foundation: <title>" and add it as a foundation task this one depends on.
+
+## Class and foundation
+Needed for high-risk work and plans whose Files fall in a before-merge area. Four short answers:
+- Class: the recurring bug class this belongs to, or "new class: <name>".
+- Rule lives in: the one function that will own the rule, and every other place that makes the
+  same judgment today (found by search).
+- Enforced by: what holds the boundary (the OS sandbox, the real program, a ref permission). Any
+  parsing may only over-refuse.
+- Tests: where the reproduced cases will live as tests.
 `;
 
 export const FOUNDATION_SECTIONS = ["Unblocks"] as const;
+/** Boundary work names its bug class and where its rule lives, at planning (#339 P1). */
+export const CLASS_SECTION = "Class and foundation";
+
+/** The class a plan's Class and foundation section names (its `- Class:` answer), if it names one. */
+export function planClass(text: string): string | undefined {
+  const m = /^\s*[-*]?\s*\**class\**\s*:\s*(.+?)\s*$/im.exec(planSections(text).get(CLASS_SECTION.toLowerCase()) ?? "");
+  return m?.[1] ? m[1].slice(0, 160) : undefined;
+}
 
 export const specTag = (taskId: string) => `spec:${taskId}`;
 /** The plan-approval question for a high-risk task is tagged so it can be found again. */
@@ -370,10 +388,10 @@ export interface SpecCheck {
   criteria: string[];
 }
 
-export function checkSpec(text: string, kind: TaskKind): SpecCheck {
+export function checkSpec(text: string, kind: TaskKind, boundary = false): SpecCheck {
   const sections = planSections(text);
   const missing: string[] = [];
-  for (const s of [...SPEC_SECTIONS, ...(kind === "foundation" ? FOUNDATION_SECTIONS : [])]) {
+  for (const s of [...SPEC_SECTIONS, ...(kind === "foundation" ? FOUNDATION_SECTIONS : []), ...(boundary ? [CLASS_SECTION] : [])]) {
     if (!(sections.get(s.toLowerCase()) ?? "").trim()) missing.push(s);
   }
   const criteria = acceptanceIds(text);
@@ -383,17 +401,27 @@ export function checkSpec(text: string, kind: TaskKind): SpecCheck {
 
 type GateResult = { ok: false; reason: string; gate: GateName } | undefined;
 
-/** The spec gate, run when a task with a plan moves to ready. */
-export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planFile: string, planText: string, risk?: string): GateResult {
-  if (!needsSpec(ledger, config, task, planText, risk)) return undefined;
+/**
+ * The spec gate, run when a task with a plan moves to ready. High-risk work, and a plan whose
+ * Files fall in a before-merge area of `areas` (the doc map's), answer Class and foundation too;
+ * the latter needs only that section when it needs no spec otherwise (#339 P1).
+ */
+export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planFile: string, planText: string, risk?: string, areas: DocArea[] = []): GateResult {
+  const high = (risk ?? task.risk) === "high";
+  const files = planFiles(planText);
+  const boundary = areas.filter((a) => a.review === "before-merge" && files.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
+  const full = needsSpec(ledger, config, task, planText, risk);
+  if (!full && !boundary.length) return undefined;
   const kind = taskKind(ledger, task.id);
-  const spec = checkSpec(planText, kind);
-  const why = kind === "feature" || kind === "foundation" ? `is a ${kind}` : (risk ?? task.risk) === "high" ? "is high risk" : `touches ${config.intake.specFiles} or more files`;
-  if (spec.missing.length) {
-    return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${spec.missing.join(", ")}. Add the sections to ${planFile} (template: \`orchid spec template\`).` };
+  const spec = checkSpec(planText, kind, high || boundary.length > 0);
+  const template = `Add the sections to ${planFile} (template: \`orchid spec template\`).`;
+  if (!full) {
+    return spec.missing.includes(CLASS_SECTION) ? { ok: false, gate: "spec", reason: `${task.id}'s plan Files fall in a before-merge area (${boundary.join(", ")}), so its plan needs: ${CLASS_SECTION}. ${template}` } : undefined;
   }
+  const why = kind === "feature" || kind === "foundation" ? `is a ${kind}` : high ? "is high risk" : `touches ${config.intake.specFiles} or more files`;
+  if (spec.missing.length) return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${spec.missing.join(", ")}. ${template}` };
   // A high-risk plan's approval approves its spec too, when the owner saw it: the same file, unchanged since they were asked (#286 D3).
-  if ((risk ?? task.risk) === "high" && approvedAsWritten(ledger, config, task.id, planText)) return undefined;
+  if (high && approvedAsWritten(ledger, config, task.id, planText)) return undefined;
   if (effectiveMode(ledger, config, "spec", { ...task, risk: (risk ?? task.risk) as Task["risk"] }) === "strict") {
     const q = latestOwnerDecision(ledger, specTag(task.id));
     if (!q || !isYes(q)) {

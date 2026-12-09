@@ -223,6 +223,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect(shown).toContain("- A point fix can still be right: say why in the stream's notes.");
 
     // The next round's notice names the class the plan gives.
+    for (const t of [early, late]) env.ledger.updateTask(t.id, { status: "done" });
     writeFileSync(path.join(w.repo, ".orchid", "plans", "T1.md"), "# T1\n\n## Class and foundation\n- Class: 1, re-implementing another program's parser.\n");
     w.commitOnBranch("fix: round four");
     expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
