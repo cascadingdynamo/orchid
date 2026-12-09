@@ -6,7 +6,7 @@ import { mayHave, surelyHas } from "../shell/options.js";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { pathKey } from "./real-path.js";
-import { programWrites, WRITERS, type Arg, type Written } from "./writes.js";
+import { onlyNoLinkOptions, programWrites, WRITERS, type Arg, type Written } from "./writes.js";
 
 /**
  * THE RULE for a line that changes the disk it is judged by (#226 round 15, #317 class 1). The
@@ -18,7 +18,7 @@ import { programWrites, WRITERS, type Arg, type Written } from "./writes.js";
  *
  * So the line is read twice. First every command's effect on the disk is collected: the names it
  * may write, by the one table of writes (writes.ts) plus mkdir and touch, a redirect's target, and
- * which of those may be links (ln, mv, rsync, cp copying links); a command whose names Orchid can't
+ * which of those may be links (ln; cp, mv and rsync with an option off NO_LINK_OPTIONS; mv moving one); a command whose names Orchid can't
  * tell (cd, any program it doesn't read, a shell running a file, an archive it extracts) may change
  * anything. Then each command is judged with a view of what the OTHER commands of the line may do,
  * before or after it, since a pipeline's parts and a loop's body run in any order:
@@ -31,8 +31,10 @@ import { programWrites, WRITERS, type Arg, type Written } from "./writes.js";
  *   put nothing under a name, so a path is judged as written past its links only where it holds.
  * - `linkedAt(p)`: another command may make a link at p or a folder above it (for a whole tree,
  *   under it too). No judgment can follow a link that is not there yet, so the write is refused. A
- *   read is judged where the link leads when ln's target is written out (`through`, round 16), and
- *   a copy or move of plain files makes no link (round 16).
+ *   read is judged where the link leads when ln's target is written out (`through`, round 16). A cp
+ *   or rsync whose every option is on the allowlist of options that make no link (writes.ts
+ *   NO_LINK_OPTIONS) makes none, and a mv with only such options makes none when it moves plain files
+ *   (round 17: `cp -s` links a plain file, so "plain sources" alone proves nothing).
  *
  * What a command whose names Orchid can't tell (npm, make, python, a script) does NOT count as: a
  * link maker. Its effect is `anywhere` (it disturbs every path), never `linksAnywhere`, so `python3 -c
@@ -72,8 +74,9 @@ interface Effect {
   /** Names it only makes (mkdir, touch): never a link, and nothing under them changes. */
   makes?: boolean;
   /**
-   * A copy or move makes its links only by copying links (round 16): when every source is a plain file
-   * now, these are the sources, and `links` count only where another command of the line may change one.
+   * A mv whose options are all on NO_LINK_OPTIONS makes a link only by moving one (rounds 16, 17): when
+   * every source is a plain file now, these are the sources, and `links` count only where another
+   * command of the line may change one.
    */
   linksIfChanged?: Name[];
 }
@@ -113,8 +116,6 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const QUIET = new Set(["test", "[", "[[", ":", "((", "true", "false", "exit", "return", "break", "continue", "shift", "wait", "sleep", "read", "export", "unset", "declare", "typeset", "local", "readonly", "set", "shopt", "let", "printf", "echo", "pwd", "type", "hash", "date", "whoami", "id", "uname"]);
 /** Programs whose written names the table gives, but which may extract or make other names too. */
 const NAMES_UNKNOWN = new Set(["tar", "gtar", "bsdtar", "patch"]);
-/** cp options that copy a link as a link (or make one). */
-const CP_LINKS = ["-s", "--symbolic-link", "-d", "-P", "--no-dereference", "-a", "--archive", "-r", "-R", "--recursive", "--preserve"];
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>", "<>"]);
 const DEVICES = /^\/dev\/(null|stdout|stderr)$/;
 
@@ -186,15 +187,25 @@ export function diskEffect(words: string[], dir: string, dynamic: boolean[] = []
     // mv's own sources are removed, not made; a target only folders' contents land in is a folder, no link.
     if (target && name === "mv" && a.unlessFolder === undefined && a.tree === undefined && a.treeIf === undefined) continue;
     if (target && !written.some((w) => w.lands)) continue;
+    // A target written with a trailing / is a folder or the command fails: cp, mv and rsync never make
+    // a link there (symlink() and rename() refuse the name), only under it, which its landed names hold
+    // (round 17: `mkdir -p dist && cp -r src/* dist/` read dist itself as a link the cp may make).
+    if (target && /\/$/.test(a.text) && !a.made && !mayExpand(a.source)) continue;
     landed.push(...n);
   }
-  const linker = name === "ln" || name === "mv" || name === "rsync" || (name === "cp" && mayHave("cp", args, CP_LINKS));
+  // Round 17: cp, mv and rsync count as making no link only when every option they carry is on the
+  // allowlist of options that make none (writes.ts NO_LINK_OPTIONS); any other option, one Orchid can't
+  // place included, may make one (`cp -s` links a plain file). With only those, cp follows a source
+  // that is a link and rsync skips one, so neither makes a link.
+  const copier = name === "cp" || name === "mv" || name === "rsync";
+  const noLinkOptions = copier && onlyNoLinkOptions(name, args);
+  const linker = name === "ln" || (copier && !(noLinkOptions && name !== "mv"));
   if (!linker) return { anywhere: false, names, linksAnywhere: false, links: [], ...(makes ? { makes } : {}) };
   if (name === "ln") return { anywhere: false, names, linksAnywhere: false, links: lnLinks(written, args, dir) };
-  // cp, mv and rsync make a link only by copying one, or a folder that may hold one (round 16:
-  // `mv a.md b.md && cp b.md c.md` reads no link). A source that is a plain file now is no link unless
-  // another command of the line may change it, which the line decides (LineDisk).
-  const moved = [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
+  // mv with only such options makes a link only by moving one (round 16: `mv a.md b.md && cp b.md
+  // c.md` reads no link). A source that is a plain file now is no link unless another command of the
+  // line may change it, which the line decides (LineDisk). Any other copy counts its landed names as links.
+  const moved = noLinkOptions ? [...new Set(written.flatMap((w) => (w.lands ? [w.lands.source] : [])))] : [];
   const plain = moved.length > 0 && moved.every((src) => plainFile(src, dir));
   const sourceNames = plain ? moved.flatMap((src) => nameOf(src, dir) ?? []) : [];
   return { anywhere: false, names, linksAnywhere: false, links: landed.map((name) => ({ name })), ...(plain ? { linksIfChanged: sourceNames } : {}) };

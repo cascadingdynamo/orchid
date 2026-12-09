@@ -186,6 +186,65 @@ export const WRITERS: Record<string, (args: Arg[]) => Writes> = {
   patch: (a) => patchWrites(a),
 };
 
+/**
+ * THE ALLOWLIST of options that never make a link, per copying program (#226 round 17, #317 class 1),
+ * beside the table of what each writes. The line rule (line-disk.ts diskEffect) reads a cp or rsync
+ * as making no link, and a mv as making one only by moving one, ONLY when every option the command
+ * carries is listed here for its program (onlyNoLinkOptions). Any other option counts as maybe
+ * making a link: one this list leaves out, one the reader can't place, an abbreviation that may be
+ * one left out, a word bash may rewrite into an option. Round 16 named the safe case ("plain cp makes
+ * no link") but checked it by leaving out the options known to make links, and missed `cp -s`, which
+ * links a plain file: `cp -s .claude/settings.json r && cp evil r` wrote settings.json.
+ *
+ * Left out on purpose (each makes, copies or keeps a link, or puts one at a new name):
+ * - cp: -s/--symbolic-link and -l/--link (link the source), -a/--archive, -d, -P/--no-dereference,
+ *   -R/-r/--recursive, -H and --preserve (copy links as links, or hard links among sources),
+ *   --keep-directory-symlink, -b/--backup and -S/--suffix (rename a target that may be a link), BSD
+ *   -c (clonefile), --copy-contents, -Z/--context;
+ * - mv: -b/--backup and -S/--suffix (as cp), --exchange (puts the target, which may be a link, at the
+ *   source's name), -Z/--context. mv moves a link it is given as a link: its rule needs plain sources;
+ * - rsync: -l/--links, -a/--archive, -H/--hard-links, --link-dest, --copy-dest, --compare-dest,
+ *   -L/--copy-links, -k/--copy-dirlinks, -K/--keep-dirlinks, --copy-unsafe-links, --safe-links,
+ *   --munge-links, -R/--relative (implied folders may be sent as links), -b/--backup, --backup-dir,
+ *   --suffix, -D/--devices/--specials, --inplace, and everything else (-e, --files-from, ...).
+ *
+ * With only these, cp follows a source that is a link and copies no folder, and rsync skips links
+ * ("skipping non-regular file"): neither makes one. test/authority/no-link-options.test.ts runs every
+ * option listed here for real, against sources that are links and folders and a target that already
+ * holds links, and checks that no new link appears.
+ */
+export const NO_LINK_OPTIONS: Readonly<Record<"cp" | "mv" | "rsync", readonly string[]>> = {
+  cp: [
+    "-f", "-i", "-n", "-p", "-L", "-u", "-v", "-x", "-t", "-T",
+    "--force", "--interactive", "--no-clobber", "--dereference", "--update", "--verbose", "--one-file-system", "--target-directory", "--no-target-directory",
+    "--attributes-only", "--debug", "--no-preserve", "--parents", "--reflink", "--remove-destination", "--sparse", "--strip-trailing-slashes", "--help", "--version",
+  ],
+  mv: [
+    "-f", "-i", "-n", "-u", "-v", "-t", "-T",
+    "--force", "--interactive", "--no-clobber", "--update", "--verbose", "--target-directory", "--no-target-directory", "--debug", "--no-copy",
+    "--strip-trailing-slashes", "--help", "--version",
+  ],
+  rsync: [
+    "-v", "-q", "-c", "-r", "-d", "-p", "-t", "-o", "-g", "-E", "-n", "-W", "-x", "-u", "-z", "-i", "-h", "-P",
+    "--verbose", "--quiet", "--checksum", "--recursive", "--dirs", "--perms", "--times", "--owner", "--group", "--executability", "--dry-run", "--whole-file",
+    "--one-file-system", "--update", "--compress", "--itemize-changes", "--human-readable", "--partial", "--progress", "--stats", "--mkpath", "--delete",
+    "--exclude", "--include", "--help", "--version",
+  ],
+};
+
+/**
+ * Whether every option of a cp, mv or rsync command is on its program's allowlist of options that make
+ * no link (NO_LINK_OPTIONS), in every reading of its words (both where options may stand). False for
+ * any other program, a word Orchid made (xargs' input: it may be any option), an option the reader
+ * can't place, an abbreviation that may be one not listed, or a word bash may turn into an option.
+ */
+export function onlyNoLinkOptions(program: string, args: readonly Arg[]): boolean {
+  const name = commandName(program);
+  if (!Object.hasOwn(NO_LINK_OPTIONS, name) || args.some((a) => a.made)) return false;
+  const allowed = NO_LINK_OPTIONS[name as keyof typeof NO_LINK_OPTIONS];
+  return readings(name, args).every((read) => read.options.every((o) => !o.expands && !o.negated && o.could.length > 0 && o.could.every((c) => allowed.includes(c))));
+}
+
 /** The programs WRITERS reads, for the hook's option-word check (bash.ts optionMayHide). */
 export const WRITER_NAMES: readonly string[] = Object.keys(WRITERS);
 

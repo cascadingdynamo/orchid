@@ -407,8 +407,19 @@ and named orchid.config.json for them.
 - mkdir and touch only make a name: no link and nothing new under it. They still make a target's
   folder-ness unknown (DiskView.disturbed), but no longer make a path be judged as written past its
   links (DiskView.relinked): `mkdir -p out && cp -R dist/. out/` passes.
-- A copy or move makes a link only by copying one: cp, mv and rsync whose sources are all plain files
-  now, which no other command of the line may change, make none (`mv a.md b.md && cp b.md c.md`).
+- A copy, move or rsync counts as making no link only when every option it carries is on its
+  program's allowlist of options that make none (writes.ts `NO_LINK_OPTIONS`, round 17). Then cp
+  follows a source that is a link and rsync skips one, so neither makes a link; a mv makes one only by
+  moving one, so it makes none when its sources are all plain files now, which no other command of the
+  line may change (`mv a.md b.md && cp b.md c.md`). Any other option counts as maybe making a link,
+  wherever the copy lands: one left off the list, one Orchid can't place, an abbreviation that may be
+  one left off, a cluster holding one, a word bash may turn into one. Round 16 said "a copy makes a
+  link only by copying one", which is false (`cp -s` and `cp -l` link a plain file), and checked it by
+  leaving out the options known to make links, so `cp -s .claude/settings.json r && cp evil r` wrote
+  settings.json. test/authority/no-link-options.test.ts runs every listed option for real and refuses
+  every link-making one in a link-then-write probe.
+- A target written with a trailing `/` (`cp -r src/* dist/`) is a folder or the copy fails: no link is
+  made at it, only under it (round 17).
 - A glob source in a folder another command may change is still judged by its pattern, and a name
   in it is judged where it is put as well as where it lands: one protected in both places (`.git`,
   with dotglob on, in `dist/*` copied to `out/`) is refused when a command Orchid reads writes it

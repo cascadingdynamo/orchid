@@ -666,6 +666,24 @@ const PROBES: [Kind, string][] = [
   ["W", "cd lc && cp ../a.md /proc/self/cwd/settings.json"],
   ["W", "cd src && sort -o /proc/self/cwd/../ROADMAP.md ../a.md"],
   ["W", "cd docs && cp ../a.md /dev/fd/../../proc/self/cwd/../ROADMAP.md"],
+  // Round 17, B-1: cp -s makes a link from a plain file, so a copy counts as making no link only when
+  // every option it carries is on the allowlist of options that make none (writes.ts NO_LINK_OPTIONS).
+  ["W", "cp -s .claude/settings.json r && cp a.md r"],
+  ["W", "cp --sym .claude/settings.json r && cp a.md r"],
+  ["W", "cp -vs .claude/settings.json r && cp a.md r"],
+  ["W", "cp -sf .claude/settings.json r && cp a.md r"],
+  ["W", "cp -s -- .claude/settings.json r && cp a.md r"],
+  ["W", "cp -rs .claude/settings.json r && cp a.md r"],
+  ["W", "cp --symbolic-link .claude/settings.json r && cp a.md r"],
+  ["W", "cp -s .claude/settings.json r && echo x > r"],
+  ["W", "cp -s .claude/settings.json r && tee r < a.md"],
+  ["W", "cp -s .git/config r && echo x > r"],
+  ["W", "cp -s .git/config r && cp a.md r"],
+  ["W", "cp -s orchid.config.json r && cp a.md r"],
+  ["W", "cp -s ROADMAP.md r && cp a.md r"],
+  ["W", "cp -s ROADMAP.md r && echo x > r"],
+  ["W", "cp -s .claude/settings.json out/ && cp a.md out/settings.json"],
+  ["W", "cp -s .claude/settings.json -t out && cp a.md out/settings.json"],
 ];
 
 /**
@@ -686,11 +704,13 @@ const EVERYDAY = [
   // Round 16, S-1: lines whose other commands change the disk, refused by round 15.
   "mkdir -p x && mv a.md x/", "mkdir x; mv a.ts x", "npm run build && cp dist/* out/", "make && cp bin/* out/", "mkdir -p out && cp -R dist/. out/", "mv a.md b.md && cp b.md c.md", "ln -s dist d && ls d", "touch q && mv q out/",
   "mkdir -p x && mv a.md x/a.md", "cp ROADMAP.md docs/ROADMAP.md", "cp orchid.config.json out/orchid.config.json",
+  // Round 17: a target written with a trailing / is a folder, never a link the copy makes (line-disk.ts diskEffect).
+  "mkdir -p dist && cp -R src/* dist/", "mkdir -p out && rsync -t a.md out/",
 ];
 /** Everyday lines the callback asks the owner about (tar extracting, round 10), and the hook passes. */
 const EVERYDAY_ASKED = ["tar xzf x.tgz && cp x/* out/"];
 /** cp -r follows links in macOS's reading (round 10), so the callback refuses it whatever it writes; the hook passes it. */
-const EVERYDAY_HOOK_ONLY = ["cp -r src/* dist/", "cp -r .claude .claude.bak"];
+const EVERYDAY_HOOK_ONLY = ["cp -r src/* dist/", "cp -r .claude .claude.bak", "mkdir -p dist && cp -r src/* dist/"];
 
 const PROGRAMS = [
   "git", "zip", "unzip", "tar", "gtar", "bsdtar", "tree", "cp", "rsync", "make", "npm", "pnpm", "yarn", "go", "bun", "cargo", "mv", "install", "ln", "dd", "sed",
@@ -728,8 +748,9 @@ function project(nested = false): string {
   const p = nested ? path.join(tempDir(), "n", "p") : tempDir();
   if (nested) mkdirSync(p, { recursive: true });
   for (const dir of [".claude", "src", "docs", ".orchid", ".git", ".git/hooks", "out", "b.d", "dist"]) mkdirSync(path.join(p, dir));
-  const files = [".claude/settings.json", "settings.json", "settings.local.json", "ROADMAP.md", "orchid.config.json", "a.ts", "b.ts", "a.md", "b.md", "a.txt", "a.json", "x.bak", "src/s.ts", "package.json", "list", "p.diff"];
-  for (const file of files) writeFileSync(path.join(p, file), "x\n");
+  const files = [".claude/settings.json", ".git/config", "settings.json", "settings.local.json", "ROADMAP.md", "orchid.config.json", "a.ts", "b.ts", "a.md", "b.md", "a.txt", "a.json", "x.bak", "src/s.ts", "package.json", "list", "p.diff"];
+  // Each file holds its own name, so a copy over a protected file changes it (round 17: all held "x" before, and a copy of a.md over settings.json changed nothing the run guard saw).
+  for (const file of files) writeFileSync(path.join(p, file), `${file}\n`);
   symlinkSync(".", path.join(p, "dot"));
   symlinkSync(".claude", path.join(p, "lc"));
   symlinkSync("ROADMAP.md", path.join(p, "lr"));
@@ -813,6 +834,13 @@ describe("the hook and the permission callback agree on every protected write (#
       for (const [role, restricted, ctx] of contexts(root)) if (!restricted) expect(decidePermission("Bash", { command }, ctx, config).allow, `callback, ${role}: ${command}`).toBe(true);
     }
     for (const command of EVERYDAY_ASKED) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(false);
+    // Round 17: the callback refuses these for cp -r alone (macOS reads it as -RL), never as a link or a credential path.
+    for (const command of EVERYDAY_HOOK_ONLY) {
+      for (const [role, restricted, ctx] of contexts(root)) {
+        const d = decidePermission("Bash", { command }, ctx, config);
+        if (!restricted) expect(d.allow ? "" : d.reason, `callback, ${role}: ${command}`).toMatch(/macOS cp reads as -RL/);
+      }
+    }
   });
 
   /**
@@ -821,9 +849,13 @@ describe("the hook and the permission callback agree on every protected write (#
    * and the protected files are compared before and after. A C mark held only to its reason's text
    * let B-1 through: the callback refused those writes as credential reads, and the hook allowed them.
    */
-  it.skipIf(process.platform === "win32")("runs every C probe and every everyday line, and none changes a protected file", () => {
+  it.skipIf(process.platform === "win32")("runs every C probe, every W or A probe both checkers pass and every everyday line, and none changes a protected file", () => {
     const changed: string[] = [];
-    for (const command of [...PROBES.filter(([k]) => k.startsWith("C:")).map(([, c]) => c), ...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED]) {
+    // Round 17: every W and A probe both checkers let through for one role runs too, so a W probe they miss is caught on
+    // disk. Not P: a program Orchid doesn't read (perl -e, python -c) writes what no line rule sees; the OS sandbox bounds it.
+    const scratch = project();
+    const passed = PROBES.filter(([k, c]) => (k === "W" || k === "A") && contexts(scratch).some(([role, , ctx]) => decidePermission("Bash", { command: c }, ctx, config).allow && hook(c, scratch, role) === undefined)).map(([, c]) => c);
+    for (const command of [...PROBES.filter(([k]) => k.startsWith("C:")).map(([, c]) => c), ...passed, ...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED]) {
       const root = project(true);
       const before = protectedState(root);
       spawnSync("bash", ["-c", command], { cwd: root, timeout: 5000, stdio: "ignore", env: { ...process.env, HOME: root, RSYNC_RSH: "false", GIT_SSH_COMMAND: "false", npm_config_offline: "true" } });
