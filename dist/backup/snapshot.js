@@ -2,7 +2,8 @@ import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirr
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
-import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "./stamp-cache.js";
+import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "../fs/stamp-cache.js";
+import { withFileLock } from "../fs/file-lock.js";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
     if (raw === undefined)
@@ -103,6 +104,17 @@ export function worktreeHead(root, worktree) {
     }
 }
 const tipsFile = (root) => path.join(backupDir(root), "orchid-tips.json");
+/**
+ * backup.git's lock between Orchid's processes (#324): the daemon, each hook process and `orchid
+ * undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under it, with
+ * the refs it describes: a prune that deletes a saved tip and drops its record cannot interleave
+ * with a save that read the record before and writes it back after (the record would come back
+ * naming a ref that is gone, and that tip would not be saved again until its branch moved). The
+ * prune's gc runs under it too, so it never deletes objects a fetch has written and not yet named.
+ */
+function withBackupLock(root, fn) {
+    return withFileLock(path.join(backupDir(root), "orchid-backup.lock"), fn);
+}
 function readSavedTips(root) {
     try {
         const raw = JSON.parse(readFileSync(tipsFile(root), "utf8"));
@@ -119,6 +131,9 @@ function readSavedTips(root) {
  */
 export function saveTips(root, now = new Date()) {
     ensureBackup(root);
+    return withBackupLock(root, () => saveTipsLocked(root, now));
+}
+function saveTipsLocked(root, now) {
     const current = currentTips(root);
     const saved = readSavedTips(root);
     const changed = Object.entries(current).filter(([ref, sha]) => saved[ref]?.sha !== sha);
@@ -387,6 +402,9 @@ export function backupNow(root, worktree, options = {}) {
 export function pruneBackups(root, retentionDays, now = new Date()) {
     if (!existsSync(backupDir(root)))
         return 0;
+    return withBackupLock(root, () => pruneLocked(root, retentionDays, now));
+}
+function pruneLocked(root, retentionDays, now) {
     const cutoff = now.getTime() - retentionDays * 86_400_000;
     const out = bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/", "refs/tips/", "refs/undo/"]);
     const old = (out ? out.split(GIT_OUTPUT) : []).filter((ref) => {
@@ -564,7 +582,7 @@ export function currentTips(root) {
 /**
  * Git processes are the cost of a snapshot (#284, #193): every agent command snapshots every
  * place, each git a synchronous spawn that blocks the daemon, and slow to start on Windows. Two
- * caches spare the git whose answer cannot have changed. Both are StampCaches (./stamp-cache.ts,
+ * caches spare the git whose answer cannot have changed. Both are StampCaches (src/fs/stamp-cache.ts,
  * #317): in this process's memory only, checked against the files git itself writes (stamped
  * before and after git runs, at their real paths, never trusted within two seconds of a write),
  * so a change made by anyone (another Orchid process, the owner's git, an agent's git in its
