@@ -1,6 +1,6 @@
 import { apiStatusLines } from "../streams/spend.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
-import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
+import { addStreamWorktree, baseStart, checkedOutBranch, placeTaken, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
@@ -71,7 +71,7 @@ import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
 import { ciVerdict, type CiSource } from "../github/ci.js";
-import { forgeRunsOn, isForgeRun, markForgeRun } from "../direction/evidence.js";
+import { forgeRunsOn, isForgeRun, markForgeRun, recordedUnder } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
 import { checkAccess, formatRecordResult, previewGitHub, recordOptions, syncGitHub, type ProjectBoard } from "../github/record.js";
@@ -1334,7 +1334,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("open <name>")
-    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
+    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
     .option("--lane <lane>", "fix or feature", "feature")
     .option("--display <name>", "name shown in Discord and the board")
     .option("--branch <branch>")
@@ -1360,6 +1360,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const config = loadConfig(p.paths.root);
       const tasks: string[] = opts.task ?? [];
+      // Every refusal is asked before anything is made on disk (#317): a place made for a stream that
+      // is then refused would be left behind on that branch. The transaction below asks again.
+      if (p.ledger.getStream(name)) throw new Error(`Stream ${name} already exists`);
+      const taken = p.ledger.branchProblem(name, opts.branch);
+      if (taken) throw new Error(taken);
       for (const t of tasks) requireStreamKept(p.ledger, t, name);
       const mixed = kindMix(p.ledger, name, tasks.map((t) => ({ task: t, spike: isSpikeTask(p.ledger, t) })));
       if (mixed) throw new Error(`Refused: ${mixed}`);
@@ -1387,6 +1392,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // <project>-worktrees/ (src/git/admin.ts).
       const worktree: string | undefined = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
       const make = !!(worktree && opts.branch && !existsSync(worktree));
+      let madePlace: string | undefined;
       if (worktree) {
         // A place Orchid makes: agents choose only its name, and Orchid computes the path.
         const at = streamPlaceCheck(p.ledger, p.paths.root, name, worktree, make);
@@ -1394,6 +1400,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           deps.err(`Refused: ${at.problem}.`);
           taskExit = 1;
           return;
+        }
+        if (!make && opts.branch && existsSync(worktree)) {
+          // A place that is already there is reused only on the branch asked for: a stream that
+          // records one branch while its place has another checked out works on the wrong one.
+          const there = checkedOutBranch(worktree);
+          if (there !== String(opts.branch).replace(/^refs\/heads\//, "")) {
+            deps.err(`Refused: ${worktree} already exists with ${there ? `branch ${there}` : "no branch"} checked out, not ${opts.branch}. Pick another place name, or open the stream on ${there ?? "that place's branch"}.`);
+            taskExit = 1;
+            return;
+          }
         }
         if (make && at.name) {
           // A stream starts from main as the forge has it (#89), never from refs here an agent could
@@ -1416,25 +1432,33 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             from = real.sha;
           }
           addStreamWorktree(p.paths.root, at.name, opts.branch, from);
+          madePlace = at.name;
         }
       }
       // The stream and its tasks in one write transaction, each task's stream checked again with
       // the write (an admission may have landed meanwhile, #317): a refusal leaves no stream behind.
-      const created = p.ledger.transaction(() => {
-        const s = p.ledger.addStream({
-          id: name,
-          display_name: opts.display,
-          lane: opts.lane,
-          status: waitingOn.length ? "waiting" : "open",
-          branch: opts.branch,
-          worktree,
-          owned_paths: opts.owns,
-          depends_on: opts.depends,
-          milestone: opts.milestone,
+      let created: ReturnType<Ledger["addStream"]>;
+      try {
+        created = p.ledger.transaction(() => {
+          const s = p.ledger.addStream({
+            id: name,
+            display_name: opts.display,
+            lane: opts.lane,
+            status: waitingOn.length ? "waiting" : "open",
+            branch: opts.branch,
+            worktree,
+            owned_paths: opts.owns,
+            depends_on: opts.depends,
+            milestone: opts.milestone,
+          });
+          for (const t of tasks) assignStream(p.ledger, t, name, ownerMovesStream(t));
+          return s;
         });
-        for (const t of tasks) assignStream(p.ledger, t, name, ownerMovesStream(t));
-        return s;
-      });
+      } catch (err) {
+        // Refused after all (another write landed in between): the place made for it goes too.
+        if (madePlace) removeFreshStreamWorktree(p.paths.root, madePlace);
+        throw err;
+      }
       const notes = streamNotesPath(p.paths.dir, name);
       mkdirSync(path.dirname(notes), { recursive: true });
       if (!existsSync(notes)) {
@@ -2271,7 +2295,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         noteRunBase(p.ledger, recorded.id, sha, p.paths.root, config);
         refresh();
       }
-      if (elsewhereRed) deps.err(`This red commit is already recorded as run #${elsewhereRed.id}${elsewhereRed.stream_id ? ` in stream ${elsewhereRed.stream_id}` : ", in no stream"}; it is one piece of evidence, so nothing new was recorded.`);
+      if (elsewhereRed) {
+        const why = where.stream ? recordedUnder(elsewhereRed, where.stream) : "";
+        const hint = why ? ` ${why[0]!.toUpperCase()}${why.slice(1)}.` : "";
+        deps.err(`This red commit is already recorded as run #${elsewhereRed.id}${elsewhereRed.stream_id ? ` in stream ${elsewhereRed.stream_id}` : ", in no stream"}; it is one piece of evidence, so nothing new was recorded.${hint}`);
+      }
       if (ok) deps.out(`CI passed on ${short} (${verdict.names.length} check${verdict.names.length === 1 ? "" : "s"}). Recorded as a ci run.`);
       else {
         deps.out(`CI failed on ${short}: ${verdict.failed.map((f) => `${f.name} (${f.conclusion})${f.url ? ` ${f.url}` : ""}`).join("; ")}.`);

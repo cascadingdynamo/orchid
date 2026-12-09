@@ -425,6 +425,8 @@ describe("every task names what it serves", () => {
     const again = await ciSync(repo, ["--stream", "s1b", "--sha", sha], on);
     expect(again.run).toBeUndefined();
     expect(again.err).toContain(`already recorded as run #${red.id} in stream s1`);
+    // The hint names the stream that holds it, and the owner's way to count it for s1b.
+    expect(again.err).toContain(`This commit's failure is recorded under stream s1's run #${red.id}, not stream s1b's; only the owner can count it for stream s1b, by promoting the task (orchid task promote <task>)`);
     // Even a forge run recorded under the new label (an older ledger) is the same claim: X1 has it.
     l = ledgerOf(repo);
     const relabelled = l.startRun({ task_id: "P1", stream_id: "s1b", kind: "ci", command: `github checks on ${sha.slice(0, 10)}`, cwd: repo, commit_sha: sha, clean: true });
@@ -435,7 +437,7 @@ describe("every task names what it serves", () => {
     expect(second.err).toContain(`Not admitted: the failure on ${sha.slice(0, 10)} already admitted X1`);
     // ...and the old run, from s1, is not P1's stream's any more.
     const third = await orchid(repo, ["task", "add", "X3", "Another", "--serves", `bug:run:${red.id}`], on);
-    expect(third.err).toContain(`run ${red.id} is not from stream s1b`);
+    expect(third.err).toContain(`this commit's failure is recorded under stream s1's run #${red.id}, not stream s1b's; only the owner can count it for stream s1b`);
     l = ledgerOf(repo);
     for (const id of ["X2", "X3"]) expect(l.getTask(id), id).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE });
     expect(l.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual(["X1"]);

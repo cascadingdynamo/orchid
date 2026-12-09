@@ -1,5 +1,5 @@
 import { execRunner, type CliRunner } from "../forge/cli.js";
-import type { Ledger, Task } from "../ledger/ledger.js";
+import type { Ledger, Task, TaskPatch } from "../ledger/ledger.js";
 import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
 
@@ -138,6 +138,12 @@ export const EPIC_LABEL = "orchid:epic";
  * (first self-run: ADR issues came back as tasks).
  */
 export const NOT_TASK_LABELS: ReadonlySet<string> = new Set([ADR_LABEL, EPIC_LABEL, "epic"]);
+/**
+ * What an issue edited on GitHub may change on its task: never its stream (#317), which is set only
+ * through assignStream (src/direction/record.ts). A guard test reads this list.
+ */
+type GithubTaskPatch = Pick<TaskPatch, "title" | "lane" | "severity" | "priority" | "milestone">;
+
 const STATUS_LABELS: Partial<Record<Task["status"], string>> = { running: "orchid:running", blocked: "orchid:blocked" };
 
 /** The `gh` CLI's REST access, through the forge helper (src/forge/cli.ts), which supplies the login. */
@@ -440,7 +446,7 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       if (priority !== undefined) task = ledger.updateTask(task.id, { priority });
       result.added.push(id);
     } else if (issue.state === "open") {
-      const patch: Partial<Task> = {};
+      const patch: GithubTaskPatch = {};
       if (task.title !== issue.title) patch.title = issue.title;
       if (lane && task.lane !== lane) patch.lane = lane;
       if (severity && task.severity !== severity) patch.severity = severity;

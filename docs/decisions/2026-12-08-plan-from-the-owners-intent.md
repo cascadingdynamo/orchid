@@ -152,6 +152,24 @@ task forever. So:
 - the path rule is one: a `## Files` line counts as a bare path only if it is not prose shaped as
   a path (spec.ts `proseAsPath`, the rule a test command's path argument already used).
 
+Amended after the seventh review (#317): `stream open --worktree` made the stream's clone before the
+branch check, so a refused open left a clone on another stream's branch, and a retry under the same
+place name reused it. Branch names were compared as typed (`refs/heads/x`, `X` and `x//y` slipped
+past). A waiting stream freed by a merge was refused on a ledger that already shared a branch. So:
+
+- every refusal of `stream open` is asked before anything is made on disk (the stream name, the
+  branch, the tasks); the transaction asks again, and if it still refuses, the clone this call made
+  is removed (admin.ts `removeFreshStreamWorktree`). An existing place is reused only when it has the
+  requested branch checked out (git's own answer, admin.ts `checkedOutBranch`);
+- branches compare by ledger.ts `branchKey` (no `refs/heads/`, `./` or extra slashes, case-folded);
+- a branch is claimed when it changes or a merged or dropped stream comes back, never when a live
+  stream moves between live states; `orchid doctor` lists live streams that share a branch;
+- the hint for a red commit held by another stream names that stream's run, and says the owner's
+  path is to promote the task (evidence.ts `recordedUnder`). A command to move a run to another
+  stream was not added: a run's stream is part of the evidence rule, and promoting needs no proof;
+- every `updateTask` patch is an object literal, or a patch typed without `stream_id` (the GitHub
+  sync's `GithubTaskPatch`); a guard test holds both.
+
 ## Amended 2026-12-08: a goal is accepted with its listed tasks (#286 D1)
 
 The owner reversed "there is no accept-all" for one case. A goal's question lists the task drafts

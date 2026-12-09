@@ -158,4 +158,40 @@ describe("a task's stream is set in one place (#286 D2, #317 class 5)", () => {
     // And the CLI's paths (stream open --task, next's adoption) call it.
     expect([...text("cli/app.ts").matchAll(/\bassignStream\(/g)]).toHaveLength(2);
   });
+
+  /**
+   * A patch built elsewhere could carry stream_id past the guard above, which reads the call's own
+   * text. Each one here is typed to fields that leave out stream_id.
+   */
+  const BUILT_PATCHES: Record<string, string> = {
+    "github/issues.ts": "the GitHub sync collects what changed on the issue (title, lane, severity, priority, milestone) into one patch, typed GithubTaskPatch",
+  };
+
+  it("passes every updateTask patch as an object literal, or as a patch typed without stream_id", () => {
+    const built: string[] = [];
+    for (const f of files(SRC)) {
+      if (rel(f) === "ledger/ledger.ts") continue;
+      for (const call of updateTaskCalls(readFileSync(f, "utf8"))) {
+        const args = call.slice("updateTask(".length, -1);
+        let depth = 0;
+        let comma = -1;
+        for (let i = 0; i < args.length && comma < 0; i++) {
+          if ("([{".includes(args[i]!)) depth++;
+          else if (")]}".includes(args[i]!)) depth--;
+          else if (args[i] === "," && depth === 0) comma = i;
+        }
+        const patch = args.slice(comma + 1).trim();
+        if (patch.startsWith("{")) continue;
+        built.push(rel(f));
+        expect(BUILT_PATCHES[rel(f)], `${rel(f)} passes a patch built elsewhere: ${call}`).toBeDefined();
+      }
+    }
+    expect([...new Set(built)].sort()).toEqual(Object.keys(BUILT_PATCHES).sort());
+    // The sync's patch type names its fields, and stream_id is not one of them.
+    const issues = text("github/issues.ts");
+    const type = /type GithubTaskPatch = Pick<TaskPatch, ([^>]*)>/.exec(issues);
+    expect(type, "GithubTaskPatch is a Pick of TaskPatch").not.toBeNull();
+    expect(type![1]).not.toMatch(/stream_id/);
+    expect(issues).toMatch(/const patch: GithubTaskPatch = \{\}/);
+  });
 });

@@ -310,6 +310,21 @@ export interface OwnerState {
   streams: { id: string; status: string }[];
 }
 
+/**
+ * A branch name as the one-branch-per-stream rule compares it (#317): without `refs/heads/`, `./`,
+ * repeated or outer slashes, and case-folded, since some filesystems fold ref names. Spellings git
+ * would refuse or read as the same branch all compare equal: it may refuse more than git, never less.
+ */
+export function branchKey(branch: string): string {
+  return branch
+    .trim()
+    .replace(/\/{2,}/g, "/")
+    .replace(/^(?:\.\/|\/)+/, "")
+    .replace(/^refs\/heads\//i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
 export class Ledger {
   readonly db: Database;
   private readonly now: () => Date;
@@ -849,7 +864,11 @@ export class Ledger {
       }
       if (Object.keys(changes).length === 0) return before;
       const status = (changes.status as string | undefined) ?? before.status;
-      if (("branch" in changes || "status" in changes) && status !== "merged" && status !== "dropped") this.requireOwnBranch(id, (changes.branch as string | null | undefined) ?? before.branch);
+      // A branch is claimed when it changes, or when a merged or dropped stream comes back to life.
+      // A live stream moving between live states (waiting to open, open to blocked) claims nothing
+      // new: refusing it would wedge a ledger from before #317 (sharedBranches, orchid doctor).
+      const dead = (st: string) => st === "merged" || st === "dropped";
+      if (!dead(status) && ("branch" in changes || dead(before.status))) this.requireOwnBranch(id, (changes.branch as string | null | undefined) ?? before.branch);
       const params: Record<string, unknown> = { ...changes, updated_at: this.ts(), id };
       for (const f of ["owned_paths", "depends_on"]) if (params[f]) params[f] = JSON.stringify(params[f]);
       const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
@@ -862,14 +881,39 @@ export class Ledger {
   /**
    * One branch belongs to one live stream (#317): two streams on one branch would make one piece of
    * work two streams' (its runs, its evidence, its landing). A merged or dropped stream's branch is
-   * free again. Asked inside addStream's and updateStream's own transactions.
+   * free again. Names compare as branchKey does, so `refs/heads/x` and `X` are taken by `x`.
+   * Asked inside addStream's and updateStream's own transactions (the authority), and by callers
+   * before they make anything on disk (branchHolder).
    */
   private requireOwnBranch(id: string, branch: string | null | undefined): void {
-    if (!branch) return;
-    const holder = this.db
-      .prepare("SELECT id FROM streams WHERE branch = ? AND id != ? AND status NOT IN ('merged', 'dropped') LIMIT 1")
-      .get(branch, id) as { id: string } | undefined;
-    if (holder) throw new Error(`Branch ${branch} is stream ${holder.id}'s; one branch belongs to one stream. Use another branch, or work in stream ${holder.id}.`);
+    const problem = this.branchProblem(id, branch);
+    if (problem) throw new Error(problem);
+  }
+
+  /** Why stream `id` may not have `branch` (another live stream's), or undefined when it may. */
+  branchProblem(id: string, branch: string | null | undefined): string | undefined {
+    const holder = this.branchHolder(id, branch);
+    return holder ? `Branch ${branch} is stream ${holder}'s; one branch belongs to one stream. Use another branch, or work in stream ${holder}.` : undefined;
+  }
+
+  /** The live stream other than `id` whose branch is `branch` (as branchKey compares them), if any. */
+  branchHolder(id: string, branch: string | null | undefined): string | undefined {
+    if (!branch) return undefined;
+    const key = branchKey(branch);
+    const live = this.db.prepare("SELECT id, branch FROM streams WHERE branch IS NOT NULL AND id != ? AND status NOT IN ('merged', 'dropped') ORDER BY created_at, id").all(id) as { id: string; branch: string }[];
+    return live.find((s) => branchKey(s.branch) === key)?.id;
+  }
+
+  /** Live streams that share a branch (as branchKey compares them): a ledger from before #317 may hold some. */
+  sharedBranches(): { branch: string; streams: string[] }[] {
+    const groups = new Map<string, { branch: string; streams: string[] }>();
+    for (const s of this.listStreams({ open: true })) {
+      if (!s.branch) continue;
+      const g = groups.get(branchKey(s.branch)) ?? { branch: s.branch, streams: [] };
+      g.streams.push(s.id);
+      groups.set(branchKey(s.branch), g);
+    }
+    return [...groups.values()].filter((g) => g.streams.length > 1);
   }
 
   getStream(id: string): Stream | undefined {
