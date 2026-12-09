@@ -20,6 +20,11 @@ a spec in its plan file. `orchid spec template` prints the sections:
 - **Easier next time**: what would make this kind of change easier. A foundation worth doing
   first becomes its own task.
 
+A high-risk plan is approved once, with its spec: where the spec gate holds the task (block or
+strict), the spec is written before you are asked, and your Approve covers the plan and the spec
+as they read then. A strict task's spec is asked separately only when it is not high risk, or
+the plan changed after you approved it.
+
 The spec gate runs at `orchid task ready`. A strict task also needs the owner to approve the
 spec, asked once as a confirm question.
 

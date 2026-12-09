@@ -13,6 +13,7 @@ import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js"
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
+import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
 import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
@@ -404,6 +405,7 @@ export function projectSteps(o) {
         withConfig("GitHub login", (config) => githubLoginCheck(o, config)),
         withConfig("Worktree setup", (config) => worktreeSetupCheck(root, config)),
         withConfig("Lockfiles", () => lockfileConflictCheck(root)),
+        withConfig("Stream branches", () => sharedBranchCheck(root)),
         withConfig("Network", (config) => networkCheck(o, root, config)),
         withConfig("Plugins", (config) => {
             const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
@@ -477,6 +479,32 @@ function worktreeSetupCheck(root, config) {
     if (!lock || "worktreeSetup" in raw)
         return [];
     return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
+}
+/**
+ * Live streams on one branch (#317): the ledger refuses a new pair, but one from before the rule
+ * may hold some. Each is one piece of work counted as two streams'; the owner settles which keeps it.
+ */
+function sharedBranchCheck(root) {
+    const db = path.join(root, ".orchid", "orchid.db");
+    if (!existsSync(db))
+        return [];
+    let shared;
+    try {
+        const ledger = new Ledger(db);
+        try {
+            shared = ledger.sharedBranches();
+        }
+        finally {
+            ledger.close();
+        }
+    }
+    catch {
+        return [];
+    }
+    if (!shared.length)
+        return [];
+    const listed = shared.map((g) => `streams ${g.streams.slice(0, -1).join(", ")} and ${g.streams.at(-1)} share branch ${g.branch}`).join("; ");
+    return [{ name: "Stream branches", level: "warn", detail: `${listed}; one branch belongs to one stream`, fix: "Keep one stream on each branch: move the others with orchid stream update <name> --branch <new>, or drop them." }];
 }
 /** Two lockfiles that install differently: the first wins silently unless someone says so (#250). */
 function lockfileConflictCheck(root) {

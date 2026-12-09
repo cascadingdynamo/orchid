@@ -314,6 +314,21 @@ export interface OwnerState {
   streams: { id: string; status: string }[];
 }
 
+/**
+ * A branch name as the one-branch-per-stream rule compares it (#317): without `refs/heads/`, `./`,
+ * repeated or outer slashes, and case-folded, since some filesystems fold ref names. Spellings git
+ * would refuse or read as the same branch all compare equal: it may refuse more than git, never less.
+ */
+export function branchKey(branch: string): string {
+  return branch
+    .trim()
+    .replace(/\/{2,}/g, "/")
+    .replace(/^(?:\.\/|\/)+/, "")
+    .replace(/^refs\/heads\//i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
 /** The first string after every string that starts with `prefix`, for a key range (`>= prefix AND < end`). */
 const prefixEnd = (prefix: string) => prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 
@@ -843,6 +858,7 @@ export class Ledger {
     assertOneOf(status, STREAM_STATUSES, "stream status");
     return this.db.transaction(() => {
       if (this.getStream(input.id)) throw new Error(`Stream ${input.id} already exists`);
+      if (status !== "merged" && status !== "dropped") this.requireOwnBranch(input.id, input.branch);
       if (input.depends_on) this.assertStreamDependencies(input.id, input.depends_on);
       const ts = this.ts();
       this.db
@@ -881,6 +897,12 @@ export class Ledger {
         if (JSON.stringify(before[field as keyof Stream]) !== JSON.stringify(value)) changes[field] = value;
       }
       if (Object.keys(changes).length === 0) return before;
+      const status = (changes.status as string | undefined) ?? before.status;
+      // A branch is claimed when it changes, or when a merged or dropped stream comes back to life.
+      // A live stream moving between live states (waiting to open, open to blocked) claims nothing
+      // new: refusing it would wedge a ledger from before #317 (sharedBranches, orchid doctor).
+      const dead = (st: string) => st === "merged" || st === "dropped";
+      if (!dead(status) && ("branch" in changes || dead(before.status))) this.requireOwnBranch(id, (changes.branch as string | null | undefined) ?? before.branch);
       const params: Record<string, unknown> = { ...changes, updated_at: this.ts(), id };
       for (const f of ["owned_paths", "depends_on"]) if (params[f]) params[f] = JSON.stringify(params[f]);
       const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
@@ -888,6 +910,44 @@ export class Ledger {
       this.event("stream.updated", { id, to: changes });
       return this.getStream(id)!;
     })();
+  }
+
+  /**
+   * One branch belongs to one live stream (#317): two streams on one branch would make one piece of
+   * work two streams' (its runs, its evidence, its landing). A merged or dropped stream's branch is
+   * free again. Names compare as branchKey does, so `refs/heads/x` and `X` are taken by `x`.
+   * Asked inside addStream's and updateStream's own transactions (the authority), and by callers
+   * before they make anything on disk (branchHolder).
+   */
+  private requireOwnBranch(id: string, branch: string | null | undefined): void {
+    const problem = this.branchProblem(id, branch);
+    if (problem) throw new Error(problem);
+  }
+
+  /** Why stream `id` may not have `branch` (another live stream's), or undefined when it may. */
+  branchProblem(id: string, branch: string | null | undefined): string | undefined {
+    const holder = this.branchHolder(id, branch);
+    return holder ? `Branch ${branch} is stream ${holder}'s; one branch belongs to one stream. Use another branch, or work in stream ${holder}.` : undefined;
+  }
+
+  /** The live stream other than `id` whose branch is `branch` (as branchKey compares them), if any. */
+  branchHolder(id: string, branch: string | null | undefined): string | undefined {
+    if (!branch) return undefined;
+    const key = branchKey(branch);
+    const live = this.db.prepare("SELECT id, branch FROM streams WHERE branch IS NOT NULL AND id != ? AND status NOT IN ('merged', 'dropped') ORDER BY created_at, id").all(id) as { id: string; branch: string }[];
+    return live.find((s) => branchKey(s.branch) === key)?.id;
+  }
+
+  /** Live streams that share a branch (as branchKey compares them): a ledger from before #317 may hold some. */
+  sharedBranches(): { branch: string; streams: string[] }[] {
+    const groups = new Map<string, { branch: string; streams: string[] }>();
+    for (const s of this.listStreams({ open: true })) {
+      if (!s.branch) continue;
+      const g = groups.get(branchKey(s.branch)) ?? { branch: s.branch, streams: [] };
+      g.streams.push(s.id);
+      groups.set(branchKey(s.branch), g);
+    }
+    return [...groups.values()].filter((g) => g.streams.length > 1);
   }
 
   /**
@@ -978,6 +1038,11 @@ export class Ledger {
         : this.db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit)
     ) as Run[];
     return rows.reverse();
+  }
+
+  /** Every run on exactly this commit, under any task, oldest first. */
+  runsOnCommit(commitSha: string): Run[] {
+    return this.db.prepare("SELECT * FROM runs WHERE commit_sha = ? ORDER BY id").all(commitSha) as Run[];
   }
 
   /** A passing run of the task on exactly this commit, from a clean tree: the done gate's evidence. */

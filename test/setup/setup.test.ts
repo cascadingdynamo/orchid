@@ -10,7 +10,7 @@ import { formatChecks, runDoctor } from "../../src/setup/doctor.js";
 import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/setup/env.js";
 import { detectTemplate } from "../../src/setup/wizard.js";
 import type { Shell } from "../../src/update/update.js";
-import { expectMode, tempDir, tempRepo } from "../helpers.js";
+import { expectMode, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh. */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell & { calls: string[] } {
@@ -62,6 +62,18 @@ describe("orchid doctor", () => {
     expect(text).toContain("✗ Discord: missing DISCORD_OWNER_ID, DISCORD_GUILD_ID");
     expect(text).toContain("✗ Project: no orchid.config.json");
     expect(text).not.toContain("super-secret-token");
+  });
+
+  it("lists live streams that share a branch, from a ledger before #317", () => {
+    const repo = tempRepo();
+    initProject({ root: repo, template: "default" });
+    const doctor = () => runDoctor({ root: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: fakeShell(), home: tempDir() }).find((c) => c.name === "Stream branches");
+    const { ledger } = testProject(repo);
+    ledger.addStream({ id: "a", branch: "orchid/x" });
+    ledger.addStream({ id: "b", branch: "orchid/y" });
+    expect(doctor()).toBeUndefined();
+    ledger.db.prepare("UPDATE streams SET branch = 'refs/heads/orchid/x' WHERE id = 'b'").run();
+    expect(doctor()).toMatchObject({ level: "warn", detail: expect.stringContaining("streams a and b share branch orchid/x") });
   });
 
   it("refuses an API-key login", () => {

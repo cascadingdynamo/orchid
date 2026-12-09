@@ -52,7 +52,7 @@ function askOwnerIntent(root: string, deps: CliDeps, input: { name: string; desc
     if (!r.asked.length) return undefined;
     const what = r.asked.map((q) => INTENT_ASKED[q.agent_id!.slice("intent:".length) as IntentKind]);
     const list = what.length > 1 ? `${what.slice(0, -1).join(", ")}, and ${what.at(-1)}` : what[0];
-    return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal and task on its own. Nothing is set until you answer.`;
+    return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`;
   } finally {
     p.close();
   }
