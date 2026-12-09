@@ -989,6 +989,9 @@ export class ControlBot {
       case "inbox.duplicate":
         this.pendingInbox.set(String(p.task), String(p.like));
         break;
+      case "task.admitted":
+        await this.postAdmittedNotice(String(p.task), String(p.goal), String(p.parent), p.evidence ? String(p.evidence) : undefined);
+        break;
       case "run.finished": {
         const task = p.task_id ? this.ledger.getTask(String(p.task_id)) : undefined;
         if (task?.stream_id) {
@@ -2151,6 +2154,24 @@ export class ControlBot {
     }
   }
 
+  /**
+   * A follow-up admitted straight to planned work for its parent's goal, because it fixes a proven
+   * failure in the parent's work (#286 D2): a notice in
+   * #inbox that needs no answer, with Drop for the owner who disagrees. It is not a question, so
+   * it never waits on them or reminds them.
+   */
+  private async postAdmittedNotice(id: string, goal: string, parent: string, evidence?: string): Promise<void> {
+    const task = this.ledger.getTask(id);
+    if (!task || this.ledger.getSetting(`inbox:${id}`)) return;
+    try {
+      const text = `**Added: ${id}** (follow-up to ${parent})${this.label}\n${task.title}\nFixes a failure in ${parent}'s work${evidence ? ` (${evidence})` : ""}. Planned work for the goal "${goal}", which ${parent} serves. Nothing to answer; Drop removes it.`;
+      const msg = await this.client.sendWithButtons(this.ids.inbox, text, [{ id: `t:${id}:drop`, label: "Drop", style: "danger" }]);
+      this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: null, text, admitted: true }));
+    } catch (err) {
+      console.error("posting the admitted notice failed:", (err as Error).message);
+    }
+  }
+
   /** Not now on a stream's post (#86): its tasks wait in Next release, it stops, its branch is kept. The badge is the confirmation. */
   private async onNotNow(streamId: string, reply: (t: string) => Promise<void>): Promise<void> {
     try {
@@ -2183,8 +2204,10 @@ export class ControlBot {
   private async onInboxButton(id: string, action: "promote" | "drop" | "merge", reply: (t: string) => Promise<void>): Promise<void> {
     const task = this.ledger.getTask(id);
     if (!task) return reply(`Task ${id} no longer exists.`);
-    if (task.status !== "inbox") return reply(`${id} is already ${task.status}; nothing changed.`);
-    const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}") as { message?: string; like?: string | null; text?: string };
+    const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}") as { message?: string; like?: string | null; text?: string; admitted?: boolean };
+    // An admitted follow-up's notice offers only Drop, until work on it starts (#286 D2).
+    const droppable = card.admitted && action === "drop" && (task.status === "planned" || task.status === "ready");
+    if (task.status !== "inbox" && !droppable) return reply(`${id} is already ${task.status}; nothing changed.`);
     let badge: string;
     // The owner's click, recorded like a question answer: their event, tied to the interaction (#285 F7).
     if (action === "promote") {

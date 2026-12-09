@@ -2,7 +2,8 @@ import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import Database from "../../src/db/sqlite.js";
 import { describe, expect, it } from "vitest";
-import { Ledger } from "../../src/ledger/ledger.js";
+import { branchKey, Ledger } from "../../src/ledger/ledger.js";
+import { afterMerged } from "../../src/streams/merge.js";
 import { migrate, SCHEMA_VERSION } from "../../src/ledger/schema.js";
 import { tempDir, testLedger } from "../helpers.js";
 
@@ -139,6 +140,59 @@ describe("transactions", () => {
     ).toThrow("boom");
     expect(ledger.listAgents()).toHaveLength(0);
     expect(ledger.listEvents()).toHaveLength(0);
+  });
+});
+
+describe("streams", () => {
+  it("gives one branch to one live stream; a merged or dropped stream's branch is free again (#317)", () => {
+    const ledger = memory();
+    ledger.addStream({ id: "s1", branch: "orchid/s1" });
+    expect(() => ledger.addStream({ id: "s1b", branch: "orchid/s1" })).toThrow("Branch orchid/s1 is stream s1's; one branch belongs to one stream.");
+    expect(ledger.getStream("s1b")).toBeUndefined();
+    // Moving a stream onto another's branch is refused the same way; streams without a branch never clash.
+    ledger.addStream({ id: "s2", branch: "orchid/s2" });
+    expect(() => ledger.updateStream("s2", { branch: "orchid/s1" })).toThrow("is stream s1's");
+    ledger.addStream({ id: "n1" });
+    ledger.addStream({ id: "n2" });
+    // Once s1 is merged, its branch name may be used again, but s1 cannot come back to life on it.
+    ledger.updateStream("s1", { status: "merged" });
+    ledger.addStream({ id: "s3", branch: "orchid/s1" });
+    expect(() => ledger.updateStream("s1", { status: "open" })).toThrow("Branch orchid/s1 is stream s3's");
+    expect(ledger.getStream("s1")!.status).toBe("merged");
+  });
+
+  it("compares branches without refs/heads/ and case-insensitively (#317)", () => {
+    const ledger = memory();
+    ledger.addStream({ id: "s1", branch: "orchid/s1" });
+    expect(() => ledger.addStream({ id: "s2", branch: "refs/heads/orchid/s1" })).toThrow("is stream s1's");
+    expect(() => ledger.addStream({ id: "s3", branch: "Orchid/S1" })).toThrow("is stream s1's");
+    expect(ledger.branchHolder("s4", "REFS/HEADS/orchid/s1")).toBe("s1");
+    expect(ledger.branchHolder("s1", "orchid/s1")).toBeUndefined();
+    expect(branchKey("refs/heads/Feat/X")).toBe("feat/x");
+    for (const alias of ["orchid//s1", "./orchid/s1", "orchid/s1/", "/refs/heads//orchid/s1"]) expect(ledger.branchHolder("s5", alias), alias).toBe("s1");
+  });
+
+  it("a live stream changing state keeps its branch, even on a ledger where streams already share one (#317)", () => {
+    const ledger = memory();
+    ledger.addStream({ id: "s0" });
+    ledger.addStream({ id: "a", branch: "orchid/x" });
+    ledger.addStream({ id: "b", branch: "orchid/y", status: "waiting", depends_on: ["s0"] });
+    // From before #317: b shares a's branch.
+    ledger.db.prepare("UPDATE streams SET branch = 'Orchid/X' WHERE id = 'b'").run();
+    expect(ledger.sharedBranches()).toEqual([{ branch: "orchid/x", streams: ["a", "b"] }]);
+    ledger.updateStream("s0", { status: "merged" });
+    expect(() => afterMerged(ledger, "s0")).not.toThrow();
+    expect(ledger.getStream("b")!.status).toBe("open");
+    // Coming back from dropped is a new claim, and is refused.
+    ledger.updateStream("b", { status: "dropped" });
+    expect(ledger.sharedBranches()).toEqual([]);
+    expect(() => ledger.updateStream("b", { status: "open" })).toThrow("is stream a's");
+  });
+
+  it("looks up runs on a commit through an index, not a scan of every run (#317)", () => {
+    const ledger = memory();
+    const plan = ledger.db.prepare("EXPLAIN QUERY PLAN SELECT * FROM runs WHERE commit_sha = ? ORDER BY id").all("a".repeat(40)) as { detail: string }[];
+    expect(plan.map((r) => r.detail).join(" ")).toMatch(/USING INDEX runs_commit/);
   });
 });
 

@@ -1,10 +1,10 @@
-import { bugHits, getBug } from "../bugs/bugs.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { TaskStatus } from "../ledger/schema.js";
 import { issueAuthor } from "../streams/verify.js";
+import { evidenceIdentity, failureEvidence, type EvidenceContext } from "./evidence.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
-import { noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
+import { claimEvidence, noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
 
 /**
  * Every task names what it serves (owner, 2026-12-05, after the first self-run "worked on the
@@ -13,10 +13,11 @@ import { noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord
  *
  * - `goal:<name>`: a release goal the owner set (goals.ts);
  * - `request:<link>`: an owner request, linked to their Discord message or issue;
- * - `bug:<proof>`: an evidenced bug. When Orchid found it, the proof is a reproduced failure: a
- *   failed `orchid run` (`bug:run:<id>`), a bug class with real hits (`bug:bug#<n>`), or the
- *   command plus the wrong result it showed (--repro and --observed). Without one, the finding is
- *   recorded as a note for the weekly report, not as a task.
+ * - `bug:<proof>`: an evidenced bug. When Orchid found it, it names a recorded failure: a failed
+ *   run (`bug:run:<id>`), a bug class with real hits (`bug:bug#<n>`), or the command plus the
+ *   wrong result it showed (--repro and --observed). Without one, the finding is recorded as a
+ *   note for the weekly report, not as a task. Only real red CI on the stream's own work
+ *   (evidence.ts) counts as proof; any other waits in the inbox for the owner.
  *
  * An agent's task without a valid `serves`, and every follow-up, waits in the inbox under Next
  * release until the owner promotes it. The owner adding a task is itself an owner request.
@@ -44,8 +45,12 @@ export type ServesVerdict =
   /** A problem Orchid found with no reproduced failure: a note, not a task. */
   | { note: true; why: string };
 
-/** Whether `input` names something the task may serve, from an agent (`owner` false) or the owner. */
-export function judgeServes(ledger: Ledger, input: ServesInput, owner: boolean): ServesVerdict {
+/**
+ * Whether `input` names something the task may serve, from an agent (`owner` false) or the owner.
+ * An agent's bug proof is judged by the one evidence rule (evidence.ts failureEvidence) against
+ * `ctx`; without `ctx` nothing an agent cites proves a failure.
+ */
+export function judgeServes(ledger: Ledger, input: ServesInput, owner: boolean, ctx?: EvidenceContext): ServesVerdict {
   if (!input.serves) return { ok: false, hint: "It names nothing it serves (--serves goal:<release goal>, request:<link>, or bug:<proof>)." };
   const { kind, ref } = parseServes(input.serves);
   if (kind === "goal") {
@@ -62,13 +67,19 @@ export function judgeServes(ledger: Ledger, input: ServesInput, owner: boolean):
   }
   const evidence = { ...(input.repro ? { repro: input.repro } : {}), ...(input.observed ? { observed: input.observed } : {}) };
   if (owner) return { ok: true, record: { kind, ref, ...evidence } };
-  const proof = bugProof(ledger, ref);
-  if (proof.ok) return { ok: true, record: { kind, ref, ...evidence, ...(proof.repro && !input.repro ? { repro: proof.repro } : {}), ...(proof.observed && !input.observed ? { observed: proof.observed } : {}) } };
-  // A command and an output the agent typed are a claim, not proof: the task waits until the
-  // failure is recorded (`orchid run`) or a fresh verifier reproduces it.
+  const proof = failureEvidence(ledger, ctx, ref);
+  if (proof.proven) {
+    const r = proof.runs.at(-1)!;
+    return { ok: true, record: { kind, ref, ...evidence, ...(input.repro ? {} : { repro: r.command }), ...(input.observed ? {} : { observed: proof.evidence }) } };
+  }
+  // A recorded failure the agent could have made (a local run), or a command and output it typed,
+  // is a claim, not proof: the task waits in the inbox until the owner decides.
+  if (proof.failed) return { ok: true, record: { kind, ref, ...evidence, ...(proof.repro && !input.repro ? { repro: proof.repro } : {}), ...(proof.observed && !input.observed ? { observed: proof.observed } : {}) }, unproven: true };
   if (input.repro?.trim() && input.observed?.trim()) return { ok: true, record: { kind, ref, ...evidence }, unproven: true };
-  return { note: true, why: proof.why };
+  return { note: true, why: proof.why ? `${proof.why}; ${NEED_PROOF}` : NEED_PROOF };
 }
+
+const NEED_PROOF = "no reproduced failure attached: give bug:run:<id> (a failed run), bug:bug#<n> (a bug class with hits), or --repro <command> and --observed <the wrong result>";
 
 /**
  * Why a request link does not show the owner asked, or undefined when it does. An issue counts
@@ -88,27 +99,6 @@ function notTheOwners(ledger: Ledger, ref: string): string | undefined {
   return "That Discord message is not one the owner sent Orchid, so it is not an owner request.";
 }
 
-/** What a bug's proof reference shows, checked against the ledger. */
-function bugProof(ledger: Ledger, ref: string): { ok: true; repro?: string; observed?: string } | { ok: false; why: string } {
-  const NEED = "no reproduced failure attached: give bug:run:<id> (a failed orchid run), bug:bug#<n> (a bug class with hits), or --repro <command> and --observed <the wrong result>";
-  const run = /^run:(\d+)$/.exec(ref);
-  if (run) {
-    const r = ledger.getRun(Number(run[1]));
-    if (!r) return { ok: false, why: `run ${run[1]} does not exist; ${NEED}` };
-    if (r.exit_code === null || r.exit_code === 0) return { ok: false, why: `run ${run[1]} did not fail (exit ${r.exit_code ?? "unfinished"}); ${NEED}` };
-    return { ok: true, repro: r.command, observed: `exit ${r.exit_code}${r.log_path ? `, log ${r.log_path}` : ""}` };
-  }
-  const bug = /^bug#(\d+)$/.exec(ref);
-  if (bug) {
-    const b = getBug(ledger, Number(bug[1]));
-    // An agent's own report (`orchid bug`) is its word; hits from runs and CI are evidence.
-    const hits = b ? bugHits(ledger, b.id).filter((h) => !h.flaky && (h.run_id !== null || h.source !== "agent")) : [];
-    if (!b || !hits.length) return { ok: false, why: `bug #${bug[1]} has no real hits; ${NEED}` };
-    return { ok: true, observed: `${hits.length} hit(s): ${(b.sample ?? b.title).slice(0, 200)}` };
-  }
-  return { ok: false, why: NEED };
-}
-
 export interface Admission {
   status: TaskStatus;
   milestone?: string;
@@ -118,19 +108,121 @@ export interface Admission {
   hint?: string;
   /** Set when the finding becomes a note instead of a task. */
   note?: string;
+  /** Set when a follow-up went straight to planned work for the goal its parent serves (#286 D2). */
+  admitted?: Admitted;
+}
+
+/** A follow-up admitted to planned work: the goal, the parent, and the failure that proves it. */
+export interface Admitted {
+  goal: string;
+  parent: string;
+  /** The recorded failure in the parent's work, for people: "`npm test` failed on 1a2b3c4 (run #42)". */
+  evidence: string;
+  /** The runs that prove it, for people and the event. */
+  runs: number[];
+  /** What they are evidence of (evidence.ts evidenceIdentity): each admits this task and no other (record.ts claimEvidence). */
+  claims: string[];
+  /** The parent's stream: an admitted follow-up is worked there, where the failure is. */
+  stream: string;
+}
+
+/**
+ * What admission reads about the task being admitted (#286 D2): its kind, what it serves, the
+ * parent it follows up, and the stream it is filed in. `task add` works each out in full before it
+ * asks (the kind included, a roadmap "Foundation:" section making it a foundation), and they are
+ * frozen after admission.
+ */
+export interface AdmissionFacts {
+  kind: string;
+  serves: ServesRecord;
+  parent: string;
+  /** The stream it was filed in (--stream, or the one owning its --area), if any. */
+  stream?: string | null;
+}
+
+/**
+ * The fields of an admitted task that only the owner changes after admission (#286 D2, #317): the
+ * facts admissionFor reads (kind, serves, parent, stream; a guard test holds this), and those
+ * admission set or the kind is worked out from (milestone, roadmap_ref). Each path that changes one
+ * asks record.ts admittedLock inside the same write transaction as its write: `task kind` and the
+ * spike switch through spike.ts kindLockReason, `task update` for milestone and roadmap_ref,
+ * recordServes for serves, record.ts assignStream (record.ts streamLock) for stream; no command
+ * changes parent.
+ *
+ * Orchid's own bookkeeping may still move these, as before admission: a landed revert or a
+ * regression puts the task back to planned with no stream (landed.ts, verify.ts), and the stream is
+ * frozen only while it has one, so it may start again in a new stream. The GitHub
+ * issue sync (github/issues.ts) takes a linked issue's title and milestone from GitHub; it is
+ * trusted as the owner, since only the owner (and collaborators they chose) can edit the repo's
+ * issues, and an agent's sandbox has no GitHub login to do it with.
+ */
+export const FROZEN_AFTER_ADMISSION = ["kind", "serves", "parent", "stream", "milestone", "roadmap_ref"] as const;
+
+/** The question that pauses a parent with too many follow-ups (admit.ts followUpCap). */
+export const followUpsTag = (parentId: string) => `followups:${parentId}`;
+
+/**
+ * Whether a follow-up fixes a proven failure in its parent's own approved work (#286 D2), and so
+ * goes straight to planned work. All of these must hold; the agent's word (its lane, its title, a
+ * cited goal, a command it chose to run, a local run of any kind) counts for none of them:
+ *
+ * - it serves a recorded failure (`bug:run:<id>`, or `bug:bug#<n>` through a hit from such a run)
+ *   that proves a failure in the parent's stream by the one evidence rule (evidence.ts
+ *   failureEvidence: real red CI on the stream's own work, read from the forge, not flaky);
+ * - the parent serves a release goal the owner accepted, and has a stream;
+ * - the parent is not done, or is done in a stream that has not landed (merged or dropped), so the
+ *   fix finishes the work already approved rather than starting new work;
+ * - the owner is not reviewing the parent's follow-ups (the cap question is not open);
+ * - it is ordinary work (kind normal), not a spike or a foundation;
+ * - it is filed in the parent's stream, or in none (it then goes there).
+ *
+ * And one piece of evidence, a stream's red commit, admits one follow-up (admitAgentTask claims it). Unrelated
+ * maintenance, features and scope expansion fail these tests and wait for Promote. `why` says
+ * which, where the agent can act on it.
+ */
+export function admissionFor(ledger: Ledger, ctx: EvidenceContext, facts: AdmissionFacts): { admitted?: Admitted; why?: string } {
+  if (facts.kind !== "normal" || facts.serves.kind !== "bug") return {};
+  const parent = ledger.getTask(facts.parent);
+  if (!parent || parent.status === "dropped" || !parent.stream_id) return {};
+  const from = servesOf(ledger, parent.id);
+  const goal = from?.kind === "goal" ? getGoal(ledger, from.ref) : undefined;
+  if (!goal) return {};
+  const stream = ledger.getStream(parent.stream_id);
+  if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped")) return {};
+  const review = ledger.listQuestions("open").find((q) => q.agent_id === followUpsTag(parent.id));
+  if (review) return { why: `the owner is reviewing ${parent.id}'s follow-ups (question #${review.id})` };
+  if (facts.stream && facts.stream !== parent.stream_id) return { why: `it is filed in stream ${facts.stream}, not ${parent.id}'s stream ${parent.stream_id}` };
+  const proof = failureEvidence(ledger, ctx, facts.serves.ref, parent.stream_id);
+  if (!proof.proven) return proof.why ? { why: proof.why } : {};
+  return { admitted: { goal: goal.name, parent: parent.id, evidence: proof.evidence, runs: proof.runs.map((r) => r.id), claims: [...new Set(proof.runs.map(evidenceIdentity))], stream: parent.stream_id } };
 }
 
 /**
  * Where an agent's new task goes. `wanted` is the status it would have had (planned for roadmap
  * work, else inbox, or what it asked for). Follow-ups and tasks that serve nothing valid wait in
  * the inbox under Next release; a bug without a reproduced failure is a note.
+ *
+ * One kind of follow-up is admitted straight to planned work, in its parent's goal (#286 D2): one
+ * that fixes a proven failure in its parent's approved work (admissionFor), on evidence that admitted
+ * no other task. The owner approved that goal and the parent's work, so finishing it lies within
+ * that approval. Citing a parent, or calling itself a fix, is not enough: anything else still
+ * waits for Promote. `kind` is the task's final kind, worked out before this is asked; with
+ * `hold` (Idle) nothing is admitted and no run is claimed; with `dry` nothing is claimed.
  */
-export function admitAgentTask(ledger: Ledger, input: ServesInput & { wanted: TaskStatus; milestone?: string; followUp: boolean }): Admission {
-  const verdict = judgeServes(ledger, input, false);
+export function admitAgentTask(ledger: Ledger, ctx: EvidenceContext, input: ServesInput & { task: string; wanted: TaskStatus; milestone?: string; parent?: string; kind: string; stream?: string | null; hold?: boolean; /** Judge only: claim nothing (fileTask's look before its transaction). */ dry?: boolean }): Admission {
+  const verdict = judgeServes(ledger, input, false, ctx);
   if ("note" in verdict) return { status: "inbox", note: verdict.why };
   if (!verdict.ok) return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
-  if (verdict.unproven) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A typed command and output are not proof: run it with orchid run (then --serves bug:run:<id>), or the verifier reproduces it.` };
-  if (input.followUp) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: "Follow-ups wait in Next release until the owner promotes them." };
+  if (verdict.unproven) return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A command and output, or a run in an agent's shell, are not proof of a failure: the owner decides, or real red CI on the stream's own work (orchid ci sync, then --serves bug:run:<id>) shows it.` };
+  if (input.parent) {
+    const wait = (why?: string): Admission => ({ status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `Follow-ups wait in Next release until the owner promotes them.${why ? ` Not admitted: ${why}.` : ""}` });
+    if (input.hold) return wait();
+    const { admitted, why } = admissionFor(ledger, ctx, { kind: input.kind, serves: verdict.record, parent: input.parent, stream: input.stream });
+    if (!admitted) return wait(why);
+    const taken = input.dry ? undefined : claimEvidence(ledger, admitted.claims, input.task);
+    if (taken) return wait(taken);
+    return { status: "planned", milestone: admitted.goal, record: verdict.record, admitted };
+  }
   return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };
 }
 

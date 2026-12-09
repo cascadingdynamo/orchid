@@ -45,7 +45,7 @@ function landing(cmd: string, viaPr: boolean): string {
   return (
     `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
     `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +
-    `only high-risk work waits for their yes, and Orchid asks for it. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
+    `high-risk work lands on the owner's approval of its plan, and Orchid asks again only if the work departs from that plan. \`stream update <s> --status merged\` only records a PR already merged. Never merge or push to main yourself.`
   );
 }
 
@@ -105,7 +105,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     `  add roadmap tasks with \`--ref "<roadmap section>"\` (they start planned when their phase is a release goal); anything`,
     "  else you or a worker adds lands in the inbox, and only the human promotes inbox items. Every task names what it",
     "  serves with --serves goal:<release goal>|request:<owner's message or issue link>|bug:<proof>; one without it, and",
-    "  every follow-up, waits in Next release. A problem you find becomes a task only with a reproduced failure",
+    `  every follow-up, waits in Next release, except one that fixes red CI Orchid read from the forge on the parent's own stream (\`${cmd} ci sync\`, then --serves bug:run:<id>) while the parent serves an accepted goal, which is planned; a run in an agent's shell never proves a failure. A problem you find becomes a task only with a reproduced failure`,
     "  (bug:run:<id>, or --repro <command> --observed <wrong result>); otherwise it is a note. Only the owner sets the",
     `  purpose and the goals that serve it (\`${cmd} roadmap\` shows both); \`${cmd} goal set <name> --serves-purpose "<line>"\``,
     "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",
@@ -272,7 +272,7 @@ const BUG_REPORT_LINES = [
 
 /**
  * The first plan (#97): while no release goal is set, or pieces are still open, the orchestrator
- * drafts the plan as pieces from the owner's answers, and the owner accepts each on its own.
+ * drafts the plan as pieces from the owner's answers, and the owner accepts each goal with the tasks its question lists.
  * `openSections` counts the roadmap's (and TODO.md's) open sections; undefined when not known.
  * Required, so a caller that knows the count cannot leave it out by mistake.
  */
@@ -334,8 +334,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
     `Draft the plan as pieces from ${release ? "these answers" : "the owner's words and ROADMAP.md"}: each release goal first, with`,
     `\`${cmd} plan propose-goal "<name>" --text "<what it is for>" --serves-purpose "<line>" --why "<why accept it>"\`, then the tasks under each`,
     `with \`${cmd} plan propose-task <id> "<title>" --goal "<name>" --why "<why>"\`. Keep each piece small and plain. Orchid asks the owner`,
-    "about each piece on its own (Accept, Change or Drop) and applies their answer: an accepted goal becomes a release goal, an",
-    "accepted task a planned task. Never act on an answer to a piece question yourself, and never add the plan with task add.",
+    "about each goal (Accept, Change or Drop), listing the tasks drafted under it, and applies their answer: an accepted goal becomes a",
+    "release goal and its listed tasks planned tasks, so draft a goal's tasks right after it. A task drafted later is asked on its own.",
+    " Never act on an answer to a piece question yourself, and never add the plan with task add.",
     `\`${cmd} plan\` shows where each piece stands${pieces.length ? ` (${open.length} open of ${pieces.length})` : ""}.`,
   );
   return lines;

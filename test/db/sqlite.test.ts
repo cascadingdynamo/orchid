@@ -50,6 +50,34 @@ describe("sqlite wrapper", () => {
     expect(db.prepare("SELECT v FROM t WHERE id = ?").get(99)).toBeUndefined();
   });
 
+  it("takes the write lock when a transaction begins, so a read then a write never meets a stale snapshot (#317)", () => {
+    // Two openers of one file, as two orchid processes are. A deferred BEGIN would read first, let
+    // the other writer commit, then fail at once with "database is locked" (no busy wait helps).
+    const file = path.join(dir, "shared.db");
+    const a = new Database(file, { busyTimeoutMs: 50 });
+    const b = new Database(file, { busyTimeoutMs: 50 });
+    try {
+      a.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+      const blocked: string[] = [];
+      a.transaction(() => {
+        a.prepare("SELECT COUNT(*) FROM t").get();
+        try {
+          b.prepare("INSERT INTO t (v) VALUES ('b')").run();
+        } catch (err) {
+          blocked.push((err as Error).message);
+        }
+        a.prepare("INSERT INTO t (v) VALUES ('a')").run();
+      })();
+      // The other writer waited (and here, single-threaded, gave up); this transaction's write went in.
+      expect(blocked).toHaveLength(1);
+      expect(blocked[0]).toMatch(/locked|busy/i);
+      expect((a.prepare("SELECT v FROM t").all() as { v: string }[]).map((r) => r.v)).toEqual(["a"]);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
   it("commits a transaction and returns its value", () => {
     const out = db.transaction((v: string) => {
       db.prepare("INSERT INTO t (v) VALUES (?)").run(v);
