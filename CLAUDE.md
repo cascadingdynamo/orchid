@@ -67,4 +67,5 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
 - `src/authority/` who may do what, the OS sandbox settings, destructive-command checks and
   undo; `src/backup/` snapshots before agent commands; `src/daemon/` the socket agents act
   through (docs/guide/sandbox.md, docs/guide/authority.md).
+- `src/text/` line endings: the one reader and line splitter for project text (CRLF checkouts).
 - `test/` vitest suites, mirroring `src/`.

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
@@ -292,7 +293,7 @@ const posix = path.posix;
  * left out). Of several hidden paths, one the command names comes first (#296).
  */
 export function hiddenRead(command, output, fs, home = os.homedir()) {
-    const errors = output.split("\n").filter((l) => READ_FAILED.test(l));
+    const errors = output.split(LINE_BREAK).filter((l) => READ_FAILED.test(l));
     if (!errors.length)
         return undefined;
     const expand = (word) => posix.resolve(word.startsWith("~") ? posix.join(home, word.slice(1)) : word);

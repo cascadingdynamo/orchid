@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Every skill Orchid's agents can use, by where it comes from: Orchid's plugin, the project
@@ -111,7 +112,7 @@ export function skillNameOf(input: Record<string, unknown>): string {
 export function readSkill(file: string, fallbackName: string): { name: string; description: string } {
   let text = "";
   try {
-    text = readFileSync(file, "utf8");
+    text = readText(file);
   } catch {
     return { name: fallbackName, description: "" };
   }
@@ -120,7 +121,7 @@ export function readSkill(file: string, fallbackName: string): { name: string; d
     const m = new RegExp(`^${key}:\\s*(.*)$`, "m").exec(fm);
     return m ? m[1]!.trim().replace(/^["']|["']$/g, "") : undefined;
   };
-  const firstLine = text.replace(/^---[\s\S]*?---/, "").split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
+  const firstLine = text.replace(/^---[\s\S]*?---/, "").split(LINE_BREAK).map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
   return { name: field("name") || fallbackName, description: field("description") || firstLine };
 }
 

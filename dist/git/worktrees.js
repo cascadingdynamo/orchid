@@ -21,13 +21,25 @@ export function normalizePath(p, base = process.cwd()) {
 export function placeKey(p, base = process.cwd()) {
     return tryReal(path.isAbsolute(p) ? p : base + path.sep + p);
 }
-/** Parse `git worktree list --porcelain` output. */
+/**
+ * The arguments that list worktrees in the form parseWorktreePorcelain reads. `-z` ends each field
+ * with NUL and each worktree with one more: a path may hold a CR or LF (any byte but NUL), which in
+ * the line form reads as more fields, such as a `worktree` line naming a folder that is not one.
+ */
+export const WORKTREE_LIST = ["worktree", "list", "--porcelain", "-z"];
+/** Parse `git worktree list --porcelain -z` output (WORKTREE_LIST): fields end with NUL, worktrees with an empty field. */
 export function parseWorktreePorcelain(output) {
     const result = [];
-    const blocks = output.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
-    blocks.forEach((block, index) => {
+    const blocks = [[]];
+    for (const field of output.split("\0")) {
+        if (field === "")
+            blocks.push([]);
+        else
+            blocks.at(-1).push(field);
+    }
+    blocks.filter((b) => b.length).forEach((block, index) => {
         const wt = { path: "", bare: false, detached: false, main: index === 0, prunable: false };
-        for (const line of block.split("\n")) {
+        for (const line of block) {
             const space = line.indexOf(" ");
             const key = space === -1 ? line : line.slice(0, space);
             const value = space === -1 ? "" : line.slice(space + 1);
@@ -64,7 +76,7 @@ export class GitWorktreeSource {
         this.repoDir = repoDir;
     }
     list() {
-        const out = execGit(["worktree", "list", "--porcelain"], {
+        const out = execGit([...WORKTREE_LIST], {
             cwd: this.repoDir,
             encoding: "utf8",
         });

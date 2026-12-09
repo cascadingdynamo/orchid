@@ -10,6 +10,7 @@ import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { TEMPLATES } from "../templates.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
 import { orchidEnvFile, readEnvFile, writeEnvFile } from "./env.js";
+import { LINE_BREAK } from "../text/lines.js";
 /** The preset that fits the files in the folder. */
 export function detectTemplate(root) {
     if (existsSync(path.join(root, "package.json")) || existsSync(path.join(root, "tsconfig.json")))
@@ -82,7 +83,7 @@ export async function runWizard(o) {
         for (const [what, args] of steps) {
             const r = o.shell.run(claude, args, o.root);
             if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
-                o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split("\n")[0]}). Run it yourself: claude ${args.join(" ")}`);
+                o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
                 break;
             }
         }
@@ -168,7 +169,7 @@ async function discordSteps(o, ask, file) {
                 o.out("Discord is ready. Mute #activity and the tasks forum if you like.");
         }
         catch (err) {
-            o.out(`Could not reach the server yet (${err.message.split("\n")[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
+            o.out(`Could not reach the server yet (${err.message.split(LINE_BREAK)[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
         }
         finally {
             await client.disconnect().catch(() => undefined);

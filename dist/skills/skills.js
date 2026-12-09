@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /** Where the ledger keeps the last supervised session's list. */
 export const LOADED_SETTING = "session.loaded";
 /** Save a session's list, once per change: the same list from the next session rewrites nothing. */
@@ -38,7 +39,7 @@ export function skillNameOf(input) {
 export function readSkill(file, fallbackName) {
     let text = "";
     try {
-        text = readFileSync(file, "utf8");
+        text = readText(file);
     }
     catch {
         return { name: fallbackName, description: "" };
@@ -48,7 +49,7 @@ export function readSkill(file, fallbackName) {
         const m = new RegExp(`^${key}:\\s*(.*)$`, "m").exec(fm);
         return m ? m[1].trim().replace(/^["']|["']$/g, "") : undefined;
     };
-    const firstLine = text.replace(/^---[\s\S]*?---/, "").split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
+    const firstLine = text.replace(/^---[\s\S]*?---/, "").split(LINE_BREAK).map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
     return { name: field("name") || fallbackName, description: field("description") || firstLine };
 }
 function skillsIn(dir, source, plugin) {

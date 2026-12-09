@@ -1,5 +1,6 @@
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { doneWhenLines, taskDoneWhen } from "../ledger/selfcheck.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * An issue's close checklist and when a verifier's report covers it. Shared by verify.ts (what is
@@ -14,7 +15,7 @@ import { doneWhenLines, taskDoneWhen } from "../ledger/selfcheck.js";
 export function issueChecklist(body: string | undefined, title: string): string[] {
   const text = (body ?? "").replace(/```[\s\S]*?```/g, "");
   const points: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(LINE_BREAK)) {
     const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
     if (b) points.push(b[1]!);
   }

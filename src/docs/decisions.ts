@@ -1,11 +1,12 @@
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import "../config.js";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { moveToArchive } from "../archive/archive.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { DocFinding, DocsConfig } from "./docs.js";
 import { docDescription, docTags, frontmatter, slugify } from "./lean.js";
+import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 
 /**
  * Decisions as data (Marc, 2026-12-05: merge duplicate decisions and find conflicts in code).
@@ -41,7 +42,7 @@ export function readDecisions(root: string, config: DocsConfig): Decision[] {
     .map((f) => `${config.decisions}/${f}`)
     .sort()
     .map((file) => {
-      const text = readFileSync(path.join(root, file), "utf8");
+      const text = readText(path.join(root, file));
       const fm = frontmatter(text);
       const title = (/^#\s+(.+)$/m.exec(text)?.[1] ?? path.basename(file, ".md")).replace(/^\d{4}-\d{2}-\d{2}:\s*/, "");
       return {
@@ -54,7 +55,7 @@ export function readDecisions(root: string, config: DocsConfig): Decision[] {
         areas: docTags(text),
         supersedes: list(fm.fields.supersedes),
         distinctFrom: list(fm.fields["distinct-from"]),
-        body: text.split("\n").slice(fm.bodyLine).join("\n"),
+        body: text.split(LINE_BREAK).slice(fm.bodyLine).join("\n"),
       };
     });
 }
@@ -150,9 +151,9 @@ export function checkDecisions(root: string, config: DocsConfig): DocFinding[] {
 
 /** Set frontmatter fields on a decision file, keeping the rest. */
 export function setFields(file: string, fields: Record<string, string | undefined>): void {
-  const text = readFileSync(file, "utf8");
+  rewriteText(file, (text) => {
   const fm = frontmatter(text);
-  const lines = text.split("\n");
+  const lines = text.split(LINE_BREAK);
   const head = fm.bodyLine ? lines.slice(1, fm.bodyLine - 1) : [];
   const body = lines.slice(fm.bodyLine);
   for (const [k, v] of Object.entries(fields)) {
@@ -162,7 +163,8 @@ export function setFields(file: string, fields: Record<string, string | undefine
     } else if (i >= 0) head[i] = `${k}: ${v}`;
     else head.push(`${k}: ${v}`);
   }
-  writeFileSync(file, ["---", ...head, "---", ...body].join("\n"));
+  return ["---", ...head, "---", ...body].join("\n");
+  });
 }
 
 /** Record that two decisions were checked and are distinct (on the newer one), so they stop flagging. */
@@ -197,7 +199,7 @@ export function requestMerge(ledger: Ledger, root: string, config: DocsConfig, i
   if (input.supersedes.length < 1) throw new Error("Name the decisions the draft replaces.");
   const draftPath = path.resolve(root, input.draft);
   if (!existsSync(draftPath)) throw new Error(`No draft at ${input.draft}. Write the merged decision there first (frontmatter description, topic; then # Title and the body).`);
-  const text = readFileSync(draftPath, "utf8");
+  const text = readText(draftPath);
   const fm = frontmatter(text).fields;
   if (!fm.description || !fm.topic) throw new Error("The draft needs frontmatter `description:` and `topic:`.");
   const title = /^#\s+(.+)$/m.exec(text)?.[1] ?? "merged decision";
@@ -228,7 +230,7 @@ export function applyMerges(ledger: Ledger, root: string, config: DocsConfig, no
       ledger.setSetting(mergeKey(r.id), JSON.stringify({ ...r, status: "refused" }));
       continue;
     }
-    const text = readFileSync(path.join(root, r.draft), "utf8");
+    const text = readText(path.join(root, r.draft));
     const title = (/^#\s+(.+)$/m.exec(text)?.[1] ?? r.id).replace(/^\d{4}-\d{2}-\d{2}:\s*/, "");
     const date = now.toISOString().slice(0, 10);
     let rel = `${config.decisions}/${date}-${slugify(title)}.md`;
@@ -252,10 +254,10 @@ export function applyMerges(ledger: Ledger, root: string, config: DocsConfig, no
 export function backfillTopics(root: string, config: DocsConfig): string[] {
   const changed: string[] = [];
   for (const d of readDecisions(root, config)) {
-    if (d.topic && frontmatter(readFileSync(path.join(root, d.file), "utf8")).fields.status) continue;
+    if (d.topic && frontmatter(readText(path.join(root, d.file))).fields.status) continue;
     const topic = d.topic ?? (d.title.toLowerCase().replace(/\(.*?\)|\bpr \d+\b|\bpart \d+\b/g, "").replace(/[^a-z0-9 -]+/g, " ").split(/\s+/).filter((w) => w && !STOP.has(w)).slice(0, 5).join(" ") || d.name);
     const file = path.join(root, d.file);
-    if (!frontmatter(readFileSync(file, "utf8")).bodyLine) writeFileSync(file, `---\n---\n${readFileSync(file, "utf8")}`);
+    rewriteText(file, (text) => (frontmatter(text).bodyLine ? text : `---\n---\n${text}`));
     setFields(file, { topic, status: d.status });
     changed.push(d.file);
   }

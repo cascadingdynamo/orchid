@@ -2,6 +2,7 @@ import { execGit, placesIn } from "../git/daemon-git.js";
 import { tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
+import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
 /**
  * Where an agent's command may point Orchid: the main checkout and its git worktrees. The daemon
  * carries out agents' commands with the owner's full access (src/daemon/rpc.ts), while the
@@ -15,10 +16,8 @@ export function projectPlaces(root) {
         return hit.places;
     const places = [root];
     try {
-        const out = execGit(["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-        for (const line of out.split("\n"))
-            if (line.startsWith("worktree "))
-                places.push(line.slice("worktree ".length));
+        const out = execGit(["-C", root, ...WORKTREE_LIST], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        places.push(...parseWorktreePorcelain(out).map((w) => w.path));
     }
     catch {
         // Not a git repository: only the root.
