@@ -46,7 +46,7 @@ import { recall } from "./recall/recall.js";
 import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
-import { actorRuns, idleAfter, trace } from "./actors/index.js";
+import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
 /**
@@ -467,6 +467,41 @@ export async function startDaemon(options) {
             }
         }
     };
+    // Working hours (#415): the schedule's Idle, judged every minute from the daemon, the only
+    // process whose owner-setting writes the watch trusts. A routine change goes to the ledger and the
+    // orchestrator, never to Discord. A failure is said once through the alert path until a tick works.
+    const hoursFailed = new Set();
+    const hoursTick = (now = new Date()) => {
+        for (const r of running) {
+            let cfg;
+            try {
+                cfg = loadConfig(r.project.paths.root);
+            }
+            catch {
+                // A config that does not load is reported by the jobs that read it each minute; it is not a failed change of Idle.
+                continue;
+            }
+            try {
+                if (!actorRuns(r.project.ledger, cfg, "idleTrigger"))
+                    continue;
+                const change = workingHours(r.project.ledger, cfg, now);
+                hoursFailed.delete(r.entry.name);
+                if (!change)
+                    continue;
+                act(r, "idleTrigger", change === "entered" ? "Outside working hours: Idle is on." : "Working hours started: Idle is off.", { to: "ledger" });
+                r.supervisor?.noticeIdle();
+            }
+            catch (err) {
+                if (hoursFailed.has(r.entry.name))
+                    continue;
+                hoursFailed.add(r.entry.name);
+                const text = `Working hours didn't change Idle: ${err.message}. Orchid tries again every minute without another alert. To work now, send /orchid resume (or run \`orchid idle off\`).`;
+                log(`[${r.entry.name}] ${text}`);
+                void r.bot?.alert(text);
+            }
+        }
+    };
+    hoursTick();
     const every5 = () => {
         claims();
         pacing();
@@ -701,6 +736,7 @@ export async function startDaemon(options) {
         }
     };
     timers.push(everyTick("daemon schedules", () => {
+        hoursTick();
         schedules();
         approvals();
     }, 60_000, { live, onError: onError("daemon schedules") }));
@@ -719,6 +755,7 @@ export async function startDaemon(options) {
         releases,
         offerUpdates,
         schedules,
+        workingHours: hoursTick,
         approvals,
         land,
         tidyBranches: tidy,

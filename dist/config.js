@@ -14,6 +14,7 @@ import { backupsConfig, DEFAULT_BACKUPS } from "./backup/index.js";
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX } from "./authority/sandbox.js";
 import { healthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig } from "./actors/index.js";
+import { checkTimeZone } from "./actors/hours.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION } from "./attribution/attribution.js";
 /** A config error that knows its fix, for doctor's fix line. */
 export class ConfigError extends Error {
@@ -160,6 +161,8 @@ export function loadConfig(root) {
         throw new Error(`${CONFIG_FILE}: branches.archiveAfterDays must be a whole number of days, 1 or more`);
     config.actors = actorSwitches(raw.actors, CONFIG_FILE);
     config.idle = idleConfig(raw.idle, CONFIG_FILE);
+    // Read by scheduled jobs and working hours (#415): a zone Node does not know is refused, not read as UTC.
+    config.timeZone = checkTimeZone(raw.timeZone, CONFIG_FILE);
     config.skills = { ...DEFAULT_CONFIG.skills, ...(raw.skills ?? {}) };
     config.intake = { ...DEFAULT_CONFIG.intake, ...(raw.intake ?? {}) };
     config.questions = { ...DEFAULT_CONFIG.questions, ...(raw.questions ?? {}) };

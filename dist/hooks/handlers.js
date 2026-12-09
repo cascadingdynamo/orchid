@@ -697,7 +697,7 @@ export function preToolUse(payload, ctx) {
     }
     // Idle: no new workers, even with no ledger entry required (spawnProblem holds a tagged one too).
     // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
-    const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config.hookCommand) : undefined;
+    const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config) : undefined;
     if (idle) {
         ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
         return deny(idle);

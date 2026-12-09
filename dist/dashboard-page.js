@@ -60,32 +60,39 @@ const CARET = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true
 const STATE_TEXT = {
     active: { text: "Active", label: "Active: switch to Idle" },
     idle: { text: "Idle", label: "Idle: switch to Active" },
+    maintenance: { text: "Maintenance", label: "Maintenance: switch to Active" },
     paused: { text: "Paused", label: "Paused: resume" },
 };
 const DISABLED_TITLE = {
     "needs-link": "Open the dashboard from Orchid dashboard in your app menu to change this",
     "read-only": "Change this on the computer Orchid runs on",
 };
-/** The state button. Read-only it still shows the state, disabled. */
+/**
+ * The state button. Read-only it still shows the state, disabled. The reason and the next change
+ * (#415: "Idle outside working hours; work starts again Mon 09:00.") are the button's own tooltip
+ * and part of its label, so no second place on the page repeats the state.
+ */
 function controlHtml(p, canStop, access) {
     if (!p.control)
         return "";
     const s = STATE_TEXT[p.control];
+    const reason = p.reason ? escape(p.reason) : "";
     if (access !== "act") {
-        return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="${DISABLED_TITLE[access]}"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
+        const title = reason ? `${reason} ${DISABLED_TITLE[access]}.` : DISABLED_TITLE[access];
+        return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" disabled title="${title}"><span class="lamp"></span><span class="lbl">${s.text}</span></button></div></div>`;
     }
     const menu = canStop
         ? `<button class="car" type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${CARET}</button></div>` +
             '<div class="menu" role="menu" hidden><button role="menuitem" type="button" data-action="stop">Stop Orchid…<small>Stops agents, saves their work, and exits. Asks first.</small></button></div>'
         : "</div>";
     // The notice for a refused action lies over the page under the button, so showing it moves nothing.
-    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" aria-label="${s.label}"><span class="lamp"></span><span class="lbl">${s.text}</span></button>${menu}<p class="note" role="status" hidden></p></div>`;
+    return `<div class="ctl"><div class="sb"><button class="state" type="button" data-state="${p.control}" aria-label="${s.label}${reason ? `. ${reason}` : ""}"${reason ? ` title="${reason}"` : ""}><span class="lamp"></span><span class="lbl">${s.text}</span></button>${menu}<p class="note" role="status" hidden></p></div>`;
 }
 export function renderRegions(view) {
     return {
         title: view.title,
         queue: view.queue,
-        projects: view.projects.map((p, i) => ({ key: p.key, control: p.control, health: healthHtml(p), waiting: waitingHtml(p), streams: streamsHtml(p, i) })),
+        projects: view.projects.map((p, i) => ({ key: p.key, control: p.control, reason: p.reason, health: healthHtml(p), waiting: waitingHtml(p), streams: streamsHtml(p, i) })),
     };
 }
 function projectHtml(p, i, canStop, access) {
@@ -126,10 +133,10 @@ header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
 .ctl{position:relative}
 .sb{display:flex;height:32px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg)}
 .sb button{border:0;background:none;color:var(--ink);font:600 13px system-ui,sans-serif;cursor:pointer;display:flex;align-items:center;gap:7px;padding:0 12px}
-.sb .state{width:96px}.sb button:hover{background:var(--surf)}.sb button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}.sb button[aria-busy=true]{cursor:progress}.sb button:disabled{cursor:default;background:none}
+.sb .state{width:136px}.sb button:hover{background:var(--surf)}.sb button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}.sb button[aria-busy=true]{cursor:progress}.sb button:disabled{cursor:default;background:none}
 .sb .car{border-left:1px solid var(--line);padding:0;width:32px;justify-content:center;color:var(--mut)}
 .lamp{flex:none;width:10px;height:10px;border-radius:50%;background:var(--okL);box-shadow:0 0 0 3px color-mix(in srgb,var(--okL) 25%,transparent)}
-[data-state=idle] .lamp,[data-state=paused] .lamp{background:var(--idleL);box-shadow:0 0 0 3px color-mix(in srgb,var(--idleL) 25%,transparent)}
+[data-state=idle] .lamp,[data-state=maintenance] .lamp,[data-state=paused] .lamp{background:var(--idleL);box-shadow:0 0 0 3px color-mix(in srgb,var(--idleL) 25%,transparent)}
 .menu{position:absolute;right:0;top:38px;width:270px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 8px 28px rgb(0 0 0 / .18);z-index:3}
 .menu button{width:100%;text-align:left;border:0;background:none;border-radius:6px;padding:8px 10px;min-height:44px;cursor:pointer;color:var(--crit);font:600 13px system-ui,sans-serif}
 .menu button small{display:block;font-weight:400;color:var(--mut);font-size:12px}.menu button:hover,.menu button:focus-visible{background:var(--critbg);outline:none}
@@ -208,7 +215,7 @@ function note(project,text){
   const sec=[...document.querySelectorAll('.proj')].find(s=>s.dataset.project===project);const n=sec&&sec.querySelector('.note');if(!n)return;
   clearTimeout(noteTimer);n.textContent=text;n.hidden=!text;if(text)noteTimer=setTimeout(()=>{n.hidden=true},10000);
 }
-const STATE={active:['Active','Active: switch to Idle'],idle:['Idle','Idle: switch to Active'],paused:['Paused','Paused: resume']};
+const STATE={active:['Active','Active: switch to Idle'],idle:['Idle','Idle: switch to Active'],maintenance:['Maintenance','Maintenance: switch to Active'],paused:['Paused','Paused: resume']};
 function swap(el,html){if(el&&el.innerHTML!==html)el.innerHTML=html}
 function apply(v){
   last=Date.now();failed=false;tick();
@@ -221,7 +228,9 @@ function apply(v){
     swap(sec.querySelector('[data-region=waiting]'),p.waiting);
     swap(sec.querySelector('[data-region=streams]'),p.streams);
     const st=sec.querySelector('.state');
-    if(st&&p.control&&st.dataset.state!==p.control){st.dataset.state=p.control;st.querySelector('.lbl').textContent=STATE[p.control][0];st.setAttribute('aria-label',STATE[p.control][1])}
+    const why=p.reason||'';
+    if(st&&p.control&&(st.dataset.state!==p.control||(st.getAttribute('title')||'')!==why)&&!st.disabled){st.dataset.state=p.control;st.querySelector('.lbl').textContent=STATE[p.control][0];st.setAttribute('aria-label',STATE[p.control][1]+(why?'. '+why:''));if(why)st.setAttribute('title',why);else st.removeAttribute('title')}
+    else if(st&&p.control&&st.disabled&&st.dataset.state!==p.control){st.dataset.state=p.control;st.querySelector('.lbl').textContent=STATE[p.control][0]}
   }
   const q=document.querySelector('[data-region=queue]');if(q&&v.queue!==null&&q.textContent!==v.queue)q.textContent=v.queue;
   document.querySelectorAll('.st').forEach(r=>{const k=keyOf(r);if(opened.has(k))setOpen(r,true);if(k===refocus&&document.activeElement!==r)r.focus()});

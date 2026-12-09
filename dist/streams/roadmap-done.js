@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
+import { enterIdle, fixesAllowed, HOURS, idleState, isFixWork, leaveIdleOf, ROADMAP_DONE } from "../actors/index.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
@@ -30,8 +30,9 @@ function gaps(ledger, config, root) {
 }
 export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, now = new Date()) {
     const idle = idleState(ledger);
-    // The owner's Idle (or idle.after) is theirs to end; this only manages its own variant.
-    if (idle && idle.by !== ROADMAP_DONE)
+    // The owner's Idle (or idle.after) is theirs to end; this only manages its own variant. A
+    // working-hours Idle is weaker: roadmap done replaces it (#415), so the schedule cannot hide it.
+    if (idle && idle.by !== ROADMAP_DONE && idle.by !== HOURS)
         return {};
     const tasks = roadmapTasks(ledger);
     if (fixesAllowed(ledger)) {
@@ -41,8 +42,7 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
         if (!fresh && !section)
             return {};
         const what = fresh ? `${fresh.milestone || fresh.roadmap_ref ? "a new ROADMAP task" : "a new task"} (${fresh.id})` : `a new ROADMAP section (${section})`;
-        leaveIdle(ledger, what);
-        return { changed: "left" };
+        return leaveIdleOf(ledger, ROADMAP_DONE, what) ? { changed: "left" } : {};
     }
     // No roadmap, or nothing on it: nothing was planned, which is not the same as done.
     if (!root || !existsSync(path.resolve(root, config.roadmap)) || !tasks.length)
@@ -90,5 +90,5 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
 }
 /** The terminal's line for the roadmap-done Idle: on entering, and at each start while it lasts. */
 export function roadmapDoneLine(cmd = "orchid") {
-    return `The roadmap is done: every ROADMAP task's issue is closed, so Orchid is idle (roadmap done). Bug and security fixes still run and open PRs still land; new features wait. A new ROADMAP task or \`${cmd} idle off\` resumes work.`;
+    return `The roadmap is done: every ROADMAP task's issue is closed, so Orchid is in Maintenance. Reproduced bug and security fixes still run and open PRs still land; new features wait. A new ROADMAP task or \`${cmd} idle off\` resumes development.`;
 }

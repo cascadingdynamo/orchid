@@ -1,4 +1,4 @@
-import { isIdle, isPaused } from "./actors/index.js";
+import { idleStatus, isPaused } from "./actors/index.js";
 import { loadConfig } from "./config.js";
 import { questionTaskId, tasksWithOpenQuestion } from "./ledger/questions.js";
 import { prRequired } from "./streams/merge.js";
@@ -134,8 +134,12 @@ export function projectView(src, now) {
         softLimit: config.usage.softLimit ?? 0.75,
         hardLimit: config.usage.hardLimit,
     });
-    const control = !src.supervisor ? null : isPaused(ledger) || src.supervisor.state === "paused" ? "paused" : isIdle(ledger) ? "idle" : "active";
-    return { key: src.name, name: src.name, control, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
+    const st = idleStatus(ledger, config, now);
+    const paused = isPaused(ledger) || src.supervisor?.state === "paused";
+    const control = !src.supervisor ? null : paused ? "paused" : st.state === "working" ? "active" : st.state;
+    // The reason belongs to the Idle state it explains: none while paused, since Pause comes first.
+    const reason = control && !paused ? (st.line ?? null) : null;
+    return { key: src.name, name: src.name, control, reason, until: reason ? (st.until ?? null) : null, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
 }
 /** The test and build queue in one line. */
 export function queueLine(jobs) {

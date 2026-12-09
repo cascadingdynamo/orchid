@@ -13,7 +13,7 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerStartRefusal } from "../actors/index.js";
+import { actorRuns, idleHolds, idleRefusalNow, maintenanceWork, workerStartRefusal } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { kindFor, recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -291,7 +291,7 @@ export async function runCli(argv, deps) {
         if (who().kind === "owner" || !idleHolds(ledger, fix))
             return false;
         ledger.logEvent("idle.refused", { what });
-        deps.err(idleRefusal(what, loadConfig(open().paths.root).hookCommand, fixesAllowed(ledger)));
+        deps.err(idleRefusalNow(ledger, what, loadConfig(open().paths.root)));
         return true;
     };
     /** This project's jobs held for memory, for `orchid status`; nothing when the machine has no queue yet. */
@@ -465,7 +465,7 @@ export async function runCli(argv, deps) {
             opts.task ??= opts.verify ?? opts.reproduce;
         }
         // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-        const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root).hookCommand) : undefined;
+        const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root)) : undefined;
         if (idle) {
             p.ledger.logEvent("idle.refused", { what: "starting a worker" });
             deps.err(idle);
@@ -595,7 +595,7 @@ export async function runCli(argv, deps) {
             throw new Error(`No task with id ${id}`);
         if (opts.force)
             requireOwner(who(), "force");
-        if (to === "running" && idleHeld(`starting ${id}`, isFixWork(task)))
+        if (to === "running" && idleHeld(`starting ${id}`, maintenanceWork(p.ledger, task)))
             return false;
         const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
         const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
@@ -1415,7 +1415,7 @@ export async function runCli(argv, deps) {
         // one of them fix work (the --lane flag says nothing about what the stream will do).
         const fixTask = (id) => {
             const t = p.ledger.getTask(id);
-            return !!t && isFixWork(t);
+            return !!t && maintenanceWork(p.ledger, t);
         };
         const named = (opts.task ?? []);
         const forFix = named.length > 0 && named.every(fixTask);
