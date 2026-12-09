@@ -70,26 +70,30 @@ Claude Code's hooks reference (PostToolUse payload has `tool_name`, `tool_input`
 
 ## Linked protected files
 
-An owner may keep a protected file as a symlink (a dotfiles setup). The rule is that a link is
-followed only if the owner made it. The watch's baseline and the pre-edit copy (`keepBeforeEdit`)
-record, for each protected name, whether it was a symlink and its readlink text. At put-back
-(`restoreFile` in src/authority/protected-write.ts) the link is followed only when the baseline
-recorded a link and the name is still a link with the same text. Every other case replaces the name
-itself with `replaceFile` (a temporary file in the same folder, renamed over the name): a link an
-agent made, a link it retargeted, a plain file, a hard link, and a put-back with no baseline (the
-last-commit fallback in after-edit). That removes the agent's link and never writes through it, so
-`ln -sf ~/.bashrc .claude/settings.json` ends with a plain file holding the kept text and an
-untouched ~/.bashrc. The watch carries the recorded links forward and never re-reads them from
-disk, so an agent's link does not become the baseline; a name that is not the owner's link counts
-as a change even when its text is the same.
+The daemon never writes through a symlink, whoever made it. A link lets an agent aim the daemon's
+write: an agent-made `ln -sf ~/.bashrc .claude/settings.json` would send the put-back into
+~/.bashrc, and an owner's link can be retargeted, or a folder on its path swapped for a link, so
+that a rename lands outside the project. Following "only the owner's" links failed review three
+times (the baseline could record an agent's link as the owner's, and `O_NOFOLLOW` covers only the
+last folder), so the rule removes link-following instead of checking it harder.
 
-An owner's link is resolved one level, from the recorded text, not by realpath through a chain. If
-its target is itself a link, is missing, or sits in a folder that is a link, Orchid refuses with a
-message naming the link and its target, alerts once, and leaves everything as it is. The target's
-folder is opened with O_DIRECTORY and O_NOFOLLOW, and the link and target are looked at again right
-before the rename. What remains: Node has no openat, so folders above the target's own are resolved
-by the system at the rename, and a swap in the instant between the last look and the rename is not
-excluded; only the owner's own link leads there, and an agent able to rewrite those folders is
-outside this check (the OS sandbox is the control). A hard link is only replaced by name, never
-written into. In the watch, a rename the system refuses (a file in use on Windows: EPERM, EBUSY)
-alerts once and is tried again on the next look.
+At put-back (`restoreFile` in src/authority/protected-write.ts) the NAME itself is replaced with
+`replaceFile`: a temporary file in the name's own folder, flushed, then renamed over the name. A
+hard link is replaced the same way and never written into. A name that was a symlink comes out a
+plain file holding the kept text, and the owner is told once, naming the name and where the link
+went: ".claude/settings.json was a link to ../dotfiles/s.json. Orchid replaced the link with a
+plain file holding your kept text and did not touch ../dotfiles/s.json. Check that file: an agent
+may have changed it." (the watch's one alert; after-edit's `authority.edit_restored` event and the
+agent's message carry the same text). The owner who keeps a dotfiles link sees that notice the
+first time a protected change is put back, and keeps the dotfile as the real settings by moving the
+file back.
+
+Before any put-back or removal the name's folder is checked: each folder from the project root down
+to the name's own is looked at with lstat, and if one is a symlink Orchid refuses and alerts (nothing
+is written or deleted there), because a rename in such a folder could land outside the project. A
+rename inside a folder that is not a link cannot leave it. Nothing above the project root is
+looked at. The watch no longer records links at all, so a link cannot become a baseline; a changed
+text is the only trigger, and a guard test (test/authority/no-write-through-links.test.ts) fails if
+code in src/authority opens or renames through `realpath` or `readlink` results. In the watch, a
+rename the system refuses (a file in use on Windows: EPERM, EBUSY) alerts once and is tried again on
+the next look.

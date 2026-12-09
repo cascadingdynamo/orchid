@@ -42,7 +42,7 @@ export function takeProtectedWrite(file: string, text: string): boolean {
  * outside the project) only loses its name; what it pointed at is untouched. The new file keeps the
  * old one's permissions when the old one was a plain file, and is 0644 otherwise.
  */
-export function replaceFile(file: string, text: string, beforeRename?: () => void): void {
+export function replaceFile(file: string, text: string): void {
   const dir = path.dirname(file);
   let mode = 0o644;
   try {
@@ -62,8 +62,6 @@ export function replaceFile(file: string, text: string, beforeRename?: () => voi
     } finally {
       closeSync(fd);
     }
-    // The last look before the swap, for a caller that must be sure of what it replaces.
-    beforeRename?.();
     renameSync(tmp, file);
   } catch (err) {
     rmSync(tmp, { force: true });
@@ -71,7 +69,7 @@ export function replaceFile(file: string, text: string, beforeRename?: () => voi
   }
 }
 
-/** What a name is as a link: the text of its link (not resolved), or null when it is not a symlink or is not there. */
+/** What a name is as a link: the text of its link (not resolved), or null when it is not a symlink or is not there. Used to word a notice, never to find a place to write. */
 export function linkTarget(file: string): string | null {
   try {
     return lstatSync(file).isSymbolicLink() ? readlinkSync(file) : null;
@@ -80,52 +78,48 @@ export function linkTarget(file: string): string | null {
   }
 }
 
+/** A link a put-back replaced with a plain file, for the owner's notice. */
+export interface ReplacedLink {
+  /** The link's text as stored. */
+  link: string;
+}
+
+/** The owner's notice for a link that was replaced, with `name` as the owner knows the file. */
+export function replacedLinkNotice(name: string, r: ReplacedLink): string {
+  return `${name} was a link to ${r.link}. Orchid replaced the link with a plain file holding your kept text and did not touch ${r.link}. Check that file: an agent may have changed it.`;
+}
+
 /**
- * Put the kept text back at a protected name. A link is followed only if the OWNER made it: the
- * baseline (taken when the file was last known to be the owner's) recorded the name as a link with
- * the target `ownerLink` (its readlink text), and the name is still a link with that same text. In
- * every other case (a plain file, a hard link, a link the baseline did not have, a link retargeted
- * since, or no baseline given) the name itself is replaced as `replaceFile` does, which removes an
- * agent's link and never writes through it.
+ * Put the kept text back at a protected name. The daemon never writes through a symlink, whoever
+ * made it: a link lets an agent aim the daemon's write, so the NAME is always replaced, as
+ * `replaceFile` does (a temporary file and a rename in the name's own folder). A name that was a
+ * link comes out a plain file; the returned `ReplacedLink` is for the owner's notice, and what
+ * the link pointed at is not touched.
  *
- * An owner's link is resolved one level, from the recorded text, not by realpath through a chain.
- * If that target is itself a link, or is not there, or its folder is a link, this throws a message
- * naming the link and its target and changes nothing; the link is never silently replaced. The
- * target is replaced in its own folder, which is opened with O_DIRECTORY|O_NOFOLLOW (where the
- * platform has them) and the link and target are looked at again right before the rename.
- * What remains: Node has no openat, so the folders above the target's are still resolved by the
- * system at rename, and a swap between the last look and the rename is not excluded. The owner's
- * own link is the only way in, and an agent that can rewrite folders above it is outside this check.
+ * The name's folder is looked at first, each component under `root` with lstat: if one is a
+ * symlink the put-back is refused (a rename there could land outside the project). Nothing above
+ * `root` is looked at.
  */
-export function restoreFile(file: string, text: string, ownerLink?: string | null): void {
-  const now = linkTarget(file);
-  if (now === null) return replaceFile(file, text);
-  if (typeof ownerLink !== "string" || now !== ownerLink) return replaceFile(file, text);
-  const target = path.resolve(path.dirname(file), ownerLink);
-  const refuse = (why: string): never => {
-    throw new Error(`${file} is a link to ${target}, and ${why}; Orchid left the link alone`);
-  };
-  const check = () => {
-    if (linkTarget(file) !== ownerLink) refuse("the link changed while Orchid was putting the file back");
-    let st;
-    try {
-      st = lstatSync(target);
-    } catch (err) {
-      return refuse(`its target cannot be found (${(err as Error).message})`);
-    }
-    if (st.isSymbolicLink()) refuse("its target is itself a link, which Orchid does not follow");
-  };
-  check();
-  try {
-    // Fails when the target's own folder is a link.
-    closeSync(openSync(path.dirname(target), constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0)));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ELOOP" || (err as NodeJS.ErrnoException).code === "ENOTDIR") refuse(`its folder is a link (${(err as Error).message})`);
-  }
-  try {
-    replaceFile(target, text, check);
-  } catch (err) {
-    if ((err as Error).message.includes("Orchid left the link alone")) throw err;
-    return refuse(`Orchid could not write the target (${(err as Error).message})`);
+export function restoreFile(file: string, text: string, root: string): ReplacedLink | undefined {
+  checkFolder(file, root);
+  const link = linkTarget(file);
+  replaceFile(file, text);
+  return link === null ? undefined : { link };
+}
+
+/** Remove a protected name that should not exist (a file an agent created), under the same folder check as `restoreFile`. A link is removed itself, never what it points at. */
+export function removeProtected(file: string, root: string): void {
+  checkFolder(file, root);
+  rmSync(file, { force: true });
+}
+
+/** Refuse unless every folder from `root` down to the name's own is a real folder, not a link. */
+function checkFolder(file: string, root: string): void {
+  const rel = path.relative(path.resolve(root), path.dirname(path.resolve(file)));
+  if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${file} is not inside ${root}, so Orchid did not touch it`);
+  let at = path.resolve(root);
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    at = path.join(at, part);
+    if (lstatSync(at).isSymbolicLink()) throw new Error(`${path.relative(root, at)} is a link, so Orchid did not put ${path.relative(root, file).split(path.sep).join("/")} back through it; check that folder`);
   }
 }

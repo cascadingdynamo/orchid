@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { guardedFile, type EditRequest, type GuardedFile } from "./paths.js";
-import { linkTarget, replaceFile, restoreFile } from "./protected-write.js";
+import { removeProtected, replacedLinkNotice, replaceFile, restoreFile, type ReplacedLink } from "./protected-write.js";
 
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
@@ -33,8 +33,6 @@ const KEY = (file: string) => `edit.before:${file}`;
 interface Kept {
   text: string | null;
   toolUseId: string | null;
-  /** The readlink text when the name was a link before the edit (the owner's, or the watch would have put it back); absent when a plain file. */
-  link?: string | null;
 }
 
 /** The most of a protected file kept before an edit; an edit of a bigger one is refused (fail closed). */
@@ -58,7 +56,7 @@ export function keepBeforeEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
   } catch (err) {
     return `Orchid could not read ${g.rel} to keep a copy before the edit (${(err as Error).message}), so the edit is refused.`;
   }
-  const kept: Kept = { text, toolUseId: toolUseId ?? null, link: linkTarget(g.file) };
+  const kept: Kept = { text, toolUseId: toolUseId ?? null };
   ledger.setSetting(KEY(g.file), JSON.stringify(kept));
   return undefined;
 }
@@ -131,10 +129,11 @@ export function checkAfterEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
   }
   // Put the file back first, then save the agent's version: a failure saving it never leaves the edit standing.
   let restoreError: string | undefined;
+  let replaced: ReplacedLink | undefined;
   if (from !== undefined) {
     try {
-      if (reference === null || reference === undefined) rmSync(g.file, { force: true });
-      else restoreFile(g.file, reference, from === "before the edit" ? kept?.link : undefined);
+      if (reference === null || reference === undefined) removeProtected(g.file, g.checkout);
+      else replaced = restoreFile(g.file, reference, g.checkout);
     } catch (err) {
       restoreError = (err as Error).message;
     }
@@ -156,13 +155,14 @@ export function checkAfterEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
   }
   const what = g.kind === "purpose" ? "the purpose section of ROADMAP.md" : g.kind === "config" ? "the owner's keys in orchid.config.json" : g.rel;
   try {
-    ledger.logEvent(EDIT_RESTORED, { file: g.file, rel: g.rel, kind: g.kind, tool: req.tool, agent: opts.actor ?? null, restored: restoreError ? null : (from ?? null), saved: saved ?? null, error: restoreError ?? null }, "hook");
+    ledger.logEvent(EDIT_RESTORED, { file: g.file, rel: g.rel, kind: g.kind, tool: req.tool, agent: opts.actor ?? null, restored: restoreError ? null : (from ?? null), saved: saved ?? null, error: restoreError ?? null, linkReplaced: replaced ? replacedLinkNotice(g.rel, replaced) : null }, "hook");
   } catch {
     // The agent is still told below; the alert is best effort once the file is back.
   }
   if (restoreError) return { message: `Orchid: this ${req.tool} changed ${what}, which only the owner changes, and Orchid could not put ${g.rel} back (${restoreError}). Put it back as it was ${from}; the owner is told.` };
+  const linkNote = replaced ? ` ${replacedLinkNotice(g.rel, replaced)}` : "";
   const message = from
-    ? `Orchid: this ${req.tool} changed ${what}, which only the owner changes, so Orchid put ${g.rel} back as it was ${from}${saved ? ` (your version is in ${saved})` : ""}, and told the owner. Make the change again without touching that part.`
+    ? `Orchid: this ${req.tool} changed ${what}, which only the owner changes, so Orchid put ${g.rel} back as it was ${from}${saved ? ` (your version is in ${saved})` : ""}, and told the owner. Make the change again without touching that part.${linkNote}`
     : `Orchid: this ${req.tool} changed ${g.rel}, which only the owner changes, and Orchid has no earlier version to put back; it told the owner.`;
   return { message };
 }

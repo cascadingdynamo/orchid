@@ -10,9 +10,9 @@ vi.mock("../../src/authority/protected-write.js", async (load) => {
   const real = await load<typeof import("../../src/authority/protected-write.js")>();
   return {
     ...real,
-    restoreFile: (file: string, text: string) => {
+    restoreFile: (file: string, text: string, root: string) => {
       if (lock.on) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
-      real.restoreFile(file, text);
+      return real.restoreFile(file, text, root);
     },
   };
 });
