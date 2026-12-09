@@ -197,6 +197,7 @@ export function blindBrief(ledger, stream, cmd = "orchid", dir, around = []) {
         ...around,
         "## Your job",
         "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
+        "Is the rule this diff changes made in one place? Search for every other place that makes the same judgment: two that disagree, shown by a command, are a finding; two that agree for now are a --flagged note.",
         "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it. Run these from your worktree: Orchid takes them as yours only there.",
         `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>"`,
         `Finish with \`${cmd} review done ${stream}\`; add \`--flagged "<note>"\` for each thing you noticed but did not report as a finding. Do not read the stream's notes, plans or handoffs: this review is blind on purpose.`,
@@ -224,20 +225,22 @@ export function recordFinding(ledger, stream, f, actor, by) {
     const task = pre && !isSpikeStream(ledger, stream)
         ? ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "ready", lane: "fix", stream_id: stream, ...(parent ? { parent: parent.id } : {}) })
         : ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "inbox", lane: "fix", ...(parent ? { parent: parent.id } : {}) });
-    ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null, ...(pre ? { when: "before-merge" } : {}) }));
+    ledger.setSetting(evidenceKey(task.id), JSON.stringify({ scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null, ...(pre ? { when: "before-merge", round: r.round ?? 1 } : {}) }));
     save(ledger, { ...r, findings: [...r.findings, task.id] });
     ledger.logEvent("stream.blind_finding", { stream, task: task.id, title: f.title, ...(pre ? { before_merge: true } : {}), ...(by?.byOwner ? { by_owner: true } : {}) }, actor);
     return task;
 }
-/** A fix the pre-merge review sent back to its stream: worked there, never filed as an issue. */
-export function isPreMergeFix(ledger, taskId) {
+/** The evidence a finding's task carries, if it is one. */
+export function findingEvidence(ledger, taskId) {
     try {
-        return JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null")?.when === "before-merge";
+        return JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null") ?? undefined;
     }
     catch {
-        return false;
+        return undefined;
     }
 }
+/** A fix the pre-merge review sent back to its stream: worked there, never filed as an issue. */
+export const isPreMergeFix = (ledger, taskId) => findingEvidence(ledger, taskId)?.when === "before-merge";
 /**
  * End the review the reviewer works on. `flagged` is what it noticed but did not report as a
  * finding; flagged with no findings is recorded as approved anyway (#107).
@@ -256,13 +259,8 @@ export function finishBlindReview(ledger, stream, actor, flagged = [], by) {
 }
 /** The evidence a finding carries, as lines for its issue body. */
 export function evidenceLines(ledger, taskId) {
-    try {
-        const e = JSON.parse(ledger.getSetting(evidenceKey(taskId)) ?? "null");
-        if (!e)
-            return [];
-        return ["", `Found by the ${e.when === "before-merge" ? "pre-merge " : ""}blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`, "", `**Scenario:** ${e.scenario}`, "", "**Evidence:**", "```", e.evidence, "```"];
-    }
-    catch {
+    const e = findingEvidence(ledger, taskId);
+    if (!e)
         return [];
-    }
+    return ["", `Found by the ${e.when === "before-merge" ? "pre-merge " : ""}blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`, "", `**Scenario:** ${e.scenario}`, "", "**Evidence:**", "```", e.evidence, "```"];
 }
