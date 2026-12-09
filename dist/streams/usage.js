@@ -105,7 +105,7 @@ const RANK = { limited: 0, hard: 1, soft: 2, ok: 3, boost: 4 };
  * reading never hides a good one; a window with only unusable readings keeps its newest, to be reported.
  */
 export function usageReadings(ledger, account, unusable = () => false) {
-    const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'usage.window.%'").all();
+    const rows = ledger.settingsWithPrefix("usage.window.");
     const out = rows.map((r) => JSON.parse(r.value));
     if (!out.length) {
         const last = ledger.getSetting("usage.last");
@@ -124,7 +124,7 @@ export function usageReadings(ledger, account, unusable = () => false) {
 }
 /** Usage reserved for scheduled jobs (`orchid schedule`): a share of the limit, until the job runs. */
 export function reservations(ledger, now) {
-    const rows = ledger.db.prepare("SELECT key, value FROM kv WHERE key LIKE 'usage.reserve:%'").all();
+    const rows = ledger.settingsWithPrefix("usage.reserve:");
     return rows
         .map((r) => ({ job: r.key.slice("usage.reserve:".length), ...JSON.parse(r.value) }))
         .filter((r) => r.until + 6 * HOUR > now);

@@ -187,7 +187,7 @@ export function checkMove(ctx, task, to, options = {}) {
                 return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
             }
             if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
-                return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps" };
+                return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps", fix: `set depends_on again (orchid task update ${task.id} --depends <ids>), then move it.` };
             }
             const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
             if (waiting.length)
@@ -299,7 +299,7 @@ const stableSpot = (reason) => reason.replace(/\b[0-9a-f]{7,40}\b/g, "<commit>")
  */
 export function enforce(ledger, mode, task, to, result, options = {}) {
     const rule = result.gate ?? "gate";
-    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+    const input = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: result.fix ?? GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
     settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
     if (result.ok || mode === "off" || !input)
         return { ...result, applied: true };

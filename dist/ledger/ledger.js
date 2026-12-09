@@ -612,41 +612,56 @@ export class Ledger {
             depends_on: this.listField("stream", row.id, "depends_on", row.depends_on, [UNREADABLE_DEPENDENCY]),
         };
     }
-    malformedSeen = new Set();
+    /** Unreadable rows met by a read, waiting to be logged (flushMalformed), and the keys already logged. */
+    malformedPending = new Map();
+    malformedLogged = new Set();
     /**
      * A JSON list column. A value that is not a list of strings (a hand edit, a bad import) reads as
      * `fallback`, so one bad row can't take down every view that lists tasks: a depends_on as one
      * unfinished dependency (UNREADABLE_DEPENDENCY), so the row fails closed, never as "no
-     * dependencies". One event names the row (task.malformed or stream.malformed) so it can be found
-     * and fixed, and `orchid status` tells the owner once (takeMalformedNotes). Logged once per row and
-     * field, not on every read; a failure to log never fails the read.
+     * dependencies". A read writes nothing (the dashboard stays read-only, and a read may sit inside a
+     * transaction that rolls back): it only remembers the row, and flushMalformed logs it.
      */
     listField(table, id, field, text, fallback) {
         const list = jsonList(text);
         if (list)
             return list;
         const key = `${table}:${id}:${field}`;
-        if (!this.malformedSeen.has(key)) {
-            this.malformedSeen.add(key);
+        if (!this.malformedLogged.has(key) && !this.malformedPending.has(key))
+            this.malformedPending.set(key, { table, id, field, value: String(text).slice(0, 200) });
+        return [...fallback];
+    }
+    /**
+     * Log the unreadable rows reads have met, one event each (task.malformed or stream.malformed), so
+     * they can be found and fixed; `orchid status` tells the owner once (takeMalformedNotes). For
+     * callers that may write: reconcile and status. A row counts as logged only once its event is in,
+     * and never inside a transaction that could roll the event back (it is tried again later).
+     */
+    flushMalformed() {
+        if (!this.malformedPending.size || this.db.inTransaction)
+            return;
+        for (const [key, row] of [...this.malformedPending]) {
             try {
-                const kind = `${table}.malformed`;
+                const kind = `${row.table}.malformed`;
                 const logged = this.db
-                    .prepare(`SELECT 1 FROM events WHERE kind = ? AND json_valid(payload) AND json_extract(payload, '$.${table}') = ? AND json_extract(payload, '$.field') = ? LIMIT 1`)
-                    .get(kind, id, field);
+                    .prepare(`SELECT 1 FROM events WHERE kind = ? AND json_valid(payload) AND json_extract(payload, '$.${row.table}') = ? AND json_extract(payload, '$.field') = ? LIMIT 1`)
+                    .get(kind, row.id, row.field);
                 if (!logged)
-                    this.event(kind, { [table]: id, field, value: String(text).slice(0, 200) }, "ledger");
+                    this.event(kind, { [row.table]: row.id, field: row.field, value: row.value }, "ledger");
+                this.malformedPending.delete(key);
+                this.malformedLogged.add(key);
             }
             catch {
-                // Logging is a courtesy: the read goes on.
+                // Logging is a courtesy: the read went on, and the next flush tries again.
             }
         }
-        return [...fallback];
     }
     /**
      * One line per unreadable row logged since the owner was last told, then marks them told: each
      * malformed event reaches the owner once (`orchid status`), not on every read.
      */
     takeMalformedNotes() {
+        this.flushMalformed();
         const after = Number(this.getSetting(MALFORMED_TOLD) ?? 0) || 0;
         const rows = this.db.prepare("SELECT * FROM events WHERE kind IN ('task.malformed', 'stream.malformed') AND id > ? ORDER BY id").all(after);
         if (!rows.length)
@@ -665,7 +680,7 @@ export class Ledger {
                 return [`Task ${p.task}: its ${p.field} in the ledger can't be read ${value}, so it waits as if on an unfinished task. Set it again: orchid task update ${p.task} --depends <ids>.`];
             if (p.field === "owned_paths")
                 return [`Stream ${p.stream}: its owned_paths in the ledger can't be read ${value}, so it owns no paths. Set them again: orchid stream update ${p.stream} --owns <paths>.`];
-            return [`Stream ${p.stream}: its ${p.field} in the ledger can't be read ${value}, so it stays waiting until the row is fixed.`];
+            return [`Stream ${p.stream}: its ${p.field} in the ledger can't be read ${value}, so it stays waiting. Set it again: orchid stream update ${p.stream} --depends <streams>; once those have merged, open it: orchid stream update ${p.stream} --status open.`];
         });
     }
     // ---- lookups bounded by what they ask for (#248) -------------------------

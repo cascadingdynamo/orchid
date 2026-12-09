@@ -1432,6 +1432,7 @@ export async function runCli(argv, deps) {
         .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.")
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
+        .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)
         .option("--branch <branch>")
         .option("--worktree <path>", "the stream's worktree")
         .option("--force", "mark it merged although its PR does not link every task's issue")
@@ -1515,6 +1516,7 @@ export async function runCli(argv, deps) {
         const updated = p.ledger.updateStream(name, {
             status: opts.status,
             owned_paths: opts.owns,
+            depends_on: opts.depends,
             branch: opts.branch,
             worktree,
         });
