@@ -286,7 +286,9 @@ In git Orchid runs:
   Orchid shows or reads is git's plain one.
 - Your global `core.askPass` is not used. `GIT_ASKPASS` in Orchid's environment still is.
 - Orchid reads your global ssh and signing settings again whenever your global config, or a file
-  it includes, changes.
+  it includes, changes. One read serves every repository Orchid works in, unless your global config
+  has an `includeIf`. In that case Orchid reads it once for each place, because the answer can
+  differ by place.
 
 ### Platforms
 
