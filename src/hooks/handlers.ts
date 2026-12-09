@@ -745,9 +745,11 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
   // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
   // Settings that would move a subagent off the orchestrator's model are read from the files, and,
   // in a session Orchid started, from the environment Claude Code gives its hooks (settings applied).
+  // Gated on the call before any read: a tool that isn't a spawn, or no `models`, costs nothing here.
+  const judgesModel = !!ctx.config.models && SPAWN_TOOLS.has(tool);
   const spawnInput = input as Record<string, unknown>;
-  const envOverride = ctx.config.models && (tool === "Agent" || tool === "Task") && ctx.env.ORCHID_SUPERVISED === "1" ? envModelOverride(ctx.env) : undefined;
-  const modelRefusal = spawnModelRefusal(ctx.config, tool, spawnInput, { dirs: [payload.cwd, ctx.project.paths.root].filter((d): d is string => Boolean(d)), env: ctx.env }) ?? (envOverride ? settingsRefusal(envOverride) : undefined);
+  const envOverride = judgesModel && ctx.env.ORCHID_SUPERVISED === "1" ? envModelOverride(ctx.env) : undefined;
+  const modelRefusal = judgesModel ? (spawnModelRefusal(ctx.config, tool, spawnInput, { dirs: [payload.cwd, ctx.project.paths.root].filter((d): d is string => Boolean(d)), env: ctx.env }) ?? (envOverride ? settingsRefusal(envOverride) : undefined)) : undefined;
   if (modelRefusal) {
     ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", ...(spawnInput.model !== undefined ? { model: String(spawnInput.model) } : {}), ...(envOverride ? { variable: envOverride } : {}) }, "hook");
     return deny(modelRefusal);
