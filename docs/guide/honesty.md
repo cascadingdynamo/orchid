@@ -112,7 +112,9 @@ twice. `orchid next` says when.
   when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
   `orchid task verify <id> --file <report>`. Only that verifier, registered with
-  `--verify <id>`, or you may record it (#433). Nobody who worked on the task (its owner, the
+  `--verify <id>`, or you may record it (#433). Verifiers and reproducers are registered under the
+  same rule as blind reviewers: only you or the orchestrator registers one, and only you pass
+  `--session`. Nobody who worked on the task (its owner, the
   agents registered for it other than its checkers, its stream's implementers, by agent or
   session) may reproduce or verify it,
   and a checked line must name its point: an empty claim, or one of a few letters, covers

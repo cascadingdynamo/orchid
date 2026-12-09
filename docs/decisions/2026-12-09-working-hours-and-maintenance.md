@@ -47,7 +47,9 @@ Issue #415, with the owner's decisions of 2026-12-09.
   test keeps it so. Recording any check result takes the owner or such a checker for that task, by
   one rule (`checkRecorderProblem`) and one writer a test keeps the only one: a reproduction, or
   that something does not reproduce, takes a `--reproduce` checker; a verification a `--verify`
-  checker. The orchestrator and every other agent are refused. A checker
+  checker. The orchestrator and every other agent are refused. Checkers are registered under the
+  same rule as blind reviewers (`requireReviewRegistrar`): only the owner or the orchestrator
+  registers one, and only the owner passes `--session`. A checker
   bound to the task does not count as having worked on it; its implementers still do. This also
   closes the same gap for issue-backed tasks, which predates Maintenance.
 - **Roadmap done is judged through the schedule's Idle.** `checkRoadmapDone` asks `nextWork` with
