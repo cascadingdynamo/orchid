@@ -2,11 +2,12 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSocketPath } from "../daemon/rpc.js";
-import { orchestratorPlace, SESSION_FILES, worktreesRoot } from "../git/admin.js";
+import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, orchidPrivateDirs, orchidStateDirs, orchidStateFiles } from "../setup/user-paths.js";
 import { orchidEnvFile } from "../setup/env.js";
+import { lockfilesIn } from "../setup/lockfile.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
 /** Validate the `agentSandbox` section; `file` names the config in errors. */
@@ -152,9 +153,16 @@ export function checksRoot(root) {
 export function agentCacheDir(root) {
     return path.join(worktreesRoot(root), ".agent-cache");
 }
-/** One agent's own package caches, inside agentCacheDir: a session's sandbox writes only its own (#106). */
+/**
+ * One agent's own package caches, inside agentCacheDir: a session's sandbox writes only its own (#106).
+ * It goes on the write list, so an id that is not one folder name directly inside is refused.
+ */
 export function sessionCacheDir(root, agent) {
-    return path.join(agentCacheDir(root), agent);
+    const all = path.resolve(agentCacheDir(root));
+    const dir = path.resolve(all, agent);
+    if (path.dirname(dir) !== all || path.basename(dir) !== agent)
+        throw new Error(`Agent id ${JSON.stringify(agent.slice(0, 80))} does not name a folder of its own in ${all}.`);
+    return dir;
 }
 /** The other agents' caches beside `own` in agentCacheDir. */
 function otherCaches(root, own) {
@@ -188,23 +196,16 @@ export function socketDenies(env = process.env, uid = process.getuid?.()) {
         "/tmp/.X11-unix",
     ];
 }
-/** The hosts each lockfile's package manager downloads from. */
-const REGISTRIES = [
-    ["package-lock.json", ["registry.npmjs.org"]],
-    ["npm-shrinkwrap.json", ["registry.npmjs.org"]],
-    ["pnpm-lock.yaml", ["registry.npmjs.org"]],
-    ["yarn.lock", ["registry.yarnpkg.com", "registry.npmjs.org", "repo.yarnpkg.com"]],
-    ["bun.lockb", ["registry.npmjs.org"]],
-    ["requirements.txt", ["pypi.org", "files.pythonhosted.org"]],
-    ["poetry.lock", ["pypi.org", "files.pythonhosted.org"]],
-    ["uv.lock", ["pypi.org", "files.pythonhosted.org"]],
-    ["Cargo.lock", ["crates.io", "index.crates.io", "static.crates.io"]],
-    ["go.sum", ["proxy.golang.org", "sum.golang.org"]],
-];
-/** The default allowlist: the registries the project's lockfiles name, else npm's. */
+/**
+ * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
+ * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
+ * to set `allowedDomains` rather than letting a guess through (#250).
+ */
 export function defaultDomains(root, exists = existsSync) {
-    const hosts = REGISTRIES.filter(([f]) => exists(path.join(root, f))).flatMap(([, h]) => h);
-    return hosts.length ? [...new Set(hosts)] : ["registry.npmjs.org"];
+    const hosts = lockfilesIn(root, exists).flatMap((l) => l.hosts);
+    if (hosts.length)
+        return [...new Set(hosts)];
+    return exists(path.join(root, "package.json")) ? ["registry.npmjs.org"] : [];
 }
 /** Whether a program is on PATH. */
 export function onPath(name, env = process.env) {
@@ -286,7 +287,10 @@ export function sandboxPlan(input) {
     // Claude Code files the orchestrator's session reads from its cwd.
     const place = orchestratorPlace(root);
     const planEnv = input.env ?? process.env;
-    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...writeDeniedPaths(planEnv, home)];
+    // A worker's own place: the owner's local Claude Code files Orchid copied in (#265) stay its own,
+    // while the project's tracked Claude Code files there are the worker's to change.
+    const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
+    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home)];
     // Other projects next to this one stay unread; this project, its worktrees and checks do not.
     const parent = path.dirname(root);
     // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.

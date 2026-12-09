@@ -30,6 +30,7 @@ import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
+import type { WorkerStart } from "./supervisor/workers.js";
 import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
 import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
@@ -218,9 +219,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // Agents' orchid commands come here, over a socket only the owner's user can reach; their
     // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts).
     let agents: AgentServer | undefined;
+    // `orchid agent start` reaches the supervisor made below; a worker's own socket has no way to start workers (#106).
+    let starts: Supervisor | undefined;
+    const workers = { start: (req: WorkerStart) => (starts ? starts.startWorker(req) : Promise.reject(new Error("Orchid's supervisor is not running for this project."))) };
+    const agentLog = (t: string) => log(`[${entry.name}] ${t}`);
     if (entry.supervise !== false) {
       try {
-        agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, options.agentCli), { log: (t) => log(`[${entry.name}] ${t}`), sharedClaims: true });
+        agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, sharedClaims: true });
       } catch (err) {
         log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${(err as Error).message}`);
       }
@@ -228,7 +233,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const supervisor =
       entry.supervise === false
         ? undefined
-        : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) }, terminal: !options.chat, billing: billingKind(config, options.login, process.env) });
+        : new Supervisor({
+            project,
+            config,
+            runner: options.runner,
+            claudeExecutable: config.claudePath ?? options.claudeExecutable,
+            env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) },
+            terminal: !options.chat,
+            billing: billingKind(config, options.login, process.env),
+            serveWorker: (socket, bound) => serveAgents(socket, agentCliHandler(project.paths.root, options.agentCli), { log: agentLog, bound }),
+          });
+    starts = supervisor;
     let bot: ControlBot | undefined;
     if (options.chat) {
       // The bot finds its channels by saved id, and creates or recreates what is missing, with

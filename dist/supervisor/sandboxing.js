@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
-import { backupDir, backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
+import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { latestSnapshots } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
@@ -26,68 +27,60 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
     // The plan reads the disk (pointers, packed-refs): read it again now that it is set up.
     return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
 }
+/**
+ * One worker session's sandbox (#106): it writes only its own place, cache and temp folder, and of
+ * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
+ * ignores a missing allowWrite path).
+ */
+export function workerSandbox(root, config, support, session, env = process.env) {
+    const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
+    if (plan.mode !== "refused")
+        for (const d of plan.mkdirs)
+            mkdirSync(d, { recursive: true });
+    if (plan.mode === "restricted")
+        mkdirSync(session.tmp, { recursive: true });
+    return hideOtherCaches(plan, root, session.cache);
+}
+/**
+ * Other workers' caches and temp folders stay unread: the agents' cache folder is hidden and only the
+ * session's own is shown again, so one made after this session started is hidden too.
+ * TODO(#106 step 6): fold into sandboxPlan once #226's changes to sandbox.ts have landed.
+ */
+function hideOtherCaches(plan, root, own) {
+    const fs = plan.settings?.filesystem;
+    if (!fs)
+        return plan;
+    const all = agentCacheDir(root);
+    return { ...plan, settings: { ...plan.settings, filesystem: { ...fs, denyRead: [...new Set([...fs.denyRead, all])], allowRead: [...new Set([...fs.allowRead, own])] } } };
+}
+/** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */
 export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
-/** Where the ledger keeps why a place's snapshots fail, so it is told once (snapshotFailed). */
-const failingKey = (place) => `backup.failing:${path.resolve(place)}`;
-/**
- * A failed snapshot of `place`: the text to tell the owner, once per place and cause (PR #283
- * round 5). Without it a snapshot could stop for good and no one would know. The ledger keeps the
- * cause, so every hook process and the supervisor share it; a snapshot that works again clears it
- * (snapshotWorked), so a later failure is told again. Undefined when this cause was already told.
- */
-export function snapshotFailed(ledger, root, place, err) {
-    // git's own words when git failed (its last line), else the error's first line: not the command line.
-    const said = String(err.stderr ?? "").trim().split("\n").at(-1);
-    const cause = (said || (err.message.split("\n")[0] ?? "")).trim().replace(/\.$/, "");
-    // The same cause, whatever commit, count or time it names.
-    const key = cause.replace(/\b[0-9a-f]{7,}\b|\d+/g, "#").slice(0, 500);
-    if (ledger.getSetting(failingKey(place)) === key)
-        return undefined;
-    ledger.setSetting(failingKey(place), key);
-    return (`Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
-        `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
-        `Orchid tries again before each command. If this keeps happening, check that git can write ${backupDir(root)}, and report this message.`);
-}
-/** A snapshot of `place` worked: a failure told before is over. */
-export function snapshotWorked(ledger, place) {
-    if (ledger.getSetting(failingKey(place)) !== undefined)
-        ledger.setSetting(failingKey(place), undefined);
-}
-/**
- * Snapshot an agent's place before its command and say what is uncommitted there. Fails closed:
- * without a snapshot every delete asks. A failure is told through `tell`, once per place and cause
- * (snapshotFailed).
- */
-export function before(root, place, config, ledger, tell) {
-    const failed = (at, err) => {
-        const text = snapshotFailed(ledger, root, at, err);
-        if (text)
-            tell(text);
-    };
+export function before(root, place, config, onError) {
     try {
-        const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb });
-        snapshotWorked(ledger, place);
+        // Read fresh for every command: the destructive-command checks judge against it.
+        const head = worktreeHead(root, place);
+        // One listing of the latest snapshots serves every place in this pass (#193).
+        const latest = latestSnapshots(root);
+        const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest });
         // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
         // can delete another's place; what it held a moment before is kept.
         for (const other of clonePlaces(root).values()) {
             if (path.resolve(other) === path.resolve(place))
                 continue;
             try {
-                snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb });
-                snapshotWorked(ledger, other);
+                snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest });
             }
             catch (err) {
-                failed(other, err);
+                onError(err);
             }
         }
-        const head = worktreeHead(root, place);
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
         const repo = agentPlaceOf(place) ? place : root;
         return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };
     }
     catch (err) {
-        failed(place, err);
+        onError(err);
         // Without a snapshot Orchid cannot tell what a delete loses, so every delete asks.
         return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }] }) };
     }
