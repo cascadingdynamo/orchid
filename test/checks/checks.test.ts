@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { boundaryFindings, editedLines, patternFindings, PATTERN_PRESETS, runChecks } from "../../src/checks/checks.js";
+import { addedLines, boundaryFindings, editedLines, patternFindings, PATTERN_PRESETS, runChecks } from "../../src/checks/checks.js";
 import { loadConfig } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
@@ -71,6 +71,20 @@ describe("pattern rules", () => {
     expect(patternFindings(rules, "src/app/Logo.tsx", lines("  <svg viewBox='0 0 1 1' />"), used)).toEqual([]);
     expect(used.size).toBe(1);
     expect(editedLines("MultiEdit", { edits: [{ new_string: "a\nb" }] })).toEqual([{ line: 0, text: "a" }, { line: 0, text: "b" }]);
+  });
+
+  it("see every added line after a line holding a lone CR (git keeps it inside the line, so `\\r+++ x` is no file header)", () => {
+    const r = repo({});
+    write(r, "a.ts", 'const ok = 1;\r+++ x\nconsole.log("forbidden");\n');
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "add");
+    const added = addedLines(r, "main").added.get("a.ts") ?? [];
+    expect(added.map((l) => [l.line, l.text])).toEqual([
+      [1, "const ok = 1;\r+++ x"],
+      [2, 'console.log("forbidden");'],
+    ]);
+    const rule = { id: "no-console", pattern: "console\\.log", message: "No console.log." };
+    expect(patternFindings([rule], "a.ts", added).map((f) => [f.rule, f.line])).toEqual([["no-console", 2]]);
   });
 
   it("are configured by preset name, and an unknown preset is an error", () => {

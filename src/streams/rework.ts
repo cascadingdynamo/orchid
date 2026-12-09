@@ -1,6 +1,7 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { spawnSync } from "node:child_process";
 import type { Ledger } from "../ledger/ledger.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Rework ratio: how much of a stream's history fixes its own earlier commits. It is context for
@@ -37,7 +38,7 @@ function touchedRanges(cwd: string, sha: string): Map<string, [number, number][]
   const out = new Map<string, [number, number][]>();
   const diff = git(cwd, ["diff", "-U0", "--no-color", "--no-renames", `${sha}^`, sha]) ?? "";
   let file: string | undefined;
-  for (const line of diff.split("\n")) {
+  for (const line of diff.split(GIT_LINE)) {
     const f = /^--- (?:a\/(.+)|\/dev\/null)$/.exec(line);
     if (f) {
       file = f[1];
@@ -58,7 +59,7 @@ function touchesEarlier(cwd: string, sha: string, earlier: Set<string>): boolean
   for (const [file, ranges] of touchedRanges(cwd, sha)) {
     const args = ["blame", "--porcelain", ...ranges.flatMap(([a, b]) => ["-L", `${a},${b}`]), `${sha}^`, "--", file];
     const blame = git(cwd, args) ?? "";
-    for (const line of blame.split("\n")) {
+    for (const line of blame.split(GIT_LINE)) {
       const m = /^([0-9a-f]{40}) \d+ \d+/.exec(line);
       if (m && earlier.has(m[1]!)) return true;
     }
@@ -71,7 +72,7 @@ export function measureRework(cwd: string, from: string, to: string): Rework | u
   const log = git(cwd, ["log", "--reverse", "--no-merges", "--format=%H%x09%s", `${from}..${to}`]);
   if (log === undefined) return undefined;
   const rows = log
-    .split("\n")
+    .split(GIT_LINE)
     .filter(Boolean)
     .map((l) => {
       const [sha, ...rest] = l.split("\t");

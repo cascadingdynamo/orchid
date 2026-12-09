@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
@@ -8,6 +8,7 @@ import { modularityFindings } from "../maintenance/modularity.js";
 import type { Ledger, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
+import { readText } from "../text/lines.js";
 
 /**
  * Review checks at the done gate: modularity, comment hygiene, and credit lines in the branch's
@@ -51,7 +52,7 @@ function findingsGate(ledger: Ledger, config: OrchidConfig, task: Task, gate: st
 /** Whether a decision note or a filed ADR names this interface. */
 function decided(ledger: Ledger, root: string, config: OrchidConfig): (name: string) => boolean {
   const dir = path.join(root, config.docs.decisions);
-  const notes = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => readFileSync(path.join(dir, f), "utf8")) : [];
+  const notes = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => readText(path.join(dir, f))) : [];
   const adrs = ledger.listEvents({ kind: "adr.filed", limit: 100_000 }).map((e) => String(e.payload.title ?? ""));
   return (name) => {
     const re = new RegExp(`\\b${name}\\b`);
