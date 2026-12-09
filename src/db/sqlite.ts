@@ -167,7 +167,7 @@ function sqlStatements(sql: string): { word: string; depth: number }[][] {
 
 /** Whether one statement only reads. */
 function readsOnly(st: { word: string; depth: number }[]): boolean {
-  if (st.some((t) => t.word === "RETURNING")) return false;
+  // A RETURNING belongs to an INSERT, UPDATE, DELETE or REPLACE, so it is a write by its verb.
   const first = st[0]!.word;
   if (first === "SELECT" || first === "VALUES" || first === "EXPLAIN") return true;
   if (first === "WITH") {
