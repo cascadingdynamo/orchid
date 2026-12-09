@@ -20,7 +20,7 @@ import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
-import { ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
+import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -276,6 +276,11 @@ export class Supervisor {
      * recorded it (#318, #309). Workers have sockets of their own, so nothing else calls there; with no
      * session running, undefined, and the call is a nameless worker's.
      */
+    /** End an orchestrator session in the ledger and forget its record, so its key names no one any more. */
+    endRecordedSession(id, reason, tokens) {
+        this.ledger.endSession(id, reason, tokens);
+        forgetSession(this.ledger, id);
+    }
     orchestratorCaller() {
         return this.session && this.sessionId ? { role: "orchestrator", session: this.sessionId } : undefined;
     }
@@ -480,7 +485,7 @@ export class Supervisor {
         }
         const stale = this.ledger.openSessions();
         for (const s of stale)
-            this.ledger.endSession(s.id, "crash");
+            this.endRecordedSession(s.id, "crash");
         if (stale.length) {
             this.emit("alert", `Found ${stale.length} orchestrator session(s) that never ended cleanly; marked them crashed.`);
         }
@@ -961,7 +966,7 @@ export class Supervisor {
     }
     async onCrash(error) {
         if (this.sessionId)
-            this.ledger.endSession(this.sessionId, "crash");
+            this.endRecordedSession(this.sessionId, "crash");
         this.session = undefined;
         // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
         if (isPaused(this.ledger)) {
@@ -1132,7 +1137,7 @@ export class Supervisor {
         const usage = (await session.contextUsage()) ?? this.lastUsage;
         this.intentionalClose.add(session);
         session.close();
-        this.ledger.endSession(from, "clear", usage?.totalTokens);
+        this.endRecordedSession(from, "clear", usage?.totalTokens);
         this.launch("clear");
         this.emit("cleared", { reason, from, to: this.sessionId, checkpoint });
         // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
@@ -1531,7 +1536,7 @@ export class Supervisor {
                         (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
                     next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
                 });
-                this.ledger.endSession(from, end, usage?.totalTokens);
+                this.endRecordedSession(from, end, usage?.totalTokens);
             }
             record();
         });
@@ -1799,7 +1804,7 @@ export class Supervisor {
             const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
             // Closed already (a shutdown out of order, a test's teardown): nothing to record it in.
             if (this.ledger.isOpen)
-                this.ledger.endSession(this.sessionId, "stop", usage?.totalTokens);
+                this.endRecordedSession(this.sessionId, "stop", usage?.totalTokens);
         }
         this.session = undefined;
     }

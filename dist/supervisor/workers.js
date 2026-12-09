@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { recordSession, sessionCacheDir } from "../authority/index.js";
+import { forgetSession, recordSession, sessionCacheDir } from "../authority/index.js";
 import { samePlace } from "../authority/real-path.js";
 import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath } from "../daemon/rpc.js";
@@ -235,6 +235,7 @@ export class WorkerPool {
     /** Undo a start that never got its session: its place in the pool (only while it is still this start's), what it wrote, and its socket. */
     async abandonStart(r) {
         r.closing = true;
+        this.forget(r);
         if (this.running.get(r.info.agent) === r)
             this.running.delete(r.info.agent);
         // The socket closes even when putting the row back fails, so a restart can serve its path.
@@ -268,6 +269,7 @@ export class WorkerPool {
         if (!r)
             return false;
         r.closing = true;
+        this.forget(r);
         this.running.delete(agent);
         if (!r.session) {
             // A start still waiting: the row goes back now, so a restart reads it as it was before this
@@ -283,6 +285,20 @@ export class WorkerPool {
         r.session?.close();
         await r.server?.close();
         return true;
+    }
+    /** Forget a closing session's record (src/authority/session-record.ts): its key names no one any more. */
+    forget(r) {
+        const { ledger } = this.o.project;
+        if (!ledger.isOpen)
+            return;
+        try {
+            forgetSession(ledger, r.info.session);
+        }
+        catch (err) {
+            // The record also stops counting once the agent's row leaves this session (sessionRecord checks it).
+            if (!isClosedDbError(err))
+                console.error(`worker ${r.info.agent}: forgetting its session record failed:`, err);
+        }
     }
     /** Close every worker session; returns the agents they ran. */
     async stopAll() {
@@ -330,6 +346,7 @@ export class WorkerPool {
         if (r.closing)
             return;
         r.closing = true;
+        this.forget(r);
         this.running.delete(r.info.agent);
         r.session?.close();
         void r.server?.close();

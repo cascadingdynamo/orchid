@@ -67,23 +67,44 @@ export function laneFor(src) {
 }
 /**
  * The lane a stream opens in (#315): its tasks' own lane, never a caller's flag, so usage pacing
- * (fix-only, say) judges the work the stream will do. `--lane` is checked against it: one that
- * differs is refused, as are tasks from two lanes in one stream. Without tasks there is nothing
- * to take a lane from, and the asked lane (else feature) stands. #319's finishing rules reuse this.
+ * (fix-only, say) judges the work the stream will do. An agent's `--lane` is checked against it:
+ * one that differs is refused, as are tasks from two lanes, and a `--lane` with no task to take a
+ * lane from (an agent's stream without tasks is feature work, the paced default). The owner may
+ * choose any lane (`owner`). #319's finishing rules reuse this.
  */
-export function streamLane(tasks, asked) {
+export function streamLane(tasks, asked, by = { owner: false }) {
+    if (by.owner && asked !== undefined)
+        return asked;
     const lanes = [...new Set(tasks.map((t) => t.lane))];
     if (lanes.length > 1) {
-        const by = lanes.map((l) => `${tasks.filter((t) => t.lane === l).map((t) => t.id).join(", ")} (${l})`).join(" and ");
-        throw new Error(`Refused: ${by} are in different lanes. A stream works in one lane; open one stream per lane.`);
+        const list = lanes.map((l) => `${tasks.filter((t) => t.lane === l).map((t) => t.id).join(", ")} (${l})`).join(" and ");
+        throw new Error(`Refused: ${list} are in different lanes. A stream works in one lane; open one stream per lane.`);
     }
     const own = lanes[0];
-    if (own === undefined)
+    if (own === undefined) {
+        if (asked !== undefined && !by.owner && asked !== "feature") {
+            throw new Error(`Refused: a stream takes its lane from its tasks, and this one names none. Name them with --task (their lane is the stream's), or leave out --lane.`);
+        }
         return asked ?? "feature";
+    }
     if (asked !== undefined && asked !== own) {
         throw new Error(`Refused: --lane ${asked} does not match the lane of ${tasks.map((t) => t.id).join(", ")}, which is ${own}. A stream opened for tasks takes their lane; leave out --lane.`);
     }
     return own;
+}
+/**
+ * The lane a new task goes to, for `orchid task add` (#315): the owner's `--lane` stands; an agent's
+ * lane is what the task's own record says (laneFor: its wording, or a bug it serves), and an agent's
+ * `--lane` that differs is refused, so an agent cannot put feature work past fix-only pacing.
+ */
+export function taskLane(src, asked, by) {
+    if (by.owner)
+        return laneFor({ ...src, lane: asked });
+    const derived = laneFor(src);
+    if (asked !== undefined && asked !== derived) {
+        throw new Error(`Refused: an agent's task takes its lane from what it is, and this one is ${derived} work. A fix is worded as a bug report ("Fix the crash on save") or serves a reproduced bug (--serves bug:<proof>); leave out --lane, or ask the owner to choose it.`);
+    }
+    return derived;
 }
 /** The lanes every project has: fix and feature (the default `lanes`), and the weekly sweep's maintenance. */
 export const BUILT_IN_LANES = ["fix", "feature", "maintenance"];

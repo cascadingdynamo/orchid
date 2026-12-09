@@ -7,6 +7,7 @@ import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthority
 import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
+import { readToolProcessProblem } from "../authority/sandbox.js";
 import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { BACKUP_FAILED } from "../backup/index.js";
@@ -554,6 +555,14 @@ export function preToolUse(payload, ctx) {
             if (state.status === "denied")
                 return deny(`Orchid: ${deniedMessage(ask, state.question)}`);
             saveUndoPoint(ctx.project.ledger, root, { id: state.question.id, command, cwd: ask.cwd, agent: ask.agent, place });
+        }
+    }
+    // Every agent: other processes' environments (session keys) and memory are no read tool's (src/authority/sandbox.ts).
+    if (isAgentEnv(ctx.env) || payload.agent_id) {
+        const proc = readToolProcessProblem(tool, input, payload.cwd ?? ctx.cwd ?? process.cwd());
+        if (proc) {
+            ctx.project.ledger.logEvent("guard.denied", { tool, rule: "process_secret" }, "hook");
+            return deny(proc);
         }
     }
     // Every role: long docs are read by section, not whole.
