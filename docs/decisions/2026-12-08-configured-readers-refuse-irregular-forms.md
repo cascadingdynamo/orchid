@@ -1,8 +1,8 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to (#226 rounds 9 to 11).
-topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, and a glob may stand only where a file name does (#226 rounds 9 to 12).
+topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith mayExpand sed jq writers owner question
 status: active
-areas: src/shell, src/supervisor
+areas: src/shell, src/supervisor, src/authority
 ---
 # 2026-12-08: Configured readers refuse irregular forms
 
@@ -158,11 +158,15 @@ under 4 MiB (opened without waiting, so a FIFO never hangs it), `export`, `decla
 A refusal for a folder a program follows the links in, or a list of names Orchid cannot see, says
 it "may reach anything, including the owner's credentials", never that a credential was found.
 
-The owner's question for tar reading an archive (round 11) is plain: the command "may copy files
-from anywhere on this computer, such as your SSH keys, into the folder"; it "unpacks an archive"
-(or lists one, or adds files to one) "; on macOS and Windows, tar can treat a crafted archive as a
-list of files to copy"; and "Orchid can't see what the archive contains. Allow it only if you know
-where the archive came from." Every kind of question begins "<who> asks to run a command that
+The owner's question for tar reading an archive (round 11) is plain. Round 12 gives each mode its
+own risk, checked with bsdtar 3.8.8 and an mtree spec naming a file outside the folder: unpacking
+"may copy files from anywhere on this computer, such as your SSH keys, into <the folder it runs in>,
+where the agent can read them" (bsdtar copied the file); listing "prints the names of the files in an
+archive Orchid can't look inside" (bsdtar printed only the name written in the spec, size 0);
+appending or updating "adds the files it names to an archive Orchid can't look inside" (bsdtar -r and
+-u refused the spec: they read the archive only as tar). Listing and appending are still asked (the
+owner's decision, round 10), with Allow recommended. Unpacking keeps "Orchid can't see what the
+archive contains. Allow it only if you know where the archive came from." Every kind of question begins "<who> asks to run a command that
 <risk>.", so each `risk` is a verb phrase about the command; test/authority/approval-text.test.ts
 renders each kind's question and checks it reads as sentences without words such as mtree or operand.
 
@@ -170,3 +174,57 @@ A refusal for a relative word read from a folder Orchid cannot follow names the 
 word, which may be no path at all (round 10: `cd src; git status` was refused as naming
 `status`). It says Orchid cannot tell which folder the command runs in, and suggests joining the cd
 with `&&`. A guard test checks the refusal texts of the everyday cd forms.
+
+## Where a glob may stand (round 12)
+
+Round 12 found the same class in the read-only programs and the writers: a check read a word's text
+where bash may put other words. In a folder holding files `1` and `1eid`, `sed -l 1* p ./a.md` is
+`sed -l 1 1eid p ./a.md`, whose script `1eid` runs `id`; `jq -n i*`, with a file named as a jq
+program that imports ~/.docker/config.json, prints it; `jq -c ./*` with a file named `"x" , env`
+prints the environment; `jq --arg a i* -n 1` moves which word is the program. On the write side,
+`cp a.ts R*`, `sed -i s/r/X/ R*` and `rm R*` passed the protected-path check, which read `R*` as a
+name, while `cp a.ts ROADMAP.md` was refused.
+
+- Every read-only check gets each word's glob source (`OptionWord`). One reading of option positions,
+  `expandingOptionWord` in src/supervisor/readonly.ts, refuses a word bash may rewrite where the
+  program reads an option or an option's value (attached, or the next word), and each check refuses
+  one where it reads its script, program or pattern (sed, jq, grep, rg) or find's expression. A glob
+  may stand only as a trailing file operand: `jq . ./*.json` and `sed -n 1p ./*.md` pass. Two
+  exceptions keep everyday forms: a leading `~` in a value is one folder (`--rawfile k ~/x`, judged as
+  a path), and a `--name=<glob>` whose value may be any text without changing what is read
+  (`grep --include=*.ts`, `rg --glob=*.ts`) stays, since every word bash makes of it is that option
+  again (a `$` or backtick, which may split it, does not). uniq refuses any operand bash may rewrite:
+  two names make it write the second. A grep or rg pattern bash may rewrite is judged as a path too.
+- Content checks (`JQ_REACHES`, `sedOnlyPrints`) run only on words those checks found as written.
+- Writes: `writtenProblem` in src/authority/bash.ts is the one check of a written word, for the
+  WRITERS table, redirects (`> R*` writes the one name its glob matches) and the rest. A word bash
+  may rewrite is judged as every protected path it may be: braces expanded, each component that may
+  expand read as each name a protected path is made of whose pattern it matches, without looking on
+  disk (the folder may change between the check and the run), `.` and `..` when it may start with a
+  dot. A `$`, a backtick or a folder Orchid can't place is refused. So `R*` and `ROADMAP.m?` are
+  refused as ROADMAP.md is, and `rm ./*.ts` and `rm src/*.ts` still pass. env, the variable builtins
+  and the writers refuse a word bash may turn into one of their options first (`optionMayHide`), and
+  the destructive check asks about a deleter with one (`find . ?delete`).
+- The guard test (test/shell/word-text-guard.test.ts) reads src/authority too, and catches checks
+  that are no prefix test: a comparison with an option name (`=== "-L"`, `.includes("-n")`), a list
+  of words searched (`args.includes(`), and a regex run on a word. Each such line uses the helpers or
+  says why its words are as written. test/authority/glob-positions.test.ts hands every valued option
+  of every read-only program with a check a glob, and a glob where each reads a script, and expects a
+  refusal.
+- The refusals say to write `./*`, not `*`, and to put file names after `--`; the orchestrator's
+  prompt says so too, and to tell workers.
+
+Kept: a word that may start with `@` is refused anywhere in a zip command, not only in an -i or -x
+list. Where such a list ends depends on later words, which a glob may change, so telling list members
+apart is not cheap.
+
+The owner's questions name the actual thing (round 12, the owner's copy tone): the folder in the
+unpacking risk, the option Orchid has not checked ("Orchid can't tell what `tar -I` reads or runs."),
+and what a program restricted mode asks about does ("`cp` copies files and folders, ..."), not the
+risk again. test/authority/approval-text.test.ts refuses "this option", "the folder" without a path,
+"cannot", and a reason that repeats most of the risk's words.
+
+`orchid doctor` (round 12) also warns when the snapshot makes cd an alias (`alias cd=z`, `alias --
+cd=z`), reads `$PATH` in a PATH assignment as the value before it, and reads PATH set beside other
+variables on one export line. `~+` and `~-` are refused as the folder the shell is in or was in
+before, which Orchid doesn't follow, not as an unknown home folder.

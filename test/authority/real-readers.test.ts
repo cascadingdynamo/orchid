@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { pathInCommand, recursiveReader } from "../../src/supervisor/permissions.js";
 import { readOnlyProblem } from "../../src/supervisor/readonly.js";
+import { globEscape } from "../../src/shell/glob.js";
 import { REAL_HOME_VAR } from "../global-setup.js";
 import { tempDir } from "../helpers.js";
 
@@ -72,8 +73,8 @@ function linkedWorktree(): { place: string; outside: string } {
   return { place, outside };
 }
 
-/** Orchid's own judgement of a command's words: the read-only check passes it. */
-const allowed = (words: string[]) => readOnlyProblem(words) === undefined;
+/** Orchid's own judgement of a command's words, each as written (they run without a shell): the read-only check passes it. */
+const allowed = (words: string[]) => readOnlyProblem(words, words.map(globEscape)) === undefined;
 
 const SKIP_UGREP = "Claude Code's bundled ugrep was not found (set CLAUDE_CODE_BINARY to its binary)";
 const SKIP_BFS = "Claude Code's bundled bfs was not found (set CLAUDE_CODE_BINARY to its binary)";

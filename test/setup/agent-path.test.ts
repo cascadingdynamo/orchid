@@ -79,11 +79,36 @@ describe("orchid doctor reads the snapshot carefully (#226 round 11)", () => {
     for (const line of ["eval $'cd () \\n{ \\n    __zoxide_z \"$@\"\\n}' > /dev/null 2>&1", "function cd {", "cd() { builtin cd \"$@\"; }", "pushd () {"]) {
       const check = agentCdCheck({ CLAUDE_CONFIG_DIR: snapshots([["export PATH=/usr/bin", line]]) });
       expect(check.level, line).toBe("warn");
-      expect(check.detail, line).toMatch(/makes (cd|pushd) a function/);
+      expect(check.detail, line).toMatch(/makes (cd|pushd) a function or an alias/);
     }
-    for (const line of ["eval $'cdx () \\n{ :; }'", "alias cd=z", "# cd () {"]) {
+    for (const line of ["eval $'cdx () \\n{ :; }'", "alias cdx=z", "# cd () {", "# alias cd=z"]) {
       expect(agentCdCheck({ CLAUDE_CONFIG_DIR: snapshots([[line]]) }).level, line).toBe("ok");
     }
     expect(agentCdCheck({ CLAUDE_CONFIG_DIR: tempDir() }).level).toBe("ok");
+  });
+
+  it("warns when the snapshot makes cd an alias (round 12)", () => {
+    for (const line of ["alias cd=z", "alias -- cd='__zoxide_z'", "alias pushd='z'"]) {
+      const check = agentCdCheck({ CLAUDE_CONFIG_DIR: snapshots([["export PATH=/usr/bin", "shopt -s expand_aliases", line]]) });
+      expect(check.level, line).toBe("warn");
+    }
+  });
+});
+
+describe("orchid doctor reads PATH as bash builds it (#226 round 12)", () => {
+  it("reads $PATH as the value before, not as a relative entry", () => {
+    expect(agentPathCheck({ CLAUDE_CONFIG_DIR: snapshots([["export PATH=/usr/bin", "PATH=$PATH:/opt/bin"]]) }).level).toBe("ok");
+    expect(agentPathCheck({ CLAUDE_CONFIG_DIR: snapshots([["export PATH=/usr/bin", "export PATH=\"${PATH}:/opt/bin\""]]) }).level).toBe("ok");
+    const added = agentPathCheck({ CLAUDE_CONFIG_DIR: snapshots([["export PATH=/usr/bin", "PATH=$PATH:."]]) });
+    expect(added.level).toBe("warn");
+    expect(added.detail).toContain("has . on PATH");
+    expect(added.detail).not.toContain("$PATH");
+  });
+
+  it("reads PATH set beside other variables on one export line", () => {
+    const check = agentPathCheck({ CLAUDE_CONFIG_DIR: snapshots([["export FOO=1 PATH=.:/usr/bin"]]) });
+    expect(check.level).toBe("warn");
+    expect(check.detail).toContain("has . on PATH");
+    expect(agentPathCheck({ CLAUDE_CONFIG_DIR: snapshots([["export FOO=. PATH=/usr/bin MYPATH=."]]) }).level).toBe("ok");
   });
 });

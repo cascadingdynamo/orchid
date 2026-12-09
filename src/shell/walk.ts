@@ -220,9 +220,9 @@ function placedSource(from: string, q: string): string {
  * programs expand it themselves. With `match: false`, the patterns are kept as they are and nothing is read from disk.
  * `why` when the word cannot be judged at all, for the caller to refuse: `over`, too many
  * alternatives or a glob past its cap or over a folder it cannot read; `home`, a `~name` whose home
- * is unknown.
+ * is unknown; `stack`, `~+` or `~-`, the folder the shell is in or was in before (round 12).
  */
-export function expandWord(from: string, source: string, glob: { names?: boolean; match?: boolean } = {}): { paths: string[] } | { why: "over" | "home" } {
+export function expandWord(from: string, source: string, glob: { names?: boolean; match?: boolean } = {}): { paths: string[] } | { why: "over" | "home" | "stack" } {
   const braced = braceWords(source);
   if (braced === undefined) return { why: "over" };
   // A quoted leading `~` is a folder named `~` to bash, but some programs expand it themselves
@@ -231,6 +231,8 @@ export function expandWord(from: string, source: string, glob: { names?: boolean
   const out: string[] = [];
   for (const alt of alts) {
     const q = homeSource(alt);
+    // `~+` and `~-` (and `~+2`, `~-1`) are the shell's current and previous folders, from its folder stack (round 12).
+    if (/^[+-]\d*$/.exec(TILDE.exec(q)?.[1] ?? "x")) return { why: "stack" };
     if (TILDE.test(q)) return { why: "home" };
     const p = placedSource(from, q);
     if (p === UNKNOWN) continue;

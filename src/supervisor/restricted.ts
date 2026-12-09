@@ -49,14 +49,14 @@ const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|carg
 const namesPath = (prog: string) => /[\\/]|^[A-Za-z]:/.test(prog);
 
 /** Whether the command's program executes project code (see RUNNERS); `words` are one simple command. */
-export function runsProjectCode(words: string[]): boolean {
+export function runsProjectCode(words: string[], sources?: readonly (string | undefined)[]): boolean {
   const prog = words[0] ?? "";
   if (namesPath(prog)) return true;
   const name = commandName(prog).replace(/\.ps1$/, "");
   if (/^python[0-9.]*$/.test(name)) return true;
   // find runs a program only through the primaries its read-only check refuses (-exec, -execdir,
   // -ok, -okdir): a find that check passes runs nothing (#226 round 6); any other find is a runner.
-  if (name === "find") return readOnlyProblem(["find", ...words.slice(1)]) !== undefined;
+  if (name === "find") return readOnlyProblem(["find", ...words.slice(1)], sources) !== undefined;
   return RUNNERS.test(name);
 }
 
@@ -166,7 +166,7 @@ type Ask = { what: string; risk: string; recommend: "Allow" | "Deny"; why: strin
 function risk(words: string[], place: string): Ask {
   const text = words.join(" ");
   if (INSTALLS.test(text)) return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox", recommend: "Deny", why: "Package install scripts run as you with no sandbox." };
-  if (INLINE.test(text)) return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid cannot read what it does", recommend: "Deny", why: "Inline code can do anything as you; Orchid cannot tell what it does." };
+  if (INLINE.test(text)) return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid can't read what it does", recommend: "Deny", why: "Code written into the command runs as you, and nothing reviews it first." };
   if (NETWORK.test(text)) return { what: "reaches the network", risk: "can send or fetch data, outside any sandbox", recommend: "Deny", why: "Without the sandbox nothing limits where it connects or what it sends." };
   if (runsProjectCode(words)) return { what: "runs project code (scripts, tests, a build or an interpreter)", risk: "runs, as you and with no sandbox, code the agent can change, including tests, scripts and node_modules", recommend: "Deny", why: "Allow only if you wrote or have read the code it runs, as it is in the agent's place now." };
   if (/^git /.test(text)) {
@@ -175,8 +175,28 @@ function risk(words: string[], place: string): Ask {
     if (/^git (add|commit|switch|checkout -b|branch [^-]|stash( push)?$|merge|rebase --continue|restore --staged)\b/.test(text)) return { what: "runs git with an effect beyond reading", risk: "changes the agent's own repository, outside any sandbox", recommend: "Allow", why: "Ordinary git work in the agent's own place, with no hooks or programs configured; destructive git asks separately." };
     return { what: "runs git with an effect beyond reading", risk: "changes the repository, outside any sandbox", recommend: "Deny", why: "Not an everyday git step; check what it changes first." };
   }
-  return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: "Without the sandbox it runs with everything your user can reach." };
+  const name = commandName(words[0] ?? "");
+  const does = Object.hasOwn(PROGRAM_DOES, name) ? `\`${name}\` ${PROGRAM_DOES[name]!}` : `Orchid doesn't know what \`${name}\` does`;
+  return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: `${does}, and without the sandbox nothing keeps it inside ${place}.` };
 }
+
+/** What a common program does, for the owner's question about one restricted mode asks for (round 12): the reason, not the risk again. */
+const PROGRAM_DOES: Record<string, string> = {
+  cp: "copies files and folders, and can overwrite any file your user can write",
+  mv: "moves and renames files, and can overwrite any file your user can write",
+  rsync: "copies folders, and can delete files where it copies to",
+  ln: "makes links, which can point anywhere on this computer",
+  mkdir: "makes folders",
+  touch: "makes empty files or changes their dates",
+  tar: "packs and unpacks archives, and can read or write any file your user can",
+  zip: "packs files into an archive, and can read any file your user can",
+  unzip: "unpacks an archive, and can write any file your user can",
+  tree: "lists folders",
+  chmod: "changes who may read, write or run files",
+  tee: "writes what it is given to files",
+  curl: "fetches and sends data over the network",
+  make: "runs the commands in a Makefile, which the agent can change",
+};
 
 /** Whether `p` is in `dir`, links followed (`link/..` as the OS walks it); unresolvable is in nothing. */
 const within = (dir: string, p: string) => {
@@ -260,12 +280,12 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
       if (words[0] === "cd") return undefined;
       // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
       if (rewritten < 0 && gitReads(words) && !gitRunsPrograms(scope.place).length) return undefined;
-      if (name !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined) return undefined;
+      if (name !== "git" && !runsProjectCode(words, sources) && readOnlyProblem(words, sources) === undefined) return undefined;
       asks ??= risk(words, scope.place);
       return undefined;
     },
     () => {
-      asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid can't tell what it does." };
+      asks ??= { what: "uses shell syntax Orchid can't read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid can't tell what it does." };
       return true;
     },
     0,

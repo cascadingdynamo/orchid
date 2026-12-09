@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
+import { braceWords, componentRegex, globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
 import { parseShell } from "../shell/shell.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS } from "./actor.js";
@@ -575,42 +576,125 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
   return undefined;
 }
 
-/** Programs that write the files named in their arguments, and which arguments those are. */
-const WRITERS: Record<string, (args: string[]) => string[]> = {
-  tee: (a) => positional(a),
+/** A command word as the write checks read it: its text and its glob source (src/shell/glob.ts). */
+interface Arg {
+  text: string;
+  source: string;
+}
+
+/** The words that are no option: an option word bash may rewrite was refused before (optionMayHide). */
+const operands = (args: Arg[]) => args.filter((a) => !a.text.startsWith("-"));
+
+/**
+ * Programs that write the files named in their arguments, and which arguments those are, each with
+ * its glob source, judged by writtenProblem (round 12). The option words they read are as written:
+ * commandProblem refuses first a word bash may turn into one of their options (optionMayHide).
+ */
+const WRITERS: Record<string, (args: Arg[]) => Arg[]> = {
+  tee: (a) => operands(a),
   cp: (a) => targetOf(a),
   install: (a) => targetOf(a),
   rsync: (a) => targetOf(a),
   ln: (a) => targetOf(a),
-  mv: (a) => [...positional(a), ...targetOf(a)],
-  rm: (a) => positional(a),
-  unlink: (a) => positional(a),
-  shred: (a) => positional(a),
-  truncate: (a) => positional(a),
+  mv: (a) => [...operands(a), ...targetOf(a)],
+  rm: (a) => operands(a),
+  unlink: (a) => operands(a),
+  shred: (a) => operands(a),
+  truncate: (a) => operands(a),
   touch: () => [],
-  dd: (a) => a.filter((x) => x.startsWith("of=")).map((x) => x.slice(3)),
-  sed: (a) => (a.some((x) => /^-[a-zA-Z]*i|^--in-place/.test(x)) ? positional(a).slice(a.some((x) => x === "-e" || x.startsWith("--expression")) ? 0 : 1) : []),
-  perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x)) ? positional(a) : []),
+  dd: (a) => a.filter((x) => x.text.startsWith("of=")).map((x) => ({ text: x.text.slice(3), source: x.source.slice(3) })),
+  sed: (a) => (a.some((x) => /^-[a-zA-Z]*i|^--in-place/.test(x.text)) ? operands(a).slice(a.some((x) => x.text === "-e" || x.text.startsWith("--expression")) ? 0 : 1) : []),
+  perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? operands(a) : []),
 };
 
 /** The destination of cp/mv/ln/install/rsync: `-t dir`, `--target-directory=dir`, or the last operand. */
-function targetOf(args: string[]): string[] {
-  const t = args.findIndex((a) => a === "-t" || a.startsWith("--target-directory"));
-  if (t >= 0) return [args[t]!.includes("=") ? args[t]!.split("=")[1]! : (args[t + 1] ?? "")];
-  const p = positional(args);
+function targetOf(args: Arg[]): Arg[] {
+  const t = args.findIndex((a) => a.text === "-t" || a.text.startsWith("--target-directory"));
+  if (t >= 0) {
+    const eq = args[t]!.text.indexOf("=");
+    if (eq >= 0) return [{ text: args[t]!.text.slice(eq + 1), source: args[t]!.source.slice(args[t]!.source.indexOf("=") + 1) }];
+    return [args[t + 1] ?? { text: "", source: "" }];
+  }
+  const p = operands(args);
   return p.length ? [p.at(-1)!] : [];
 }
+
+/**
+ * The names a glob in a written word is judged as (round 12): every name a protected path is made of
+ * (paths.ts PROTECTED), and `x` for any other. A component bash may rewrite is matched against each
+ * by its pattern alone (componentRegex, wider than bash's), never against the folder on disk, which
+ * may change between the check and the run. So `R*` may be ROADMAP.md, `*.ts` may not, and `*` may
+ * be any of them.
+ */
+const PROTECTED_NAMES = [".git", ".gitconfig", ".config", "git", ".claude", "settings.json", "settings.local.json", ".orchid", "orchid.db", "supervisor.json", "orchid.config.json", "ROADMAP.md", "x"];
+/** The most candidate paths one written word is judged as before it is refused as too many. */
+const CANDIDATE_CAP = 2000;
+
+/**
+ * THE ONE CHECK of a written word (round 12, #317 class 1): why writing `word` from `dir` is refused.
+ * A word bash leaves as written is judged as the path it names (writeProblem). One it may rewrite is
+ * judged as every path it may name: braces expanded, then each component that may expand read as
+ * each protected name its pattern matches (PROTECTED_NAMES), `.` and `..` when it may start with a
+ * dot. A `$` or backtick, which may make any path, and a folder before the glob Orchid cannot place,
+ * are refused. It only over-refuses: `cp a.ts R*` and `rm R*` are refused as `cp a.ts ROADMAP.md` is.
+ */
+function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = false): string | undefined {
+  if (!mayExpand(word.source)) return writeProblem(word.text, dir, scope, asTree);
+  const refuse = (why: string) => `\`${word.text}\` ${why}, so Orchid can't tell whether it names a protected file. Write the file's name out.`;
+  const alts = braceWords(word.source);
+  if (alts === undefined) return refuse("makes too many names once bash expands its braces");
+  for (const alt of alts) {
+    if (unmarked(alt, "$`") >= 0) return refuse("holds a variable or command whose value Orchid can't see");
+    const parts = alt.split("/");
+    const k = parts.findIndex((p, i) => (i === 0 ? mayExpandPastTilde(p) : mayExpand(p)));
+    if (k < 0) {
+      const problem = writeProblem(globUnescape(alt), dir, scope, asTree);
+      if (problem) return problem;
+      continue;
+    }
+    const prefix = globUnescape(parts.slice(0, k).join("/"));
+    const base = k === 0 ? dir : prefix === "" ? "/" : expandPath(dir, prefix);
+    if (base === UNKNOWN) return refuse("is in a folder Orchid can't place before it runs");
+    let candidates = [""];
+    for (const part of parts.slice(k)) {
+      const names = mayExpand(part) ? [...PROTECTED_NAMES.filter((n) => n === "x" || componentRegex(part).test(n)), ...(mayStartWith(part, ".") ? [".", ".."] : [])] : [globUnescape(part)];
+      // `**` (globstar) may also be no folder at all.
+      if (part === "**") names.push("");
+      candidates = candidates.flatMap((c) => names.map((n) => (n === "" ? c : c === "" ? n : `${c}/${n}`)));
+      if (candidates.length > CANDIDATE_CAP) return refuse("may name too many paths to check");
+    }
+    for (const c of candidates) {
+      const problem = writeProblem(c === "" ? "." : c, base, scope, asTree);
+      if (problem) return `\`${word.text}\` may be ${c} once bash expands it. ${problem}`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Programs whose option words commandProblem reads as text (round 12): env, the builtins that set or
+ * export variables, and the writers. A word bash may turn into one of their options (`?u` with a file
+ * named -u there, `*` with one named -t) is refused first, so the text checks below read words bash
+ * leaves as written.
+ */
+const OPTION_TEXT_READERS = new Set(["env", "export", "unset", "declare", "typeset", "local", "set", "ln", "cp", ...Object.keys(WRITERS)]);
+
+/** The first argument of such a program that bash may turn into an option, or undefined. */
+const optionMayHide = (name: string, args: Arg[]): Arg | undefined => (OPTION_TEXT_READERS.has(name) ? args.find((a) => mayExpand(a.source) && mayStartWith(a.source, "-")) : undefined);
 
 /** Shell builtins that export a variable with `-x` (and un-export it with `+x`). */
 const DECLARES = new Set(["declare", "typeset", "local"]);
 
-/** One command as the walk sees it; `dynamic` marks the words that hold an expansion. */
-function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?: boolean[]): string | undefined {
+/** One command as the walk sees it; `dynamic` marks the words that hold an expansion, `sources` are their glob sources. */
+function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?: boolean[], sources?: string[]): string | undefined {
   const env = Object.keys(at.env);
   const marker = env.find((k) => (AGENT_MARKERS as readonly string[]).includes(k) || k === "ORCHID_ACTOR");
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
   const name = commandName(words[0] ?? "");
   const args = words.slice(1);
+  const argWords: Arg[] = args.map((text, k) => ({ text, source: sources?.[k + 1] ?? text }));
+  const hidden = optionMayHide(name, argWords);
+  if (hidden) return `\`${hidden.text}\` may become an option of ${name} once bash expands it (a file named -t or -u there, say), so Orchid can't tell what ${name} does. Write ./${hidden.text} instead of ${hidden.text}, and put file names after --.`;
   if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
     return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
   }
@@ -639,11 +723,11 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
     if (out) return out;
   }
   if (isGit(words[0] ?? "")) return gitProblem(words, at, scope);
-  const writes = Object.hasOwn(WRITERS, name) ? WRITERS[name]!(args) : [];
+  const writes = Object.hasOwn(WRITERS, name) ? WRITERS[name]!(argWords) : [];
   for (const file of writes) {
-    const problem = writeProblem(file, at.dir, scope, name === "rsync" || name === "cp");
-    if (problem) return `\`${name}\` writes ${file}: ${problem}`;
-    if (name === "ln" && underOrchid(file, at.dir, scope.root)) return `\`ln\` makes a link under .orchid/ (${file}); agents make no links in Orchid's state. Write the file itself.`;
+    const problem = writtenProblem(file, at.dir, scope, name === "rsync" || name === "cp");
+    if (problem) return `\`${name}\` writes ${file.text}: ${problem}`;
+    if (name === "ln" && underOrchid(file.text, at.dir, scope.root)) return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
   }
   // A hard link to a protected file is the file itself under another name, which no path check sees.
   const symbolic = args.some((a) => a === "--symbolic" || /^-[a-zA-Z]*s/.test(a));
@@ -673,12 +757,13 @@ export function shellAuthorityProblem(command: string, scope: ShellScope): strin
   return walkCommands<string | undefined>(
     command,
     start,
-    (words, at, _depth, dynamic) => commandProblem(words, at, scope, dynamic),
+    (words, at, _depth, dynamic, _patterns, sources) => commandProblem(words, at, scope, dynamic, sources),
     () => (git ? "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it." : undefined),
     0,
     (r, at) => {
       if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) return undefined;
-      const problem = writeProblem(r.target.text, at.dir, scope);
+      // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
+      const problem = writtenProblem({ text: r.target.text, source: r.target.source ?? r.target.text }, at.dir, scope);
       return problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
     },
   );

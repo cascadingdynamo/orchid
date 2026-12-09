@@ -8,7 +8,8 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { braceWords, expandPath, UNKNOWN } from "../../src/shell/walk.js";
 import { gnuLong, gnuValue, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
-import { tempDir } from "../helpers.js";
+import { shellWords, tempDir } from "../helpers.js";
+import { globEscape } from "../../src/shell/glob.js";
 
 /**
  * #226: the protected paths (credentials, Orchid's private folder and machine state) hold whatever
@@ -393,12 +394,16 @@ describe("GNU abbreviations and jq's program text (#226 round 3)", () => {
       for (const [who, ctx] of contexts(place)) expect(decidePermission("Bash", { command }, ctx, DEFAULT_CONFIG).allow, `${who} ${command}`).toBe(false);
     }
     // Ordinary jq still runs, also on a file named env.json and with --arg values that say env.
-    for (const words of [["jq", ".a", "f.json"], ["jq", "-r", ".[] | .name", "env.json"], ["jq", "--arg", "k", "env", "-n", "$k"], ["jq", "--indent", "2", "."]]) expect(readOnlyProblem(words), words.join(" ")).toBeUndefined();
+    for (const command of ["jq .a f.json", "jq -r '.[] | .name' env.json", "jq --arg k env -n '$k'", "jq --indent 2 ."]) expect(readOnlyProblem(...shellWords(command)), command).toBeUndefined();
   });
 });
 
 describe("jq takes only the options it is known to read, and awk and sed cannot reach a file (#226 round 4)", () => {
   const words = (command: string) => command.match(/'[^']*'|\S+/g)!.map((w) => w.replace(/^'|'$/g, ""));
+  const ro = (command: string) => {
+    const raw = command.match(/'[^']*'|\S+/g)!;
+    return readOnlyProblem(words(command), raw.map((w) => (/^'.*'$/s.test(w) ? globEscape(w.slice(1, -1)) : w)));
+  };
 
   it("finds jq's program wherever it is, and refuses what it would load or print from outside", () => {
     for (const command of [
@@ -421,7 +426,7 @@ describe("jq takes only the options it is known to read, and awk and sed cannot 
       "jq -nX .",
       "jq --library-path=/x .",
       "jq -Lx .",
-    ]) expect(readOnlyProblem(words(command)), command).toBeTruthy();
+    ]) expect(ro(command), command).toBeTruthy();
     // $__loc__, input_filename and getpath print where the program is and the data it was given; nothing else.
     for (const command of [
       "jq -n '$__loc__'",
@@ -432,7 +437,7 @@ describe("jq takes only the options it is known to read, and awk and sed cannot 
       "jq --raw-output0 --stream -e .a f.json",
       "jq --argfile k a.json -n '$k'",
       "jq -n --args '$ARGS' import env",
-    ]) expect(readOnlyProblem(words(command)), command).toBeUndefined();
+    ]) expect(readOnlyProblem(...shellWords(command)), command).toBeUndefined();
   });
 
   it("judges the file --rawfile, --slurpfile and --argfile read like any other operand", () => {
@@ -450,8 +455,9 @@ describe("jq takes only the options it is known to read, and awk and sed cannot 
     for (const args of [["-i", "p", "f"], ["--in-place", "p", "f"], ["-f", "s.sed", "f"], ["--file=s.sed", "f"], ["-n", "--follow-symlinks", "p", "f"], ["-E", "-z", "-c", "p"]]) {
       expect(readOnlyProblem(["sed", ...args]), args.join(" ")).toBeTruthy();
     }
+    // Quoted, as an agent writes them: each word is as written (a plain string would read `$=` as a variable).
     for (const args of [["-n", "1,80p", "f"], ["-n", "/a/,/b/p", "f"], ["s/a/b/g", "f"], ["-n", "$=", "f"], ["-n", "s/a;b/c/p", "f"], ["-nE", "s/[[:alpha:]]+;/x/gp", "f"], ["-n", "/[^]a]/Ip; 3,+2 !p", "f"], ["-n", "-e", "1p", "-e", "0~4N;/x/,$d", "f"]]) {
-      expect(readOnlyProblem(["sed", ...args]), args.join(" ")).toBeUndefined();
+      expect(readOnlyProblem(["sed", ...args], ["sed", ...args].map(globEscape)), args.join(" ")).toBeUndefined();
     }
   });
 

@@ -21,6 +21,12 @@ const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: PROGRAMS, wo
 
 /** Program names: "a command that tar reads" puts a second subject where the verb belongs. */
 const PROGRAM_NAMES = ["tar", "bsdtar", "gtar", "git", "npm", "node", "zip", "cp", "rsync", "tree", "make", "it", "the", "a", "an", "this", "orchid"];
+/** Vague stand-ins for the actual thing (round 12, the owner's copy tone): name the option or the folder. */
+const VAGUE = /\b(this option|this command|the folder|that folder|the file)\b(?! \/)/i;
+/** Words that say nothing on their own, left out when comparing the reason with the risk. */
+const FILLER = new Set(["a", "an", "the", "and", "or", "any", "your", "can", "it", "its", "with", "of", "to", "in", "on", "as", "is", "be", "may", "that", "this", "you"]);
+const content = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g)!.filter((w) => !FILLER.has(w)));
+
 /** Words the owner should not have to know, outside the command itself. */
 const JARGON = /\b(mtree|operands?|spec|allowlist|argv|stdin|glob|regex|bsdtar|dereference)\b/i;
 
@@ -39,12 +45,12 @@ function asks(): Ask[] {
     out.push(a!);
   };
   // unseen: tar reading an archive, in every mode.
-  for (const command of ["tar -xf o.tar", "tar -tf o.tar", "tar -rf o.tar a.md", "bsdtar --extract -f o.tar"]) ask(command, { root: place, cwd: place });
+  for (const command of ["tar -xf o.tar", "tar -tf o.tar", "tar -rf o.tar a.md", "tar -uf o.tar a.md", "bsdtar --extract -f o.tar"]) ask(command, { root: place, cwd: place });
   // restricted: an option Orchid has not checked, and each tier restricted mode asks about.
   const restricted: PermissionContext = { agentId: "w", worktree: place, root: place, cwd: place, restricted: true };
   ask("tar --checkpoint-action=exec=x -cf o.tgz src", restricted);
   ask("rsync -a -f 'merge x' src/ out/", restricted);
-  for (const command of ["npm install left-pad", "node -e 1", "npm test", "git commit -m x", "git rebase main"]) ask(command, restricted);
+  for (const command of ["npm install left-pad", "node -e 1", "npm test", "git commit -m x", "git rebase main", "cp -R src out", "make"]) ask(command, restricted);
   // Git in a repository whose config names a program.
   const repo = tempDir();
   mkdirSync(path.join(repo, ".git"));
@@ -82,17 +88,38 @@ describe("the owner's approval question reads as plain sentences for every kind 
         if (line === "" || /^(In|It|Would lose|Latest snapshot): /.test(line)) continue;
         expect(line, line).toMatch(/^[A-Z`].*\.$/);
       }
-      expect(a.why, a.why).toMatch(/^[A-Z].*\.$/);
+      expect(a.why, a.why).toMatch(/^[A-Z`].*\.$/);
       expect(a.why, a.why).not.toMatch(JARGON);
+      // Round 12: the actual option or folder, never a stand-in for it; "can't" throughout.
+      expect(`${prose}\n${a.why}`, a.command).not.toMatch(VAGUE);
+      expect(`${prose}\n${a.why}`, a.command).not.toMatch(/\bcannot\b/);
+      // The reason says something the first line does not: most of the risk's words again is a repeat.
+      const risk = content(a.risk);
+      const repeated = [...content(a.why)].filter((w) => risk.has(w)).length;
+      expect(repeated / risk.size, `${a.command}: why "${a.why}" repeats "${a.risk}"`).toBeLessThan(0.6);
     });
   }
 
-  it("asks about a tar archive in the words the owner was promised", () => {
+  it("asks about a tar archive in the words the owner was promised, with a true risk for each mode (round 12)", () => {
     const unseen = all.find((a) => a.kind === "unseen" && a.command === "tar -xf o.tar")!;
-    expect(unseen.risk).toBe("may copy files from anywhere on this computer, such as your SSH keys, into the folder");
+    expect(unseen.risk).toMatch(/^may copy files from anywhere on this computer, such as your SSH keys, into \/\S+, where the agent can read them$/);
     expect(unseen.what).toBe("unpacks an archive; on macOS and Windows, tar can treat a crafted archive as a list of files to copy");
     expect(unseen.why).toBe("Orchid can't see what the archive contains. Allow it only if you know where the archive came from.");
-    expect(all.find((a) => a.command === "tar -tf o.tar")!.what).toMatch(/^lists an archive;/);
-    expect(all.find((a) => a.command === "tar -rf o.tar a.md")!.what).toMatch(/^adds files to an archive;/);
+    // Listing and appending copy nothing from a crafted archive (checked with bsdtar 3.8.8): no copy risk.
+    for (const command of ["tar -tf o.tar", "tar -rf o.tar a.md", "tar -uf o.tar a.md"]) {
+      const a = all.find((x) => x.command === command)!;
+      expect(a.risk, command).not.toMatch(/copy files from anywhere/);
+      expect(a.recommend, command).toBe("Allow");
+    }
+    expect(all.find((a) => a.command === "tar -tf o.tar")!.what).toBe("lists the files in an archive");
+    expect(all.find((a) => a.command === "tar -rf o.tar a.md")!.what).toBe("adds files to an archive");
+    expect(all.find((a) => a.command === "tar -uf o.tar a.md")!.what).toBe("updates files in an archive");
+  });
+
+  it("names the option Orchid has not checked, and says what cp does rather than repeat the risk (round 12)", () => {
+    const option = all.find((a) => a.command.startsWith("tar --checkpoint-action"))!;
+    expect(option.why).toMatch(/^Orchid can't tell what `tar --checkpoint-action\S*` reads or runs\.$/);
+    expect(all.find((a) => a.command === "cp -R src out")!.why).toMatch(/^`cp` copies files and folders/);
+    expect(all.find((a) => a.command === "cat 'x")!.what).toBe("uses shell syntax Orchid can't read");
   });
 });

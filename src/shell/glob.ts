@@ -102,6 +102,17 @@ export function mayExpand(source: string): boolean {
   return false;
 }
 
+/**
+ * Whether bash may make `source` into anything but one word Orchid can judge as a path (round 12):
+ * mayExpand, except for a leading `~`, `~name`, `~+` or `~-` before the first `/`, which is one
+ * folder (the home, the current or the previous one), never several words or an option. An option's
+ * value such as `--rawfile k ~/x` is then a path like any other, judged where it leads.
+ */
+export function mayExpandPastTilde(source: string): boolean {
+  const tilde = /^~[A-Za-z0-9._+-]*(?=\/|$)/.exec(source);
+  return mayExpand(tilde ? source.slice(tilde[0].length) : source);
+}
+
 /** The most words one brace expression may expand to before a check refuses it rather than judge each. */
 export const BRACE_CAP = 64;
 

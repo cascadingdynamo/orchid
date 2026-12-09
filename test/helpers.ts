@@ -8,6 +8,7 @@ import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js"
 import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
 import { closeDatabasesUnder } from "./open-databases.js";
+import { parseShell, type Command } from "../src/shell/shell.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -138,4 +139,16 @@ export function bashPath(p: string): string {
  */
 export function orchidSourceArgs(...argv: string[]): [string, string[]] {
   return [process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("src/cli/main.ts"), ...argv]];
+}
+
+/**
+ * A command's first simple command as bash reads it (#226 round 12): its words after quote removal and
+ * their glob sources (quoted characters marked literal), as the permission checks get them. A test that
+ * hands a check plain strings reads `'.[]'` as the glob `.[]`.
+ */
+export function shellWords(command: string): [string[], string[]] {
+  const parsed = parseShell(command);
+  if (!parsed.ok) throw new Error(`cannot parse ${command}: ${parsed.error}`);
+  const first = parsed.script.list.pipelines[0]!.items[0] as Command;
+  return [first.words.map((w) => w.text), first.words.map((w) => w.source)];
 }

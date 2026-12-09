@@ -239,12 +239,18 @@ How the list of your logins and Orchid's folder is matched against what an agent
   `src` in every mode. In a command that names CDPATH, a bare name counts as a folder Orchid
   cannot follow ([Configured readers refuse irregular forms](../decisions/2026-12-08-configured-readers-refuse-irregular-forms.md)).
   POSIXLY_CORRECT is removed the same way: it makes GNU grep read `grep foo a.md -e ~/.netrc`'s
-  ~/.netrc as a file. `orchid doctor` warns when your shell makes `cd` a function (zoxide, rvm).
+  ~/.netrc as a file. `orchid doctor` warns when your shell makes `cd` a function or an alias (zoxide, rvm).
 - A word is judged by what bash may make of it (src/shell/glob.ts `mayStartWith`): `*`, `?x`,
   `[@]x` and `{@x,y}` may all become `@x`, which bsdtar reads as an archive, so in a tar command
   they are refused with the advice to write `./*` instead of `*`. A word that may become an option
   (`*` with a file named `-R` there) is refused for every program whose options Orchid reads (tar,
   cp, rsync, grep, find, sort, git ...), with the same advice; `cat *.md` still runs.
+- A word bash may rewrite may stand only where a file name does (round 12). Where a read-only
+  program reads an option's value, its script or program (sed, jq) or a pattern (grep, rg), a glob
+  is refused: in a folder holding `1` and `1eid`, `sed -l 1* p ./a.md` would run `1eid` as its
+  script. Write values and scripts out in quotes, and file names last, after `--`, as `./*`:
+  `jq . -- ./*.json` and `sed -n 1p ./*.md` run. A written word is judged as every protected file
+  it may name, so `cp a.ts R*` is refused as `cp a.ts ROADMAP.md` is, and `rm ./*.ts` runs.
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
 - An option that moves a program to another folder moves its relative words too: git's `-C`

@@ -138,6 +138,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig):
     "- Bash runs the allowed programs and read-only ones (grep, rg, sed -n, head, tail, wc, ls, find without -exec, diff, jq,",
     "  sort, uniq), joined with `&&` or `;` and piped into read-only programs. No `$VAR`, `$( )`, subshells or loops. Put text",
     "  that holds backticks or `$` in single quotes (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
+    "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
+    "  matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it. Tell workers too.",
     `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`,
     `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",

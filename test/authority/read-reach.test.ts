@@ -6,7 +6,8 @@ import { credentialPath } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { readOnlyProblem } from "../../src/supervisor/readonly.js";
-import { tempDir } from "../helpers.js";
+import { shellWords, tempDir } from "../helpers.js";
+import { globEscape } from "../../src/shell/glob.js";
 
 /**
  * #226 round 5: what a read-only program reaches is judged as the program reads it. grep is
@@ -20,6 +21,11 @@ const posix = process.platform !== "win32";
 const judge = (p: string) => credentialPath(p, [], home);
 /** Split like the shell for these tests: single quotes kept together. */
 const words = (command: string) => command.match(/'[^']*'|\S+/g)!.map((w) => w.replace(/^'|'$/g, ""));
+/** readOnlyProblem on a command's words, a '...' word quoted (its glob source all literal), as bash hands them over. */
+const ro = (command: string) => {
+  const raw = command.match(/'[^']*'|\S+/g)!;
+  return readOnlyProblem(words(command), raw.map((w) => (/^'.*'$/s.test(w) ? globEscape(w.slice(1, -1)) : w)));
+};
 
 function contexts(place: string): [string, PermissionContext][] {
   const roles: [string, PermissionContext][] = [
@@ -82,9 +88,9 @@ describe("grep reads every folder it is given, as ugrep does (#226 round 5)", ()
       "grep --from=list x",
       "grep --format=%f x a.md",
       "grep --recur x .",
-    ]) expect(readOnlyProblem(words(command)), command).toBeTruthy();
+    ]) expect(ro(command), command).toBeTruthy();
     for (const command of ["grep -rn foo src", "grep -rniE 'a|b' --include='*.ts' src", "grep -C3 -m 5 foo a.md", "grep -lv foo a.md", "grep --color=never -A2 -e foo -- -x", "grep -3 foo a.md", "grep -c --max-count=2 foo a.md", "egrep -o 'a+' a.md"]) {
-      expect(readOnlyProblem(words(command)), command).toBeUndefined();
+      expect(ro(command), command).toBeUndefined();
     }
   });
 
@@ -166,8 +172,8 @@ describe("a recursive reader never follows links out of its folder (#226 round 5
       "find -L . -name x",
       "find . -follow -name x",
       "grep -R x .",
-    ]) expect(readOnlyProblem(words(command)), command).toBeTruthy();
-    for (const command of ["rg --no-follow x .", "ls -laR .", "ls -H x", "du -sh .", "du -D x", "find -H . -name x", "find -P . -name x"]) expect(readOnlyProblem(words(command)), command).toBeUndefined();
+    ]) expect(ro(command), command).toBeTruthy();
+    for (const command of ["rg --no-follow x .", "ls -laR .", "ls -H x", "du -sh .", "du -D x", "find -H . -name x", "find -P . -name x"]) expect(ro(command), command).toBeUndefined();
   });
 
   it("judges a link-following read through a configured list (workerBash ls, skillBash grep and find) as reaching anywhere", () => {
@@ -208,7 +214,7 @@ describe("find takes only the primaries Orchid lists (#226 round 5)", () => {
       "find . -exit",
       "find . -name",
       "find . -name x stray",
-    ]) expect(readOnlyProblem(words(command)), command).toBeTruthy();
+    ]) expect(ro(command), command).toBeTruthy();
     for (const command of [
       "find",
       "find .",
@@ -220,6 +226,6 @@ describe("find takes only the primaries Orchid lists (#226 round 5)", () => {
       "find . -newermt 2020-01-01 -printf %p\\n",
       "find -H -O3 . -xdev -regextype posix-extended -regex '.*\\.ts' -quit",
       "find . -samefile a.md -perm -u+x -user me -links 1",
-    ]) expect(readOnlyProblem(words(command)), command).toBeUndefined();
+    ]) expect(ro(command), command).toBeUndefined();
   });
 });
