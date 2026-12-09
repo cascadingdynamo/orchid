@@ -28,7 +28,7 @@ const READ = ["-c", "core.quotePath=false", "--literal-pathspecs"];
 
 function run(root: string, args: string[]): string | undefined {
   try {
-    return execGit([...READ, "-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: GATE_READ_LIMIT });
+    return execGit([...READ, "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: GATE_READ_LIMIT });
   } catch {
     return undefined;
   }

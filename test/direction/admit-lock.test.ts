@@ -16,7 +16,7 @@ vi.mock("../../src/git/daemon-git.js", async (actual) => {
   const real = await actual<typeof import("../../src/git/daemon-git.js")>();
   return {
     ...real,
-    spawnGit: (args: string[], options?: Parameters<typeof real.spawnGit>[1]) => {
+    spawnGit: (args: string[], options: Parameters<typeof real.spawnGit>[1]) => {
       watch.total++;
       if (watch.ledger?.db.inTransaction) watch.underLock.push(args);
       return real.spawnGit(args, options);

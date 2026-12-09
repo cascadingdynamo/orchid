@@ -101,7 +101,7 @@ function isAncestor(ctx: EvidenceContext, cwd: string, sha: string, ref: string)
     ctx,
     `ancestor\0${cwd}\0${sha}\0${ref}`,
     () => {
-      const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { stdio: "ignore" });
+      const r = spawnGit(["-C", cwd, "merge-base", "--is-ancestor", sha, ref], { cwd, stdio: "ignore" });
       return r.status === 0 ? true : r.status === 1 ? false : undefined;
     },
     undefined,

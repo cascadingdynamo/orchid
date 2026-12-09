@@ -213,7 +213,7 @@ function fullCommit(places: string[], asked: string): string | undefined {
   const full = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(asked);
   if (!full && !/^refs\/(?:heads|remotes)\/[\w./-]+$/.test(asked)) return undefined;
   for (const at of places) {
-    const r = spawnGit(["-C", at, "rev-parse", "--verify", "-q", `${asked}^{commit}`], { encoding: "utf8" });
+    const r = spawnGit(["-C", at, "rev-parse", "--verify", "-q", `${asked}^{commit}`], { cwd: at, encoding: "utf8" });
     if (r.status === 0 && /^[0-9a-f]{40,64}$/.test(r.stdout.trim())) return r.stdout.trim();
   }
   return full ? asked.toLowerCase() : undefined;
