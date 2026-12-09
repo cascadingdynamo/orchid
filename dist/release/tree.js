@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 /**
  * The release tree: a detached worktree in a temp folder at the commit being released, with the
  * release's version files and changelog written in. release.checks run there and the release PR's
@@ -66,7 +67,7 @@ export function inReleaseTree(o, use) {
     try {
         const added = o.shell.run("git", ["worktree", "add", "-q", "--detach", dir, o.from], o.root);
         if (added.code !== 0)
-            throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split("\n")[0]}`);
+            throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split(GIT_LINE)[0]}`);
         return use(dir, o.write(dir));
     }
     finally {
@@ -86,7 +87,7 @@ export function runChecks(o) {
     const refused = localRunRefused();
     if (refused)
         throw new Error(`${refused} Release checks run in the owner's own release, or preview with orchid release next.`);
-    const tail = (r) => (r.stderr || r.stdout).trim().split("\n").slice(-15).join("\n");
+    const tail = (r) => (r.stderr || r.stdout).trim().split(LINE_BREAK).slice(-15).join("\n");
     const packages = path.join(o.root, "node_modules");
     if (existsSync(packages)) {
         if (!existsSync(path.join(o.dir, "node_modules")))

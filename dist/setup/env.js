@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { orchidUserDir } from "./user-paths.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
  * or %APPDATA%\orchid on Windows), mode 0600. `orchid setup` writes it; `orchid supervise`,
@@ -28,7 +29,7 @@ export function orchidEnvFile(env = process.env) {
 }
 export function parseEnv(text) {
     const out = {};
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
         if (!m || line.trim().startsWith("#"))
             continue;

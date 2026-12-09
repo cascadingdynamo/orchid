@@ -1,10 +1,11 @@
 import { checkDecisions } from "./decisions.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { docFiles } from "./docs.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 export function frontmatter(text) {
-    const lines = text.split(/\r?\n/);
+    const lines = text.split(LINE_BREAK);
     if (lines[0] !== "---")
         return { fields: {}, bodyLine: 0 };
     const end = lines.indexOf("---", 1);
@@ -34,7 +35,7 @@ export function docTags(text) {
 }
 /** Headings and their line ranges (fenced code is not a heading). Text before the first heading is "(top)". */
 export function sections(text) {
-    const lines = text.split(/\r?\n/);
+    const lines = text.split(LINE_BREAK);
     const fm = frontmatter(text).bodyLine;
     const heads = [];
     let fenced = false;
@@ -75,8 +76,8 @@ export function findSections(root, config, topic, max = 3) {
         return [];
     const out = [];
     for (const file of docFiles(root, [...config.scan, `${config.decisions}/**/*.md`])) {
-        const text = readFileSync(path.join(root, file), "utf8");
-        const lines = text.split(/\r?\n/);
+        const text = readText(path.join(root, file));
+        const lines = text.split(LINE_BREAK);
         const desc = words(docDescription(text) ?? "");
         const all = sections(text);
         for (const s of all) {
@@ -121,7 +122,7 @@ export function findSections(root, config, topic, max = 3) {
 export function checkStructure(root, config) {
     const out = [];
     for (const file of docFiles(root, config.scan)) {
-        const text = readFileSync(path.join(root, file), "utf8");
+        const text = readText(path.join(root, file));
         const generated = file.startsWith("docs/generated/");
         if (!generated && ownsPath(config.describe, file) && !docDescription(text)) {
             out.push({ check: "structure", file, message: 'no one-line description. Add frontmatter `description: ...` (or `<!-- orchid:description ... -->`), so the index and `orchid docs find` can choose it without opening it.' });
@@ -130,7 +131,7 @@ export function checkStructure(root, config) {
             // Generated lists are rebuilt by code, so they don't count toward a section's length.
             const generated = [];
             let open;
-            text.split("\n").forEach((l, i) => {
+            text.split(LINE_BREAK).forEach((l, i) => {
                 if (/^<!--\s*orchid:generated\s+[\w-]+\s*-->\s*$/.test(l))
                     open = i + 1;
                 else if (/^<!--\s*\/orchid:generated\s*-->\s*$/.test(l) && open !== undefined)
@@ -143,7 +144,7 @@ export function checkStructure(root, config) {
                 }
             }
         }
-        const dated = text.split("\n").filter((l) => /^#{1,3}\s+\d{4}-\d{2}-\d{2}\b/.test(l));
+        const dated = text.split(LINE_BREAK).filter((l) => /^#{1,3}\s+\d{4}-\d{2}-\d{2}\b/.test(l));
         if (dated.length > 1 && (file.startsWith(`${config.decisions}/`) || /(^|\/)decisions\.md$/.test(file))) {
             out.push({ check: "structure", file, message: `${dated.length} decisions in one file. Keep one decision per file in ${config.decisions}/, so each is read alone (\`orchid adr add\` writes them that way).` });
         }
@@ -156,7 +157,7 @@ export function docIndex(root, config, glob = "docs/**/*.md") {
     return docFiles(root, [glob])
         .filter((f) => !f.startsWith(`${config.decisions}/`) && !ownsPath(config.hubs, f))
         .map((f) => {
-        const d = docDescription(readFileSync(path.join(root, f), "utf8"));
+        const d = docDescription(readText(path.join(root, f)));
         return `- [${f.replace(/^docs\//, "")}](${f.replace(/^docs\//, "")})${d ? `: ${d}` : ""}`;
     })
         .join("\n");
@@ -165,7 +166,7 @@ export function decisionNotes(root, config) {
     return docFiles(root, [`${config.decisions}/*.md`])
         .filter((f) => !/\/README\.md$/.test(f))
         .map((file) => {
-        const text = readFileSync(path.join(root, file), "utf8");
+        const text = readText(path.join(root, file));
         const fm = frontmatter(text).fields;
         const h = /^#\s+(.+)$/m.exec(text)?.[1] ?? path.basename(file, ".md");
         const date = fm.date ?? /^(\d{4}-\d{2}-\d{2})/.exec(path.basename(file))?.[1] ?? "";
@@ -185,7 +186,7 @@ export function areaGuidance(root, config, areas) {
         return [];
     const out = [];
     for (const file of docFiles(root, [...config.scan, `${config.decisions}/*.md`])) {
-        const text = readFileSync(path.join(root, file), "utf8");
+        const text = readText(path.join(root, file));
         const tags = docTags(text);
         if (!tags.length || !tags.some((t) => t === "all" || areas.includes(t)))
             continue;
@@ -226,8 +227,8 @@ export function readAdvice(root, config, file) {
     const full = path.join(root, rel);
     if (!existsSync(full))
         return undefined;
-    const text = readFileSync(full, "utf8");
-    const count = text.split("\n").length;
+    const text = readText(full);
+    const count = text.split(LINE_BREAK).length;
     if (count <= config.readLines)
         return undefined;
     const desc = docDescription(text);

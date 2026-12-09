@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { changedSinceBase } from "../bugs/bugs.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
  * done, its worker records, and the reviewer reads:
@@ -29,7 +30,7 @@ export const SELFCHECK_SECTIONS = ["Done when", "Failure modes", "Doc promises"]
 export function parseMapped(text) {
     const out = new Map();
     let current;
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             current = h[1].toLowerCase();
@@ -63,7 +64,7 @@ export function doneWhenLines(text) {
         return [];
     const out = [];
     let inSection = false;
-    for (const line of text.replace(/```[\s\S]*?```/g, "").split(/\r?\n/)) {
+    for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
         if (h) {
             inSection = /^done when$/i.test(h[1]);
@@ -117,7 +118,7 @@ export function selfCheck(ledger, taskId) {
         return undefined;
     }
 }
-const planText = (task) => (task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined);
+const planText = (task) => (task.plan_path && existsSync(task.plan_path) ? readText(task.plan_path) : undefined);
 const fixedKey = (task) => `task.donewhen:${task}`;
 /**
  * Fix the plan's "Done when" lines when the task becomes ready (#103 rule 7): a worker attaches
