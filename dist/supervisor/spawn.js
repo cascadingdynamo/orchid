@@ -1,4 +1,5 @@
 import { workerStartRefusal } from "../actors/index.js";
+import { isCheckerFor } from "../streams/verify.js";
 import { gateMode } from "../config.js";
 import { checkMove, enforce } from "../ledger/gates.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -19,7 +20,7 @@ export function spawnProblem(ctx, agentId, actor, tool = "agent start") {
     const { ledger } = ctx.project;
     const config = ctx.config;
     const agent = ledger.getAgent(agentId);
-    const idle = workerStartRefusal(ledger, agent?.task_id, config.hookCommand);
+    const idle = workerStartRefusal(ledger, agent?.task_id, config, isCheckerFor(ledger, agent?.id, agent?.task_id));
     if (idle) {
         ledger.logEvent("idle.refused", { tool, agent: agentId, via: actor }, actor);
         return idle;
@@ -50,7 +51,8 @@ export function spawnProblem(ctx, agentId, actor, tool = "agent start") {
         }
     }
     const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-    const reviewing = agent.kind === "reviewer" && (task?.status === "verifying" || task?.status === "done");
+    // A checking agent Orchid registered for the task (--reproduce, --verify) only checks it: it never starts it.
+    const reviewing = (agent.kind === "reviewer" && (task?.status === "verifying" || task?.status === "done")) || isCheckerFor(ledger, agent.id, task?.id);
     if (task && !reviewing && config.enforcement !== "off" && task.status !== "running") {
         const gate = checkMove({ ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config }, task, "running");
         const outcome = enforce(ledger, effectiveMode(ledger, config, gate.gate, task), task, "running", gate, { actor });

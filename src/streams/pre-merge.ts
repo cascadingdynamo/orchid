@@ -5,6 +5,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
 import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
+import type { Wait } from "./pressure.js";
 
 /**
  * Review before merge for critical areas (#110). An area of docs/doc-map.json with
@@ -118,13 +119,13 @@ export const ROUNDS_TO_TELL = 3;
  * Why the PR waits for its pre-merge review, or undefined when it touches no before-merge area or
  * a review of its head passed. A head with no review gets one asked for.
  */
-export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): string | undefined {
+export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): Wait | undefined {
   const touched = criticalAreasTouched(root, config, pr.headSha, pr.baseSha);
   if (touched.problem) {
     // A project whose map at the base names no before-merge area has no critical areas to speak of.
     const map = mapAt(root, pr.baseSha);
     const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
-    return `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}`;
+    return { kind: "setup", text: `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
   }
   if (!touched.areas.length) return undefined;
   const list = touched.areas.join(", ");
@@ -138,7 +139,7 @@ export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig,
     ledger.logEvent("stream.premerge_rounds", { stream, rounds, pr: pr.number }, "supervisor");
   }
   const tell = ledger.getSetting(toldKey) === String(rounds) ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look.` : "";
-  if (r.status === "pending") return `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}`;
-  if (r.verdict === "issues") return `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}`;
+  if (r.status === "pending") return { kind: "review-pending", text: `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}` };
+  if (r.verdict === "issues") return { kind: "findings", text: `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}` };
   return undefined;
 }

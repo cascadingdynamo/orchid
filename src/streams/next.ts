@@ -1,6 +1,6 @@
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
-import { fixesAllowed, isFixWork, isIdle } from "../actors/index.js";
+import { fixesAllowed, HOURS, idleStatus, maintenanceWork } from "../actors/index.js";
 import { existsSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
@@ -11,6 +11,8 @@ import { accountAllows, accountFromEnv, type Account, type ProjectClaim } from "
 import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
 import { readText } from "../text/lines.js";
 import { taskOrder } from "../ledger/rank.js";
+import { blockedBy, floorReason, integrationPressure, pressureLines, type Pressure } from "./pressure.js";
+import { savedPr } from "./work-state.js";
 
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
@@ -69,17 +71,25 @@ export function activeEditor(ledger: Ledger, streamId: string, except?: string):
   return ledger.runningEditor(streamId, except);
 }
 
-/** Whether a new stream may open in `lane` now, and why not. */
-/** This project's claim on the account's slots, saved so other projects see it. */
-export function reportClaim(ledger: Ledger, config: OrchidConfig, root: string, account: Account, now = Date.now()): ProjectClaim {
+/**
+ * This project's claim on the account's slots, saved so other projects see it. Under integration
+ * pressure (pressure.ts, #319) it wants only work that does not worsen the jam, its share falls with
+ * how far past its own norm it is, and it keeps a floor for its fix rounds (`finishing`): the slots
+ * it leaves go to other projects through accountAllows, and come back as its PRs land.
+ */
+export function reportClaim(ledger: Ledger, config: OrchidConfig, root: string, account: Account, now = Date.now(), pressure?: Pressure): ProjectClaim {
+  const p = pressure ?? integrationPressure(ledger, config, now);
+  const open = ledger.listStreams().filter((s) => holdsSlot(ledger, s)).length;
   const claim = {
     root,
     name: path.basename(root),
-    open: ledger.listStreams().filter((s) => holdsSlot(ledger, s)).length,
-    wanting: unstreamedReady(ledger).length > 0,
-    share: config.usage.share,
+    open,
+    wanting: unstreamedReady(ledger).some((t) => !blockedBy(ledger, t, p)),
+    share: p.on ? config.usage.share * Math.min(1, p.history.baseline / p.stuck.length) : config.usage.share,
     priority: config.usage.priority,
     maxStreams: config.maxStreams,
+    // Never more than the project could run itself; accountAllows also bounds it by its fair share.
+    finishing: p.on ? Math.min(p.finishingNeeded, Math.max(0, config.maxStreams - open)) : 0,
   };
   account.claim(claim, now);
   return { ...claim, updated: new Date(now).toISOString() };
@@ -91,11 +101,17 @@ export function accountTotal(ledger: Ledger, config: OrchidConfig, claims: Proje
   return usageBudget(ledger, { ...config, maxStreams: total }, Date.now(), account).cap;
 }
 
+/**
+ * Whether a new stream may open in `lane` now, and why not. `task` is the work it would open for:
+ * under integration pressure (pressure.ts) work that overlaps or depends on a stuck PR waits, in
+ * every lane, and a slot is kept for each fix round the stuck PRs need. Critical work keeps its
+ * exception. `pressure`, when given, is the reading the caller already made.
+ */
 export function canOpen(
   ledger: Ledger,
   config: OrchidConfig,
   lane: string,
-  options: { critical?: boolean; root?: string; account?: Account } = {},
+  options: { critical?: boolean; root?: string; account?: Account; task?: Task[]; pressure?: Pressure } = {},
 ): { ok: boolean; reason?: string; budget: Budget } {
   const account = options.root ? (options.account ?? accountFromEnv()) : undefined;
   const budget = usageBudget(ledger, config, Date.now(), account);
@@ -107,8 +123,22 @@ export function canOpen(
   if (budget.level === "limited" || budget.level === "hard") return { ok: false, reason: holdReason(budget, config.usage, { lane, cmd: config.hookCommand }) ?? budget.reason, budget };
   // Maintenance keeps its share in fix-only mode: it is small and pays down what causes fixes.
   if (budget.fixOnly && lane !== "fix" && lane !== MAINTENANCE_LANE) return { ok: false, reason: holdReason(budget, config.usage, { lane, cmd: config.hookCommand }) ?? budget.reason, budget };
+  const pressure = options.pressure ?? integrationPressure(ledger, config);
+  // Finish before starting (#319): never a fix-only mode, and no lane is exempt; only critical work is.
+  if (!options.critical) {
+    for (const t of options.task ?? []) {
+      const blocked = blockedBy(ledger, t, pressure);
+      if (blocked) return { ok: false, reason: blocked, budget };
+    }
+  }
   if (streams.length >= budget.cap) {
     return { ok: false, reason: slotsReason(streams.length, budget, config.maxStreams, config.usage, lane, config.hookCommand), budget };
+  }
+  // Each stuck PR Orchid can act on will need a slot for its fix round: those stay free.
+  // Critical work is never held by the floor (its exception, as for the overlap check).
+  const floor = pressure.on && !options.critical ? pressure.finishingNeeded : 0;
+  if (floor && budget.cap - streams.length - floor <= 0) {
+    return { ok: false, reason: floorReason(pressure, budget.cap - streams.length), budget };
   }
   const min = config.lanes[lane]?.min ?? 0;
   if (inLane(lane) < min) return { ok: true, budget };
@@ -119,13 +149,13 @@ export function canOpen(
     if (other === lane || !waiting.some((t) => t.lane === other)) continue;
     reserved += Math.max(0, def.min - inLane(other));
   }
-  if (budget.cap - streams.length - reserved <= 0) {
+  if (budget.cap - streams.length - reserved - floor <= 0) {
     return { ok: false, reason: `the free slot is kept for another lane's waiting work (lane minimums: ${JSON.stringify(config.lanes)})`, budget };
   }
   if (account && options.root) {
-    const me = reportClaim(ledger, config, options.root, account);
+    const me = reportClaim(ledger, config, options.root, account, Date.now(), pressure);
     const claims = account.claims();
-    const shared = accountAllows(me, claims, accountTotal(ledger, config, claims, account));
+    const shared = accountAllows(me, claims, accountTotal(ledger, config, claims, account), { critical: options.critical });
     if (!shared.ok) return { ok: false, reason: shared.reason, budget };
   }
   return { ok: true, budget };
@@ -206,14 +236,25 @@ export function suggestName(ledger: Ledger, task: Pick<Task, "title" | "roadmap_
 /** The wait reason when nothing is left: where src/streams/roadmap-done.ts checks whether the roadmap is done. */
 export const ROADMAP_MAY_BE_DONE = "Nothing is ready. The roadmap may be done.";
 
-export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string): NextResult {
+/**
+ * `throughHours`: judge as if a working-hours Idle were not on. Only checkRoadmapDone asks this, to
+ * see whether the roadmap is done while the schedule's Idle holds (#415): Maintenance replaces
+ * that Idle, and the Idle's own "wait" would otherwise hide that the roadmap is done. nextWork
+ * writes nothing, so asking starts nothing.
+ */
+export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root?: string, options: { throughHours?: boolean } = {}): NextResult {
   // Idle (src/actors/idle.ts): nothing new starts, so there is nothing next until the owner resumes.
-  // When the roadmap is done (#130), fix work still comes next; everything else waits.
+  // In Maintenance, the roadmap-done Idle (#130, #415), reproduced bug and security fixes still come next; everything else waits.
   const fixOnly = fixesAllowed(ledger);
-  if (isIdle(ledger) && !fixOnly) return { action: "wait", reason: `Orchid is idle: no new development until the owner resumes. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
-  const allowed = (t: Task) => !fixOnly || isFixWork(t);
+  const idle = fixOnly ? undefined : idleStatus(ledger, config);
+  if (idle?.idle && !(options.throughHours && idle.idle.by === HOURS)) {
+    const until = idle.idle.by === HOURS && idle.untilText ? `until working hours start at ${idle.untilText}, or the owner resumes` : "until the owner resumes";
+    return { action: "wait", reason: `Orchid is idle${idle.idle.by === HOURS ? " outside working hours" : ""}: no new development ${until}. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
+  }
+  const allowed = (t: Task) => !fixOnly || maintenanceWork(ledger, t);
   const tasks = ledger.listTasks();
   const byRank = taskOrder(tasks);
+  const pressure = integrationPressure(ledger, config);
 
   // 1. An open stream without a working editor continues with its best task.
   const open = ledger.listStreams().filter((s) => s.status === "open");
@@ -226,7 +267,12 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
       .sort(byRank);
     if (mine[0]) candidates.push({ stream, task: mine[0] });
   }
-  candidates.sort((a, b) => byRank(a.task, b.task));
+  // Under integration pressure, finishing comes first in any lane: a stream whose PR is open
+  // (a fix round) goes before one that has none, after critical work (#319).
+  const finishing = (c: { stream: Stream }) => (pressure.on && savedPr(ledger, c.stream.id) ? 0 : 1);
+  const crit = (c: { task: Task }) => (c.task.severity === "critical" ? 0 : 1);
+  // Without pressure the order is taskOrder's alone (interrupted work first).
+  candidates.sort((a, b) => (pressure.on ? crit(a) - crit(b) || finishing(a) - finishing(b) : 0) || byRank(a.task, b.task));
   if (candidates[0]) {
     const { stream, task } = candidates[0];
     return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };
@@ -239,7 +285,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     if (!area.length || activeEditor(ledger, stream.id) || !takesNewWork(ledger, stream)) continue;
     if (tasks.some((t) => t.stream_id === stream.id && t.status !== "done" && t.status !== "dropped")) continue;
     const mine = unstreamedReady(ledger)
-      .filter((t) => allowed(t) && planFiles(t).some((f) => ownsPath(area, f)))
+      .filter((t) => allowed(t) && planFiles(t).some((f) => ownsPath(area, f)) && !blockedBy(ledger, t, pressure))
       .sort(byRank);
     if (mine[0]) return { action: "continue", stream, task: mine[0], resumed: false, notes: streamNotesPath(orchidDir, stream.id), adopt: true };
   }
@@ -251,7 +297,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   for (const task of ready) {
     const critical = task.severity === "critical";
     const lane = critical ? "fix" : task.lane;
-    const check = canOpen(ledger, config, lane, { critical, root });
+    const check = canOpen(ledger, config, lane, { critical, root, task: [task], pressure });
     if (check.ok) return { action: "open", lane, task, suggestedName: suggestName(ledger, task), critical };
     refusals.push(`${lane}: ${(check.reason ?? "no slot").replace(/\.$/, "")}`);
   }
@@ -288,7 +334,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     const held = tasks.filter((t) => !allowed(t) && (t.status === "ready" || t.status === "planned" || t.status === "paused")).length;
     return {
       action: "wait",
-      reason: `The roadmap is done, so only bug and security fixes start${held ? ` (${held} other task(s) wait)` : ""}. New features, planning from roadmap gaps and upkeep wait until a new ROADMAP task is merged or the owner resumes.`,
+      reason: `Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start${held ? ` (${held} other task(s) wait)` : ""}. New features, planning from roadmap gaps and upkeep wait until a new ROADMAP task is merged or the owner resumes.`,
     };
   }
   const busy = open.filter((s) => activeEditor(ledger, s.id)).map((s) => s.id);
@@ -298,6 +344,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   if (refusals.length) parts.push(`ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})`);
   if (busy.length) parts.push(`streams with an editor at work: ${busy.join(", ")}`);
   if (planned) parts.push(`${planned} planned task(s) wait for the tasks they depend on`);
+  for (const line of pressureLines(pressure)) parts.push(line.replace(/\.$/, ""));
   if (inbox) parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);
   return { action: "wait", reason: parts.length ? parts.join(". ") + "." : ROADMAP_MAY_BE_DONE };
 }

@@ -46,8 +46,8 @@ agent says ([the decision](../decisions/2026-12-09-identity-from-orchids-records
 `orchestrator` or `worker`. An agent row whose id is reserved or isn't a plain name
 (`[A-Za-z0-9._-]`, at most 64 characters) still names a worker. That worker runs as `worker`, and
 the command prints a note and logs `authority.reserved_id_declined`. The hook also holds an Agent
-spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
-`[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
+spawn while Orchid is idle; in Maintenance (the roadmap-done Idle) it lets one through when the worker its
+`[orchid:<id>]` tag names has a reproduced bug or security task ([Maintenance](actors.md#maintenance-when-the-roadmap-is-done)). Only an agent whose
 `ORCHID_ROLE` is exactly `orchestrator` is the orchestrator, and only from the main checkout or the
 orchestrator's own place; an agent with no role, any other role, or anywhere else is a worker,
 never more. Independence checks (a verifier
@@ -189,6 +189,7 @@ and `env cd` are programs that move nothing (#180).
   denies the same list ([The agent sandbox](sandbox.md)). A
   sandboxed command that fails on one of these paths is recorded in the ledger and posted to
   #alerts once per folder, across restarts; a skill's own scripts in `~/.claude` stay readable.
+  How the list is matched is below ([How a command's paths are judged](#how-a-commands-paths-are-judged)).
 - Writing Orchid's own folder (wherever it is, and the one the running Orchid recorded) or the
   secrets file, through Write, Edit or a Bash command that names it, whatever
   `agentSandbox.extraWrite` says.
@@ -200,6 +201,206 @@ and `env cd` are programs that move nothing (#180).
   counts only from the reviewer's own worktree under its own session.
 - Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
   `declare +x`, `VAR=value`.
+
+### How a command's paths are judged
+
+How the list of your logins and Orchid's folder is matched against what an agent names (#226).
+
+#### How paths are matched
+
+- Each path is matched both as listed and where it really leads, so a protected folder that
+  is a symlink hides the folder it leads to. Letter case doesn't count on Windows and macOS.
+- A Grep or Glob whose search folder holds a protected path (`~`, `~/.local/state`) is refused.
+  So is a Glob pattern that may reach one, judged by its part before the first wildcard (`/**`
+  reaches all of them) and by what it matches on disk, as for a command below. Glob lists
+  names and follows no link, so its `**` is judged by the part before it only. Searches inside
+  the worktree are not affected.
+
+#### Wildcards, quotes and braces
+
+- A wildcard word in a command is judged two ways. By what comes before the first wildcard:
+  `cat ~/.ssh/id_*`, `cat ~/.git-credential?` and `cat ~/.*` are refused, while `ls ~/notes*`
+  is not, since no protected name starts with `notes`. And, when bash expands it (it is not
+  quoted), by every path it matches on disk, each judged where it really leads: in a worktree
+  with a link `in/netrclink` to `~/.netrc`, `cat in/*`, `cat i?/netrclink` and `grep x in/*`
+  are refused, and `cat *.md` is not. A match that is a folder is judged by everything under it
+  for a program that prints contents (`grep x in/*` when that folder holds a link to `~/.ssh`).
+  The word as written is judged too, since bash keeps a word that matches nothing. A word
+  that matches more than 512 paths, needs more than 256 folders read, or meets a folder Orchid
+  cannot read is refused with its own reason ("name the folder or use the Grep/Glob tool"),
+  not as a credential, unless its part before the first wildcard already reaches one.
+- Matching is wider than bash's, never narrower: `*` also matches names starting with a dot;
+  `**` matches any depth of real folders as well as one name; letters match in either case on
+  every OS, as with nocaseglob (`cat in/NETRCLIN?`); a component that starts with a dot also
+  matches `.` and `..` (as bash 5.1 and earlier, or with globskipdots off, read
+  `src/.?/.?/.netrc`; a leading bracket never matches them in bash); and any bracket (`[[:alpha:]]`, `[[=n=]]`, `[z-a]`, `[]n]`)
+  matches any text up to the last `]` of its name, so no reading of a bracket is narrower and
+  none can make the check fail. Any unquoted `[` with a `]` after it makes a word a wildcard,
+  whatever lies between (`in/['n ']etrclink`).
+- What a word quotes or escapes is literal: `cat 'e/[n]etrc'`, `cat e/\*star` and `cat
+  "e/{x}"` name those files, each judged where it really leads, and in `e/'[n]'*` only the `*`
+  is a wildcard. A path the Read, Grep or Glob tool is given is literal the same way, and so is
+  the folder a command runs in: a worktree named `w[1]` is that folder. A quoted leading `~`
+  is judged both as a folder named `~` and as your home folder, since some programs expand it
+  themselves.
+- Braces are expanded as bash does, before `~`, and each alternative is judged:
+  `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
+  pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
+  it up, the word is refused.
+
+#### Where a command runs
+
+- Every word of a command is a path from the folder it runs in, `cd` followed: `cd ~ && cat
+  .netrc` and `cd ~/.docker && jq . config.json` are refused like `cat ~/.netrc`. So is an
+  option's value, after `=` or attached (`grep -f../../.netrc`). Not grep's or rg's pattern:
+  their first operand, unless a pattern came with `-e` or the patterns with `-f`, and every `-e`
+  value (`grep -rn '~/' src` runs). When grep or rg is given an option Orchid does not list,
+  every word counts as a path. After a `cd` Orchid cannot follow (in a `case` arm, to a
+  wildcard), a relative path may be anywhere, and is refused. `cd` is read as bash's default
+  `cd -L`, where `..` drops the name before it as text: `cd in/sshlink/..` is `in`, wherever
+  the link `in/sshlink` leads. Where that and the folder the links lead to differ, the folder
+  counts as one Orchid cannot follow (`cd in/sshlink/.. && cat netrclink` is refused), since a
+  shell with `set -P` reads it the other way.
+- The folder a command runs in is known only when every way of reaching it ran the same `cd`s. A
+  `cd` that fails leaves the shell where it was, and only what is joined to it by `&&` is
+  skipped. So after a `;`, `||` or line break that follows a `cd`, the folder counts as one Orchid
+  cannot follow: `cd nonexist; cat ../../.netrc` and `cd src; cat x` are refused, `cd src && cat
+  x` runs. So does a `cd` that may not run at all: after `||` (`true || cd src && cat x` skips the
+  cd), negated by `!`, in an `if`, `while` or `until` condition or body, in a loop (which may run
+  it again from where it left off), after `eval` or `source`, and after a function definition,
+  `trap`, `alias` or `enable`, which change what a later command does. The refusal says Orchid cannot
+  tell which folder the command runs in, and suggests joining the cd with `&&`. `cd`'s options are
+  read up to `--`; `cd` with no folder, or only `--`, is your home folder (`cd --; cat .netrc` is refused).
+- CDPATH sends a bare folder name (`cd src`, not `./src`, `../src` or `/x`) to any folder it lists.
+  Orchid starts every session with CDPATH removed, restricted ones too (a test checks every place
+  that starts one), and Claude Code's shell snapshot does not export it, so `cd src` is the folder
+  `src` in every mode. In a command that names CDPATH, a bare name counts as a folder Orchid
+  cannot follow ([Configured readers refuse irregular forms](../decisions/2026-12-08-configured-readers-refuse-irregular-forms.md)).
+  POSIXLY_CORRECT is removed the same way: it makes GNU grep read `grep foo a.md -e ~/.netrc`'s
+  ~/.netrc as a file. `orchid doctor` warns when your shell makes `cd` a function or an alias (zoxide, rvm).
+- A word is judged by what bash may make of it (src/shell/glob.ts `mayStartWith`): `*`, `?x`,
+  `[@]x` and `{@x,y}` may all become `@x`, which bsdtar reads as an archive, so in a tar command
+  they are refused with the advice to write `./*` instead of `*`. A word that may become an option
+  (`*` with a file named `-R` there) is refused for every program whose options Orchid reads (tar,
+  cp, rsync, grep, find, sort, git ...), with the same advice; `cat *.md` still runs.
+- A word bash may rewrite may stand only where a file name does (round 12). Where a read-only
+  program reads an option's value, its script or program (sed, jq) or a pattern (grep, rg), a glob
+  is refused: in a folder holding `1` and `1eid`, `sed -l 1* p ./a.md` would run `1eid` as its
+  script. Write values and scripts out in quotes, and file names last, after `--`, as `./*`:
+  `jq . -- ./*.json` and `sed -n 1p ./*.md` run. A written word is judged as every protected file
+  it may name, so `cp a.ts R*` is refused as `cp a.ts ROADMAP.md` is, and `rm ./*.ts` runs.
+- The PreToolUse hook and the permission callback judge writes with the same function (round 13),
+  since the hook is the only check when a settings rule allows a command. A copy, move or link into
+  a folder is judged as the file that lands there (`cp settings.json .claude/` is
+  `.claude/settings.json`; `cp -T` writes the target itself), with `-t.claude`, `--target=` and
+  `--target-dir=` read as getopt reads them. A folder's contents copied into one that holds
+  protected files (`cp -r src/. ./`) are refused. dd's operands may not hold a glob or braces, and
+  sed's `w`, `W` and `s///w` files are judged; `sed -f` is refused. A write from a folder Orchid
+  can't place (`cd .c* && echo x > settings.json`) is refused, as is a line Orchid can't read
+  (`echo x > @(R)OADMAP.md`); extglobs count as globs. After a literal `--` no word is an option.
+- One table (src/authority/writes.ts, round 14) says which words each program writes, for the hook
+  and the permission callback both: the copiers, dd, sed, tee, sort -o, uniq's output, find's
+  -fprint and -exec command, tree -o, tar and bsdtar -f when they create, zip's archive, xxd and
+  patch. A copy to a name that is no folder writes that name alone, so `cp ROADMAP.md
+  ROADMAP.md.bak` runs; into a folder it writes `<folder>/<name>` for each source. rsync -R and
+  --files-from land each source's path after its last `/./` under the target, and rsync's long
+  options may be abbreviated. ROADMAP.md and orchid.config.json are protected only at the top of
+  the checkout or a place (round 16): a ROADMAP.md in a subfolder is the project's own file.
+- The disk is read only where no other command on the same line may change it first (round 15,
+  src/authority/line-disk.ts). Where one may, a glob is judged by its pattern, a target both as
+  its name and as a folder, a path as written as well as where its links lead, and a write
+  through a link the line itself makes (`ln -s .claude y && cp settings.json y`) is refused. A
+  read through one is judged where it leads when ln's target is written out (`ln -s dist d && ls
+  d`). mkdir and touch only make names, and a move or copy of plain files makes no link, so
+  `mkdir -p x && mv a.md x/` and `mv a.md b.md && cp b.md c.md` run. A refusal that holds only
+  because of another command says so first and names it: run the command on a line of its own.
+- A write to any path under /proc, /dev/fd (but /dev/fd/1 and 2) or /dev/stdin is refused
+  outright (round 16): /proc/self/cwd and its kin lead to wherever the process that opens them
+  is, so Orchid never judges what follows them. A read through one of those links is refused
+  with that reason.
+- An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
+  refused like `$HOME`: bash fills in their text when it runs.
+- An option that moves a program to another folder moves its relative words too: git's `-C`
+  (each from the last), `--work-tree` and `--git-dir`, make's and tar's `-C`/`--directory`
+  (and bsdtar's `--cd`),
+  npm's `--prefix`/`-C`, pnpm's `-C`/`--dir`, yarn's `--cwd` and go's `-C`. Each relative word
+  is judged from where the command runs and from each such folder, so `git -C src diff
+  ../../../.netrc /dev/null` is refused. Each program's options are read by one reader with its
+  own table of the options that take a value (src/shell/options.ts): `tar -xCf d` moves tar to
+  `f`, tar's old style (`tar cfC o.tar d`) is read, and so is `make -kC d`. When the folder is a
+  variable or wildcard, or the reader is not sure of the option or its value (a letter the table
+  does not list before it, an abbreviation of more than one option), every relative word is refused.
+
+#### Programs that read whole folders
+
+- A program that reads whole folders (grep, rg, find, diff -r, du, ls -R, and for a
+  configured list tar, tree, cp -r, rsync -r, zip -r; git with `--no-index`, `--untracked` or
+  `--no-exclude-standard`, git grep, diff and blame, and any git command with `--work-tree`,
+  which reads the files of that folder that carry the names its repository tracks) has each folder it is
+  given, and the folder it runs in (git's `-C` and `--work-tree` folders too), judged like a Grep
+  search folder: `grep token ~`, `diff -r ~/.config x`, `rg token ~/.config` and `git
+  --work-tree=../.. grep --untracked -h . -- :/` are refused, `grep -rn foo src` is not. grep
+  always counts: in Claude Code's Bash tool it is ugrep, which reads a folder it is given
+  without `-r` and recurses on `-NUM` and with no file. A folder given to a program that prints
+  the files in it (grep, diff, cat ...) is judged the same way, recursive or not: `diff ~ x`.
+  Every read-only program declares whether it recurses and what it reads of a folder
+  (src/supervisor/readonly.ts). Options are matched as GNU reads them, abbreviations included.
+- No reader follows a link out of the folder it was given. The options that follow every link
+  (`grep -R`/`-S`, `rg -L`, `find -L`/`-follow`, `ls -L`, `du -L`) are refused, and when a
+  configured list runs one with them, its folders count as reaching anywhere. ugrep, bfs, rg,
+  GNU grep -r, find, du and ls follow no link they find by default (Orchid's tests run Claude
+  Code's own ugrep and bfs to check); a link named in the command is judged where it leads.
+  GNU diff follows the links in a folder it compares unless `--no-dereference`, so a folder
+  given to diff without it is refused, and the refusal says to add `--no-dereference`. The
+  programs a configured list may run say the same, each checked by running it, their options
+  read by the shared reader: zip follows links unless `-y` is surely given and `-k`/`--DOS-names`
+  is not (`zip -r -n -y` gives `-y` to `-n`, and nothing after a `-i`/`-x` list is sure); tar
+  with `-h`/`--dereference` (bsdtar `-L`, `-h` or `-W dereference`), old style included (`tar
+  chf`, `bsdtar cLf`); cp with `-L`/`--dereference`, or `-r`, which macOS and FreeBSD cp read as
+  `-RL` (the refusal says to use `cp -R` or `-a`, which copy a link as a link everywhere); rsync with `-L`, `-k`, `-K` or
+  `--copy-*links`; tree with `-l`. One that reads the names of what it reads from a list (zip
+  `-@`, tar `-T`/`--files-from`, rsync `--files-from`, tree `--fromfile`/`--fromtabfile`) is
+  refused, since Orchid does not see the list. bsdtar reads a word that starts with `@` as an
+  archive, and an archive may be an mtree spec whose entries name files to read, so any such word
+  in a tar or bsdtar command is refused, wherever it stands. The refusal says such a command may
+  reach anything, including your logins, not that it found one. Extracting, listing or adding to
+  an archive with `tar` or `bsdtar` (its x, t, r and u modes: `tar -xzf a.tgz`, `tar -tvf a.tgz`)
+  asks you first: on macOS and Windows, tar can treat a crafted archive as a list of files to copy,
+  from anywhere on your computer. git diff shows a link as the path it holds. The
+  Grep tool runs rg with `--no-follow`.
+- `tar` is GNU tar on most Linux systems and bsdtar on macOS and Windows, and Orchid cannot see
+  which runs. So `tar` is read both ways: an option passes only when both allow it, and a
+  link-follow or a list of names counts when either finds one (`tar -cLf` follows links as
+  bsdtar). `gtar` is read as GNU tar and `bsdtar` as bsdtar, so where GNU tar is installed as
+  `gtar`, `gtar -xzf a.tgz` runs without asking.
+- Where a program may stop reading options at the first operand, every later word is read both as
+  an option and as an operand: bsdtar always stops there (`bsdtar -cf o.tar src -X @a.md` reads
+  the archive `@a.md`), BSD cp and macOS's rsync do, and GNU cp and rsync do when POSIXLY_CORRECT
+  is set. GNU tar, zip and tree read an option wherever it stands. tar's first word without a dash
+  must be letters only (`tar czfh:o.tgz` is refused).
+- zip, tar, gtar, bsdtar, cp, rsync and tree are read by an allowlist of their options
+  (src/shell/options.ts): the ones Orchid understands and has judged, or knows how to judge (the
+  link-following ones above; a value that names a file, such as `tar -X` or `rsync
+  --exclude-from`, judged as that file; bsdtar's `-W name=value` as `--name=value`). Any other
+  option, or one the reader cannot place, is not auto-allowed: refused, and asked about in
+  restricted mode with Deny recommended. No option that makes the program start another program
+  named by its arguments, a file, a variable or a shell is ever on a list: `rsync
+  -e`/`--rsync-path`, `tar -I`/`--to-command`/`--checkpoint-action`, `zip -T`/`--test` (it runs
+  unzip through the shell with the archive's name in it) and `-TT`, and a remote archive or copy
+  (`tar -f host:x`, which starts rsh; `rsync host:x`, which starts ssh). The compressor tar starts
+  for `-z`, `-j`, `-J` and the like is the one exception: its name and arguments are tar's own,
+  found on the agent's PATH. `orchid doctor` warns when that PATH has a relative entry such as `.`. Refused too
+  are the options that read a
+  named file in every folder (`rsync -F`/`--cvs-exclude`, `tree --info`/`--gitignore`, tar's
+  `--exclude-vcs-ignores`), that re-read the files an archive names (zip `-f`, `-u`, `-FS`),
+  and that delete (`zip -m`, `tar --remove-files`, `--remove-source-files`). An rsync filter rule (`-f`, `--filter`) passes only as an exclude,
+  include, hide, show, protect, risk or clear rule: a merge rule (`merge FILE`, `. FILE`) may
+  merge files Orchid does not see, and a dir-merge rule (`: NAME`) reads a file in every folder.
+  rsync's `-f=rule` is judged both as `=rule` and as `rule`, since rsync drops the `=`. A tree
+  bundle with letters after a letter that takes a value (`tree -Il x`, which tree reads as `-I x
+  -l`) is refused, except `-L2`. git is read by its own rules (below).
+- A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
+  its `?` is not a wildcard.
 
 ### A line that runs git
 

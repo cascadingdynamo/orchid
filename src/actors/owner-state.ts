@@ -3,7 +3,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import type { Account } from "../streams/account.js";
 import { weeklyReset } from "../streams/usage.js";
 import { clearSpendFreely, setSpendFreely, spendFreely, type SpendFreely } from "../streams/usage-free.js";
-import { enterIdle, leaveIdle } from "./idle.js";
+import { enterIdle, ownerLeaveIdle, type HoursSource } from "./idle.js";
 
 /**
  * The owner's Idle and resume, in one place: Discord's /orchid idle and /orchid resume and the
@@ -39,9 +39,12 @@ export function ownerIdle(ledger: Ledger, sup: Pick<ResumableSupervisor, "notice
  */
 export type ResumeOutcome = "left-idle" | "no-supervisor" | "halted" | "pause-lifted" | "trying" | "over-budget" | "resumed";
 
-/** Leave Idle and, unless the orchestrator is already running, resume it (#111, #120). */
-export async function ownerResume(ledger: Ledger, sup: ResumableSupervisor | undefined, by: string): Promise<ResumeOutcome> {
-  if (leaveIdle(ledger, by)) {
+/**
+ * Leave Idle and, unless the orchestrator is already running, resume it (#111, #120). `config`
+ * carries the working hours: outside them the Resume lasts until the next window starts (#415).
+ */
+export async function ownerResume(ledger: Ledger, sup: ResumableSupervisor | undefined, by: string, config?: HoursSource): Promise<ResumeOutcome> {
+  if (ownerLeaveIdle(ledger, by, config)) {
     sup?.noticeIdle?.();
     if (!sup || sup.state === "running") return "left-idle";
   }

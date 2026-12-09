@@ -1,16 +1,19 @@
 import { requireOwner } from "../authority/index.js";
 import { weeklyReset } from "../streams/usage.js";
 import { clearSpendFreely, setSpendFreely, spendFreely } from "../streams/usage-free.js";
-import { enterIdle, leaveIdle } from "./idle.js";
+import { enterIdle, ownerLeaveIdle } from "./idle.js";
 /** Turn Idle on and tell the orchestrator. False when it already was. */
 export function ownerIdle(ledger, sup, by) {
     const entered = enterIdle(ledger, by);
     sup?.noticeIdle?.();
     return entered;
 }
-/** Leave Idle and, unless the orchestrator is already running, resume it (#111, #120). */
-export async function ownerResume(ledger, sup, by) {
-    if (leaveIdle(ledger, by)) {
+/**
+ * Leave Idle and, unless the orchestrator is already running, resume it (#111, #120). `config`
+ * carries the working hours: outside them the Resume lasts until the next window starts (#415).
+ */
+export async function ownerResume(ledger, sup, by, config) {
+    if (ownerLeaveIdle(ledger, by, config)) {
         sup?.noticeIdle?.();
         if (!sup || sup.state === "running")
             return "left-idle";

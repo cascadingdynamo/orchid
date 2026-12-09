@@ -4,8 +4,10 @@ import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { checkMove } from "../../src/ledger/gates.js";
-import { recordLanding, recordVerification } from "../../src/streams/work-state.js";
+import { recordLanding } from "../../src/streams/work-state.js";
+import { recordVerification } from "../../src/streams/verify.js";
 import {
+  bindChecker,
   CANT_REPRODUCE_LABEL,
   failsReproduction,
   issueChecklist,
@@ -44,8 +46,13 @@ describe("intake: reproduce before planning", () => {
     const refused = checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready");
     expect(refused).toMatchObject({ ok: false, gate: "repro" });
     expect(refused.reason).toMatch(/orchid:verifier/);
-    expect(() => recordReproduction(ledger, t, { command: "npm test", output: "2 columns", actor: "w1" })).toThrow(/a fresh verifier/);
-    recordReproduction(ledger, t, { command: "npm test -- lex", output: "expected 1 column, got 2", test: "test/lex.test.ts", actor: "v1" });
+    // Even a checking agent Orchid registered is refused when it worked on the task (#433).
+    ledger.registerAgent({ id: "w1", role: "worker", kind: "reviewer", task_id: "GH-7", worktree_path: "/checks/repro-GH-7-a" });
+    bindChecker(ledger, "w1", "GH-7", "reproduce");
+    expect(() => recordReproduction(ledger, t, { command: "npm test", output: "2 columns", actor: "w1" }, { id: "w1", agent: "w1", kind: "worker" })).toThrow(/a fresh verifier/);
+    ledger.registerAgent({ id: "v1", role: "worker", kind: "reviewer", task_id: "GH-7", worktree_path: "/checks/repro-GH-7-b" });
+    bindChecker(ledger, "v1", "GH-7", "reproduce");
+    recordReproduction(ledger, t, { command: "npm test -- lex", output: "expected 1 column, got 2", test: "test/lex.test.ts", actor: "v1" }, { id: "v1", agent: "v1", kind: "worker" });
     expect(needsReproduction(ledger, t)).toBe(false);
     expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
   });
@@ -59,8 +66,8 @@ describe("intake: reproduce before planning", () => {
     const mine = ledger.addTask({ id: "GH-9", title: "Odd", status: "planned", issue: 9 });
     expect(ownerFiled(ledger, 8)).toBe(false);
     expect(ownerFiled(ledger, 9)).toBe(true);
-    expect(recordCantReproduce(ledger, theirs, "Startup takes 0.2s on a clean checkout.", "v1", false)).toEqual({ dropped: true });
-    const asked = recordCantReproduce(ledger, mine, "No crash with the given file.", "v1", true);
+    expect(recordCantReproduce(ledger, theirs, "Startup takes 0.2s on a clean checkout.", "v1", false, { id: "owner", kind: "owner" })).toEqual({ dropped: true });
+    const asked = recordCantReproduce(ledger, mine, "No crash with the given file.", "v1", true, { id: "owner", kind: "owner" });
     expect(asked.dropped).toBe(false);
     expect(ledger.getTask("GH-9")!.status).toBe("blocked");
     expect(ledger.getQuestion(asked.question!)!.text).toMatch(/could not reproduce issue #9/);
@@ -95,7 +102,7 @@ describe("close: every point checked on the default branch", () => {
     expect(report.proof).toBe("npm test -- lex => 3 passed");
     expect(report.points.map((p) => p.ok)).toEqual([true, false, false]);
     recordLanding(ledger, "GH-7", { commit: "c1" });
-    recordVerification(ledger, "GH-7", { commit: "c1", proof: report.proof, points: report.points, actor: "v1" });
+    recordVerification(ledger, ledger.getTask("GH-7")!, { commit: "c1", proof: report.proof, points: report.points, actor: "v1" }, { id: "owner", kind: "owner" });
     expect(uncheckedPoints(ledger, t, taskChecklist(ledger, t))).toEqual(["2. errors name the column", '`lex("\\t")` returns one token']);
   });
 });
@@ -113,7 +120,7 @@ describe("after: CI failing in the reproducing test reopens the issue", () => {
     const gh = new FakeIssueSource();
     gh.add({ number: 7, title: "Tabs", labels: ["orchid"], state: "closed", stateReason: "completed" });
     const t = ledger.addTask({ id: "GH-7", title: "Tabs", status: "done", issue: 7 });
-    recordReproduction(ledger, t, { command: "npm test", output: "2 columns", test: "test/lex.test.ts", actor: "v1" });
+    recordReproduction(ledger, t, { command: "npm test", output: "2 columns", test: "test/lex.test.ts", actor: "v1" }, { id: "owner", kind: "owner" });
     ledger.setSetting("github.closed:GH-7", "done");
     const ci: CiSource = { checkRuns: async () => [], failures: async () => [{ path: "test/lex.test.ts", title: "tab width", url: "https://ci/run/1" }] };
     const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };

@@ -9,12 +9,12 @@ export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, req
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
 export { askerTag, ownerAnswered } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, isProtectedPath, protectedChange, protectedUnder, real, shellWriteProblem, tryReal, UnresolvablePath } from "./paths.js";
-export { shellAuthorityProblem } from "./bash.js";
+export { shellAuthorityProblem, unreadableLine } from "./bash.js";
 export { checkAfterEdit, EDIT_RESTORED, KEEP_BEFORE_MAX, keepBeforeEdit } from "./after-edit.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock } from "./supervised.js";
 export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";
 export { osProcessView, processVerdict } from "./os.js";
-export { destructiveCommand, gitWorkState } from "./destructive.js";
+export { destructiveCommand, destructiveRisk, gitWorkState } from "./destructive.js";
 export { ALLOW, APPROVAL_WAIT_MS, approvalTag, awaitApproval, DENY, deniedMessage, normalizeCommand, requestApproval, waitingMessage } from "./approval.js";
 export { applyUndo, getUndoPoint, restoreAt, saveUndoPoint } from "./undo.js";
-export { UNSANDBOXED_BADGE, agentCacheDir, agentSandboxConfig, checksRoot, credentialPath, credentialPaths, CREDENTIAL_PATHS, writeDeniedPath, writeDeniedPaths, DEFAULT_AGENT_SANDBOX, defaultDomains, installHelp, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "./sandbox.js";
+export { UNSANDBOXED_BADGE, agentCacheDir, agentSandboxConfig, checksRoot, credentialJudge, credentialPath, credentialPaths, CREDENTIAL_PATHS, writeDeniedPath, writeDeniedPaths, DEFAULT_AGENT_SANDBOX, defaultDomains, installHelp, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "./sandbox.js";

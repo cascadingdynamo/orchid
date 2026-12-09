@@ -8,7 +8,8 @@ import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { JobQueue } from "../../src/jobs/queue.js";
-import { recordLanding, recordVerification } from "../../src/streams/work-state.js";
+import { recordLanding } from "../../src/streams/work-state.js";
+import { recordVerification } from "../../src/streams/verify.js";
 import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
@@ -330,7 +331,7 @@ describe("selfcheck and close_verify block by default", () => {
     const run = ledger.startRun({ task_id: "GH-1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "abc1234567", clean: true });
     ledger.finishRun(run.id, 0, 1);
     recordLanding(ledger, "GH-1", { commit: "abc1234567" });
-    recordVerification(ledger, "GH-1", { commit: "abc1234567", proof: "npm test", actor: "v1", points: [{ text: "tabs count as one column", ok: true, evidence: "tab test" }, { text: "errors name the column", ok: false, evidence: "says line only" }] });
+    recordVerification(ledger, ledger.getTask("GH-1")!, { commit: "abc1234567", proof: "npm test", actor: "v1", points: [{ text: "tabs count as one column", ok: true, evidence: "tab test" }, { text: "errors name the column", ok: false, evidence: "says line only" }] }, { id: "owner", kind: "owner" });
     const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(n)!.state).toBe("open");

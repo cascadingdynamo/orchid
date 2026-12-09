@@ -4,14 +4,15 @@ export function sessionHolder(agents, session, self) {
     return agents.find((a) => a.id !== self && (a.session_id === session || a.id === session));
 }
 /**
- * Who may register a blind reviewer (`orchid agent register --review <stream>`, #110): the owner or
+ * Who may register a checking agent: a blind reviewer (`orchid agent register --review <stream>`,
+ * #110), a verifier (`--verify <task>`) or a reproducer (`--reproduce <task>`, #433). The owner or
  * the orchestrator, as `whoHere` names them (the ledger and the place, not only the environment).
- * A worker never does: it would pass its own work. A shell without an agent's variables while
+ * A worker never does: it would check its own work. A shell without an agent's variables while
  * Orchid runs agents is `unconfirmed` and asks the owner in Discord, as owner-only commands do.
  *
- * The reviewer must be a fresh agent: an `--id` that is the caller's own session, or that already
+ * The checking agent must be a fresh agent: an `--id` that is the caller's own session, or that already
  * names another agent (by id or session), is refused, since `actor` would then take the caller, or
- * that agent, for the reviewer. Only the owner passes `--session`: the orchestrator's reviewer gets
+ * that agent, for the checker. Only the owner passes `--session`: the orchestrator's checker gets
  * its session from Claude Code's SubagentStart when it starts (src/hooks/handlers.ts), so the
  * orchestrator can't pick a session it then runs under itself.
  */
@@ -19,7 +20,7 @@ export function requireReviewRegistrar(who, agents, asked) {
     if (who.kind !== "orchestrator")
         requireOwner(who, "review.register");
     if (asked.session && who.kind !== "owner")
-        throw new Error("--session is for the owner: a blind reviewer's session comes from its first command (Claude Code's SubagentStart), never from the agent that registers it. Leave it out.");
+        throw new Error("--session is for the owner: a checking agent's session comes from its first command (Claude Code's SubagentStart), never from the agent that registers it. Leave it out.");
     for (const [flag, value] of [
         ["--session", asked.session],
         ["--id", asked.id],
@@ -27,10 +28,10 @@ export function requireReviewRegistrar(who, agents, asked) {
         if (!value)
             continue;
         if (who.session && value === who.session)
-            throw new Error(`${flag} ${value} is your own session: a blind reviewer is a fresh agent with a session of its own.`);
+            throw new Error(`${flag} ${value} is your own session: a checking agent is a fresh agent with a session of its own.`);
         const taken = sessionHolder(agents, value);
         if (taken)
-            throw new Error(`${flag} ${value} already belongs to ${taken.id}: a blind reviewer is a fresh agent with an id and session of its own.`);
+            throw new Error(`${flag} ${value} already belongs to ${taken.id}: a checking agent is a fresh agent with an id and session of its own.`);
     }
 }
 /**

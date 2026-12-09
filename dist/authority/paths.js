@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath } from "./real-path.js";
 import { toLf } from "../text/lines.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
@@ -10,8 +11,19 @@ export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
  */
 /** Files no agent edits in the main checkout. */
 export const PROTECTED_FILES = ["orchid.config.json", ".claude/settings.json", ".claude/settings.local.json"];
-/** Settings files match by name anywhere (`.claude/settings*.json`), in any checkout. */
-const SETTINGS = /(^|\/)\.claude\/settings[^/]*\.json$/;
+/** The settings files' name, a pattern: `.claude/settings*.json` matches by name anywhere, in any checkout. */
+export const SETTINGS_NAME = "settings*.json";
+/** The settings rule, made from SETTINGS_NAME (round 13): a written glob is judged against the same pattern (PROTECTED_NAMES). */
+const SETTINGS = new RegExp(`(^|/)\\.claude/${SETTINGS_NAME.replace(".", "\\.").replace("*", "[^/]*")}$`);
+/** The ledger's name, a pattern: `orchid.db`, `orchid.db-wal` and the like. */
+const LEDGER_NAME = "orchid.db*";
+/**
+ * Every name a protected path below is made of (round 13), as a name pattern (`*` is any text): the
+ * folders the rules name, the settings and ledger patterns the rules are made from, and the files
+ * matched by name. A shell word bash may still rewrite is judged as each of these its pattern may
+ * meet (src/authority/bash.ts writtenProblem). A rule that names a new name adds it here.
+ */
+export const PROTECTED_NAMES = [".git", ".gitconfig", ".config", "git", ".claude", SETTINGS_NAME, ".orchid", LEDGER_NAME, "supervisor.json", "orchid.config.json", "ROADMAP.md"];
 /** The config keys only the owner changes, in any checkout (a worktree's config lands on main). */
 export const OWNER_CONFIG_KEYS = [
     "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
@@ -190,12 +202,15 @@ const segments = (rel) => rel.split("/");
 /**
  * The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the
  * file system compares them: this host's for an edit (the default), every OS's at once for a name
- * in a git tree that lands (`fold` "any", #308).
+ * in a git tree that lands (`fold` "any", #308). `outside`: the path is in no checkout and no place of
+ * the project, so the project's own files matched by name (ROADMAP.md, orchid.config.json: the
+ * `partial` rules) are not it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
+ * `partialAt` "top": those are the checkout's own only at its top (round 16).
  */
-function protectedHit(rel, kind, mainCheckout, fold = "host") {
+function protectedHit(rel, kind, mainCheckout, outside = false, partialAt = "any", fold = "host") {
     const key = (name) => pathKey(name, fold);
     const folded = key(rel);
-    return PROTECTED.find((p) => p.match(folded, kind, mainCheckout, key));
+    return PROTECTED.find((p) => !(outside && p.partial) && !(partialAt === "top" && p.partial && folded.includes("/")) && p.match(folded, kind, mainCheckout, key));
 }
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
 const isTop = (rel, name, fold = "host") => pathKey(rel, fold) === pathKey(name, fold);
@@ -234,7 +249,11 @@ function deviceProblem(file) {
         ? `${name} is a Windows device name (CON, NUL, COM1 ...), which reaches a device rather than a file; write to /dev/null or name the file otherwise.`
         : undefined;
 }
-/** A path relative to the main checkout or the worktree, or as written when it is in neither. */
+/**
+ * A path relative to the main checkout or the worktree; else relative to another place of the project
+ * (a stream's worktree or clone, src/authority/places.ts); else as written, `outside` all of them.
+ * The places are asked only for a path in neither tree.
+ */
 function relativeTo(file, root, worktree) {
     const inTree = worktree ? inside(worktree, file) : undefined;
     if (inTree !== undefined)
@@ -242,7 +261,12 @@ function relativeTo(file, root, worktree) {
     const inRoot = inside(root, file);
     if (inRoot !== undefined)
         return { rel: inRoot, mainCheckout: true };
-    return { rel: file.split(path.sep).join("/"), mainCheckout: false };
+    for (const place of projectPlaces(root)) {
+        const rel = inside(place, file);
+        if (rel !== undefined)
+            return { rel, mainCheckout: false };
+    }
+    return { rel: file.split(path.sep).join("/"), mainCheckout: false, outside: true };
 }
 /**
  * Why an agent's shell may not write `file`, or undefined. A shell write's result cannot be read
@@ -250,8 +274,8 @@ function relativeTo(file, root, worktree) {
  * whole here. `file` is absolute, or relative when Orchid cannot tell where the command runs: it
  * is then judged by its name.
  */
-export function shellWriteProblem(file, scope) {
-    return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+export function shellWriteProblem(file, scope, relative = "unplaced") {
+    return refuseUnresolvable(() => shellWriteProblemIn(file, scope, relative));
 }
 /** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
 function refuseUnresolvable(judge) {
@@ -264,12 +288,16 @@ function refuseUnresolvable(judge) {
         throw e;
     }
 }
-function shellWriteProblemIn(file, scope) {
+function shellWriteProblemIn(file, scope, relative) {
     const device = deviceProblem(file);
     if (device)
         return device;
-    const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-    const hit = protectedHit(rel, scope.kind, mainCheckout);
+    const placed = path.isAbsolute(file) || relative === "checkout";
+    const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
+    // The checkout's own ROADMAP.md and orchid.config.json are at its top (round 16), as editProblem and
+    // protectedChange read them: docs/ROADMAP.md is the project's own file. A path Orchid can't place
+    // (relative to an unknown folder) may be the top one.
+    const hit = protectedHit(rel, scope.kind, mainCheckout, outside, placed ? "top" : "any");
     return hit ? hit.why(rel) : undefined;
 }
 /**
@@ -278,7 +306,7 @@ function shellWriteProblemIn(file, scope) {
  * names are folded as every OS folds them, whatever OS Orchid runs on (#308): on Linux
  * `roadmap.md` and `.claude/settings.json.` are files of their own, but not where the owner checks out.
  */
-const landingHit = (rel) => protectedHit(rel, "orchestrator", true, "any");
+const landingHit = (rel) => protectedHit(rel, "orchestrator", true, false, "any", "any");
 /**
  * A protected path that could lie under `rel`, as the landing rule folds names, or undefined: the
  * path that a symlink or a submodule link at `rel` would make whatever its target holds
@@ -291,7 +319,7 @@ export function protectedUnder(rel) {
         for (const name of rule.under ?? []) {
             // Met by the rule that names it, so the example is that rule's own file.
             const below = `${rel}/${name}`;
-            if (protectedHit(below, "orchestrator", true, "any") === rule)
+            if (protectedHit(below, "orchestrator", true, false, "any", "any") === rule)
                 return below;
         }
     }

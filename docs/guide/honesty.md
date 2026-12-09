@@ -101,7 +101,9 @@ twice. `orchid next` says when.
   `bug:`) is not ready (gate `repro`) until the verifier reproduces it; a feature has nothing to
   reproduce and skips this. The verifier works in a worktree Orchid makes on the default branch
   (`orchid agent register --role worker --kind reviewer --reproduce <id>`) and records
-  `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. If it
+  `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. Only that
+  verifier, registered with `--reproduce` for the task, or you may record it (#433): the
+  orchestrator cannot, and an agent that worked on the task cannot. If it
   cannot, `--cant "<why>"`: someone else's issue is labelled `orchid:cant-reproduce`, gets one
   comment, and is not worked; an issue the owner filed is never dropped, it becomes a question.
   An issue whose author Orchid cannot tell, or one Orchid filed itself, is not taken as the
@@ -109,8 +111,12 @@ twice. `orchid next` says when.
 - **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
   when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
-  `orchid task verify <id> --file <report>`. Nobody who worked on the task (its owner, the agents
-  registered for it, its stream's implementers, by agent or session) may reproduce or verify it,
+  `orchid task verify <id> --file <report>`. Only that verifier, registered with
+  `--verify <id>`, or you may record it (#433). Verifiers and reproducers are registered under the
+  same rule as blind reviewers: only you or the orchestrator registers one, and only you pass
+  `--session`. Nobody who worked on the task (its owner, the
+  agents registered for it other than its checkers, its stream's implementers, by agent or
+  session) may reproduce or verify it,
   and a checked line must name its point: an empty claim, or one of a few letters, covers
   nothing. Until every point is checked, the issue stays open
   with one comment listing what is left (gate `close_verify`). When the verifier's report says

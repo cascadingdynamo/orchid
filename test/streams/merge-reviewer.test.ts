@@ -21,7 +21,7 @@ describe("review before merge for critical areas (#110)", () => {
     const orch = await runAs(w, { ORCHID_ROLE: "orchestrator" }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e");
     expect(orch).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
     // A worker can't register a reviewer for itself either.
-    expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "agent", "register", "--role", "worker", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a blind reviewer") });
+    expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "agent", "register", "--role", "worker", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a checking agent") });
     expect(preMergeReview(env.ledger, "parser")!.status).toBe("pending");
     // A reviewer registered for this head may, from its own worktree.
     const rev = await (await reviewer(w, "parser", "rev-1")).as("review", "done", "parser", "--flagged", "naming");
@@ -90,7 +90,7 @@ describe("review before merge for critical areas (#110)", () => {
     const place = path.join(tempDir(), "wt");
     git(w.repo, "worktree", "add", "-q", "--detach", place, "orchid/parser");
     expect((await w.orchid("agent", "register", "--role", "worker", "--stream", "parser", "--worktree", place)).code).toBe(0);
-    expect(await runIn(w, place, { ORCHID_ROLE: "orchestrator" }, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a blind reviewer") });
+    expect(await runIn(w, place, { ORCHID_ROLE: "orchestrator" }, "agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a checking agent") });
     // A fresh reviewer with no session is fine.
     expect((await reg()).code).toBe(0);
   });

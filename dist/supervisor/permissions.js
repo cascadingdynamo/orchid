@@ -1,15 +1,23 @@
-import { tryReal } from "../authority/real-path.js";
+import { existsSync } from "node:fs";
+import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
+import { foundFolderWord, handed, programWrites, runnerCommands, sedReads } from "../authority/writes.js";
+import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialPath, writeDeniedPath, destructiveCommand, editProblem, shellAuthorityProblem } from "../authority/index.js";
-import { driveRelative, driveRelativeWord, expandPath, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
+import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine } from "../authority/index.js";
+import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
+import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith } from "../shell/glob.js";
+import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { READ_ONLY_NAMES, readOnlyProblem } from "./readonly.js";
+import { expandAdvice, optionFiles, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
+import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
+import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
+import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 /** Tools that read or plan and never need asking. */
@@ -26,7 +34,7 @@ const INSTEAD = [
     [["curl", "wget", "ssh", "scp", "rsync", "nc", "ncat", "telnet", "ftp"], "Network tools are not allowed: fetch a page with the WebFetch tool."],
     [["rm", "rmdir", "unlink", "shred"], 'Orchid deletes nothing: ask to move files away with `orchid archive <paths> --reason "..."`.'],
     [["mkdir", "touch", "cp", "mv", "tee", "ln", "chmod", "chown", "install", "truncate", "dd"], "Create and change files with the Write and Edit tools, inside your worktree."],
-    [["awk", "gawk", "mawk", "perl", "xargs", "parallel"], "It can run commands or write files: filter with grep, cut, sed -n, sort and uniq instead."],
+    [["awk", "gawk", "mawk", "nawk", "busybox", "perl", "xargs", "parallel"], "It can run commands or write files: filter with grep, cut, sed -n, sort and uniq instead."],
     [["for", "while", "until", "if", "case", "select", "function", "{", "}", "do", "done", "then", "fi", "!"], "Shell loops and conditionals are not allowed: run one command per step."],
     [["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "env", "sudo", "doas", "nohup", "timeout", "nice", "command", "builtin"], "Run the command itself, not through a shell or a wrapper."],
 ];
@@ -39,7 +47,8 @@ const PARSE_PROBLEM = {
     subshell: (d) => `\`${d}\` starts a subshell or process substitution. Run the commands one after another with &&.`,
     group: () => "`{ ...; }` groups are not allowed. Run the commands one after another with &&.",
     background: () => "A lone & runs it in the background: use the Bash tool's run_in_background option instead.",
-    syntax: (d) => `Orchid could not read it (${d}). Write it as plain commands joined by &&.`,
+    // The same refusal the hook gives (round 13): one sentence, one place.
+    syntax: unreadableLine,
 };
 const startsWith = (words, prefix) => {
     const p = prefix.trim().split(/\s+/);
@@ -67,18 +76,28 @@ function writesInside(worktree, file) {
 }
 const WRITES = new Set([">", ">>", ">|", "&>", "&>>"]);
 const DEVICES = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
-function redirectProblem(r, scope, cwd) {
+/** Whether `file` is in the worktree as written, no link followed (not its .git). */
+function namedInside(worktree, file) {
+    const rel = path.relative(path.resolve(worktree), path.resolve(file));
+    return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".git";
+}
+function redirectProblem(r, scope, cwd, disk) {
     const target = r.target.text;
     if (!WRITES.has(r.op) || DEVICES.has(target))
         return undefined;
     const file = resolveTarget(target, cwd);
-    if (scope.worktree && file && writesInside(scope.worktree, file))
+    // Where a command of the line may change the links on the way, they are no proof: inside as every spelling is written too
+    // (round 15, round 19); at or under a link the line makes, nowhere Orchid can tell (as the hook refuses it).
+    const line = file ? disk.at(file) : undefined;
+    if (scope.worktree && file && line && !line.linked && writesInside(scope.worktree, file) && (!line.relinked || line.spellings.every((s) => namedInside(scope.worktree, s))))
         return undefined;
+    if (scope.worktree && line?.linked)
+        return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
-        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or cd into your worktree first)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
-function commandProblem(words, piped, scope) {
+function commandProblem(words, piped, scope, sources) {
     const name = words[0];
     if (!name)
         return "A redirect needs a command.";
@@ -88,7 +107,7 @@ function commandProblem(words, piped, scope) {
     const configured = scope.prefixes.some((p) => startsWith(words, p));
     if (configured && !piped)
         return undefined;
-    const ro = readOnlyProblem(words);
+    const ro = readOnlyProblem(words, sources);
     if (ro === undefined)
         return undefined;
     if (configured)
@@ -121,24 +140,36 @@ export function judgeBash(command, scope, worker = true) {
     if (authority)
         return { ok: false, problem: authority };
     let cwd = scope.cwd;
+    const disk = new LineDisk(command, cwd ?? UNKNOWN).any();
+    // Where a redirect writes after a cd: the one rule every walk uses (src/shell/walk.ts PlaceRule).
+    const places = new PlaceRule(cwd ?? UNKNOWN);
     for (const pipeline of s.list.pipelines) {
+        // A `case` is a conditional (and judging never throws on one, round 10); groups and subshells were refused above.
+        if (pipeline.items.some((item) => item.kind !== "command"))
+            return { ok: false, problem: instead("case") };
         const commands = pipeline.items;
         const first = commands[0];
         const words = (c) => c.words.map((w) => w.text);
+        places.enter(pipeline);
+        const before = cwd ?? UNKNOWN;
         if (first.words[0]?.text === "cd" && commands.length === 1 && !first.redirects.length) {
             if (first.words.length > 2)
                 return { ok: false, problem: "`cd` takes one directory." };
             const to = first.words[1]?.text;
-            cwd = to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd);
+            const after = (to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
+            const placed = places.leave(pipeline, before, after);
+            cwd = placed === UNKNOWN ? undefined : placed;
             continue;
         }
         for (const [k, c] of commands.entries()) {
             if (c.words[0]?.text === "cd")
                 return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-            const problem = commandProblem(words(c), k > 0, scope) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd)).find(Boolean);
+            const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
             if (problem)
                 return { ok: false, problem };
         }
+        const placed = places.leave(pipeline, before, before);
+        cwd = placed === UNKNOWN ? undefined : placed;
     }
     return { ok: true };
 }
@@ -158,11 +189,13 @@ const DIR_VARS = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG
  */
 function expandDirs(text) {
     const win = process.platform === "win32";
-    return text.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, braced, bare) => {
+    // A `$` marked literal (quoted, in a glob source) is text, never a variable; a value is literal text.
+    return text.replace(/(?<!\u0001)(?:\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*))/g, (m, braced, bare) => {
         const k = (braced ?? bare);
         if (!DIR_VARS.has(win ? k.toUpperCase() : k))
             return m;
-        return process.env[k] ?? m;
+        const v = process.env[k];
+        return v === undefined ? m : globEscape(v);
     });
 }
 /** A path a Bash command names (any word, or a redirect) that `judge` flags: credentials and the folders no agent writes, refused in every mode. */
@@ -193,9 +226,16 @@ export function unplacedInCommand(command, cwd) {
         if (named !== undefined && driveRelativeWord(named))
             hit ??= named;
     };
-    walkCommands(command, cwd, (words) => {
-        for (const word of words.slice(1))
+    walkCommands(command, cwd, (words, _at, _depth, _dynamic, _patterns, sources) => {
+        // An operand that names another host is no path here, drive letter or not (remote.ts remoteWords, #317). An option
+        // word is judged in every reading, as pathHitInCommand judges it: rsync reads `--exclude-from=h:x` after an operand
+        // as an option naming the file h:x here, whatever a reading that stops at the first operand makes of it.
+        const local = localPathWords(words, sources);
+        for (const [k, word] of words.entries()) {
+            if (k === 0 || (!mayStartWith(sources[k] ?? globEscape(word), "-") && !local(word)))
+                continue;
             check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
+        }
         return undefined;
     }, () => undefined, 0, (r) => {
         check(r.target.text);
@@ -203,42 +243,625 @@ export function unplacedInCommand(command, cwd) {
     });
     return hit;
 }
-export function pathInCommand(command, cwd, judge) {
-    let hit;
-    const win = process.platform === "win32";
-    // A word that may name a path: a separator, `~`, or on Windows a `\` or a drive (`C:\x`, `'C:\x'`).
-    const pathLike = (v) => /[/~]/.test(v) || (win && /\\|^[A-Za-z]:/.test(v));
-    walkCommands(command, cwd, (words, at) => {
-        for (const word of words.slice(1)) {
-            const w = expandDirs(word);
-            const v = w.includes("=") && !w.startsWith("/") && !w.startsWith("~") ? w.slice(w.indexOf("=") + 1) : w;
-            if (!pathLike(v))
+/**
+ * Why an rsync filter rule (`-f`, `--filter`) is not let through (#226 round 8), or undefined for one
+ * that only matches names: exclude, include, hide, show, protect, risk and clear, long or short
+ * (`- *.o`, `exclude,s x`, `+/ keep`). A merge rule (`merge FILE`, `. FILE`) reads rules from a file,
+ * and that file may merge others Orchid does not see; a dir-merge rule (`dir-merge NAME`, `: NAME`)
+ * reads a named file in every folder it copies, where a link may lead anywhere. Any other text is a
+ * rule Orchid cannot read.
+ */
+export function rsyncRuleProblem(rule) {
+    if (rule === undefined)
+        return "rsync -f with no rule";
+    const long = /^(exclude|include|hide|show|protect|risk|clear|merge|dir-merge)(?=[,_ ]|$)/.exec(rule)?.[1];
+    const short = long ? undefined : /^[-+HSPR!.:]/.exec(rule)?.[0];
+    const kind = long ?? (short === "." ? "merge" : short === ":" ? "dir-merge" : short);
+    if (kind === undefined)
+        return `the rsync filter rule "${rule}" (Orchid cannot read it: write it as an exclude or include rule, or use --exclude/--include)`;
+    if (kind === "dir-merge")
+        return `the rsync filter rule "${rule}" (it reads a file of that name in every folder it copies, which may lead anywhere: use --exclude/--include)`;
+    if (kind === "merge")
+        return `the rsync filter rule "${rule}" (it reads rules from a file, which may merge others Orchid does not see: use --exclude/--include, or --exclude-from with a file of patterns)`;
+    return undefined;
+}
+/**
+ * The files rsync's merge and dir-merge rules name (`-f'. FILE'`, `--filter=merge,- FILE`, `: NAME`), in
+ * every reading of its options: the text after the rule's kind and modifiers and the one space or `_`
+ * rsync takes there. rsyncRuleProblem refuses such a rule anyway (or restricted mode asks); this judges
+ * the file it reads first, so one that holds the owner's credentials is refused, never asked about.
+ */
+function rsyncMergeFiles(args) {
+    const out = [];
+    for (const read of readings("rsync", args)) {
+        for (const o of read.options) {
+            if (!o.could.includes("-f") && !o.could.includes("--filter"))
                 continue;
-            const named = win ? windowsWord(v) : v;
-            if (named === undefined)
+            for (const rule of o.value?.startsWith("=") ? [o.value, o.value.slice(1)] : [o.value]) {
+                const file = rule === undefined ? undefined : /^(?:merge|dir-merge|[.:])[^ _]*[ _](.+)$/s.exec(rule)?.[1];
+                if (file)
+                    out.push(file);
+            }
+        }
+    }
+    return out;
+}
+/** Whether any option of `names` may be given, read by the program's own option table (src/shell/options.ts): a maybe counts. */
+const given = (program, names) => (args) => mayHave(program, args, names);
+/** Link-follows and lists of names by the program's own tables (OptionTable.follows, namesFrom): for tar, by GNU tar's and bsdtar's both. */
+const tableFollows = (program) => (args) => mayFollowLinks(program, args);
+const tableNames = (program) => (args) => namesFromList(program, args);
+/** git reads every file under its work tree with --no-index, --untracked or --no-exclude-standard (any abbreviation git takes). */
+const GIT_WHOLE = { short: "", long: ["--no-index", "--untracked", "--no-exclude-standard"] };
+/**
+ * Whether a git command reads the files under the folders it runs in and is moved to (#226 round
+ * 7): --no-index, --untracked and --no-exclude-standard make it read every file there, tracked or
+ * not; `git grep`, `git diff` and `git blame` read the tracked ones, which under another work tree
+ * (`--work-tree=~`) are whatever files there carry the names this repository tracks; and any
+ * --work-tree does the same for every command that reads the work tree. So each such folder is
+ * judged as everything under it.
+ */
+function gitReadsTree(args) {
+    const head = parseGitArgs(args);
+    const sub = gitSubcommand(args[head.end]);
+    return recurses(args, GIT_WHOLE) || sub === "grep" || sub === "diff" || sub === "blame" || head.options.some((o) => o.name === "--work-tree");
+}
+/**
+ * Programs past the read-only list that read whole folders, for a configured list that allows them
+ * (#226), and whether they follow the links they find there (round 6; each default checked by
+ * running it, test/authority/real-readers.test.ts). Each is read by its own option table (round 7,
+ * src/shell/options.ts), so a value is never taken for an option and tar's old-style bundle
+ * (`tar chf`) is read: zip stores what a link leads to unless -y/--symlinks is given for sure
+ * (`zip -n -y` gives -n the value `-y`); tar and bsdtar store the link unless -h/--dereference
+ * (bsdtar -L); cp -r copies the link unless -L/--dereference (-H follows only the links named,
+ * which are judged where they lead); rsync skips or copies the link unless -L/--copy-links,
+ * -k/--copy-dirlinks, --copy-unsafe-links (or -K/--keep-dirlinks, counted too); tree lists into a
+ * link with -l. zip -@, tar -T and rsync --files-from read the names of what they read from a list
+ * Orchid does not see. git: gitReadsTree; it shows a link as the path it holds, never what it leads to.
+ */
+const RECURSIVE_OTHERS = {
+    tar: { recurses: () => true, followsLinks: tableFollows("tar"), namesFrom: tableNames("tar"), valueProblem: tarRemote, fix: "drop -h, -L and --dereference to store links as links" },
+    gtar: { recurses: () => true, followsLinks: tableFollows("gtar"), namesFrom: tableNames("gtar"), valueProblem: tarRemote, fix: "drop -h/--dereference to store links as links" },
+    bsdtar: { recurses: () => true, followsLinks: tableFollows("bsdtar"), namesFrom: tableNames("bsdtar"), fix: "drop -L/-h to store links as links" },
+    tree: { recurses: () => true, followsLinks: tableFollows("tree"), namesFrom: tableNames("tree"), fix: "drop -l to list links without following them" },
+    // macOS and FreeBSD cp read -r as -RL (src/shell/options.ts CP), so -r counts as following links in every reading.
+    cp: {
+        recurses: given("cp", ["-r", "-R", "-a", "--recursive", "--archive"]),
+        followsLinks: tableFollows("cp"),
+        fix: (args) => (mayHave("cp", args, ["-r"]) ? "use cp -R (or -a) instead of -r, which macOS cp reads as -RL and follows every link" : "drop -L/--dereference to copy links as links"),
+    },
+    rsync: {
+        recurses: given("rsync", ["-r", "-a", "--recursive", "--archive"]),
+        followsLinks: (args) => maySet("rsync", args, "links", "follow") || mayHave("rsync", args, ["-k", "-K", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"]),
+        namesFrom: tableNames("rsync"),
+        valueProblem: (could, value) => (could.includes("-f") || could.includes("--filter") ? rsyncRuleProblem(value) : undefined),
+        operandProblem: rsyncRemote,
+        reads: rsyncMergeFiles,
+        fix: "drop -L, -k, -K and --copy-*links to copy links as links",
+    },
+    zip: {
+        recurses: given("zip", ["-r", "-R", "--recurse-paths", "--recurse-patterns"]),
+        // -k (DOS names) stores what a link leads to whatever -y says: -y counts only without it.
+        followsLinks: (args) => !surelyHas("zip", args, ["-y", "--symlinks"], ["-k", "--DOS-names"]),
+        namesFrom: tableNames("zip"),
+        fix: "add -y on its own, before any -i/-x list and without -k, to store links as links",
+    },
+    git: { recurses: (args) => gitReadsTree(args.map(optionText)) },
+};
+/**
+ * Whether a command reads every file under the folders it is given (#226): each read-only program
+ * says so in READ_ONLY (grep, rg, find, diff -r, ls -R, du), the rest in RECURSIVE_OTHERS. Such
+ * a folder is judged as a search root, like the Grep tool's: refused when a protected path lies
+ * under it.
+ */
+export function recursiveReader(words, sources) {
+    const name = commandName(words[0] ?? "");
+    if (Object.hasOwn(READ_ONLY, name))
+        return recurses(words.slice(1), READ_ONLY[name].recurses);
+    return Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name].recurses(optionWords(words, sources)) : false;
+}
+/** A command's arguments for the option reader (src/shell/options.ts): each word's text with its glob source, when the walk gave it. */
+const optionWords = (words, sources) => words.slice(1).map((text, k) => (sources?.[k + 1] === undefined ? text : { text, source: sources[k + 1] }));
+function reachOf(words, sources) {
+    // The name remoteWords and the hook read (commandName: .cmd, .bat, .com and backslashes too), so a program's checks are found by one name.
+    const name = commandName(words[0] ?? "");
+    const args = optionWords(words, sources);
+    const ro = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name] : undefined;
+    const other = Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name] : undefined;
+    const recursive = recursiveReader(words, sources);
+    const whole = recursive || ro?.reads === "contents";
+    const follows = ro?.followsLinks?.(words.slice(1)) ?? other?.followsLinks?.(args) ?? false;
+    const namesFrom = other?.namesFrom?.(args);
+    const unjudged = other ? unjudgedOption(name, args, other) : undefined;
+    const reads = other?.reads?.(args);
+    const fix = ro?.followsFix ?? (typeof other?.fix === "function" ? other.fix(args) : other?.fix);
+    return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), ...(unjudged ? { unjudged } : {}), ...(reads?.length ? { reads } : {}), fix };
+}
+/**
+ * What in a configured program's options Orchid has not judged (#226 round 8): an option its
+ * allowlist lacks (`rsync -F`, `tree --info`, `tar -I`), or a value it cannot judge (an rsync merge
+ * rule). Undefined when every option is judged.
+ */
+function unjudgedOption(name, args, other) {
+    const option = unallowedOption(name, args);
+    if (option !== undefined)
+        return `\`${name} ${option}\` (not one Orchid has judged for ${name}${name === "tar" ? ", read both as GNU tar and as bsdtar" : ""}: its options are read by an allowlist, docs/guide/authority.md)`;
+    for (const read of readings(name, args)) {
+        for (const o of other.valueProblem ? read.options : []) {
+            // popt (rsync) drops a `=` after a short option (`-f=- x`); others keep it: each form is judged.
+            const forms = o.value?.startsWith("=") ? [o.value, o.value.slice(1)] : [o.value];
+            for (const value of forms) {
+                const problem = other.valueProblem(o.could, value);
+                if (problem)
+                    return problem;
+            }
+        }
+        for (const operand of other.operandProblem ? read.operands : []) {
+            const problem = other.operandProblem(operand);
+            if (problem)
+                return problem;
+        }
+    }
+    return undefined;
+}
+/** The most entries a runner's start folders are walked for (handedProblem): past it, they may reach anything. */
+const HANDED_CAP = 20_000;
+/** A walk past HANDED_CAP or a folder linksUnder can't list. */
+const UNWALKED = "\u0000unwalked";
+/**
+ * The walk of a runner's start folder (round 25), as named and where it leads: every link under it and
+ * where each leads (real(), and its text from its folder), and what the judgment of them DEPENDS ON:
+ * the start folder's spellings, every link's and every target's. A line that may change any of them
+ * before the runner hands its files on makes the judgment stale (handedProblem pins them all). A
+ * string: why Orchid can't walk it (past HANDED_CAP, a folder it can't list, a link that loops, a link
+ * whose target is not there, which the same line may make).
+ */
+function handedWalk(top, real) {
+    const found = [...new Set([...(linksUnder(top, HANDED_CAP) ?? [UNWALKED]), ...(real === top ? [] : (linksUnder(real, HANDED_CAP) ?? [UNWALKED]))])];
+    if (found.includes(UNWALKED))
+        return `${top} holds more than ${HANDED_CAP} files or a folder Orchid can't list`;
+    const depends = [top, real, ...spellings(top)];
+    const links = [];
+    for (const link of found) {
+        const text = linkText(link);
+        const target = tryReal(link);
+        // real() follows a dangling link to where it points; undefined is a loop.
+        if (target === undefined)
+            return `${link} is a link Orchid can't follow`;
+        if (!existsSync(link))
+            return `${link} leads to ${target}, which is not there yet, and the line may make it`;
+        const to = [target, text === undefined ? undefined : path.resolve(path.dirname(link), text)];
+        links.push({ link, to });
+        depends.push(link, ...spellings(link), target, ...(to[1] === undefined ? [] : [to[1]]));
+    }
+    return { links, depends: [...new Set(depends)] };
+}
+/**
+ * Whether a write meets any of `places` (round 24, 25): at, under or above one, compared by every spelling
+ * of the written path (as written, its parent through real(), real-path.ts spellings) with every spelling
+ * of each place. within() folds case where this file system does (pathKey). A write Orchid can't place,
+ * or whose parent it can't resolve, meets them all.
+ */
+function writeMeets(w, dir, places) {
+    if (w.made || w.unplaced || mayExpand(w.source))
+        return true;
+    const at = expandWord(dir, expandDirs(w.source));
+    if (!("paths" in at))
+        return true;
+    return at.paths.some((q) => {
+        const file = globUnescape(q);
+        const base = path.basename(file);
+        const parent = base === ".." || base === "." ? tryReal(file) : tryReal(path.dirname(file));
+        if (parent === undefined)
+            return true;
+        const forms = [path.resolve(file), base === ".." || base === "." ? parent : path.join(parent, base), ...spellings(file)];
+        return forms.some((f) => places.some((t) => within(f, t) || within(t, f)));
+    });
+}
+/** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
+const everythingUnder = (dir) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
+const isDirectory = (p) => {
+    try {
+        return statSync(p).isDirectory();
+    }
+    catch {
+        return false;
+    }
+};
+/**
+ * Recursive readers that read only the operands they are given, never the folder they run in: cp and
+ * rsync without one fail (round 11). Their operands are judged as words, each from every folder.
+ */
+const NEEDS_OPERANDS = new Set(["cp", "rsync"]);
+/**
+ * The index of cp's destination (round 11): the last word, when every reading has no -t and reads
+ * it as the last of two or more operands. cp writes there and follows no link in it, so a refusal for
+ * following links names a source instead. -1 when there is none for sure.
+ */
+function cpDestination(words, sources) {
+    if (programName(words[0] ?? "") !== "cp" || words.length < 3)
+        return -1;
+    const last = words.length - 1;
+    const all = readings("cp", optionWords(words, sources));
+    const sure = all.every((read) => !read.options.some((o) => o.expands || o.could.some((c) => c === "-t" || c === "--target-directory")) && read.operands.length >= 2 && read.operands.at(-1) === words[last]);
+    return sure && !mayExpand(sources[last] ?? "") ? last : -1;
+}
+/**
+ * The first word of a command whose program Orchid reads the options of (an option table, a
+ * read-only program with an option that matters, git) that bash may turn into an option (round 11): `*` or `?x` when a file whose
+ * name starts with `-` is there (`-R`, `--files0-from=x`), `{-h,a}`, `-*`. Up to a literal `--`.
+ * For a program with an option table, by its tables (src/shell/options.ts expandingOption), which
+ * know that `-f*` stays -f.
+ */
+function expandsToOption(words, sources) {
+    const name = programName(words[0] ?? "");
+    if (optionTables(name).length)
+        return expandingOption(name, optionWords(words, sources));
+    if (!optionsMatter(name) && name !== "git")
+        return undefined;
+    for (let k = 1; k < words.length; k++) {
+        const text = words[k];
+        const source = sources[k] ?? globEscape(text);
+        if (text === "--" && !mayExpand(source))
+            return undefined;
+        // An option whose name an expansion may still change (`-*`, `--*`); one whose `=` comes first keeps its name.
+        if (text.startsWith("-") ? mayExpand(source) && !/^--?[^*?[{$`~\u0001]*=/.test(source) : mayStartWith(source, "-"))
+            return text;
+    }
+    return undefined;
+}
+/** The refusal for a tar, bsdtar or zip word that starts with @, or may once bash expands it (round 11). */
+const atSentence = (program, word, literal, tar) => literal
+    ? `\`${program} ${word}\`: bsdtar${tar} reads a word that starts with @ as an archive wherever it reads names, and an archive may be an mtree spec that lists files to read, so it may reach anything, including the owner's credentials. Orchid refuses any word that starts with @ in a tar command: name the files on the command line.`
+    : `\`${word}\` in a ${program} command may expand to a name that starts with @, which ${program === "zip" ? "zip reads as a file of patterns" : `bsdtar${tar} reads as an archive that may list files to read`}, so it may reach anything, including the owner's credentials. Write ./${word} instead of ${word}.`;
+/**
+ * The refusal for a relative word read from a folder Orchid cannot follow (round 10): it names the
+ * command, not the word, which may be no path at all (`git status`), and says how to keep the folder known.
+ */
+export const unknownFolderSentence = (command) => `it cannot tell which folder \`${command}\` runs in: a cd before it may have failed or been skipped (only && waits for the cd before it), or it went somewhere Orchid cannot follow. Join the cd and the command with &&, as in \`cd <folder> && ${command}\`, or use absolute paths.`;
+/**
+ * The first path a command names that `judge` flags, or that reaches where Orchid cannot judge. Every
+ * word of every command is a path from the folder it runs in (#226 round 5): a bare name after `cd`
+ * (`cd ~ && cat .netrc`) as much as `~/.netrc`; an option's value too, after `=` (`--file=x`) or
+ * attached to a short option (`-fx`, `-nfx`: each place it may start). A redirect target likewise.
+ * Not grep's or rg's pattern (patternWords), which names no file (round 6). A relative word is read
+ * from each folder an option moves the program to (`git -C src`, `make -C`, `tar -C`, `npm
+ * --prefix`: workingDirs) as well as where it runs. A word is read as a glob source (round 7): its
+ * quoted characters are literal, so `'e/[n]etrc'` is that file, judged where it leads; its unquoted
+ * globs are judged by what they match on disk (expandWord). A relative path from a folder Orchid
+ * cannot follow (after a `cd` in a case arm, or to a glob) may be anywhere, so it is a hit; as is a
+ * folder given to a program that follows the links in it, and a program that reads the names of
+ * what it reads from a list. `judge` takes a glob source (src/authority/sandbox.ts); a hit names
+ * the path as text. It never throws: a word it cannot read is a hit.
+ */
+export function pathHitInCommand(command, cwd, judge, options = {}) {
+    let hit;
+    // An option Orchid has not judged is reported only when no path is: a credential always reads as one.
+    let unjudged;
+    // tar reading an archive (round 10): asked about, so reported only when nothing refuses outright.
+    let archive;
+    // The command being judged, as a refusal shows it.
+    let current = "";
+    const found = (what, kind = "reach", sentence) => {
+        hit ??= { what, kind, ...(sentence ? { sentence } : {}) };
+    };
+    /** A folder a program follows the links in: it may reach anything, though nothing there need be a credential. */
+    const follows = (dir, reach) => found(`${dir} (${reach.program} follows the links in it, which may lead anywhere${reach.fix ? `: ${reach.fix}` : ""})`, "reach", `${reach.program} follows the links in ${dir}, so it may reach anything, including the owner's credentials${reach.fix ? `: ${reach.fix}` : ""}.`);
+    const win = process.platform === "win32";
+    const absolute = (w) => w.startsWith("~") || path.isAbsolute(windowsPath(globUnescape(w)));
+    /**
+     * Judge one word (a glob source) as every path bash may make of it (#226): braces first
+     * (`{,~/.ssh/}id_rsa`), then `~` and `~name`, each alternative a path, or a pattern judged as
+     * written, by its literal part (`~/.ssh/id_*`) and by each path it matches. A folder a program
+     * reads whole is judged as `<folder>/*`. A word Orchid cannot judge (too many alternatives or
+     * matches, a `~name` it cannot look up, a relative path from an unknown folder) is a hit.
+     */
+    let view = STEADY;
+    const judgeWord = (dir, source, reach) => {
+        const alts = braceWords(source);
+        if (alts === undefined) {
+            found(globUnescape(source), "braces");
+            return;
+        }
+        for (const alt of alts) {
+            let w = win ? windowsWord(alt) : alt;
+            if (w === undefined || w === "")
                 continue;
             // Drive-relative: no place to judge; unplacedInCommand refuses it, after the checks that can name a place.
-            if (win && driveRelativeWord(named))
+            if (win && driveRelativeWord(globUnescape(w)))
                 continue;
-            const p = expandPath(at.dir, named);
-            if (p !== UNKNOWN)
-                hit ??= judge(p) ? p : undefined;
+            const shown = globUnescape(alt);
+            if (dir === UNKNOWN && !absolute(w)) {
+                found(`${shown} (from a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
+                continue;
+            }
+            // A bare name on Windows is the file Win32 makes of it: trailing dots and spaces dropped, a `:` stream its file.
+            if (win && !/[\\/]/.test(w) && !/^\.+$/.test(w))
+                w = w.replace(/:.*$/, "").replace(/[. ]+$/, "") || w;
+            let expanded = expandWord(dir, w);
+            // A glob another command of the line may change the matches of is judged by its pattern (round 15).
+            if ("paths" in expanded && hasGlob(w)) {
+                const pattern = expandWord(dir, w, { match: false });
+                if ("paths" in pattern && pattern.paths.some((p) => view.at(globBase(p)).disturbed))
+                    expanded = pattern;
+            }
+            // A link another command of the line may make there leads where Orchid can't see before it is made.
+            // A link ln makes with its target written out is judged where it leads, as well as as written (round 16:
+            // `ln -s dist d && ls d`); one Orchid can't follow, or one that leads through another such link, is refused.
+            if ("paths" in expanded) {
+                // Asked of every spelling of the path (round 19): `rr/x` with `rr -> r` on disk goes through a link the line makes at r.
+                const ways = expanded.paths.map((p) => view.at(globBase(p), hasGlob(p)).through);
+                const lost = expanded.paths.some((p, i) => ways[i].length > 0 && (hasGlob(p) || ways[i].some((w) => w === undefined || view.at(w.path, w.whole).linked)));
+                if (lost) {
+                    found(`${shown} (another command on this line may make a link there, which may lead anywhere)`, "reach", `\`${shown}\` may go through a link another command on this line makes, which Orchid can't follow before it is there, so it may reach the owner's credentials. Run the command that makes the link on a line of its own first.`);
+                    continue;
+                }
+                for (const w of ways.flat()) {
+                    const to = globEscape(w.path);
+                    if (processPath(w.path, "read"))
+                        found(`${shown} (it leads to ${w.path}, which ${PROCESS_WHY})`, "reach", `\`${shown}\` leads to ${w.path}, which ${PROCESS_WHY}, so Orchid can't tell what it reads. Write the path from the folder the command runs in, or as an absolute path.`);
+                    else if (judge(to) || ((w.whole || reach.whole) && judge(everythingUnder(to))))
+                        found(`${shown} (it leads to ${w.path} through a link another command on this line makes)`);
+                }
+            }
+            if ("why" in expanded) {
+                if (expanded.why === "home") {
+                    found(`${shown} (a ~name whose home folder Orchid cannot look up)`);
+                    continue;
+                }
+                if (expanded.why === "stack") {
+                    found(`${shown} (~+ and ~- are the folder the shell is in and the one it was in before, which Orchid does not follow)`, "reach", `\`${shown}\` starts with ~+ or ~-, which bash reads as the folder the shell is in now or the one it was in before. Orchid doesn't follow those, so it can't tell what ${shown} names, and it may reach the owner's credentials. Write the path from the folder the command runs in, or an absolute one.`);
+                    continue;
+                }
+                // Past a cap: still judged by its literal part, so a pattern aimed at a credential reads as one.
+                const unmatched = expandWord(dir, w, { match: false });
+                const aimed = "paths" in unmatched ? unmatched.paths.find((p) => judge(p) || (reach.whole && judge(everythingUnder(p)))) : undefined;
+                if (aimed !== undefined)
+                    found(globUnescape(aimed));
+                else
+                    found(shown, braceWords(w) === undefined ? "braces" : "glob");
+                continue;
+            }
+            for (const p of expanded.paths) {
+                const text = globUnescape(p);
+                // The command's own input or output: no file, and nothing under it.
+                if (standardStream(text))
+                    continue;
+                // A per-process link (round 16): an irregular form, refused with its own reason, not as a credential.
+                if (processPath(text, "read")) {
+                    found(`${text} (it ${PROCESS_WHY})`, "reach", `\`${shown}\` ${PROCESS_WHY}, so Orchid can't tell what it reads, and it may be the owner's credentials. Write the path from the folder the command runs in, or as an absolute path.`);
+                    continue;
+                }
+                if (judge(p))
+                    found(text);
+                if (reach.whole && judge(everythingUnder(p)))
+                    found(text);
+                if (reach.follows && (hasGlob(p) || isDirectory(text)))
+                    follows(text, reach);
+            }
         }
-        return undefined;
-    }, () => undefined, 0, (r, at) => {
-        const p = expandPath(at.dir, expandDirs(r.target.text));
-        if (p !== UNKNOWN)
-            hit ??= judge(p) ? p : undefined;
-        return undefined;
-    });
-    // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative
-    // path it cannot place), yet the agent named C:\Users\x, and a program handed the text as written
-    // (cmd, PowerShell) reads that file. So each drive path in the text is judged as written too (#180).
-    // The folder variables are expanded there first (`$APPDATA\orchid\env`, which Git Bash reads as `$APPDATAorchidenv`).
-    if (win)
-        for (const m of expandDirs(command).matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g))
-            hit ??= judge(m[0]) ? m[0] : undefined;
-    return hit;
+    };
+    const plain = { program: "", recursive: false, whole: false, follows: false };
+    /**
+     * What a runner hands the command it runs (writes.ts handed, round 22): each entry under its start
+     * folders, links included, which that command follows. So every link there is judged where it leads,
+     * on disk (real-path.ts linksUnder, real(), and its own text from its folder); folders Orchid can't
+     * tell, a walk past HANDED_CAP, and a folder another command of the line may change are refused.
+     */
+    const handedProblem = (name, words, srcs, dynamic, dirs) => {
+        const args = words.slice(1).map((text, k) => ({ text, source: srcs[k + 1], ...(dynamic[k + 1] ? { made: true } : {}) }));
+        const hands = handed(name, args);
+        if (hands === undefined)
+            return;
+        const run = `\`${current}\``;
+        const lost = (why) => found(`${current} (${why})`, "reach", `${run} hands the command it runs every file under its start folders, links included, which that command follows, and ${why}, so it may reach the owner's credentials. Name the files to read, or run it on a folder that holds fewer files.`);
+        if (typeof hands === "string") {
+            found(`${current} (${hands})`, "reach", `${run} hands the command it runs every file under its start folders, links included, and ${hands}, so it may reach the owner's credentials. Name the folders to search.`);
+            return;
+        }
+        for (const dir of dirs) {
+            if (dir === UNKNOWN) {
+                found(`${current} (in a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
+                continue;
+            }
+            for (const root of hands.roots) {
+                const expanded = expandWord(dir, expandDirs(root.source));
+                if (!("paths" in expanded)) {
+                    lost(`Orchid can't tell which folder \`${root.text}\` is`);
+                    continue;
+                }
+                for (const p of expanded.paths) {
+                    const top = globUnescape(p);
+                    // Round 23: a start folder that is a link is walked where it leads too (find -H, a trailing /, fd follow it).
+                    const real = tryReal(top);
+                    if (real === undefined) {
+                        lost(`${top} is a link Orchid can't follow`);
+                        continue;
+                    }
+                    const walk = handedWalk(top, real);
+                    if (typeof walk === "string") {
+                        lost(walk);
+                        continue;
+                    }
+                    // Round 25: what the judgment below depends on (the start folder, and every link the walk found and
+                    // where each leads) is pinned against the line's other commands and the runner's own writes alike.
+                    const moved = walk.depends.find((d) => {
+                        const on = view.at(d, true);
+                        return on.disturbed || on.linked;
+                    });
+                    if (moved !== undefined) {
+                        lost(`another command on this line may change ${moved} first`);
+                        continue;
+                    }
+                    // The runner's own commands (round 23): one that writes, links, moves or removes at, under or above
+                    // what the walk depended on, or somewhere Orchid can't place, makes the walk stale before the entries are handed on.
+                    const stale = hands.writes.find((w) => writeMeets(w, dir, walk.depends));
+                    if (stale !== undefined) {
+                        lost(`the command it runs writes ${stale.text}, which may change ${top} before its files are handed on`);
+                        continue;
+                    }
+                    for (const { link, to } of walk.links) {
+                        // A link to a folder outside the start folder (round 24): a command handed it reads that folder's links too,
+                        // which the walk doesn't see (`{}` as given is refused with more path after it: writes.ts HANDS).
+                        if (isDirectory(to[0]) && !within(to[0], real) && !within(to[0], top)) {
+                            lost(`${link} leads to the folder ${to[0]}, outside ${top}, whose links Orchid doesn't walk`);
+                            continue;
+                        }
+                        for (const t of to) {
+                            if (t !== undefined && (judge(globEscape(t)) || judge(everythingUnder(globEscape(t))))) {
+                                found(`${link} (it leads to ${t}, and ${run} hands it to the command it runs)`, "reach", `${run} hands the command it runs every file under ${top}, links included, and ${link} leads to ${t}, which holds or may reach the owner's credentials. Name the files to read.`);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    try {
+        // What the other commands of the line may do to the disk (round 15): the same reading as the hook's.
+        const line = new LineDisk(command, cwd, options).tracker();
+        walkCommands(command, cwd, (words, at, _depth, dynamic, _patterns, sources) => {
+            view = line.visit(at);
+            current = words.join(" ").slice(0, 80);
+            // Each word's glob source for the option reader: a word Orchid made (xargs' input) may be anything.
+            const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? w) ? "*" : (sources[k] ?? globEscape(w))));
+            const reach = reachOf(words, srcs);
+            const dirs = workingDirs(words, at.dir, srcs);
+            const skip = patternWords(words, srcs);
+            const name = programName(words[0] ?? "");
+            // cp's destination is written, not read: the links in it are not followed (round 11).
+            const dest = cpDestination(words, srcs);
+            const judgeAll = (source, k) => {
+                for (const dir of dirs)
+                    judgeWord(dir, source, k !== undefined && k === dest ? { ...reach, follows: false } : reach);
+            };
+            // bsdtar reads an archive as an mtree spec when it is one, whose entries name files to read.
+            const tar = name === "tar" ? " (`tar` may be bsdtar, as on macOS and Windows)" : "";
+            // A word bash may turn into one that starts with @ or - (round 11: `tar -cf o.tar *` with a file
+            // named @spec or -h there), before the words: its paths and folders do not say what it becomes.
+            // A word past the brace cap is refused as one below.
+            const over = words.some((w, k) => k > 0 && braceWords(srcs[k]) === undefined);
+            const option = over ? undefined : expandsToOption(words, srcs);
+            const list = reach.namesFrom;
+            if (over) {
+                // Refused below, with the brace cap's reason.
+            }
+            else if (list?.kind === "at" && !list.literal)
+                found(`${words[0]} ${list.what} (it may expand to a word that starts with @)`, "reach", atSentence(words[0], list.what, false, tar));
+            else if (option !== undefined)
+                found(`${words[0]} ${option} (it may expand to an option)`, "reach", expandAdvice(words[0], option, "option"));
+            let operands = false;
+            // A word that names another host (rsync's `host:path`) is read there, not here: refused or asked as remote, never judged as a path (remote.ts, #317).
+            const local = localPathWords(words, srcs);
+            for (const [k, word] of words.entries()) {
+                if (k === 0 || skip.has(k))
+                    continue;
+                const w = expandDirs(sources[k] ?? globEscape(word));
+                if (!operands && word === "--") {
+                    operands = true;
+                    continue;
+                }
+                if (!operands && /^-./.test(w)) {
+                    // An option: the value it carries, after `=` or attached to a short option, is judged like an operand.
+                    if (w.startsWith("--")) {
+                        if (w.includes("="))
+                            judgeAll(w.slice(w.indexOf("=") + 1));
+                    }
+                    else
+                        for (let j = 2; j < w.length; j++)
+                            judgeAll(w.slice(j));
+                    continue;
+                }
+                // An operand on another host is read there (an option word is judged above in every reading).
+                if (!local(word))
+                    continue;
+                judgeAll(w, k);
+                // `name=value` (make, dd if=...): the value too.
+                if (w.includes("=") && !/^[/~{]/.test(w))
+                    judgeAll(w.slice(w.indexOf("=") + 1));
+                // zip reads the patterns of an `@file` in a -i/-x list from that file; bsdtar (and `tar`, which
+                // may be bsdtar) reads the archive `@x` names: each is judged as the path after the @.
+                // A word bash may expand into one (`*`, `[@]x`, round 11) is refused instead: which path follows the @ is not known.
+                if (/^(zip|tar|bsdtar)$/.test(name) && mayStartWith(w, "@")) {
+                    if (!mayExpand(w))
+                        judgeAll(w.slice(1));
+                    else if (name === "zip")
+                        found(`${words[0]} ${word} (it may expand to a word that starts with @)`, "reach", atSentence(words[0], word, false, ""));
+                }
+            }
+            // Files an option's value names for it to read (an rsync merge rule's, #317 review): judged as paths.
+            for (const file of reach.reads ?? [])
+                judgeAll(globEscape(file));
+            // After the words, so a path a list or archive names (`@in/netrclink`) is what a refusal shows.
+            if (list?.kind === "list") {
+                found(`${words[0]} ${list.what} (it reads the names of the files it reads from a list Orchid cannot see: name the files on the command line)`, "reach", `\`${words[0]} ${list.what}\` reads the names of the files it reads from a list Orchid cannot see, so it may reach anything, including the owner's credentials: name the files on the command line.`);
+            }
+            else if (list?.kind === "at") {
+                found(`${words[0]} ${list.what} (bsdtar reads it as an archive, which may be an mtree spec naming files to read)`, "reach", atSentence(words[0], list.what, list.literal === true, tar));
+            }
+            else if (list) {
+                archive ??= {
+                    what: `${words[0]} ${list.what}`,
+                    kind: "archive",
+                    sentence: `\`${words[0]} ${list.what}\` needs the owner's yes: tar may read a list of names from the archive${tar}. bsdtar reads an archive that is an mtree spec as a list of files to read, which may be anywhere.`,
+                };
+            }
+            // A runner's `{}` (round 22): every entry under its start folders, which the command it runs follows.
+            handedProblem(name, words, srcs, dynamic, dirs);
+            // Files named inside option values and scripts (round 29): a table's file options (`grep -f k`,
+            // `--file=k`, `-fk`) and the files a sed script reads or writes (`1r k`, `w k`), each judged as a path.
+            for (const f of optionFiles(name, words.slice(1).map((text, k) => ({ text, source: srcs[k + 1] }))))
+                judgeAll(globEscape(f));
+            if (name === "sed") {
+                const sedArgs = words.slice(1).map((text, k) => ({ text, source: srcs[k + 1] }));
+                const reads = sedReads(sedArgs);
+                if (typeof reads === "string")
+                    found(`${current} (${reads})`, "reach", `\`${current}\`: ${reads}`);
+                else
+                    for (const f of [...reads, ...(sedScriptWritesOf(sedArgs) ?? [])])
+                        judgeAll(globEscape(f));
+            }
+            if (reach.unjudged)
+                unjudged ??= { what: reach.unjudged, kind: "option" };
+            // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
+            // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.
+            if (reach.recursive && !NEEDS_OPERANDS.has(name)) {
+                for (const dir of dirs) {
+                    if (dir === UNKNOWN)
+                        found(`${words[0]} (in a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
+                    else if (judge(everythingUnder(globEscape(dir))))
+                        found(dir);
+                    if (reach.follows)
+                        follows(dir === UNKNOWN ? "." : dir, reach);
+                }
+            }
+            return undefined;
+        }, () => undefined, 0, (r, at) => {
+            view = line.redirect();
+            current = `${r.op} ${r.target.text}`.slice(0, 80);
+            judgeWord(at.dir, expandDirs(r.target.source ?? r.target.text), plain);
+            return undefined;
+        }, undefined, options);
+        // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative
+        // path it cannot place), yet the agent named C:\Users\x, and a program handed the text as written
+        // (cmd, PowerShell) reads that file. So each drive path in the text is judged as written too (#180).
+        // The folder variables are expanded there first (`$APPDATA\orchid\env`, which Git Bash reads as `$APPDATAorchidenv`).
+        if (win)
+            for (const m of expandDirs(command).matchAll(/(?<![^\s'"=<>|;&(])[A-Za-z]:[\\/][^\s'"|;&<>()]*/g))
+                if (judge(m[0]))
+                    found(m[0]);
+    }
+    catch (err) {
+        // The design rule: a check that cannot read a command never lets it through, and never throws.
+        found(`the command (Orchid could not read it: ${err.message})`);
+    }
+    return hit ?? unjudged ?? archive;
+}
+/** pathHitInCommand's word or path, for the checks that only need to know whether there is one. */
+export function pathInCommand(command, cwd, judge, options = {}) {
+    const hit = pathHitInCommand(command, cwd, judge, options);
+    return hit?.kind === "option" || hit?.kind === "archive" ? undefined : hit?.what;
 }
 /** Why a write into writeDeniedPaths is refused: `hit` is the folder it falls in. */
 const WRITE_DENIED_REASON = (p, hit, env) => orchidStateDirs(env).includes(hit)
@@ -254,6 +877,81 @@ function reachable(context, config) {
     return [...project, context.worktree, context.cwd].filter((p) => !!p);
 }
 const READERS = READ_TOOLS;
+/**
+ * A Glob tool pattern as a glob source (src/shell/glob.ts), read wider than the tool reads it (#226
+ * round 7): `\\x` (an escape there) may be any one character, an extglob's `@( ) !( ) +( )` any
+ * text, and `$` is text. `[...]`, `*`, `?` and braces are as in bash.
+ */
+function toolPattern(pattern) {
+    let out = "";
+    for (let i = 0; i < pattern.length; i++) {
+        const c = pattern[i];
+        if (c === "\\" && process.platform !== "win32") {
+            out += "?";
+            i++;
+        }
+        else if ("()|!+@".includes(c))
+            out += "*";
+        else if (c === "$" || c === LIT)
+            out += LIT + c;
+        else
+            out += c;
+    }
+    return out;
+}
+/**
+ * What a reading tool reaches, as [what the agent wrote, the glob source judged] (#226). Read
+ * and LS name one path, literal whatever it holds (`e/[n]etrc` is that file); one written `~/x`
+ * is judged as the home folder's and as the folder named `~` in the working folder. Grep and Glob
+ * search a folder and everything under it (hidden folders too), so the folder (literal) is judged
+ * as the pattern `<folder>/*`: refused when it is a protected path, is inside one, or holds one.
+ * Glob's pattern is judged as well, from that folder or, when absolute, as it is (by its literal
+ * part, so `/**` holds every protected path, and by its matches on disk), each brace alternative
+ * on its own. Undefined for a pattern Orchid cannot judge (too many alternatives or matches).
+ */
+function readTargets(tool, input, cwd) {
+    const str = (v) => (typeof v === "string" && v !== "" ? v : undefined);
+    const home = (p) => p === "~" || p.startsWith("~/") || p.startsWith("~" + path.sep);
+    /** The literal paths a tool's path may be: as given from the working folder, and the home folder's when written `~/`. */
+    const places = (p) => (path.isAbsolute(p) ? [p] : home(p) ? [path.join(homedir(), p.slice(2)), cwd + path.sep + p] : [cwd + path.sep + p]);
+    if (tool === "Grep" || tool === "Glob") {
+        const given = str(input.path);
+        const roots = given ? places(given) : [cwd];
+        const out = roots.map((r) => [given ?? r, everythingUnder(globEscape(r))]);
+        const pattern = tool === "Glob" ? str(input.pattern) : undefined;
+        if (pattern) {
+            // Each brace alternative on its own (`{src,../../.ssh}/*`), from the root or as written when absolute,
+            // and its matches on disk too (#226 round 6), up to a `**`: the tool lists names and does not follow links.
+            // A pattern written `~/...` is read as the home folder's and as a folder named `~`.
+            const sources = [toolPattern(pattern), ...(pattern.startsWith("~") ? [LIT + toolPattern(pattern)] : [])];
+            for (const root of roots) {
+                for (const source of sources) {
+                    const alts = expandWord(root, source, { names: true });
+                    if ("paths" in alts)
+                        for (const alt of alts.paths)
+                            out.push([pattern, alt]);
+                    else {
+                        // Past a cap: still judged by its literal part first, so a pattern aimed at a credential reads as one.
+                        const unmatched = expandWord(root, source, { match: false });
+                        if ("paths" in unmatched)
+                            for (const alt of unmatched.paths)
+                                out.push([pattern, alt]);
+                        out.push([pattern, undefined]);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    const target = str(input.file_path) ?? str(input.path) ?? str(input.notebook_path);
+    return target ? places(target).map((t) => [target, globEscape(t)]) : [];
+}
+/** A name as a refusal shows it: a control character (a quoted \u0001 in a file name) written visibly, never raw. */
+const readable = (text) => text.replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** The refusal for a word or pattern that names more paths than Orchid checks: not a credential event, so it raises no alert. */
+const overReason = (shown, kind, what = readable(shown)) => kind === "braces"
+    ? `Orchid denied this: ${what} expands to more than ${BRACE_CAP} paths, more than Orchid checks; name the folders one by one, or use the Grep/Glob tool.`
+    : `Orchid denied this: the glob ${what} matches more than ${MATCH_CAP} entries (or reads more than ${DIR_CAP} folders, or one Orchid cannot list); name the folder or use the Grep/Glob tool.`;
 export function decidePermission(tool, input, context, config) {
     const worker = Boolean(context.agentId);
     const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
@@ -268,10 +966,23 @@ export function decidePermission(tool, input, context, config) {
     }
     // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
     if (READERS.has(tool)) {
-        const target = String(input.file_path ?? input.path ?? input.notebook_path ?? "");
-        const hit = target ? credentialPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, extraDeny, undefined, [], context.env, reachable(context, config)) : undefined;
-        if (hit)
-            return { allow: false, reason: `Orchid denied this: ${target} holds the owner's credentials (${hit}), which no agent reads.` };
+        const credential = credentialJudge(extraDeny, undefined, [], context.env, reachable(context, config));
+        let targets;
+        try {
+            targets = readTargets(tool, input, context.cwd ?? context.root ?? process.cwd());
+        }
+        catch (err) {
+            // Never throws (the design rule): what Orchid cannot read is refused.
+            return { allow: false, reason: `Orchid denied this: it could not read which paths this reaches (${err.message}), so it may reach the owner's credentials, which no agent reads.` };
+        }
+        for (const [target, judged] of targets) {
+            const hit = judged === undefined ? undefined : credential(judged);
+            if (hit)
+                return { allow: false, reason: `Orchid denied this: ${readable(target)} ${tool === "Grep" || tool === "Glob" ? "reaches" : "holds"} the owner's credentials (${readable(hit)}), which no agent reads.` };
+        }
+        const over = targets.find(([, judged]) => judged === undefined);
+        if (over)
+            return { allow: false, reason: overReason(over[0], braceWords(over[0]) === undefined ? "braces" : "glob") };
         // Other processes' environments hold their session keys and secrets: no read tool goes there.
         const proc = readToolProcessProblem(tool, input, context.cwd ?? context.root ?? process.cwd());
         if (proc)
@@ -315,48 +1026,115 @@ export function decidePermission(tool, input, context, config) {
     if (tool === "Agent" || tool === "Task") {
         return worker ? { allow: false, reason: "Workers do not spawn their own subagents." } : { allow: true };
     }
-    if (tool === "Bash") {
-        const command = String(input.command ?? "");
-        // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
-        const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
-        if (kind)
-            return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
-        const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
-        // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-        const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
-        if (verdict.ok)
-            return beyondPolicy(command, worker, context, config);
-        return {
-            allow: false,
-            reason: `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
-                `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs. ` +
-                `The human can add programs in orchid.config.json (${context.skill ? "skillBash, for the commands skills run, or " : ""}${worker ? "workerBash" : "orchestratorBash"}).`,
-        };
-    }
+    if (tool === "Bash")
+        return bashDecision(String(input.command ?? ""), context, config);
     return {
         allow: false,
         reason: `Orchid does not allow the ${tool} tool in supervised sessions. The human can allow it with allowedTools in orchid.config.json.`,
     };
 }
 /**
+ * What the owner is asked about a tar command that reads an archive (round 11): in plain words, with
+ * no tar jargon, since the owner may not know what an mtree spec is. `mode` is the tar option that
+ * reads it (`tar -x`, `bsdtar --list`, ...), and each mode says what it really risks (round 12, checked
+ * with bsdtar 3.8.8): unpacking a crafted archive copies the files it names into a folder the agent
+ * reads; listing one prints only the names written in it; appending or updating reads the archive only
+ * as tar (bsdtar refuses any other format there), and adds the files the command names, which Orchid
+ * judged. `place` is the folder the command runs in, the question's `In:` line.
+ */
+export const UNSEEN_ASK = (mode, place) => {
+    const option = mode.split(" ").at(-1) ?? "";
+    if (/^(-t|--list)$/.test(option)) {
+        return {
+            what: "lists the files in an archive",
+            risk: "prints the names of the files in an archive Orchid can't look inside",
+            recommend: "Allow",
+            why: "Listing copies nothing. On macOS and Windows tar can read a crafted archive as a list of other files, and then it prints only their names.",
+        };
+    }
+    if (/^(-r|-u|--append|--update)$/.test(option)) {
+        return {
+            what: /^(-u|--update)$/.test(option) ? "updates files in an archive" : "adds files to an archive",
+            risk: "adds the files it names to an archive Orchid can't look inside",
+            recommend: "Allow",
+            why: "Only the files named in the command go in, and Orchid checked them; the archive itself may hold anything already.",
+        };
+    }
+    return {
+        what: "unpacks an archive; on macOS and Windows, tar can treat a crafted archive as a list of files to copy",
+        risk: `may copy files from anywhere on this computer, such as your SSH keys, into ${place}, where the agent can read them`,
+        recommend: "Deny",
+        why: "Orchid can't see what the archive contains. Allow it only if you know where the archive came from.",
+    };
+};
+/**
  * What the shell policy allowed still passes two more checks: credential paths, destructive
  * commands (any mode) and, in restricted mode, the owner's yes for anything past the read-only list.
  */
-function beyondPolicy(command, worker, context, config) {
+/**
+ * What the credential check finds in a command (pathHitInCommand with the credential judge), from where
+ * it runs; and `named`, the first path the command names that IS a credential path or lies inside one
+ * (`~/.ssh/id_rsa`), as against one that only holds one (a folder above it, a drive root) or may reach one
+ * (a path Orchid can't resolve, a link it follows). Only a named one outranks the policy's reason (#317 review).
+ */
+function credentialHit(command, worker, context, config) {
     const place = (worker ? context.worktree : undefined) ?? context.root;
     const cwd = context.cwd ?? place ?? ".";
     const allowedRead = [path.join(homedir(), ".local", "share", "orchid", "app")];
     const extra = config.agentSandbox?.extraDenyRead ?? [];
+    // Every session starts without CDPATH, restricted ones too (src/supervisor/supervisor.ts; guarded by
+    // test/supervisor/session-env-cdpath.test.ts), and Claude Code's shell snapshot does not export it:
+    // a bare `cd src` is the folder src here in every mode (round 10). A command that names CDPATH is
+    // still read as maybe setting it (src/shell/walk.ts walkCommands).
+    const judge = credentialJudge(extra, undefined, allowedRead, context.env, reachable(context, config));
+    let named;
+    const secret = pathHitInCommand(command, cwd, (p) => {
+        const hit = judge(p);
+        const file = globUnescape(p);
+        // A hit that is the word itself is one Orchid could not resolve (judgeAgainst), unless the word is the credential
+        // path exactly, whose own files are judged that path too: only then does it name one.
+        const exact = hit === file && judge(globEscape(file + path.sep + "x")) === file;
+        if (hit !== undefined && named === undefined && (hit !== file || exact) && !hasGlob(p) && path.isAbsolute(file) && path.isAbsolute(hit) && within(file, hit))
+            named = file;
+        return hit;
+    });
+    return { secret, ...(named !== undefined ? { named } : {}) };
+}
+/** The refusal for a credential the command reaches (`what`: the word or path; `sentence`: a reason of its own). */
+function credentialRefusal(what, sentence) {
+    if (sentence)
+        return { allow: false, reason: `Orchid denied this command: ${readable(sentence)}` };
+    return { allow: false, reason: `Orchid denied this command: it names ${readable(what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
+}
+function beyondPolicy(command, worker, context, config) {
+    const place = (worker ? context.worktree : undefined) ?? context.root;
+    const cwd = context.cwd ?? place ?? ".";
     const reach = reachable(context, config);
-    const secret = pathInCommand(command, cwd, (p) => credentialPath(p, extra, undefined, allowedRead, context.env, reach));
-    if (secret)
-        return { allow: false, reason: `Orchid denied this command: it names ${secret}, which holds the owner's credentials. No agent reads them.` };
+    const { secret } = credentialHit(command, worker, context, config);
+    if (secret?.kind === "glob" || secret?.kind === "braces")
+        return { allow: false, reason: overReason(secret.what, secret.kind) };
+    if (secret?.kind === "reach")
+        return credentialRefusal(secret.what, secret.sentence);
     const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env, undefined, reach));
     if (denied)
-        return { allow: false, reason: WRITE_DENIED_REASON(denied, writeDeniedPath(denied, context.env, undefined, reach) ?? "", context.env) };
+        return { allow: false, reason: WRITE_DENIED_REASON(readable(denied), writeDeniedPath(denied, context.env, undefined, reach) ?? "", context.env) };
     const unplaced = unplacedInCommand(command, cwd);
     if (unplaced)
         return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
+    // An option of a configured program Orchid has not judged (#226 round 8): no credential event.
+    // Restricted mode asks the owner, after the checks that refuse outright; otherwise it is refused.
+    const unjudged = secret?.kind === "option" ? readable(secret.what) : undefined;
+    if (unjudged && !(context.restricted && place))
+        return { allow: false, reason: `Orchid denied this command: it uses ${unjudged}. Use the options Orchid knows for it, or another way.` };
+    // tar extracting, listing or adding to an archive (round 10, the owner's decision): the owner is asked, in every mode.
+    const archive = secret?.kind === "archive" ? secret : undefined;
+    const archiveAsk = () => place
+        ? {
+            allow: false,
+            reason: readable(archive.sentence),
+            ask: { kind: "unseen", command, ...UNSEEN_ASK(archive.what, cwd), place },
+        }
+        : { allow: false, reason: `Orchid denied this command: ${readable(archive.sentence)}` };
     if (context.root && context.state) {
         const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
         if (d?.class === "never")
@@ -373,7 +1151,7 @@ function beyondPolicy(command, worker, context, config) {
                     kind: "destructive",
                     command,
                     what: d.what,
-                    risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+                    risk: destructiveRisk(d.kind),
                     lost: d.lost,
                     recommend,
                     why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
@@ -386,6 +1164,25 @@ function beyondPolicy(command, worker, context, config) {
         const t = restrictedTier(command, { place, cwd, allow: config.agentSandbox?.restricted.allow ?? [], hookCommand: config.hookCommand });
         if (t.tier === "never")
             return { allow: false, reason: `Orchid denied this command: ${t.problem}` };
+        if (archive)
+            return archiveAsk();
+        if (unjudged) {
+            // The option as the command has it (`tar -I`), named in each line of the question.
+            const option = unjudged.replace(/ \(.*$/s, "");
+            return {
+                allow: false,
+                reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes: it uses ${unjudged}.`,
+                ask: {
+                    kind: "restricted",
+                    command,
+                    what: `uses ${option}`,
+                    risk: `uses ${option}, which Orchid hasn't checked and which may read files or run programs Orchid can't see`,
+                    recommend: "Deny",
+                    why: `Orchid can't tell what ${option} reads or runs.`,
+                    place,
+                },
+            };
+        }
         if (t.tier === "ask") {
             return {
                 allow: false,
@@ -394,5 +1191,103 @@ function beyondPolicy(command, worker, context, config) {
             };
         }
     }
+    if (archive)
+        return archiveAsk();
     return { allow: true };
+}
+/**
+ * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on
+ * it runs (find -exec, fd -x): the allowlist and the hook's checks (judgeBash), then credentials,
+ * protected paths, the options Orchid judges, the owner's asks (beyondPolicy). A runner's command is
+ * judged as a line of its own by this same function (runnerDecision), so it is never judged by less.
+ */
+function bashDecision(command, context, config) {
+    const worker = Boolean(context.agentId);
+    // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
+    const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
+    if (kind)
+        return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
+    const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
+    // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
+    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
+    // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data
+    // stream). One a word only holds or may reach (a drive root, a path Orchid can't resolve) keeps the policy's reason.
+    if (!verdict.ok) {
+        const { named } = credentialHit(command, worker, context, config);
+        return (named !== undefined ? credentialRefusal(named) : undefined) ?? {
+            allow: false,
+            reason: `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
+                `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs. ` +
+                `The human can add programs in orchid.config.json (${context.skill ? "skillBash, for the commands skills run, or " : ""}${worker ? "workerBash" : "orchestratorBash"}).`,
+        };
+    }
+    // A runner's commands first: one the owner would be asked about alone is refused, never asked about with the line.
+    return runnerDecision(command, context, config) ?? beyondPolicy(command, worker, context, config);
+}
+/**
+ * A word as shell text that bash reads back as the same word (runnerDecision): what the glob source marks
+ * literal, and any character bash would read as syntax, escaped; a glob, a brace or `~` left as written.
+ */
+function shellWord(source) {
+    let out = "";
+    for (let i = 0; i < source.length; i++) {
+        const c = source[i];
+        if (c === LIT) {
+            const next = source[++i];
+            if (next !== undefined)
+                out += `\\${next}`;
+        }
+        else
+            out += /[\w/.,:@%+=*?[\]{}~^!-]/.test(c) ? c : `\\${c}`;
+    }
+    return out === "" ? "''" : out;
+}
+/** The files sed writes, by the one table of writes (writes.ts WRITERS sed): for the callback's path judgment (round 29). */
+function sedScriptWritesOf(args) {
+    const w = programWrites("sed", args);
+    return typeof w === "string" ? undefined : w.map((x) => x.text);
+}
+/**
+ * Each command a runner on the line runs (find -exec, fd -x; writes.ts runnerCommands), judged by
+ * bashDecision as a line of its own (round 27), from the folder the runner runs in. One the owner would
+ * be asked about alone is refused: it runs once for each file found, and Orchid can't ask about each.
+ * Undefined when every one is allowed.
+ */
+function runnerDecision(command, context, config) {
+    const runs = [];
+    let why;
+    try {
+        walkCommands(command, context.cwd ?? context.root ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources) => {
+            const found = runnerCommands(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text) })));
+            if (found === undefined)
+                return undefined;
+            if (typeof found === "string")
+                why ??= found;
+            else if (dynamic.some(Boolean))
+                why ??= `\`${words[0]}\` runs a command with a word bash rewrites, which Orchid can't judge as a command of its own. Write the command out.`;
+            else
+                for (const run of found) {
+                    // Run from each found file's folder (round 28: -execdir, -okdir): a relative word names a place Orchid can't judge.
+                    const unplaced = run.cwd === "found" ? [{ text: run.program, source: globEscape(run.program) }, ...run.args].find((w, k, all) => foundFolderWord(run.program, w, k, all.slice(0, k)))?.text : undefined;
+                    if (unplaced !== undefined)
+                        why ??= `\`${words[0]}\` runs \`${run.program}\` from each found file's folder, which Orchid can't name before it runs, so \`${unplaced}\` may name any file there or above it. Use -exec instead, or write paths in full (absolute).`;
+                    runs.push({ text: [run.program, ...run.args.map((a) => shellWord(a.source))].map((w, k) => (k === 0 ? shellWord(globEscape(w)) : w)).join(" "), dir: at.dir });
+                }
+            return undefined;
+        }, () => undefined);
+    }
+    catch (err) {
+        why ??= `Orchid could not read the commands it runs (${err.message})`;
+    }
+    if (why)
+        return { allow: false, reason: `Orchid denied this command: ${why}` };
+    for (const run of runs) {
+        const d = bashDecision(run.text, { ...context, cwd: run.dir === UNKNOWN ? undefined : run.dir }, config);
+        if (d.allow)
+            continue;
+        if (d.ask)
+            return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\` once for each file it finds, and that command needs the owner's yes, which Orchid can't ask for each run. Run \`${run.text.slice(0, 120)}\` on its own, so the owner can be asked.` };
+        return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\`, which Orchid refuses on its own. ${d.reason}` };
+    }
+    return undefined;
 }

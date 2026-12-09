@@ -5,11 +5,26 @@ import { loadConfig } from "../../src/config.js";
 import { OWNER_ONLY } from "../../src/authority/owner-only.js";
 import { buildOrchestratorPrompt, mechanismRules } from "../../src/orchestrator/prompt.js";
 import { orchidRoot } from "../../src/update/update.js";
+import { workerPrompt } from "../../src/supervisor/workers.js";
+import type { Agent } from "../../src/ledger/ledger.js";
 import { git, tempRepo, testProject } from "../helpers.js";
 
 function prompt(repo: string): string {
   return buildOrchestratorPrompt(testProject(repo), loadConfig(repo));
 }
+
+describe("the orchestrator prompt teaches the shell forms Orchid allows (#226 round 12)", () => {
+  it("tells each worker session the same glob advice (#226 round 12)", () => {
+    const agent = { id: "w1", worktree_path: "/w", task_id: null, stream_id: null } as unknown as Agent;
+    const text = workerPrompt({ brief: "Build." } as Parameters<typeof workerPrompt>[0], agent, "orchid");
+    expect(text).toContain("Write file globs as `./*`, not `*`, and put `--` before file names");
+  });
+
+  it("says to write ./* rather than *, and -- before file names", () => {
+    const text = prompt(tempRepo());
+    expect(text).toContain("Write file globs as `./*`, not `*`, and put `--` before file names");
+  });
+});
 
 describe("the orchestrator prompt teaches how streams land", () => {
   it("AC1: where PRs are required, streams land through stream pr and stream merge", () => {

@@ -127,7 +127,7 @@ export function preMergeHold(ledger, root, config, stream, pr) {
         // A project whose map at the base names no before-merge area has no critical areas to speak of.
         const map = mapAt(root, pr.baseSha);
         const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
-        return `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}`;
+        return { kind: "setup", text: `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
     }
     if (!touched.areas.length)
         return undefined;
@@ -143,8 +143,8 @@ export function preMergeHold(ledger, root, config, stream, pr) {
     }
     const tell = ledger.getSetting(toldKey) === String(rounds) ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look.` : "";
     if (r.status === "pending")
-        return `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}`;
+        return { kind: "review-pending", text: `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}` };
     if (r.verdict === "issues")
-        return `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}`;
+        return { kind: "findings", text: `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}` };
     return undefined;
 }

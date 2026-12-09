@@ -33,8 +33,8 @@ const ADVISORY: Record<string, string> = {
   "src/streams/rework.ts": "measures how much of a commit later work rewrote, a number in reports",
   "src/update/update.ts": "Orchid's own checkout's update notes; no agent writes that repository",
 };
-/** Files that name these subcommands without running them: readers of agents' words, CLI command names, and the hardening itself. */
-const NOT_READERS = new Set(["src/authority/git-line.ts", "src/authority/bash.ts", "src/supervisor/restricted.ts", "src/git/daemon-git.ts", "src/cli/app.ts", "src/cli/direction.ts"]);
+/** Files that name these subcommands without running them: readers of agents' words (bash.ts, permissions.ts gitReadsTree), CLI command names, and the hardening itself. */
+const NOT_READERS = new Set(["src/authority/git-line.ts", "src/authority/bash.ts", "src/supervisor/restricted.ts", "src/git/daemon-git.ts", "src/cli/app.ts", "src/cli/direction.ts", "src/supervisor/permissions.ts"]);
 
 const files = (rel: string): string[] => {
   const full = path.join(ROOT, rel);

@@ -124,7 +124,7 @@ describe("a line that runs git takes only literal words and plain commands (#164
     "let n=1; git status",
     "IFS= read -r f; git add f",
     'while IFS= read -r f; do git add "$f"; done',
-    "find . -exec git add {} \;",
+    "find . -exec git add {} \\;",
     "find . -name x; git status",
     "timeout 5 git status",
     "env foo=1 git status",
@@ -201,7 +201,6 @@ describe("a line that runs git takes only literal words and plain commands (#164
       "hash -r; ls",
       "source ./env.sh; npm test",
       "eval echo hi",
-      "f() { echo hi; }; f",
       "function f { echo hi; }; f",
       "LD_LIBRARY_PATH=. ./a.out",
       "IFS=, read -r a b <<< x",
@@ -218,6 +217,8 @@ describe("a line that runs git takes only literal words and plain commands (#164
       'case "$1" in a) echo a;; *) echo other;; esac',
     ];
     for (const command of kept) expect(sh("worker", command), command).toBeUndefined();
+    // A line Orchid cannot read may write anything: refused as the permission callback refuses it (#226 round 13).
+    expect(sh("worker", "f() { echo hi; }; f")).toMatch(/could not read it \(\( inside a command\)/);
   });
 
   it("reads case … esac and env --chdir, so the commands in them are judged", () => {

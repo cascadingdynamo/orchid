@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
-import { ACTORS, actorHeld, enterIdle, idleState, isPaused, leaveIdle, ownerSpendFreely, ownerSpendPaced, ROADMAP_DONE, setPaused, spendFreelyText, switchKey } from "../actors/index.js";
+import { ACTORS, actorHeld, enterIdle, idleStatus, isPaused, ownerLeaveIdle, ownerSpendFreely, ownerSpendPaced, setPaused, spendFreelyText, switchKey } from "../actors/index.js";
 import { usageBudget } from "../streams/usage.js";
 import { modeLine, usageLines } from "../streams/usage-hold.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
@@ -20,8 +20,12 @@ export function registerActorCommands(program, ctx) {
         const p = ctx.open();
         const s = (state ?? "on").toLowerCase();
         if (s === "status") {
-            const idle = idleState(p.ledger);
-            deps.out(idle ? `Idle since ${idle.since}, turned on by ${idle.by}${idle.by === ROADMAP_DONE ? " (bug and security fixes still run)" : ""}.` : "Not idle.");
+            // The reason and the next change come from the one formatter every status display uses (#415).
+            const st = idleStatus(p.ledger, loadConfig(p.paths.root));
+            if (st.state === "maintenance")
+                deps.out(`Maintenance since ${st.idle.since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. \`orchid idle off\` starts development again.`);
+            else
+                deps.out(st.line ?? (st.idle ? `Idle since ${st.idle.since}, turned on by ${st.idle.by}.` : "Not idle."));
             return;
         }
         if (s !== "on" && s !== "off")
@@ -30,7 +34,7 @@ export function registerActorCommands(program, ctx) {
         if (s === "on")
             deps.out(enterIdle(p.ledger, who()) ? "Idle: no new development; running work finishes. `orchid idle off` resumes." : "Already idle.");
         else
-            deps.out(leaveIdle(p.ledger, who()) ? "Idle is off; development continues." : "Not idle.");
+            deps.out(ownerLeaveIdle(p.ledger, who(), loadConfig(p.paths.root)) ? "Idle is off; development continues." : "Not idle.");
     });
     // The same stored pause as /orchid pause and /orchid resume (#120). Run from Discord's Run in the
     // daemon's process, the supervisor follows it at once (daemon.ts); with no daemon, at the next start.

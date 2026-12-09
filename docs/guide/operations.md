@@ -101,6 +101,45 @@ pace, so 1 stream, fix lane only. To use more before the reset, run orchid usage
 free-until-reset or set usage.mode to "off".` The orchestrator reads it from `orchid next` and
 passes it on when nothing can start.
 
+### Finish before starting
+
+Usage pacing slows work when the account runs low. Integration pressure slows only the new work
+that would make a backlog of Orchid's own unmerged PRs worse. It is a separate input to stream
+opening and `orchid next`, never fix-only mode, and no lane is exempt from it: more bug-fix
+streams can worsen a backlog too.
+
+- **What counts.** Each pass, the land pass records why each of Orchid's PRs waits, by kind.
+  Only waits Orchid can act on count: changes requested, open review findings, failed CI, a PR
+  behind its branch, and fix rounds under way. Waits on a CI runner, a running check, the blind
+  review or the owner are shown, but never slow new starts by themselves. A wait on others that
+  lasts longer than 9 in 10 of this project's own landings counts too, because unmerged work
+  piles up and can conflict. Other people's PRs are never counted: only Orchid's own streams.
+- **Work that overlaps waits.** While any of Orchid's PRs is stuck, a new stream whose plan
+  changes files that PR changes or works in, or whose task depends on a task in it, waits for it
+  to land. Independent work still starts. Critical work keeps its exception.
+- **A floor for fix rounds.** When more PRs are stuck than this project normally has waiting at
+  once, a slot is kept for each fix round they need (critical work is never held by it), and
+  `orchid next` continues streams with an open PR before others. The norm is the project's own landing rate times its median time to
+  land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
+  a fixed count.
+- **Other projects on the account.** A backlogged project wants only work that does not worsen
+  its backlog, and its share falls with how far past its norm it is. The slots it leaves go to
+  other projects, except its fix-round floor, which no project's new work takes. The floor is never
+  more than the project could run itself, nor more than its fair share of the account leaves, so
+  one backlogged project can't starve the others. Both come back as its PRs land.
+- **Old records don't hold work.** The land pass refreshes each PR's wait every pass. A record it
+  has not refreshed for 3 passes (landing off, or the pass failing) is ignored, and a closed PR's
+  record is cleared.
+- **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
+
+`orchid status`, `orchid next` and the Discord board say it in one sentence, for example:
+`Finishing first: 3 of Orchid's PRs are stuck, and this project usually has about 2 PRs waiting,
+so new work in their files waits and 2 slots are kept to fix them. Other work still starts.`
+A refused open names the PR and the file:
+`O1 waits for PR #11 (parser) to land: both change src/parser/lexer.ts`. `orchid stream list` and
+the Discord board show a finished stream's wait as "waiting on CI capacity" apart from "waiting on
+review", "waiting on review fixes" and "CI failed".
+
 ### Readings that are old or left over
 
 The stream cap comes from the last reading Claude Code gave for each window. While nothing
@@ -150,12 +189,24 @@ The supervisor answers each Bash call itself. Allowed, for the orchestrator and 
   project's, as in Claude Code; Orchid's and plugins' skills go by `<plugin>:<skill>` only. A skill runs from its Skill call until the orchestrator's
   turn ends, or for 10 minutes in a worker. Keep read-only programs out of these lists: listed,
   they lose the argument checks below.
-- Read-only programs, with the arguments that keep them read-only: grep, rg (not `--pre`),
-  head, tail, wc, cat, ls, find (not `-exec`, `-ok`, `-delete`, `-fprint`), diff, cmp, comm, jq,
+- Read-only programs, with the arguments that keep them read-only: grep (its common options
+  only), rg (not `--pre`, `-L`/`--follow`), head, tail, wc, cat, ls and du (not `-L`), find (its
+  tests, `-maxdepth`, `-prune` and `-print`/`-print0`/`-printf`/`-ls` only), diff, cmp, comm, jq,
   sort (ordering options only), uniq (one input), `sed` that only prints (`sed -n '1,80p' f`),
-  cut, tr, nl, column, stat, du, df, realpath, readlink, basename, dirname, pwd, which, echo,
-  printf. sort, uniq and sed take only the options known to be safe, spelled in full: GNU
-  tools accept any abbreviation (`--i` for `--in-place`), so anything unlisted is refused.
+  cut, tr, nl, column, stat, df, realpath, readlink, basename, dirname, pwd, which, echo,
+  printf. In Claude Code's Bash tool `grep` and `find` run its own ugrep and bfs (on Windows too),
+  so grep and find take only options that read the same there and in GNU's: no option that
+  follows links (`grep -R`/`-S`, `find -L`/`-follow`), runs or deletes (`find -exec`, `-delete`,
+  bfs's `-rm`), or writes (`find -fprint`, `-fls`). wc, du, sort and find don't take
+  `--files0-from`, whose list of files Orchid can't see. jq
+  takes only its common options (not `-L`/`--library-path`, `-f`/`--from-file` or `--run-tests`),
+  and its program can't use `import`, `include`, `modulemeta`, `env` or `$ENV`: a module path
+  reads any file, and the environment holds Orchid's. sort, uniq, sed and jq take only the options
+  known to be safe, spelled in full: GNU tools accept any abbreviation (`--i` for `--in-place`), so
+  anything unlisted is refused. sed's script is read command by command as sed reads it, and may
+  only print (`p`, `=`, `l`, `q`, `d`, `n`, `N`, and `s` without its `w` or `e` flag); a regex bracket
+  holding `/` is refused, since sed versions disagree on where that regex ends. awk is not
+  allowed: its program can read and write any file and run commands.
 - Chains of those with `&&`, `||` or `;` (`cd <dir> && git status && git log -3`), and pipes
   into read-only programs (`git log | head`, `grep -rn x src | sort | uniq -c`).
 - Output redirects to `/dev/null`, and, for a worker, into its own worktree.
@@ -165,7 +216,15 @@ expansions (put text in single quotes; put a script in a file in your worktree),
 groups, loops and background jobs, writes elsewhere, `rm` (use `orchid archive`), network
 tools (use WebFetch), and gh, glab or tea (use `orchid issues show <n>`, `orchid pr show <n>`
 and `orchid stream pr`). The shared shell reader (src/shell) reads every command; anything it
-cannot read is refused.
+cannot read is refused. A command that names your logins or Orchid's state is refused in every
+mode, a wildcard or brace word too when what comes before the wildcard may lead there
+(`cat ~/.ssh/id_*`, `cat {,~/.ssh/}id_rsa`) or when a path it matches on disk does (`cat in/*`
+when that folder holds a link to `~/.netrc`), a bare name after `cd` (`cd ~ && cat .netrc`) or after an
+option that moves the program (`git -C src diff ../../../.netrc /dev/null`), and grep or any
+recursive reader over a folder that holds them (`grep token ~`, `diff ~ x`; [Who may do
+what](authority.md)). grep's and rg's pattern is not a path (`grep -rn '~/' src` runs). diff
+compares the files a link in a folder leads to, so give it `--no-dereference` to compare
+folders.
 
 An agent's `orchid` command is carried out by the daemon, over the socket named in
 `ORCHID_DAEMON_SOCKET`, and only the project code it runs (`orchid run`, worktree setup, health
@@ -176,9 +235,9 @@ Edits are checked against one list of protected paths, by the supervisor and the
 hook alike: see [Who may do what](authority.md#files-no-agent-edits).
 
 Idle holds new workers the same way in both places: the supervisor's permission callback and the
-PreToolUse hook refuse an Agent spawn while Orchid is idle, except in the roadmap-done Idle, where
-a worker whose `[orchid:<id>]` tag names a fix task starts, and so does a fresh agent for a failed
-fix worker ([When the roadmap is done](actors.md#when-the-roadmap-is-done)).
+PreToolUse hook refuse an Agent spawn while Orchid is idle, except in Maintenance (the roadmap-done Idle), where
+a worker whose `[orchid:<id>]` tag names a reproduced bug or security task starts, and so does a fresh agent for a failed
+fix worker ([Maintenance](actors.md#maintenance-when-the-roadmap-is-done)).
 
 ## Skills
 

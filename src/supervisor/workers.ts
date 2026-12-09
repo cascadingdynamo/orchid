@@ -471,6 +471,8 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string): strin
     "",
     `Orchid started this Claude Code session for you alone${what ? ` (${what})` : ""}, in ${agent.worktree_path}.`,
     "Your sandbox writes only this folder, your own cache and your temp folder. Every `" + cmd + "` command you run acts as you.",
+    "Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
+    "matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it.",
     "Your final message ends your session and goes to the orchestrator as your result. If you started a command in the",
     "background, wait for it to finish before you write that message.",
   ].join("\n");

@@ -146,7 +146,9 @@ describe("the default program lists (#279)", () => {
     }
     for (const command of ["grep --filter=x:echo y a.md", "grep --pager=less x a.md", "ls -L .", "cat a.md", "jq . a.json"]) {
       for (const agentId of [undefined, "sub-1"]) {
-        expect(decidePermission("Bash", { command }, { skill: "s", agentId }, config), command).toEqual(decidePermission("Bash", { command }, { agentId }, config));
+        // The same verdict and reason; the list of what is allowed differs by what the skill adds (skillBash).
+        const verdict = (d: ReturnType<typeof decidePermission>) => ({ allow: d.allow, reason: d.allow ? "" : d.reason.replace(/ Allowed: [\s\S]*$/, "") });
+        expect(verdict(decidePermission("Bash", { command }, { skill: "s", agentId }, config)), command).toEqual(verdict(decidePermission("Bash", { command }, { agentId }, config)));
       }
     }
     // Plain reads still work for every agent, through the read-only list.

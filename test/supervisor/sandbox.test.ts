@@ -8,7 +8,8 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { MODE_SETTING } from "../../src/supervisor/sandboxing.js";
 
 import { applyUndo } from "../../src/authority/index.js";
-import { addWorktree, git, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, git, onCleanup, SANDBOX_HOST, shq, tempDir, tempRepo, testProject } from "../helpers.js";
+import { accountFromEnv } from "../../src/streams/account.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 function setup(config: Partial<OrchidConfig> = {}, supported = true) {
@@ -316,6 +317,40 @@ describe("the agent sandbox in the supervisor", () => {
     expect((await ask("Bash", { command: "cat ~/.config/gh/hosts.yml" }, {})).allow).toBe(false);
     expect((await ask("Bash", { command: "git status", dangerouslyDisableSandbox: true }, {})).allow).toBe(false);
     await t.supervisor.stop();
+  });
+
+  it("hides the files its own environment names, not only this process's, in the sandbox and every check (#221, #226)", async () => {
+    // ORCHID_ACCOUNT_DB and ORCHID_JOBS_DB set for this supervisor only (options.env), not in process.env.
+    const dir = tempDir();
+    const db = path.join(dir, "acct", "account.db");
+    const jobs = path.join(dir, "q", "jobs.db");
+    expect(process.env.ORCHID_ACCOUNT_DB).not.toBe(db);
+    // The supervisors share one handle on it (accountFromEnv), closed after the test.
+    onCleanup(() => accountFromEnv({ ORCHID_ACCOUNT_DB: db })?.close());
+    for (const supported of [true, false]) {
+      const repo = tempRepo();
+      const project = testProject(repo);
+      const runner = new FakeSessionRunner();
+      runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "no bwrap" };
+      const config = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: supported } };
+      const sup = testSupervisor({ project, config, runner, restartDelayMs: 5, idleCheckMs: 50, env: { ORCHID_ACCOUNT_DB: db, ORCHID_JOBS_DB: jobs } });
+      await sup.start();
+      const s = runner.current!;
+      if (supported) expect(s.options.sandbox!.filesystem.denyRead).toEqual(expect.arrayContaining([db, `${db}-wal`, jobs, path.join(dir, "q", "update.json")]));
+      else expect(project.ledger.getSetting(MODE_SETTING)).toBe("restricted");
+      const wt = addWorktree(repo, "w1");
+      project.ledger.registerAgent({ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt });
+      const ask = s.options.canUseTool!;
+      for (const ctx of [{}, { agentId: "sub-1" }]) {
+        const what = `${supported ? "sandboxed" : "restricted"} ${JSON.stringify(ctx)}`;
+        expect((await ask("Read", { file_path: db }, ctx)).allow, what).toBe(false);
+        expect((await ask("Read", { file_path: path.join(dir, "q", "daemon.json") }, ctx)).allow, what).toBe(false);
+        expect((await ask("Grep", { pattern: "x", path: dir }, ctx)).allow, what).toBe(false);
+        expect((await ask("Bash", { command: `cat ${jobs}` }, ctx)).allow, what).toBe(false);
+        expect((await ask("Bash", { command: `cat ${shq(path.join(dir, "acct"))}/*` }, ctx)).allow, what).toBe(false);
+      }
+      await sup.stop();
+    }
   });
 
   it("keeps the restricted badge text in one place", () => {

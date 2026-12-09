@@ -13,6 +13,7 @@ import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStream
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
+import { clearWait, recordWait, type Wait, type WaitKind } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
 
 /**
@@ -46,7 +47,7 @@ const approvalKey = (stream: string) => `land.approval:${stream}`;
  * asked once per head commit (a new push needs a new yes), naming what departed. Undefined when
  * approved, else the reason the merge waits, with the question it waits on.
  */
-export function ownerHold(ledger: Ledger, checks: ProjectChecks, stream: string, pr: { number: number; url: string; headSha: string; base: string }, risky: Task[]): { hold?: string; question?: number } {
+export function ownerHold(ledger: Ledger, checks: ProjectChecks, stream: string, pr: { number: number; url: string; headSha: string; base: string }, risky: Task[]): { hold?: string; question?: number; kind?: WaitKind } {
   const departed = risky.flatMap((t) => planDeparture(ledger, checks, t) ?? []);
   if (!departed.length) {
     if (ledger.getSetting(approvalKey(stream)) !== JSON.stringify({ covered: pr.headSha })) {
@@ -73,12 +74,13 @@ export function ownerHold(ledger: Ledger, checks: ProjectChecks, stream: string,
     });
     ledger.setSetting(approvalKey(stream), JSON.stringify({ question: q.id, sha: pr.headSha }));
     ledger.logEvent("stream.land_asked", { stream, pr: pr.number, question: q.id }, "supervisor");
-    return { hold: `It has high-risk work, so it waits for the owner's yes (question #${q.id}).`, question: q.id };
+    return { hold: `It has high-risk work, so it waits for the owner's yes (question #${q.id}).`, question: q.id, kind: "owner" };
   }
   const q = consumeAnswer(ledger, saved.question);
   if (isYes(q)) return {};
-  if (!q || q.status === "open") return { hold: `It has high-risk work and waits for the owner's yes (question #${saved.question}).`, question: saved.question };
-  return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.` };
+  if (!q || q.status === "open") return { hold: `It has high-risk work and waits for the owner's yes (question #${saved.question}).`, question: saved.question, kind: "owner" };
+  // A no is the owner asking for changes: Orchid can act on it with a new push.
+  return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.`, kind: "changes" };
 }
 
 
@@ -164,9 +166,9 @@ const protectedKey = (stream: string) => `land.protected:${stream}`;
  * said yes, else why the merge waits. When its changed files can't be known it waits, with no
  * question, and says why (#293).
  */
-export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): { hold?: string; question?: number } {
+export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): { hold?: string; question?: number; kind?: WaitKind } {
   const found = protectedFilesChanged(root, config, pr.headSha, pr.baseSha);
-  if (found.problem) return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits. ${found.fix ?? REFETCH}` };
+  if (found.problem) return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits. ${found.fix ?? REFETCH}`, kind: "setup" };
   if (!found.files.length) return {};
   let saved: { question: number; pr: number; digest: string } | undefined;
   try {
@@ -187,12 +189,12 @@ export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig
     });
     ledger.setSetting(protectedKey(stream), JSON.stringify({ question: q.id, pr: pr.number, digest: found.digest }));
     ledger.logEvent("stream.protected_held", { stream, pr: pr.number, files: found.files.map((f) => f.path), question: q.id }, "supervisor");
-    return { hold: `It changes protected files (${list}), so it waits for the owner's yes (question #${q.id}).`, question: q.id };
+    return { hold: `It changes protected files (${list}), so it waits for the owner's yes (question #${q.id}).`, question: q.id, kind: "owner" };
   }
   const q = consumeAnswer(ledger, saved.question);
   if (isYes(q)) return {};
-  if (!q || q.status === "open") return { hold: `It changes protected files (${list}) and waits for the owner's yes (question #${saved.question}).`, question: saved.question };
-  return { hold: `The owner said no to landing its changes to protected files (${list}) (question #${saved.question}). Take them out of the branch.` };
+  if (!q || q.status === "open") return { hold: `It changes protected files (${list}) and waits for the owner's yes (question #${saved.question}).`, question: saved.question, kind: "owner" };
+  return { hold: `The owner said no to landing its changes to protected files (${list}) (question #${saved.question}). Take them out of the branch.`, kind: "changes" };
 }
 
 /** Mark the stream merged and do what follows: free waiters, fetch main, clean up its branch. */
@@ -220,7 +222,7 @@ export async function finishMerge(env: LandEnv, stream: string): Promise<string[
  */
 export async function landStream(env: LandEnv, stream: string, o: { owner?: boolean } = {}): Promise<LandOutcome> {
   const spike = spikeNeverLands(env.ledger, stream);
-  if (spike) return { merged: false, problems: [spike], warnings: [], after: [] };
+  if (spike) return { merged: false, problems: [spike], waits: [{ kind: "setup", text: spike }], warnings: [], after: [] };
   const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
   let asked: number | undefined;
   const r = await mergeStreamPr(env, stream, (pr) => {
@@ -230,13 +232,13 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
       const guarded = protectedHold(env.ledger, env.root, env.config, stream, pr);
       if (guarded.hold) {
         asked = guarded.question;
-        return guarded.hold;
+        return { kind: guarded.kind ?? "setup", text: guarded.hold };
       }
     }
     if (!risky.length) return undefined;
     const held = ownerHold(env.ledger, env.config, stream, pr, risky);
     asked = held.question;
-    return held.hold;
+    return held.hold ? { kind: held.kind ?? "owner", text: held.hold } : undefined;
   });
   const out: LandOutcome = { ...r, warnings: r.warnings, asked, after: [] };
   if (!r.merged) return out;
@@ -250,6 +252,8 @@ export interface LandReport {
   action: "merged" | "opened" | "waiting";
   pr?: number;
   lines: string[];
+  /** Why it waits, by kind (#319). */
+  waits?: Wait[];
 }
 
 /**
@@ -279,12 +283,17 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
       }
       if (modeBadge(ledger)) {
         // Restricted mode (no OS sandbox): nothing merges without the owner's yes (docs/guide/sandbox.md).
-        report = { stream: s.id, action: "waiting", pr: pr.number, lines: [`${UNSANDBOXED_BADGE}: PR #${pr.number} merges only when you say so (orchid stream merge ${s.id}).`] };
+        const line = `${UNSANDBOXED_BADGE}: PR #${pr.number} merges only when you say so (orchid stream merge ${s.id}).`;
+        report = { stream: s.id, action: "waiting", pr: pr.number, lines: [line], waits: [{ kind: "owner", text: line }] };
+        recordWait(ledger, env, s.id, pr, report.waits!);
       } else {
         const r = await landStream(env, s.id);
         report = r.merged
           ? { stream: s.id, action: "merged", pr: r.pr?.number, lines: [`Merged PR #${r.pr?.number} for ${s.id} into ${baseOf(config)}.`, ...r.after] }
-          : { stream: s.id, action: "waiting", pr: r.pr?.number, lines: r.problems };
+          : { stream: s.id, action: "waiting", pr: r.pr?.number, lines: r.problems, waits: r.waits };
+        // What integration pressure reads (pressure.ts): why this PR waits, by kind, every pass.
+        // A closed PR holds nothing: only an open one's wait counts.
+        if (!r.merged && r.pr) (r.pr.state === "open" ? recordWait(ledger, env, s.id, r.pr, r.waits) : clearWait(ledger, s.id));
       }
     } catch (err) {
       report = { stream: s.id, action: "waiting", lines: [(err as Error).message.split(LINE_BREAK)[0]!] };

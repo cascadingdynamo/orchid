@@ -1,0 +1,225 @@
+import { awaitingMerge, holdsSlot, ownsPath, planFiles, streamArea } from "./next.js";
+import { changedAgainstBase, unknownChanges } from "./pre-merge.js";
+import { savedPr } from "./work-state.js";
+/**
+ * Finish before starting (#319): integration pressure. When more of Orchid's own PRs are stuck
+ * than this project normally has waiting, finishing them comes first, and new work that would add
+ * to the jam (it changes the same files, or depends on the stuck work) waits. Independent work still
+ * starts, and nothing here is a fixed PR limit: the norm is measured from the project's own landings.
+ *
+ * The one owner of the signal. The land pass records why each PR waits (recordWait); canOpen,
+ * `orchid next`, the account claim and status read it only through integrationPressure, blockedBy,
+ * pressureLines and waitLabel. Nothing else reads a `land.wait:` setting.
+ *
+ * What counts is only what Orchid can act on: review fixes, open findings, failed CI, a PR behind
+ * its branch, and fix rounds already under way. Waits on CI runners, reviewers or the owner are
+ * shown but never slow new starts by themselves; one that lasts longer than 9 in 10 of this
+ * project's landings counts as risk, because unmerged work piles up and can conflict. Other
+ * people's PRs are never read: only the ledger's own streams and events.
+ */
+/** Why a PR does not merge yet, as one kind; the text is what the land pass says about it. */
+export const WAIT_KINDS = [
+    // Orchid can act on these now.
+    "changes", // a reviewer asked for changes, or review threads are open
+    "findings", // review warnings or a blind review's findings with no fix yet
+    "ci-failed", // a required check failed
+    "stale-head", // the PR is not at the branch's head
+    "tasks", // the stream has unfinished tasks (a fix round under way)
+    // Outside Orchid's own work: shown, never a reason to slow new starts by themselves.
+    "ci-queued", // required checks wait for a CI runner, or have not reported yet
+    "ci-running", // required checks are running
+    "review-pending", // the blind review before merge has not reported
+    "owner", // the owner's yes
+    // Orchid sorts these out on its own next pass (no PR yet, links, the base can't be read).
+    "setup",
+];
+const ACTIONABLE = new Set(["changes", "findings", "ci-failed", "stale-head", "tasks"]);
+const EXTERNAL = new Set(["ci-queued", "ci-running", "review-pending", "owner"]);
+export const isActionable = (k) => ACTIONABLE.has(k);
+const waitKey = (stream) => `land.wait:${stream}`;
+function readWait(ledger, stream, now = Date.now()) {
+    try {
+        const v = JSON.parse(ledger.getSetting(waitKey(stream)) ?? "null");
+        if (!v || typeof v.pr !== "number" || !Array.isArray(v.kinds))
+            return undefined;
+        const seen = Date.parse(v.seen ?? "");
+        if (now !== undefined && !(now - seen <= STALE_PASSES * LAND_PASS_MS))
+            return undefined;
+        return { ...v, files: Array.isArray(v.files) ? v.files : [] };
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Record why the stream's PR waits, from the land pass. The `*Since` times stay while their class
+ * of wait lasts on the same head and start again on a new head; the changed files are read from git
+ * once per head (`files` given, as in tests, skips git).
+ */
+export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files) {
+    // Any age: a PR that waited while no pass ran has still waited since then.
+    const old = readWait(ledger, stream, undefined);
+    const head = pr.headSha ?? "";
+    const same = old && old.pr === pr.number && old.head === head;
+    const kinds = [...new Set(waits.map((w) => w.kind))];
+    const at = new Date(now).toISOString();
+    const actionable = kinds.some(isActionable);
+    const external = !actionable && kinds.some((k) => EXTERNAL.has(k));
+    let changed = files ?? (same ? old.files : undefined);
+    if (!changed) {
+        const c = head ? changedAgainstBase(o.root, o.config, head) : undefined;
+        changed = c && !unknownChanges(o.config, head, c) ? c.names : [];
+    }
+    const rec = {
+        pr: pr.number,
+        head,
+        kinds,
+        actionableSince: actionable ? (same && old.actionableSince) || at : undefined,
+        externalSince: external ? (same && old.externalSince) || at : undefined,
+        files: changed,
+        seen: at,
+    };
+    ledger.setSetting(waitKey(stream), JSON.stringify(rec));
+}
+/**
+ * The land pass refreshes a record on every pass (every LAND_PASS_MS). One not refreshed for
+ * STALE_PASSES passes is from a pass that no longer runs (landing turned off, the pass failing)
+ * and is ignored, so an old wait never holds work forever.
+ */
+export const LAND_PASS_MS = 5 * 60_000;
+const STALE_PASSES = 3;
+/** A merged, dropped or closed PR's stream waits on nothing. */
+export function clearWait(ledger, stream) {
+    ledger.setSetting(waitKey(stream), undefined);
+}
+/** The landings history counts; fewer than this and there is no norm to compare with yet. */
+const MIN_LANDINGS = 3;
+const WINDOW = 20;
+function quantile(sorted, q) {
+    return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))];
+}
+export function landingHistory(ledger, config) {
+    const opened = new Map();
+    const pairs = [];
+    const events = [...ledger.listEvents({ kind: "stream.pr_opened", limit: 5000 }), ...ledger.listEvents({ kind: "stream.pr_merged", limit: 5000 })].sort((a, b) => a.id - b.id);
+    for (const e of events) {
+        const stream = typeof e.payload.stream === "string" ? e.payload.stream : undefined;
+        if (!stream)
+            continue;
+        const at = Date.parse(e.ts);
+        if (e.kind === "stream.pr_opened") {
+            if (!opened.has(stream))
+                opened.set(stream, at);
+        }
+        else if (opened.has(stream)) {
+            pairs.push({ open: opened.get(stream), merged: at });
+            opened.delete(stream);
+        }
+    }
+    const last = pairs.slice(-WINDOW);
+    const fallback = Math.max(1, Math.ceil(config.maxStreams / 2));
+    if (last.length < MIN_LANDINGS)
+        return { landings: last.length, baseline: fallback };
+    const times = last.map((p) => p.merged - p.open).sort((a, b) => a - b);
+    const medianMs = quantile(times, 0.5);
+    const span = Math.max(...last.map((p) => p.merged)) - Math.min(...last.map((p) => p.open));
+    const rate = span > 0 ? last.length / span : 0;
+    return { landings: last.length, medianMs, p90Ms: quantile(times, 0.9), baseline: Math.max(1, rate * medianMs) };
+}
+const LIVE = new Set(["open", "review"]);
+/** Integration pressure now, from the ledger alone: this project's own streams and events. */
+export function integrationPressure(ledger, config, now = Date.now()) {
+    const history = landingHistory(ledger, config);
+    const stuck = [];
+    const external = [];
+    for (const s of ledger.listStreams()) {
+        if (!LIVE.has(s.status))
+            continue;
+        const pr = savedPr(ledger, s.id);
+        if (!pr)
+            continue;
+        const rec = readWait(ledger, s.id, now);
+        const known = rec && rec.pr === pr.number ? rec : undefined;
+        const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [] };
+        if (holdsSlot(ledger, s)) {
+            stuck.push({ ...base, state: "fixing", since: known?.actionableSince });
+            continue;
+        }
+        if (!known || !awaitingMerge(ledger, s))
+            continue;
+        if (known.kinds.some(isActionable))
+            stuck.push({ ...base, state: "actionable", since: known.actionableSince });
+        else if (known.externalSince) {
+            const waited = now - Date.parse(known.externalSince);
+            const prolonged = history.p90Ms !== undefined && waited > history.p90Ms;
+            (prolonged ? stuck : external).push({ ...base, state: prolonged ? "prolonged" : "external", since: known.externalSince });
+        }
+    }
+    return { on: stuck.length > history.baseline, stuck, external, history, finishingNeeded: stuck.filter((w) => w.state === "actionable").length };
+}
+/**
+ * Why `task` would worsen the jam: it changes files a stuck PR changes or works in, or it depends on
+ * a task in one. Undefined when it is independent. Critical work is never held here (canOpen's
+ * exception), and a task with no plan files is judged by its dependencies alone.
+ */
+export function blockedBy(ledger, task, p) {
+    if (!p.stuck.length || task.severity === "critical")
+        return undefined;
+    const files = planFiles(task);
+    for (const w of p.stuck) {
+        if (task.stream_id === w.stream)
+            continue;
+        const pr = w.pr ? `PR #${w.pr} (${w.stream})` : `stream ${w.stream}`;
+        const dep = task.depends_on.find((id) => ledger.getTask(id)?.stream_id === w.stream);
+        if (dep)
+            return `${task.id} waits for ${pr} to land: it depends on ${dep}, which is in that PR`;
+        const s = ledger.getStream(w.stream);
+        const area = [...(s ? streamArea(ledger, s) : []), ...w.files];
+        const shared = files.find((f) => ownsPath(area, f) || w.files.some((x) => ownsPath([f], x)));
+        if (shared)
+            return `${task.id} waits for ${pr} to land: both change ${shared}`;
+    }
+    return undefined;
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/** The norm in plain words: "about 2 PRs waiting". */
+const usual = (b) => plural(Math.max(1, Math.round(b)), "PR", "PRs");
+/** The status lines about integration pressure: at most one sentence each for stuck and outside waits. */
+export function pressureLines(p) {
+    const out = [];
+    const n = p.stuck.length;
+    if (p.on) {
+        out.push(`Finishing first: ${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck, and this project usually has about ${usual(p.history.baseline)} waiting, so new work in their files waits${p.finishingNeeded ? ` and ${plural(p.finishingNeeded, "slot is", "slots are")} kept to fix them` : ""}. Other work still starts.`);
+    }
+    else if (n) {
+        out.push(`${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes or a long wait, so new work in ${n === 1 ? "its files waits until it lands" : "their files waits until they land"}; other work still starts.`);
+    }
+    const ci = p.external.filter((w) => w.kinds.includes("ci-queued")).length;
+    if (p.external.length) {
+        out.push(`${plural(p.external.length, "of Orchid's PRs waits", "of Orchid's PRs wait")} only on others${ci ? ` (${ci} for a CI runner)` : ""}; that does not hold new work.`);
+    }
+    return out;
+}
+/** Why a new stream can't take the free slots: they are kept for fix rounds on stuck PRs. */
+export function floorReason(p, free) {
+    return `${free === 1 ? "the free slot is" : `the ${free} free slots are`} kept to fix ${plural(p.finishingNeeded, "stuck PR", "stuck PRs")} of Orchid's (${p.stuck.filter((w) => w.state === "actionable").map((w) => `#${w.pr}`).join(", ")}), so new work waits until one is fixed or lands`;
+}
+/** How a finished stream's wait reads in a stream list: CI capacity apart from review. */
+export function waitLabel(ledger, stream, now = Date.now()) {
+    const rec = readWait(ledger, stream.id, now);
+    const pr = savedPr(ledger, stream.id);
+    const kinds = rec && pr && rec.pr === pr.number ? rec.kinds : [];
+    if (kinds.includes("changes") || kinds.includes("findings"))
+        return "waiting on review fixes";
+    if (kinds.includes("ci-failed"))
+        return "CI failed";
+    if (kinds.includes("review-pending"))
+        return "waiting on review";
+    if (kinds.includes("owner"))
+        return "waiting for the owner";
+    if (kinds.includes("ci-queued"))
+        return "waiting on CI capacity";
+    if (kinds.includes("ci-running"))
+        return "CI running";
+    return "waiting to merge";
+}

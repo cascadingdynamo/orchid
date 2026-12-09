@@ -9,7 +9,7 @@ import { noHooks, safeGitEnv, withoutSafeGitEnv } from "../../src/git/safe.js";
 import { emptyDir, outsideProjects } from "../../src/setup/empty-dir.js";
 import { orchidEmptyDir, orchidStateDir } from "../../src/setup/user-paths.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { bashPath, tempDir, tempRepo } from "../helpers.js";
+import { bashPath, shq, tempDir, tempRepo } from "../helpers.js";
 
 /**
  * #184: git's hooks folder, and the folder tools run in outside any project, are somewhere no
@@ -241,7 +241,7 @@ describe("the empty folder is closed to agents, both roles (#184)", () => {
         expect((d as { reason?: string }).reason, `${role} ${tool}`).toContain("machine state");
       }
       for (const restricted of [false, true]) {
-        for (const command of [`cat ${hook}`, `echo x > ${hook}`, `cp ${path.join(place, "h")} ${hook}`]) {
+        for (const command of [`cat ${hook}`, `echo x > ${hook}`, `cp ${shq(path.join(place, "h"))} ${shq(hook)}`]) {
           expect(decidePermission("Bash", { command }, { ...ctx, restricted }, DEFAULT_CONFIG), `${role} ${command} (restricted: ${restricted})`).toMatchObject({ allow: false });
         }
       }

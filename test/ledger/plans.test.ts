@@ -126,7 +126,7 @@ describe("draft plans for roadmap tasks", () => {
     next = await orchid(repo, ["next"], ORCH);
     // Every section has a task and all are done: Orchid confirms the roadmap is done and goes idle (#130).
     expect(next.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed/);
-    expect(next.out).toMatch(/^Nothing to start: The roadmap is done, so only bug and security fixes start\./);
+    expect(next.out).toMatch(/^Nothing to start: Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start\./);
   });
 
   it("matches headings with backticks and emphasis to references typed either way", () => {
