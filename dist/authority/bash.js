@@ -12,7 +12,8 @@ import { shellWriteProblem } from "./paths.js";
 import { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
- * lower case; `*` is one dotted part. `git -c` with one of these, or `git config` writing one,
+ * lower case; `*` is one dotted part. A subsection may hold a CR or LF, which git keeps in the key,
+ * so a `.` that spans one carries the `s` flag (#317, class 5). `git -c` with one of these, or `git config` writing one,
  * runs a program Orchid never saw.
  */
 const EXEC_KEYS = [
@@ -23,9 +24,9 @@ const EXEC_KEYS = [
     /\.textconv$/,
     /^filter\./,
     /^merge\.[^.]+\.driver$/,
-    /^credential\.(.+\.)?helper$/,
+    /^credential\.(.+\.)?helper$/s,
     /^sequence\.editor$/,
-    /^gpg\.(.+\.)?program$/,
+    /^gpg\.(.+\.)?program$/s,
     /^include\.|^includeif\./,
     /^remote\.[^.]+\.(uploadpack|receivepack|proxy)$/,
     /^protocol\./,
@@ -37,11 +38,11 @@ const EXEC_KEYS = [
     // A template folder's hooks are copied into every repository init or clone makes.
     /^init\.templatedir$/,
     // `submodule.<name>.update = !cmd` runs the command on `git submodule update`.
-    /^submodule\..*\.update$/,
+    /^submodule\..*\.update$/s,
     /^lfs\.(extension|customtransfer|standalonetransferagent)/,
     /^help\.browser$/,
     // Not a program, but a file git writes the cookies to.
-    /^http\.(.+\.)?cookiefile$/,
+    /^http\.(.+\.)?cookiefile$/s,
     // `git imap-send` runs the tunnel as a shell command.
     /^imap\.tunnel$/,
     // Not programs, but a file (or socket) git writes its trace to, wherever the value names.
@@ -305,14 +306,14 @@ function localRepo(word, dir) {
 }
 /** The repository a config key and value point a remote at: `remote.<n>.url`'s value. */
 function remoteOfConfig(key, value) {
-    return /^remote\..+\.(url|pushurl)$/i.test(key) ? value : undefined;
+    return /^remote\..+\.(url|pushurl)$/is.test(key) ? value : undefined;
 }
 /**
  * `url.<base>.insteadOf` and `pushInsteadOf` rewrite every URL git opens that starts with another
  * prefix (#183 review): `url./.insteadOf=https://x/` turns `https://x/<path>` into a local path,
  * which the check read as a URL. No agent sets them, for any base, wherever config is set.
  */
-const rewriteKey = (key) => /^url\..*\.(insteadof|pushinsteadof)$/i.test(key);
+const rewriteKey = (key) => /^url\..*\.(insteadof|pushinsteadof)$/is.test(key);
 const REWRITE_KEY = "`url.<base>.insteadOf` and `pushInsteadOf` rewrite the URLs git opens, so Orchid could not tell which repository a git command works in. Name the repository's URL in full.";
 /**
  * Options that name a path git writes (#164), by full name (git-args.ts maps `-o` to the right

@@ -640,8 +640,8 @@ function problemIn(name, bytes, label, budget) {
     }
     return undefined;
 }
-/** Files that hold keys or settings with secrets, by name, beyond credentialPath's rule. */
-const SECRET_FILE = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.npmrc|\.pypirc|\.netrc|\.pgpass|\.git-credentials|\.htpasswd|known_hosts|authorized_keys)$/i;
+/** Files that hold keys or settings with secrets, by name, beyond credentialPath's rule. `s`: a CR in a name is part of it (#317, class 5). */
+const SECRET_FILE = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.npmrc|\.pypirc|\.netrc|\.pgpass|\.git-credentials|\.htpasswd|known_hosts|authorized_keys)$/is;
 /** Whether a path (relative to its worktree or the project) must never be shared: credentials, git's and Orchid's own state. */
 export function secretFile(rel) {
     // `.` and `..` resolved first, so `./.git/config` and `a/../.git/x` are judged as what they name;

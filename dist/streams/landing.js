@@ -1,11 +1,11 @@
-import { agentConfig, agentGitOut, agentGitWhere, agentGitWords } from "../git/agent-git.js";
+import { agentConfig, agentConfigValues, agentGitOut, agentGitWhere, agentGitWords } from "../git/agent-git.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 const gitOut = agentGitOut;
 /** git's own subcommands: never aliases, so no config lookup is needed for them. */
 const BUILTIN = new Set("add am apply bisect blame branch bundle checkout cherry-pick clean clone commit config describe diff fetch format-patch grep init log ls-files ls-remote merge merge-base mv notes pull push range-diff rebase reflog remote reset restore revert rev-list rev-parse rm shortlog show show-ref stash status submodule switch symbolic-ref tag update-ref worktree".split(" "));
@@ -72,10 +72,10 @@ function fetchHeadIsUpstream(g, base, remote) {
     catch {
         return false;
     }
-    const forMerge = text.split(GIT_LINE).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
+    const forMerge = text.split(GIT_OUTPUT).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
     return (forMerge.length > 0 &&
         forMerge.every((l) => {
-            const m = /\tbranch '(.+)' of (.+)$/.exec(l);
+            const m = /\tbranch '(.+)' of (.+)$/s.exec(l);
             return !!m && m[1] === base && remoteKey(m[2]) === remoteKey(url);
         }));
 }
@@ -208,7 +208,7 @@ function pushLands(g, plain, has, current, base, remote) {
     if (head === base)
         return true;
     const to = plain[0] ?? (head ? agentConfig(g, `branch.${head}.pushRemote`) || agentConfig(g, "remote.pushDefault") || agentConfig(g, `branch.${head}.remote`) : undefined) ?? remote;
-    const configured = (agentConfig(g, `remote.${to}.push`, true) ?? "").split(GIT_LINE).filter(Boolean);
+    const configured = agentConfigValues(g, `remote.${to}.push`).filter(Boolean);
     if (configured.length)
         return configured.some((s) => s.replace(/^\+/, "") === ":" || isBase(destination(s, head), base));
     const mode = agentConfig(g, "push.default") || "simple";

@@ -1,5 +1,5 @@
 import { agentPlaceOf, historyCopy, spawnGit } from "../git/daemon-git.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 const SUBJECT = /^(fixup!|squash!|amend!)/i;
 const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 function git(cwd, args) {
@@ -11,7 +11,7 @@ function touchedRanges(cwd, sha) {
     const out = new Map();
     const diff = git(cwd, ["diff", "-U0", "--no-color", "--no-renames", `${sha}^`, sha]) ?? "";
     let file;
-    for (const line of diff.split(GIT_LINE)) {
+    for (const line of diff.split(GIT_OUTPUT)) {
         const f = /^--- (?:a\/(.+)|\/dev\/null)$/.exec(line);
         if (f) {
             file = f[1];
@@ -32,7 +32,7 @@ function touchesEarlier(cwd, sha, earlier) {
     for (const [file, ranges] of touchedRanges(cwd, sha)) {
         const args = ["blame", "--porcelain", ...ranges.flatMap(([a, b]) => ["-L", `${a},${b}`]), `${sha}^`, "--", file];
         const blame = git(cwd, args) ?? "";
-        for (const line of blame.split(GIT_LINE)) {
+        for (const line of blame.split(GIT_OUTPUT)) {
             const m = /^([0-9a-f]{40}) \d+ \d+/.exec(line);
             if (m && earlier.has(m[1]))
                 return true;
@@ -78,7 +78,7 @@ function measureIn(cwd, from, to) {
     if (log === undefined)
         return undefined;
     const rows = log
-        .split(GIT_LINE)
+        .split(GIT_OUTPUT)
         .filter(Boolean)
         .map((l) => {
         const [sha, ...rest] = l.split("\t");

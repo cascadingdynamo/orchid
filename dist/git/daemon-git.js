@@ -7,7 +7,7 @@ import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
@@ -293,7 +293,7 @@ export function ownerConfigFiles(env, at) {
         files.push(origin);
         const nl = parts[i + 1].indexOf("\n");
         const key = (nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl)).toLowerCase();
-        if (nl < 0 || !/^include(if\..*)?\.path$/.test(key))
+        if (nl < 0 || !/^include(if\..*)?\.path$/s.test(key))
             continue;
         const file = includedFile(parts[i + 1].slice(nl + 1), origin, home);
         if (file === undefined)
@@ -559,7 +559,7 @@ export function syncMirror(p, force = false) {
     // clone does not stand in for the project's.
     const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
     const lines = plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", ...(mainHead ? [mainHead] : [])], p.root);
-    const mainLine = [...new Set(lines.split(GIT_LINE).filter(Boolean))];
+    const mainLine = [...new Set(lines.split(GIT_OUTPUT).filter(Boolean))];
     if (mainLine.length)
         plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
     const head = cloneFile(path.join(gitdir, "HEAD")) ?? "";
@@ -749,9 +749,11 @@ function agentRemote(args, cwd) {
  * `remote`, `remote get-url` and `ls-remote --get-url` start no transport.
  */
 function reachedUrls(global, sub, rest, cwd, env) {
+    // Git prints names and URLs raw, so only its LF ends one: a CR is part of the URL (#317, class 5).
+    // Config values come with --null, which keeps an LF in a value too.
     const ask = (args) => {
         const r = spawnSync("git", [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-        return r.status === 0 ? r.stdout.split(GIT_LINE).filter(Boolean) : [];
+        return r.status === 0 ? r.stdout.split(args[0] === "config" ? "\0" : GIT_OUTPUT).filter(Boolean) : [];
     };
     const remotes = new Set(ask(["remote"]));
     // The repository word as git reads the subcommand's options (git-args.ts): `--repo=`, else the first plain word.
@@ -773,7 +775,7 @@ function reachedUrls(global, sub, rest, cwd, env) {
     const urls = [];
     for (const name of every ? [...remotes] : targets.filter((t) => remotes.has(t))) {
         // `remote get-url` knows no remote set only by `-c`: its raw values count too, as written and rewritten.
-        const raw = [...ask(["config", "--get-all", `remote.${name}.url`]), ...ask(["config", "--get-all", `remote.${name}.pushurl`])];
+        const raw = [...ask(["config", "--null", "--get-all", `remote.${name}.url`]), ...ask(["config", "--null", "--get-all", `remote.${name}.pushurl`])];
         urls.push(...ask(["remote", "get-url", "--all", "--", name]), ...ask(["remote", "get-url", "--push", "--all", "--", name]), ...ask(["ls-remote", "--get-url", "--", name]), ...raw);
         for (const r of raw)
             urls.push(...ask(["ls-remote", "--get-url", "--", r]));
@@ -808,7 +810,7 @@ function hardenedTransport(inv, cwd) {
         // push with any pushInsteadOf that leads to this machine is refused.
         const r = spawnSync("git", [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
         for (const entry of (r.stdout ?? "").split("\0").filter(Boolean)) {
-            const key = entry.split(GIT_LINE, 1)[0];
+            const key = entry.split(GIT_OUTPUT, 1)[0];
             const base = key.slice("url.".length, -".pushinsteadof".length);
             if (isLocalUrl(base))
                 throw new Error(`Orchid pushes with no url.<base>.pushInsteadOf that leads to this machine (${base}): git would push there, and Orchid could not judge it (#317).`);
@@ -914,7 +916,13 @@ function worksInArea(inv, at, cwd) {
         return true;
     // A named repository run from a place: git says whether it has a work tree, and where.
     const r = spawnSync("git", [...inv.args.slice(0, at), "rev-parse", "--is-bare-repository", "--show-toplevel"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    const [bare, top] = (r.stdout ?? "").split(GIT_LINE);
+    // Git prints the top folder raw and ends it with its own LF: everything between the first line and
+    // that LF is the path, a CR or LF in it included (#317, class 5: "x\r" never reads as a link "x").
+    const out = r.stdout ?? "";
+    const nl = out.indexOf(GIT_OUTPUT);
+    const bare = nl < 0 ? out : out.slice(0, nl);
+    const rest = nl < 0 ? "" : out.slice(nl + 1);
+    const top = rest.endsWith(GIT_OUTPUT) ? rest.slice(0, -1) : rest;
     if (r.status === 0 && top)
         return inArea(top);
     return bare !== "true";

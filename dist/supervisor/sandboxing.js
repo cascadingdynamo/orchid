@@ -7,7 +7,7 @@ import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
-import { GIT_LINE } from "../text/lines.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 /**
  * The supervisor's side of the agent sandbox, the snapshots and the owner's per-command yes:
  * what it sets up before a session starts, and what it does around each tool call.
@@ -109,7 +109,7 @@ export function snapshotFailed(ledger, root, place, err, now = Date.now()) {
         .sort((x, y) => y[1] - x[1])
         .slice(0, TOLD_PER_PLACE - 1);
     ledger.setSetting(toldKey(place), JSON.stringify({ ...Object.fromEntries(kept), [key]: now }));
-    ledger.logEvent("backup.failure_detail", { place, category, error: String(err.stderr ?? "").trim().slice(0, 2000) || err.message.split(GIT_LINE)[0] }, "hook");
+    ledger.logEvent("backup.failure_detail", { place, category, error: String(err.stderr ?? "").trim().slice(0, 2000) || err.message.split(GIT_OUTPUT)[0] }, "hook");
     const cause = CATEGORY_WORDS[category];
     return (`Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
         `Until a snapshot works there again, every delete an agent makes there asks you first. ` +

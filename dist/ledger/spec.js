@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { effectiveMode } from "./modes.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
 const KIND_KEY = (task) => `task.kind:${task}`;
 export function taskKind(ledger, taskId) {
@@ -127,7 +127,7 @@ export function changedTests(cwd, base) {
     if (!mergeBase)
         return undefined;
     return git("diff", "--name-only", "--diff-filter=AM", mergeBase)
-        .split(GIT_LINE)
+        .split(GIT_OUTPUT)
         .filter((f) => f && TEST_FILE.test(f) && existsSync(path.join(cwd, f)));
 }
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
