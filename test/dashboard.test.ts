@@ -8,7 +8,7 @@ import { linkRequestFile } from "../src/dashboard-link.js";
 import { ORCHID_ICON_SVG } from "../src/dashboard-icon.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { tempDir, tempRepo } from "./helpers.js";
+import { expectMode, tempDir, tempRepo } from "./helpers.js";
 
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -90,10 +90,8 @@ describe("dashboard server", () => {
     const link = lastLink(file)!;
     expect(link).toMatch(new RegExp(`^${base}/\\?t=[\\w-]+$`));
     expect(readFileSync(file, "utf8")).toBe(`${link}\n`);
-    if (process.platform !== "win32") {
-      expect(statSync(file).mode & 0o777).toBe(0o600);
-      expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
-    }
+    expectMode(file, 0o600);
+    expectMode(path.dirname(file), 0o700);
     // supervise's output may land in a journal agents can read: it only says the link is ready.
     expect(log).toEqual([LINK_READY]);
     expect(log.join("\n")).not.toContain("?t=");

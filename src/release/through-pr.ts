@@ -197,7 +197,7 @@ function releaseDifference(o: OpenReleasePr, branch: string, built: string, cand
   if (!listed.ok) return UNREAD;
   const parents = run(shell, root, ["rev-parse", `${candidate}^@`]);
   if (!parents.ok) return UNREAD;
-  const list = parents.out.split("\n").filter(Boolean);
+  const list = parents.out.split(GIT_LINE).filter(Boolean);
   if (list.length !== 1) return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
   const parent = list[0]!;
   if (parent !== from) {

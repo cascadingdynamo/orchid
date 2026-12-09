@@ -8,7 +8,7 @@ import { runCli } from "../../src/cli/app.js";
 import { mergeHooks } from "../../src/init.js";
 import { EDIT_MATCHER } from "../../src/hooks/hook-set.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, expectMode, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
  * The check after an edit (#317, class 1): a protected change that gets past the PreToolUse
@@ -191,7 +191,7 @@ describe("the check after an edit of a protected file", () => {
     expect(readFileSync(file, "utf8")).toBe("restored\n");
     expect(readFileSync(target, "utf8")).toBe("outside\n");
     expect(statSync(file).ino).not.toBe(statSync(target).ino);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     // No temporary file is left beside it.
     expect(readdirSync(dir).sort()).toEqual(["ROADMAP.md", "outside.md"]);
   });
