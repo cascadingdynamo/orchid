@@ -785,6 +785,18 @@ describe("protected files on a branch", () => {
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base).files).toEqual([{ path: ".claude", why: ".claude is a submodule link on the branch, so .claude/settings.json could be anything." }]);
     });
 
+    // After #283's `--ignore-submodules=all` on Orchid's `git diff`: the hold still sees the link, and
+    // its digest names the commit linked, so a yes to one target never covers another.
+    it("digests which commit a gitlink at .claude names", () => {
+      const { repo, base, head } = branch((b) => ({ ".claude": { gitlink: b } }));
+      const other = commitTree(repo, { ".claude": { gitlink: head } }, { parent: base, ref: "refs/heads/c", message: "other" });
+      const one = protectedFilesChanged(repo, DEFAULT_CONFIG, head, base);
+      const two = protectedFilesChanged(repo, DEFAULT_CONFIG, other, base);
+      expect([one.files.length, two.files.length]).toEqual([1, 1]);
+      expect(one.stat).toContain(".claude");
+      expect(one.digest).not.toBe(two.digest);
+    });
+
     it("lets a symlink elsewhere through", () => {
       const { repo, base, head } = branch(() => ({ "docs/x": { symlink: "y" } }));
       expect(protectedFilesChanged(repo, DEFAULT_CONFIG, head, base)).toEqual({ files: [], stat: "", digest: "" });
