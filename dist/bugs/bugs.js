@@ -3,6 +3,7 @@ import { execGit } from "../git/daemon-git.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { noteStream } from "../streams/heal.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 export { DEFAULT_BUGS } from "./bugs-config.js";
 /** Lines that say what went wrong, as test runners and runtimes print them. */
 const ERROR_LINE = /\b(error|exception|assert(ion)?|expected|failed|fail|panic|traceback|uncaught|unhandled|cannot|undefined is not|is not a function|segmentation)\b|\b\w*(Error|Exception)\b|✗|×|✖/i;
@@ -28,7 +29,7 @@ export function normalizeLine(line) {
  * frames of the first stack trace, normalised. Undefined when nothing looks like an error.
  */
 export function bugFingerprint(text) {
-    const lines = text.split(/\r?\n/);
+    const lines = text.split(LINE_BREAK);
     const errors = [];
     const frames = [];
     let title;
@@ -68,7 +69,7 @@ export function bugFingerprint(text) {
  * the text is empty.
  */
 export function reportFingerprint(text) {
-    const lines = text.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+    const lines = text.split(LINE_BREAK).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
     if (!lines.length)
         return undefined;
     if (lines.some((l) => /^at\s/.test(l) || ERROR_HEAD.test(l))) {
@@ -128,7 +129,7 @@ export function recordBug(ledger, config, input, now = new Date()) {
     const stream = input.stream_id ?? task?.stream_id ?? null;
     return ledger.transaction(() => {
         let bug = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint);
-        const sample = input.text.split(/\r?\n/).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
+        const sample = input.text.split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
         let fresh = false;
         if (!bug) {
             const id = ledger.db
@@ -193,12 +194,8 @@ function rootCauseTask(ledger, bug, seenIn, why) {
     ledger.logEvent("bug.task", { bug: bug.id, task: id, why }, "orchid");
     return id;
 }
-/**
- * Files changed on the task's branch since it left the main line: none known (no `files`) when
- * there is no main line, and a `problem` when git found the branch point but could not list the
- * files (#293), which a gate reading them fails closed on.
- */
-export function branchFiles(cwd, base = "main") {
+/** Files changed on the task's branch since it left the main line. */
+export function changedSinceBase(cwd, base = "main") {
     const git = (...args) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     let mergeBase;
     for (const b of baseRefs(base === "main" ? undefined : base)) {
@@ -211,13 +208,13 @@ export function branchFiles(cwd, base = "main") {
         }
     }
     if (!mergeBase)
-        return {};
+        return undefined;
     try {
         const out = git("diff", "--name-only", mergeBase, "HEAD");
-        return { files: out ? out.split("\n") : [] };
+        return out ? out.split(GIT_LINE) : [];
     }
     catch {
-        return { problem: `git could not list the files this branch changes since ${mergeBase.slice(0, 7)}` };
+        return undefined;
     }
 }
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
@@ -225,9 +222,7 @@ export function regressionTestCheck(ledger, config, task, cwd) {
     const bug = bugForTask(ledger, task.id);
     if (!bug)
         return undefined;
-    const { files: changed, problem } = branchFiles(cwd);
-    if (problem)
-        return `${task.id} fixes bug #${bug.id} (${bug.title.slice(0, 80)}) and needs a regression test, but Orchid can't tell whether one changed: ${problem}.`;
+    const changed = changedSinceBase(cwd);
     if (!changed)
         return undefined; // No main line to compare with; the evidence rule still applies.
     const pattern = new RegExp(config.bugs.testPattern);

@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { branchFiles } from "../bugs/bugs.js";
+import { existsSync } from "node:fs";
+import { changedSinceBase } from "../bugs/bugs.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
  * done, its worker records, and the reviewer reads:
@@ -29,7 +30,7 @@ export const SELFCHECK_SECTIONS = ["Done when", "Failure modes", "Doc promises"]
 export function parseMapped(text) {
     const out = new Map();
     let current;
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             current = h[1].toLowerCase();
@@ -63,7 +64,7 @@ export function doneWhenLines(text) {
         return [];
     const out = [];
     let inSection = false;
-    for (const line of text.replace(/```[\s\S]*?```/g, "").split(/\r?\n/)) {
+    for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
         if (h) {
             inSection = /^done when$/i.test(h[1]);
@@ -117,7 +118,7 @@ export function selfCheck(ledger, taskId) {
         return undefined;
     }
 }
-const planText = (task) => (task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined);
+const planText = (task) => (task.plan_path && existsSync(task.plan_path) ? readText(task.plan_path) : undefined);
 const fixedKey = (task) => `task.donewhen:${task}`;
 /**
  * Fix the plan's "Done when" lines when the task becomes ready (#103 rule 7): a worker attaches
@@ -159,21 +160,10 @@ export function selfCheckProblems(check, doneWhen, changedDocs) {
         problems.push(`these changed docs have no promise pinned by a test (or "no promise changed: <why>"): ${unpinned.join(", ")}`);
     return problems;
 }
-/**
- * The docs changed on the branch whose promises the self-check pins, and why they can't be known
- * when git can't list them (#293). The done gate and `orchid task selfcheck` both read it.
- */
-export function changedPromiseDocs(cwd, base) {
-    const changed = branchFiles(cwd, base);
-    return { docs: (changed.files ?? []).filter(isPromiseDoc), ...(changed.problem ? { problem: `Orchid can't tell which docs changed: ${changed.problem}` } : {}) };
-}
-/** What still keeps a self-check from complete, with the changed docs' problem first. */
-export function selfCheckProblemsAt(check, doneWhen, changed) {
-    return [...(changed.problem ? [changed.problem] : []), ...selfCheckProblems(check, doneWhen, changed.docs)];
-}
 /** The done gate's self-check rule. */
 export function selfCheckGate(ledger, task, cwd, base) {
-    const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
+    const docs = (changedSinceBase(cwd, base) ?? []).filter(isPromiseDoc);
+    const problems = selfCheckProblems(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), docs);
     if (!problems.length)
         return undefined;
     return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file <file> (orchid task selfcheck ${task.id} --template prints one to fill in).` };

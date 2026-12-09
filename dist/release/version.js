@@ -1,16 +1,4 @@
-/**
- * Version numbers computed from Conventional Commits, never typed by hand (a large project's decision
- * 0002, made configurable per project). A scheme is a template of tokens:
- *
- * | token                  | meaning                                                        |
- * |------------------------|----------------------------------------------------------------|
- * | {major} {minor} {patch} | semver numbers; a commit's bump raises one and zeroes those after |
- * | {YYYY} {YY} {MM} {0M} {DD} {0D} {WW} | the release date (calver)                        |
- * | {micro}                | a counter that restarts whenever the date part changes          |
- *
- * "semver" is `{major}.{minor}.{patch}` and "calver" is `{YYYY}.{0M}.{micro}`. Prerelease
- * suffixes (`-beta.2`) come from a separate template, so the core stays comparable.
- */
+import { LINE_BREAK } from "../text/lines.js";
 export const BUMPS = ["major", "minor", "patch", "none"];
 const RANK = { none: 0, patch: 1, minor: 2, major: 3 };
 export const SCHEMES = { semver: "{major}.{minor}.{patch}", calver: "{YYYY}.{0M}.{micro}" };
@@ -20,7 +8,7 @@ const TOKENS = new Set([...SEMVER_TOKENS, ...DATE_TOKENS, "micro"]);
 const HEADER = /^([a-z]+)(?:\(([^)]+)\))?(!)?: (.+)$/;
 /** A Conventional Commit, or undefined for merges and messages that are not one. */
 export function parseCommit(sha, message) {
-    const lines = message.replace(/\r/g, "").split("\n");
+    const lines = message.replace(/\r/g, "").split(LINE_BREAK);
     const subject = lines.find((l) => l.trim())?.trim() ?? "";
     if (/^Merge /.test(subject))
         return undefined;

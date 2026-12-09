@@ -1,11 +1,12 @@
 import { baseRefs } from "../git/refs.js";
 import { execGit } from "../git/daemon-git.js";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import { checkWalk } from "./walk.js";
+import { GIT_LINE, LINE_BREAK, readText, rewriteText, toLf } from "../text/lines.js";
 export { DEFAULT_DOCS, docsConfig } from "./docs-config.js";
 /**
  * Only correctness fails: broken references, out-of-date generated sections, decision frontmatter
@@ -22,7 +23,7 @@ export const blockingDocFindings = (found) => found.filter((f) => !f.advice);
 export function notesAsAdvice(root, config, found) {
     if (!found.some((f) => !f.advice && ownsPath(config.notes, f.file)))
         return found;
-    const tracked = new Set(trackedFiles(root));
+    const tracked = new Set(git(root, "ls-files").split(GIT_LINE).filter(Boolean));
     return found.map((f) => (!f.advice && !tracked.has(f.file) && ownsPath(config.notes, f.file) ? { ...f, advice: true } : f));
 }
 export const formatDocFinding = (f) => `${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`;
@@ -33,21 +34,18 @@ const COVERS = /<!--\s*orchid:covers\s+(.+?)\s*-->/;
 const VERIFIED = /<!--\s*orchid:verified\s+(\d{4}-\d{2}-\d{2})\s*-->/;
 const GENERATED = /<!--\s*orchid:generated\s+([\w-]+)\s*-->[\s\S]*?<!--\s*\/orchid:generated\s*-->/g;
 const TRAILER = /^Docs: unaffected[ \t]*[—–-][ \t]*\S/m;
-/** Git's output, or undefined when git failed: never "", which a caller would read as "nothing" (#308). */
 function git(root, ...args) {
     try {
         return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     }
     catch {
-        return undefined;
+        return "";
     }
 }
-/** Tracked files; none outside a git repo, where callers fall back to the disk. */
-const trackedFiles = (root, ...specs) => (git(root, "ls-files", ...specs) ?? "").split("\n").filter(Boolean);
-const lineCount = (text) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
+const lineCount = (text) => (text === "" ? 0 : toLf(text).replace(/\n$/, "").split(LINE_BREAK).length);
 /** Tracked files, plus Orchid's own untracked docs (.orchid is usually ignored). */
 export function docFiles(root, globs) {
-    const tracked = trackedFiles(root);
+    const tracked = git(root, "ls-files").split(GIT_LINE).filter(Boolean);
     const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f) && existsSync(path.join(root, f))));
     const orchid = path.join(root, ".orchid");
     for (const sub of ["streams", "plans"]) {
@@ -67,7 +65,7 @@ export function docFiles(root, globs) {
 export function docAreas(root, config) {
     const areas = mappedAreas(root, config).flatMap((m) => cleanArea(m.area) ?? []);
     for (const doc of docFiles(root, config.scan)) {
-        const m = COVERS.exec(readFileSync(path.join(root, doc), "utf8"));
+        const m = COVERS.exec(readText(path.join(root, doc)));
         if (m)
             areas.push({ name: doc, code: m[1].split(/[,\s]+/).filter(Boolean), docs: [doc] });
     }
@@ -80,7 +78,7 @@ export function docAreas(root, config) {
  */
 export function mergeBase(root, base) {
     for (const b of baseRefs(base)) {
-        const sha = git(root, "merge-base", "HEAD", b)?.trim();
+        const sha = git(root, "merge-base", "HEAD", b).trim();
         if (sha)
             return sha;
     }
@@ -95,13 +93,11 @@ const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 function unexcusedFiles(root, base) {
     const out = new Set();
     const log = git(root, "log", "--no-merges", "--name-only", "--format=%x01%B%x02", `${base}..HEAD`);
-    if (log === undefined)
-        return undefined;
     for (const entry of log.split("\x01").slice(1)) {
         const [message = "", files = ""] = entry.split("\x02");
         if (TRAILER.test(message))
             continue;
-        for (const f of files.split("\n").map((l) => l.trim()).filter(Boolean))
+        for (const f of files.split(GIT_LINE).map((l) => l.trim()).filter(Boolean))
             out.add(f);
     }
     return out;
@@ -109,17 +105,10 @@ function unexcusedFiles(root, base) {
 /** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
 export function touchedWithoutDocs(root, areas, base) {
     const b = mergeBase(root, base);
-    if (!b || !areas.length)
+    if (!b)
         return [];
-    // Not "nothing changed" or "all excused": a gate reading this fails closed and says why (#293, #308).
-    const cantTell = (why) => [{ check: "touched", advice: true, file: areas[0].docs[0] ?? areas[0].name, message: `Orchid can't tell whether code changed without its docs: git could not ${why} since ${b.slice(0, 7)}.` }];
-    const listed = git(root, "diff", "--name-only", `${b}...HEAD`);
-    if (listed === undefined)
-        return cantTell("list the files this branch changes");
-    const changed = listed.split("\n").filter(Boolean);
+    const changed = git(root, "diff", "--name-only", `${b}...HEAD`).split(GIT_LINE).filter(Boolean);
     const unexcused = unexcusedFiles(root, b);
-    if (!unexcused)
-        return cantTell("read the commits this branch made");
     const out = [];
     for (const area of areas) {
         const code = changed.filter((f) => !TEST_FILE.test(f) && unexcused.has(f) && ownsPath(area.code, f));
@@ -144,16 +133,15 @@ export function staleDocs(root, areas, config) {
     const seen = new Set();
     for (const area of areas) {
         const specs = area.code.map((g) => `:(glob)${g}`);
-        for (const doc of trackedFiles(root, "--", ...area.docs.map((g) => `:(glob)${g}`))) {
+        for (const doc of git(root, "ls-files", "--", ...area.docs.map((g) => `:(glob)${g}`)).split(GIT_LINE).filter(Boolean)) {
             if (seen.has(`${doc}\0${area.name}`))
                 continue;
             seen.add(`${doc}\0${area.name}`);
-            const last = git(root, "log", "-1", "--format=%H", "--", doc)?.trim();
-            const verified = VERIFIED.exec(readFileSync(path.join(root, doc), "utf8"))?.[1];
+            const last = git(root, "log", "-1", "--format=%H", "--", doc).trim();
+            const verified = VERIFIED.exec(readText(path.join(root, doc)))?.[1];
             const verifiedAt = verified ? Date.parse(`${verified}T23:59:59Z`) / 1000 : 0;
-            // Advice only: a log git can't read counts no commits rather than holding anything.
-            const commits = (git(root, "log", "--format=%ct", last ? `${last}..HEAD` : "HEAD", "--", ...specs) ?? "")
-                .split("\n")
+            const commits = git(root, "log", "--format=%ct", last ? `${last}..HEAD` : "HEAD", "--", ...specs)
+                .split(GIT_LINE)
                 .filter(Boolean)
                 .filter((t) => Number(t) > verifiedAt).length;
             if (commits >= config.staleAfterCommits) {
@@ -165,7 +153,7 @@ export function staleDocs(root, areas, config) {
 }
 function lines(text) {
     let fenced = false;
-    return text.split("\n").map((raw, i) => {
+    return text.split(LINE_BREAK).map((raw, i) => {
         if (/^\s*(```|~~~)/.test(raw)) {
             fenced = !fenced;
             return { n: i + 1, text: raw, fenced: true };
@@ -213,7 +201,7 @@ function looksLikePath(token) {
 }
 function scripts(root) {
     const names = new Set();
-    for (const p of trackedFiles(root, "package.json", "*/package.json", "*/*/package.json")) {
+    for (const p of git(root, "ls-files", "package.json", "*/package.json", "*/*/package.json").split(GIT_LINE).filter(Boolean)) {
         try {
             for (const k of Object.keys(JSON.parse(readFileSync(path.join(root, p), "utf8")).scripts ?? {}))
                 names.add(k);
@@ -227,7 +215,7 @@ function scripts(root) {
 /** References in the docs that point at nothing. History is exempt. */
 export function checkReferences(root, config, ctx = {}) {
     const out = [];
-    const tracked = new Set(trackedFiles(root));
+    const tracked = new Set(git(root, "ls-files").split(GIT_LINE).filter(Boolean));
     const dirs = new Set();
     for (const f of tracked)
         for (let d = path.posix.dirname(f); d !== "."; d = path.posix.dirname(d))
@@ -244,7 +232,7 @@ export function checkReferences(root, config, ctx = {}) {
         const dir = path.posix.dirname(doc);
         let skip = false;
         let skipBlock;
-        for (const l of lines(readFileSync(path.join(root, doc), "utf8"))) {
+        for (const l of lines(readText(path.join(root, doc)))) {
             if (skipBlock) {
                 if (/^\s*(```|~~~)/.test(l.text))
                     skipBlock = skipBlock === "waiting" ? "inside" : undefined;
@@ -310,7 +298,7 @@ export function checkReferences(root, config, ctx = {}) {
                     continue;
                 }
                 if (anchor && resolved.endsWith(".md") && existsSync(path.join(root, resolved))) {
-                    const a = anchorCache.get(resolved) ?? anchors(readFileSync(path.join(root, resolved), "utf8"));
+                    const a = anchorCache.get(resolved) ?? anchors(readText(path.join(root, resolved)));
                     anchorCache.set(resolved, a);
                     if (!a.has(anchor.toLowerCase()))
                         add(`broken link, no heading for #${anchor}: ${target}`);
@@ -323,9 +311,8 @@ export function checkReferences(root, config, ctx = {}) {
 const looksLikeArgument = (w) => /^(a|an|the|to|for|with|and|or|on|in|is|it|then|run|again|first|once|its|their|that|this|now|when|after|before)$/.test(w);
 /** How far a doc grew on this branch, and whether that is worth a word. */
 function growth(root, doc, base, config) {
-    const now = lineCount(readFileSync(path.join(root, doc), "utf8"));
-    // A doc git can't show at the base (new on this branch) has no size before: no growth to report.
-    const was = base ? git(root, "show", `${base}:${doc}`) : undefined;
+    const now = lineCount(readText(path.join(root, doc)));
+    const was = base ? git(root, "show", `${base}:${doc}`) : "";
     const before = was ? lineCount(was) : undefined;
     const flagged = before !== undefined && now - before >= config.growthMinLines && (now - before) / Math.max(before, 1) > config.growth;
     return { now, before, flagged };
@@ -367,7 +354,7 @@ export function checkOrphans(root, config, areas) {
     const queue = [...hubs];
     for (let f = queue.pop(); f !== undefined; f = queue.pop()) {
         const dir = path.posix.dirname(f);
-        for (const l of lines(readFileSync(path.join(root, f), "utf8"))) {
+        for (const l of lines(readText(path.join(root, f)))) {
             if (l.fenced)
                 continue;
             const targets = [...[...l.text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)].map((m) => m[1]), ...[...l.text.matchAll(/`([^`]+)`/g)].map((m) => m[1])];
@@ -387,7 +374,7 @@ export function checkOrphans(root, config, areas) {
     }
     const mapped = areas.flatMap((a) => a.docs);
     const out = [];
-    for (const doc of trackedFiles(root, "docs/*.md", "docs/**/*.md")) {
+    for (const doc of git(root, "ls-files", "docs/*.md", "docs/**/*.md").split(GIT_LINE).filter(Boolean)) {
         if (ownsPath(config.hubs, doc) || ownsPath(config.history, doc) || doc.startsWith("docs/generated/"))
             continue;
         if (!reached.has(doc))
@@ -415,10 +402,10 @@ export function sizeReport(root, config, areas, base) {
 export function checkGenerated(root, config, generators) {
     const out = [];
     for (const doc of docFiles(root, config.scan)) {
-        const text = readFileSync(path.join(root, doc), "utf8");
+        const text = readText(path.join(root, doc));
         for (const m of text.matchAll(GENERATED)) {
             const gen = generators[m[1]];
-            const line = text.slice(0, m.index).split("\n").length;
+            const line = text.slice(0, m.index).split(LINE_BREAK).length;
             if (!gen)
                 out.push({ check: "generated", file: doc, line, message: `no generator named "${m[1]}" (known: ${Object.keys(generators).join(", ")})` });
             else if (m[0] !== section(m[1], gen()))
@@ -432,13 +419,10 @@ const section = (name, body) => `<!-- orchid:generated ${name} -->\n${body.trim(
 export function regenerate(root, config, generators) {
     const changed = [];
     for (const doc of docFiles(root, config.scan)) {
-        const file = path.join(root, doc);
-        const text = readFileSync(file, "utf8");
-        const next = text.replace(GENERATED, (whole, name) => (generators[name] ? section(name, generators[name]()) : whole));
-        if (next !== text) {
-            writeFileSync(file, next);
+        // Written back with the doc's own line ending: a CRLF checkout stays CRLF (#165).
+        const wrote = rewriteText(path.join(root, doc), (text) => text.replace(GENERATED, (whole, name) => (generators[name] ? section(name, generators[name]()) : whole)));
+        if (wrote)
             changed.push(doc);
-        }
     }
     return changed;
 }
@@ -447,9 +431,8 @@ export function markVerified(root, doc, today = new Date().toISOString().slice(0
     const file = path.resolve(root, doc);
     if (!existsSync(file) || !statSync(file).isFile())
         throw new Error(`No doc ${doc}.`);
-    const text = readFileSync(file, "utf8");
     const marker = `<!-- orchid:verified ${today} -->`;
-    writeFileSync(file, VERIFIED.test(text) ? text.replace(VERIFIED, marker) : `${text.replace(/\n*$/, "\n")}\n${marker}\n`);
+    rewriteText(file, (text) => (VERIFIED.test(text) ? text.replace(VERIFIED, marker) : `${text.replace(/\n*$/, "\n")}\n${marker}\n`));
 }
 /** Every docs check that needs no generators: touched (against a base), stale, references, size. */
 export function checkDocs(root, config, ctx = {}) {

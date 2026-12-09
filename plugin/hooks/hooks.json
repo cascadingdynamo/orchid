@@ -101,6 +101,15 @@
             "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "orchid hook post-tool-use --via plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\""
+          }
+        ]
       }
     ]
   }

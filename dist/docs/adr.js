@@ -1,8 +1,8 @@
-import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ADR_LABEL } from "../github/roadmap.js";
 import { activeDecisions, readDecisions, setFields } from "./decisions.js";
 import { decisionTopic } from "./lean.js";
+import { rewriteText } from "../text/lines.js";
 /** Where an issue body records the topic and the task (adrBody writes both). */
 const bodyTopic = (body = "") => /^\*\*Topic:\*\* (.+)$/m.exec(body)?.[1];
 const bodyTask = (body = "") => /^- Task (\S+)/m.exec(body)?.[1];
@@ -66,10 +66,9 @@ export function findDecisionFile(root, docs, ref) {
 /** Append a dated amendment under the file's Amendments section, creating it at the end. */
 export function amendDecisionFile(root, file, text, date) {
     const full = path.join(root, file);
-    const body = readFileSync(full, "utf8");
     const line = `- ${date}: ${text.replace(/\s+/g, " ").trim()}\n`;
     // Amendments stay the file's last section, so appending keeps them together.
-    appendFileSync(full, /^## Amendments$/m.test(body) ? line : `${body.endsWith("\n") ? "" : "\n"}\n## Amendments\n\n${line}`);
+    rewriteText(full, (body) => body + (/^## Amendments$/m.test(body) ? line : `${body.endsWith("\n") ? "" : "\n"}\n## Amendments\n\n${line}`));
 }
 /** Mark superseded decision files, pointing at the one that replaces them. */
 export function supersedeFiles(root, docs, names, by) {

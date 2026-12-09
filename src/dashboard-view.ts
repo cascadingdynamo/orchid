@@ -12,6 +12,7 @@ import { staleReading, usageReadings } from "./streams/usage.js";
 import { holdReason, modeBadge } from "./streams/usage-hold.js";
 import { billingKind, type LoginKind } from "./supervisor/auth.js";
 import { monthOf } from "./streams/spend.js";
+import { LINE_BREAK } from "./text/lines.js";
 
 /**
  * What the dashboard shows, as plain data (docs/decisions/2026-12-07-dashboard-redesign.md): per
@@ -159,7 +160,7 @@ export interface ViewSource {
   env?: Record<string, string | undefined>;
 }
 
-const oneLine = (s: string) => s.split("\n")[0]!.trim();
+const oneLine = (s: string) => s.split(LINE_BREAK)[0]!.trim();
 const minutesSince = (iso: string, now: number) => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
 /** A command argument, quoted only when the shell needs it. */
 const arg = (s: string) => (/^[\w.:/@%+=-]+$/.test(s) ? s : `"${s.replace(/(["\\$`])/g, "\\$1")}"`);

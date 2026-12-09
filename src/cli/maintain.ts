@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+
 import { actor as callerOf, agentPath } from "../authority/index.js";
 import path from "node:path";
 import type { Command } from "commander";
@@ -11,6 +11,7 @@ import { kindMix, requireKindChange } from "../streams/spike.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation, type CliDeps } from "./app.js";
+import { readText } from "../text/lines.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -167,7 +168,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .command("commit-msg <file>")
     .description("Check one commit message file; call it from a commit-msg hook.")
     .action((file: string) => {
-      const problem = commitMessageProblem(readFileSync(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file), "utf8"));
+      const problem = commitMessageProblem(readText(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file)));
       if (problem) {
         deps.err(problem);
         ctx.setExit(1);

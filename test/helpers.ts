@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach } from "vitest";
+import { afterEach, expect } from "vitest";
 import { JobQueue } from "../src/jobs/queue.js";
 import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
@@ -130,6 +130,14 @@ export class FakeSessionProbe implements SessionProbe {
 export function selfChecked(ledger: Ledger, task: string): void {
   const mode = (n: number) => ({ text: `failure ${n}`, proof: `test ${n}` });
   recordSelfCheck(ledger, task, { doneWhen: [], failureModes: [mode(1), mode(2), mode(3)], docPromises: [] }, "test");
+}
+
+/** Whether this host keeps POSIX permission bits. Windows does not: a file there reads as 0o666 (0o444 read-only). */
+export const keepsPosixModes = process.platform !== "win32";
+
+/** Asserts a file's POSIX permission bits where the host keeps them, and nothing about them where it does not (#317). */
+export function expectMode(file: string, mode: number): void {
+  if (keepsPosixModes) expect(statSync(file).mode & 0o777, file).toBe(mode);
 }
 
 /**

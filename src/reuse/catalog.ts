@@ -4,6 +4,7 @@ import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { assetEntries, imageSize } from "../identity/identity.js";
 import type { ReuseConfig } from "./reuse-config.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 export { DEFAULT_REUSE, type ReuseConfig } from "./reuse-config.js";
 
@@ -115,7 +116,7 @@ function exportsWithTs(ts: TS, file: string, text: string): CatalogEntry[] {
   const doc = (n: TsNode) => {
     const jsDoc = (n as unknown as { jsDoc?: { comment?: unknown }[] }).jsDoc;
     const c = jsDoc?.[0]?.comment;
-    return typeof c === "string" ? c.split("\n")[0]!.trim() : undefined;
+    return typeof c === "string" ? c.split(LINE_BREAK)[0]!.trim() : undefined;
   };
   const line = (n: TsNode) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const push = (name: string, decl: "function" | "class" | "const" | "type", n: TsNode) =>
@@ -136,7 +137,7 @@ const EXPORT_RE = /^export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(functio
 
 function exportsWithScan(file: string, text: string): CatalogEntry[] {
   const out: CatalogEntry[] = [];
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(LINE_BREAK);
   lines.forEach((l, i) => {
     const m = EXPORT_RE.exec(l.trim());
     if (!m) return;
@@ -152,7 +153,7 @@ function exportsWithScan(file: string, text: string): CatalogEntry[] {
 function cssTokens(file: string, text: string): CatalogEntry[] {
   const out: CatalogEntry[] = [];
   const seen = new Set<string>();
-  text.split(/\r?\n/).forEach((l, i) => {
+  text.split(LINE_BREAK).forEach((l, i) => {
     for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
       if (seen.has(m[1]!)) continue;
       seen.add(m[1]!);
@@ -169,7 +170,7 @@ export function buildCatalog(root: string, config: ReuseConfig, now = new Date()
   for (const file of catalogFiles(root, config.catalog)) {
     let text: string;
     try {
-      text = readFileSync(path.join(root, file), "utf8");
+      text = readText(path.join(root, file));
     } catch {
       continue;
     }
