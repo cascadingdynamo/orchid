@@ -38,8 +38,8 @@ export const OWNER_ONLY = {
     undo: "Only the owner restores from an undo point or a snapshot. If your work needs it, ask with `orchid question ask`.",
     /** A one-time dashboard link: its cookie lets the page act as the owner (src/dashboard.ts). */
     "dashboard.link": "Only the owner gets a dashboard link. If your work needs it, ask with `orchid question ask`.",
-    /** `orchid agent register --review`: the orchestrator may too (src/authority/review-gate.ts); a worker never registers the reviewer that would pass its work. */
-    "review.register": "Only the owner or the orchestrator registers a blind reviewer; a stream's worker never does.",
+    /** `orchid agent register --review`, `--verify` and `--reproduce`: the orchestrator may too (src/authority/review-gate.ts); a worker never registers the checker of its own work. */
+    "review.register": "Only the owner or the orchestrator registers a checking agent (a blind reviewer, verifier or reproducer); a worker never does.",
     /** `orchid agent update --session/--worktree`: who an agent is to `actor`. The orchestrator may too (review-gate.ts); a worker never re-points an agent, its own included. */
     "agent.identity": "Only the owner or the orchestrator changes an agent's session or worktree; a worker reports its status and summary only.",
     /** Recording a blind review (`orchid review finding` and `done`) as the owner, not as its registered reviewer (src/streams/blind-review.ts). */
