@@ -21,21 +21,114 @@ export const SECURITY_CODE = [
     { code: ["src/dashboard-access.ts", "src/dashboard-link.ts"], why: "who may use the dashboard: the access key, sessions and the one-time link" },
     { code: ["src/ledger/agent-images.ts", "src/ledger/images.ts", "src/ledger/artifacts.ts", "src/ledger/artifact-scan.ts", "src/ledger/artifact-scan-child.ts", "src/ledger/artifact-scan-worker.ts", "src/ledger/embedded.ts", "src/ledger/scan-budget.ts"], why: "the share check: which files and pictures may leave the machine, and the secrets found in them" },
     { code: ["src/ledger/override.ts"], why: "the owner's way past a gate that blocks by default" },
+    { code: ["src/cli/owner-confirm.ts"], why: "confirms in Discord that an owner-only command typed in a terminal is the owner's" },
+    { code: ["src/dashboard.ts"], why: "the dashboard's router: sign-in and sign-out, local against network access, acting against read-only" },
+    { code: ["src/discord/control.ts", "src/discord/hello.ts"], why: "the bots obey only the owner's Discord id" },
+    { code: ["src/github/ci.ts"], why: "the CI verdict that merging and landing gate on" },
+    { code: ["src/sandbox/**"], why: "container and remote command hosts: the shell strings, mounts and environment an agent's commands reach" },
+    { code: ["plugin/hooks/hooks.json"], why: "which hooks Claude Code runs: removing one switches its checks off" },
+    { code: ["plugin/agents/blind-reviewer.md"], why: "the blind reviewer's brief, which the before-merge hold waits on" },
+    { code: ["test/docs/review-coverage.test.ts"], why: "the guard on this list and the doc map" },
+    { code: ["package.json", "package-lock.json", "vitest.config.ts"], why: "the scripts, dependencies and test selection every check runs through" },
 ];
+export const GATE_PRIMITIVES = [
+    { module: "src/authority/owner-only.ts", via: ["src/authority/index.ts"], names: ["requireOwner", "ownerOnlyProblem", "withOwnerActionLog"], why: "the owner-only check" },
+    { module: "src/authority/actor.ts", via: ["src/authority/index.ts"], names: ["actor", "isOwner", "discordActor", "isAgentEnv", "runsIn"], why: "who is calling: owner, orchestrator or worker" },
+    { module: "src/authority/review-gate.ts", via: ["src/authority/index.ts"], names: ["requireReviewRegistrar", "requireIdentityEdit", "sessionHolder"], why: "who may register a reviewer or edit an agent's identity" },
+    { module: "src/discord/hello.ts", names: ["isFromOwner"], why: "whether a Discord message is the owner's" },
+    { module: "src/dashboard-access.ts", via: ["src/dashboard.ts"], names: ["Sessions", "WrongKeys", "keyMatches", "sameSecret", "newAccessKey", "localRequest", "sameOrigin", "readableHost", "loopbackAddress", "loopbackHost", "overHttps"], why: "the dashboard's access check" },
+    { module: "src/github/ci.ts", names: ["ciVerdict"], why: "the CI verdict merging and landing gate on" },
+    { module: "src/git/daemon-git.ts", names: ["spawnGit", "gitInvocation", "HARDENED_FETCH", "RECEIVE_PACK", "UPLOAD_PACK", "makePlace", "syncMirror", "bringBack", "placeEnv"], why: "git whose exit status a check reads as an answer, and the way into agents' clones" },
+    { module: "src/authority/sandbox.ts", via: ["src/authority/index.ts"], names: ["sandboxPlan"], why: "the OS sandbox plan an agent starts under" },
+];
+/** A comparison with the owner's Discord id, wherever it is written. */
+const OWNER_ID_COMPARE = /\bownerId\b\s*[!=]==|[!=]==\s*[\w.]*\bownerId\b/;
+const IMPORT = /\b(?:import|export)\s+(type\s+)?([^;]*?)\s+from\s+["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/g;
+/** Where a relative import from `file` points, as a src path ending in .ts. */
+function resolveImport(file, spec) {
+    if (!spec.startsWith("."))
+        return undefined;
+    const parts = file.split("/").slice(0, -1);
+    for (const seg of spec.split("/")) {
+        if (seg === "..")
+            parts.pop();
+        else if (seg !== ".")
+            parts.push(seg);
+    }
+    return parts.join("/").replace(/\.js$/, ".ts");
+}
+/** The names a clause like `{ a, type B, c as d }` or `* as x` brings in; `*` for a namespace or a star re-export. */
+function importedNames(clause) {
+    const names = [];
+    if (/(^|,)\s*\*/.test(clause))
+        names.push("*");
+    const braces = clause.match(/\{([\s\S]*)\}/);
+    if (braces) {
+        for (const part of braces[1].split(",")) {
+            const t = part.trim();
+            if (!t || t.startsWith("type "))
+                continue;
+            names.push(t.split(/\s+as\s+/)[0].trim());
+        }
+    }
+    return names;
+}
+/**
+ * The gate primitives `file` (a src path) uses, as `module:name`, read from its imports, re-exports
+ * and dynamic imports (type-only imports aside), plus an owner-id comparison. A module that defines
+ * a primitive doesn't count as using it.
+ */
+export function gateUses(file, text, primitives = GATE_PRIMITIVES) {
+    const used = new Set();
+    for (const m of text.matchAll(IMPORT)) {
+        const spec = m[3] ?? m[4];
+        const target = resolveImport(file, spec);
+        if (!target)
+            continue;
+        const names = m[4] ? ["*"] : m[1] ? [] : importedNames(m[2]);
+        for (const p of primitives) {
+            if (p.module === file || p.via?.includes(file))
+                continue;
+            if (target !== p.module && !p.via?.includes(target))
+                continue;
+            for (const n of names) {
+                if (n === "*")
+                    used.add(`${p.module}:*`);
+                else if (p.names.includes(n))
+                    used.add(`${p.module}:${n}`);
+            }
+        }
+    }
+    if (OWNER_ID_COMPARE.test(text))
+        used.add("ownerId comparison");
+    return [...used].sort();
+}
+/** The src files that use a gate primitive, with what they use. */
+export function gateUsers(files, primitives = GATE_PRIMITIVES) {
+    const out = new Map();
+    for (const f of files) {
+        const uses = gateUses(f.file, f.text, primitives);
+        if (uses.length)
+            out.set(f.file, uses);
+    }
+    return out;
+}
 /** Whether `file` feeds a security decision, by SECURITY_CODE. */
 export const isSecurityCode = (file, set = SECURITY_CODE) => set.some((s) => ownsPath(s.code, file));
 /**
- * What the map leaves uncovered among `files`: a file in no area at all, and a security file in no
- * before-merge area (one in an unheld area too is fine: any held area holds the PR).
+ * What the map leaves uncovered among `files`: a file in no area at all, and a security file (by
+ * SECURITY_CODE, or a gate user) in no before-merge area. One in an unheld area too is fine: any
+ * held area holds the PR.
  */
-export function reviewGaps(areas, files, set = SECURITY_CODE) {
+export function reviewGaps(areas, files, set = SECURITY_CODE, gateUserFiles = []) {
+    const users = new Set(gateUserFiles);
     const unmapped = [];
     const unheld = [];
-    for (const file of files) {
+    for (const file of new Set([...files, ...users])) {
         const owners = areas.filter((a) => ownsPath(a.code ?? [], file));
         if (!owners.length)
             unmapped.push(file);
-        if (isSecurityCode(file, set) && !owners.some((a) => a.review === "before-merge"))
+        if ((isSecurityCode(file, set) || users.has(file)) && !owners.some((a) => a.review === "before-merge"))
             unheld.push(file);
     }
     return { unmapped, unheld };
