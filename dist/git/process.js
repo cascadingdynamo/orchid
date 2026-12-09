@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
-import { OWN_GROUP, stopLeftovers } from "../shell/process-tree.js";
+import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 /** The default budget of one git process. */
 export const GIT_BUDGET_MS = 5 * 60_000;
@@ -25,36 +25,40 @@ export function budgetOf(timeout) {
 /** git's absolute path (src/fs/program.ts, #237). */
 export const gitProgram = () => programPath("git");
 /**
- * A git process's options: node's, with the budget always set, SIGKILL as the stop, and (POSIX) its
- * own process group, so what it starts can be stopped with it. Refused under a ledger write transaction.
+ * A git process's options: node's, with the budget always set, SIGKILL as the stop, and (POSIX, no
+ * controlling terminal: `group`) its own process group, so what it starts can be stopped with it.
+ * Refused under a ledger write transaction.
  */
-function timed(options) {
+function timed(options, group) {
     if (inWriteTransaction())
         throw new GitRefusal("Orchid starts no git while it holds the ledger's write lock: a git that hangs would hold every other writer (#372). Read git before the transaction.");
-    // node's spawnSync takes `detached` (a new process group) though its options type doesn't name it.
-    return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL", ...(OWN_GROUP ? { detached: true } : {}) };
+    // node's spawnSync takes `detached` (a new session and process group) though its options type doesn't name it.
+    return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL", ...(group ? { detached: true } : {}) };
 }
 /** node stopped this git (its budget, or too much output): what git started is still running. */
 const STOPPED = new Set(["ETIMEDOUT", "ENOBUFS"]);
-/** After node stopped a git, stop what it started too and wait for it to be gone; then answer. */
-function settled(r, startedAt) {
-    if (STOPPED.has(String(r.error?.code ?? r.code)))
-        stopLeftovers(r.pid, startedAt);
-    return r;
+/** After node stopped a git, stop what it started too and wait for it to be gone; then answer, with a note of what may remain. */
+function settled(r, startedAt, group) {
+    if (!STOPPED.has(String(r.error?.code ?? r.code)))
+        return r;
+    const left = stopLeftovers(r.pid, startedAt, group);
+    return left.gone ? r : Object.assign(r, { leftover: left.note });
 }
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args, options) {
     const startedAt = Date.now();
-    return settled(spawnSync(gitProgram(), args, timed(options)), startedAt);
+    const group = ownGroup();
+    return settled(spawnSync(gitProgram(), args, timed(options, group)), startedAt, group);
 }
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args, options) {
     const startedAt = Date.now();
+    const group = ownGroup();
     try {
-        return execFileSync(gitProgram(), args, timed(options));
+        return execFileSync(gitProgram(), args, timed(options, group));
     }
     catch (err) {
-        throw settled(err, startedAt);
+        throw settled(err, startedAt, group);
     }
 }
 /**
@@ -86,10 +90,12 @@ export function failureOf(err, budget = budgets.git) {
         return { kind: err.kind, cause: err.message, fix: err.fix ?? REFETCH };
     if (e.code === "ENOENT")
         return { kind: "missing", cause: "git is not installed, or not on PATH", fix: "Install git, or put its folder on PATH for Orchid (then restart the daemon); Orchid tries again on its own." };
+    // What the stop may have left running (settled), said after how git ended.
+    const left = typeof r.leftover === "string" ? `; ${r.leftover}` : "";
     if (e.code === "ETIMEDOUT")
-        return { kind: "timeout", cause: `git took longer than ${inWords(budget)} and was stopped`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder, a FIFO where git expects a file such as HEAD or a config file); Orchid tries again on its own." };
+        return { kind: "timeout", cause: `git took longer than ${inWords(budget)} and was stopped${left}`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder, a FIFO where git expects a file such as HEAD or a config file); Orchid tries again on its own." };
     if (e.code === "ENOBUFS")
-        return { kind: "too-big", cause: "git printed more than Orchid reads (64 MB)", fix: "Make the branch smaller (split it into PRs), or check it by hand; Orchid tries again on its own." };
+        return { kind: "too-big", cause: `git printed more than Orchid reads (64 MB) and was stopped${left}`, fix: "Make the branch smaller (split it into PRs), or check it by hand; Orchid tries again on its own." };
     if (e.signal)
         return { kind: "signal", cause: `git was stopped (${e.signal})`, fix: "Something stopped git (the system ran low on memory, or a person or program ended it); Orchid tries again on its own." };
     if (e.status === undefined || e.status === null)
