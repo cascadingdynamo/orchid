@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR, orchidEnvFile, readEnvFile } from "../setup/env.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * The one way Orchid reaches its forge (issue #80): every gh, glab and tea Orchid runs goes through
@@ -105,4 +106,4 @@ export function gitCredentialEnv(args: string[], env: NodeJS.ProcessEnv, remoteU
 }
 
 /** The first line of an error, for notes. */
-export const firstLine = (err: unknown) => String((err as Error)?.message ?? err).split("\n")[0]!;
+export const firstLine = (err: unknown) => String((err as Error)?.message ?? err).split(LINE_BREAK)[0]!;

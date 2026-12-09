@@ -3,12 +3,10 @@ import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
-/** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
-export const destructiveRisk = (kind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
+import { GIT_LINE } from "../text/lines.js";
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
     const rel = path.relative(dir, p);
@@ -54,7 +52,7 @@ function mergeArchive(vs) {
  */
 function deleteVerdict(file, word, scope, how) {
     if (file === undefined) {
-        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid cannot resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
     }
     const boundary = place(scope.worktree ?? scope.root);
     const root = place(scope.root);
@@ -97,20 +95,11 @@ function deleteVerdict(file, word, scope, how) {
     }
     return undefined;
 }
-/** The programs commandVerdicts reads the options of to tell what they delete. */
-const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
-/** The deletes, overwrites and history edits in one simple command; `sources` are the words' glob sources. */
-function commandVerdicts(words, dir, scope, sources = []) {
+/** The deletes, overwrites and history edits in one simple command. */
+function commandVerdicts(words, dir, scope) {
     const name = commandName(words[0] ?? "");
     const args = words.slice(1);
     const out = [];
-    // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
-    // what the program deletes is unknown, so it is asked about. The checks below read words as written.
-    const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? a) && mayStartWith(sources[k + 1] ?? a, "-")) : -1;
-    if (hidden >= 0) {
-        const word = args[hidden];
-        return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
-    }
     const del = (w, how = name) => {
         const v = deleteVerdict(resolvePath(dir, w), w, scope, how);
         if (v)
@@ -285,8 +274,8 @@ function gitVerdicts(all, dir0, scope) {
 export function destructiveCommand(command, scope) {
     const start = scope.cwd ?? scope.worktree ?? scope.root;
     const found = [];
-    walkCommands(command, start, (words, at, _depth, _dynamic, _patterns, sources) => {
-        found.push(...commandVerdicts(words, at.dir, scope, sources));
+    walkCommands(command, start, (words, at) => {
+        found.push(...commandVerdicts(words, at.dir, scope));
         return undefined;
     }, () => undefined, 0, (r, at) => {
         // `> file` empties a file: a loss only when it held uncommitted work.
@@ -320,8 +309,8 @@ export function gitWorkState(root, input) {
     return {
         changed: input.changed,
         branch: input.branch,
-        tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split("\n").filter(Boolean) : []),
-        commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split("\n").filter(Boolean) : []),
+        tracked: (rel) => (head ? git(["ls-tree", "-r", "--name-only", head, "--", rel === "." ? "." : rel]).split(GIT_LINE).filter(Boolean) : []),
+        commits: (range) => (head ? git(["log", "--oneline", "-20", range.replace(/HEAD/g, head)]).split(GIT_LINE).filter(Boolean) : []),
         headPushed: () => (head ? git(["branch", "-r", "--contains", head]) !== "" : false),
         hasStash: () => git(["rev-parse", "-q", "--verify", "refs/stash"]) !== "",
     };

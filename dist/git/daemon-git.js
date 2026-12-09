@@ -5,6 +5,7 @@ import { safeGitEnv } from "./safe.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
+import { GIT_LINE } from "../text/lines.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
@@ -290,7 +291,7 @@ export function syncMirror(p, force = false) {
     // clone does not stand in for the project's.
     const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
     const lines = plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", ...(mainHead ? [mainHead] : [])], p.root);
-    const mainLine = [...new Set(lines.split("\n").filter(Boolean))];
+    const mainLine = [...new Set(lines.split(GIT_LINE).filter(Boolean))];
     if (mainLine.length)
         plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
     const head = cloneFile(path.join(gitdir, "HEAD")) ?? "";

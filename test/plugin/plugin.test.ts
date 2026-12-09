@@ -6,7 +6,7 @@ import { HOOK_EVENTS } from "../../src/hooks/handlers.js";
 import { loadConfig } from "../../src/config.js";
 import { readFileVersion, versionFiles } from "../../src/release/release.js";
 import { initProject } from "../../src/init.js";
-import { pluginFingerprint, pluginHookDuplicate, settingsRunHook } from "../../src/plugin/plugin.js";
+import { pluginFingerprint, pluginHookDuplicate } from "../../src/plugin/plugin.js";
 import { orchidRoot } from "../../src/update/update.js";
 import { tempDir, tempRepo } from "../helpers.js";
 
@@ -78,11 +78,14 @@ describe("hooks from two places", () => {
     expect(pluginHookDuplicate("pre-tool-use", repo, {}, "/p")).toBe(false);
     mkdirSync(path.join(repo, ".claude"));
     writeFileSync(path.join(repo, ".claude", "settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "orchid hook pre-tool-use" }] }] } }));
-    expect(settingsRunHook(repo, "pre-tool-use")).toBe(true);
-    expect(settingsRunHook(repo, "session-start")).toBe(false);
     expect(pluginHookDuplicate("pre-tool-use", repo, {}, "/p")).toBe(true);
+    // Only the hook the settings run stands down.
+    expect(pluginHookDuplicate("session-start", repo, {}, "/p")).toBe(false);
     expect(pluginHookDuplicate("session-start", repo, { ORCHID_PLUGIN_DIR: "/own" }, "/own")).toBe(false);
     expect(pluginHookDuplicate("session-start", repo, { ORCHID_PLUGIN_DIR: "/own" }, "/cache/orchid")).toBe(true);
+    // The plugin's own handler copied into settings (`--via plugin`) is not the settings' hook.
+    writeFileSync(path.join(repo, ".claude", "settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "orchid hook pre-tool-use --via plugin" }] }] } }));
+    expect(pluginHookDuplicate("pre-tool-use", repo, {}, "/p")).toBe(false);
   });
 
   it("orchid hook --via plugin does nothing when it is the duplicate", async () => {

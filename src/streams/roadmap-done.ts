@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { enterIdle, fixesAllowed, idleState, isFixWork, leaveIdle, ROADMAP_DONE } from "../actors/index.js";
 import type { OrchidConfig } from "../config.js";
@@ -6,6 +6,7 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * When the roadmap is done, Orchid stops by itself (#130). No new mechanism: it enters Idle as
@@ -49,7 +50,7 @@ function gaps(ledger: Ledger, config: OrchidConfig, root: string | undefined): s
   if (!root) return [];
   let text: string;
   try {
-    text = readFileSync(path.resolve(root, config.roadmap), "utf8");
+    text = readText(path.resolve(root, config.roadmap));
   } catch {
     return [];
   }
@@ -93,7 +94,7 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
     try {
       issue = await lookup!(t.issue!);
     } catch (err) {
-      problem = (err as Error).message.split("\n")[0];
+      problem = (err as Error).message.split(LINE_BREAK)[0];
       break;
     }
     // Still open on the forge (or gone): not done yet. The next check sees it again.

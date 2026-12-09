@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
 import { docAreas } from "../docs/docs.js";
@@ -6,6 +6,7 @@ import { commentFindings } from "../maintenance/comments.js";
 import { modularityFindings } from "../maintenance/modularity.js";
 import { effectiveMode } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId } from "./warnings.js";
+import { readText } from "../text/lines.js";
 function findingsGate(ledger, config, task, gate, findings) {
     const inputs = findings.map((f) => ({ rule: gate, task: task.id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }));
     // Only warnings this gate raised on files (the per-finding ones) are its to settle.
@@ -32,7 +33,7 @@ function findingsGate(ledger, config, task, gate, findings) {
 /** Whether a decision note or a filed ADR names this interface. */
 function decided(ledger, root, config) {
     const dir = path.join(root, config.docs.decisions);
-    const notes = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => readFileSync(path.join(dir, f), "utf8")) : [];
+    const notes = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => readText(path.join(dir, f))) : [];
     const adrs = ledger.listEvents({ kind: "adr.filed", limit: 100_000 }).map((e) => String(e.payload.title ?? ""));
     return (name) => {
         const re = new RegExp(`\\b${name}\\b`);

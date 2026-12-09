@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
-import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 import { outsideProjects } from "../setup/empty-dir.js";
+import { GIT_LINE } from "../text/lines.js";
 export const realShell = {
     run(cmd, args, cwd, env) {
         const options = { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
@@ -25,7 +25,7 @@ export function orchidHome(env = process.env) {
     return path.dirname(defaultJobsDbPath(env));
 }
 export function updateStateFile(env = process.env) {
-    return path.join(orchidHome(env), BESIDE_JOBS_DB.update);
+    return path.join(orchidHome(env), "update.json");
 }
 export function readUpdateState(env = process.env) {
     const file = updateStateFile(env);
@@ -47,7 +47,7 @@ export function writeUpdateState(state, env = process.env) {
 function must(shell, cmd, args, cwd, what) {
     const r = shell.run(cmd, args, cwd);
     if (r.code !== 0)
-        throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-5).join("\n")}`);
+        throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(GIT_LINE).slice(-5).join("\n")}`);
     return r.stdout.trim();
 }
 /** Files that need neither a build nor a restart when they change. */
@@ -72,8 +72,8 @@ export function planUpdate(shell, root, ref = "origin/main") {
     if (shell.run("git", ["merge-base", "--is-ancestor", from, to], root).code !== 0) {
         throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
     }
-    const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split("\n").filter(Boolean);
-    const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split("\n").filter(Boolean);
+    const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_LINE).filter(Boolean);
+    const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(GIT_LINE).filter(Boolean);
     return {
         kind: "checkout",
         tag,
@@ -182,7 +182,7 @@ export function describePlan(plan) {
 }
 /** The daemon's keeper, if one is running: { pid } in daemon.json, checked for life. */
 export function runningKeeper(env = process.env, alive = isAlive) {
-    const file = path.join(orchidHome(env), BESIDE_JOBS_DB.daemon);
+    const file = path.join(orchidHome(env), "daemon.json");
     if (!existsSync(file))
         return undefined;
     try {
@@ -195,7 +195,7 @@ export function runningKeeper(env = process.env, alive = isAlive) {
 }
 export function writeKeeperPid(pid, env = process.env) {
     mkdirSync(orchidHome(env), { recursive: true });
-    writeFileSync(path.join(orchidHome(env), BESIDE_JOBS_DB.daemon), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
+    writeFileSync(path.join(orchidHome(env), "daemon.json"), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
 }
 function isAlive(pid) {
     try {
@@ -241,9 +241,9 @@ export function remoteReleaseTags(shell, root) {
     const outside = kind === "checkout" ? undefined : outsideProjects();
     const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
     if (r.code !== 0)
-        throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split("\n")[0]}).`);
+        throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split(GIT_LINE)[0]}).`);
     return r.stdout
-        .split("\n")
+        .split(GIT_LINE)
         .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
         .filter((t) => SEMVER.test(t))
         .sort(compareTags);
@@ -265,7 +265,7 @@ export function planInstallUpdate(shell, root, ref) {
     const upToDate = SEMVER.test(current) && SEMVER.test(ref) && compareTags(current, ref) >= 0;
     return { kind: "npm", tag: ref, root, from: current, to: ref, ref, commits: [], files: [], upToDate, schemaChanged: false, pluginOnly: false };
 }
-const checkFile = (env) => path.join(orchidHome(env), BESIDE_JOBS_DB.updateCheck);
+const checkFile = (env) => path.join(orchidHome(env), "update-check.json");
 export function readUpdateCheck(env = process.env) {
     try {
         return JSON.parse(readFileSync(checkFile(env), "utf8"));

@@ -1,9 +1,10 @@
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
@@ -16,6 +17,8 @@ import { emptyDir } from "./empty-dir.js";
 import { defaultDomains, installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { ignoresOrchid } from "../init.js";
 /** Where to get git, by platform. */
 export const GIT_INSTALL = process.platform === "win32"
     ? "Install it from https://git-scm.com/download/win (or: winget install Git.Git)."
@@ -83,7 +86,7 @@ export function plainEnv(env) {
 const which = (shell, cmd, env) => {
     // `where` looks in its working folder first: Orchid's empty folder, not the temp folder agents write to (#184).
     const r = shell.run(process.platform === "win32" ? "where" : "which", [cmd], emptyDir(env), env && plainEnv(env));
-    return r.code === 0 ? r.stdout.split(/\r?\n/)[0]?.trim() : undefined;
+    return r.code === 0 ? r.stdout.split(LINE_BREAK)[0]?.trim() : undefined;
 };
 function readConfig(root) {
     if (!root || !existsSync(path.join(root, CONFIG_FILE)))
@@ -164,8 +167,6 @@ export function machineChecks(o) {
             out.push(apiBudgetCheck(config));
     }
     out.push(...sandboxCheck(o, config));
-    out.push(agentPathCheck(o.env, o.home));
-    out.push(agentCdCheck(o.env, o.home));
     out.push(testSlotsCheck(o, config));
     const gh = which(o.shell, "gh", o.env);
     if (!gh)
@@ -188,140 +189,6 @@ export function machineChecks(o) {
     out.push(dashboardCheck(o.env));
     return out;
 }
-/** The largest shell snapshot doctor reads (round 11): a larger one is skipped, as Claude Code's are a few KiB. */
-export const SNAPSHOT_CAP = 4 * 1024 * 1024;
-/**
- * The newest Claude Code shell snapshot that is a regular file under SNAPSHOT_CAP, and its text
- * (round 11): an entry that is a folder, a FIFO or too big is passed over for the next newest. The
- * file is opened without waiting (O_NONBLOCK) and checked on the open descriptor, so a FIFO put in
- * its place never hangs doctor. Undefined when there is none.
- */
-function newestSnapshot(env, home) {
-    const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
-    let entries = [];
-    try {
-        for (const f of readdirSync(dir)) {
-            if (!/^snapshot-.*\.sh$/.test(f))
-                continue;
-            try {
-                entries.push({ file: path.join(dir, f), at: statSync(path.join(dir, f)).mtimeMs });
-            }
-            catch {
-                // Gone, or a link to nothing: not a snapshot.
-            }
-        }
-    }
-    catch {
-        entries = [];
-    }
-    entries.sort((a, b) => b.at - a.at);
-    for (const { file } of entries) {
-        let fd;
-        try {
-            fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
-            const st = fstatSync(fd);
-            if (!st.isFile() || st.size > SNAPSHOT_CAP)
-                continue;
-            return readFileSync(fd, "utf8");
-        }
-        catch {
-            continue;
-        }
-        finally {
-            if (fd !== undefined)
-                closeSync(fd);
-        }
-    }
-    return undefined;
-}
-/** A shell word's value as bash reads it: `'...'` literal, `"..."` and `$'...'` with their escapes, bare with `\` dropped. */
-function shellValue(raw) {
-    const v = raw.trim();
-    if (v.startsWith("$'") && v.endsWith("'")) {
-        return v.slice(2, -1).replace(/\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|u[0-9A-Fa-f]{1,4}|.)/g, (_m, e) => {
-            if (/^x/.test(e))
-                return String.fromCharCode(parseInt(e.slice(1), 16));
-            if (/^u/.test(e))
-                return String.fromCharCode(parseInt(e.slice(1), 16));
-            if (/^[0-7]/.test(e))
-                return String.fromCharCode(parseInt(e, 8));
-            return { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v" }[e] ?? e;
-        });
-    }
-    if (v.startsWith("'") && v.endsWith("'") && v.length >= 2)
-        return v.slice(1, -1);
-    if (v.startsWith('"') && v.endsWith('"') && v.length >= 2)
-        return v.slice(1, -1).replace(/\\([$`"\\])/g, "$1");
-    return v.replace(/\\(.)/g, "$1");
-}
-/** A shell word made of quoted and bare parts (`a'b'"c"$'d'`) as bash reads it, each part by shellValue. */
-function shellWord(raw) {
-    return [...raw.matchAll(/\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|(?:\\.|[^'"\\$]|\$(?!'))+/g)].map((m) => shellValue(m[0])).join("");
-}
-/**
- * Relative PATH entries in the shell Claude Code gives agents (#226 round 10). Claude Code runs an
- * agent's commands in a snapshot of the owner's shell (`<config>/shell-snapshots/snapshot-*.sh`),
- * which re-exports the PATH the owner's startup files build, over the PATH Orchid starts the session
- * with. An entry such as `.` or `./node_modules/.bin`, or an empty one, makes a program an agent
- * writes into its folder run in place of the real one: the gzip tar starts for -z, say. Reads the
- * newest snapshot only (newestSnapshot); ok when there is none yet. `export PATH=`, `declare -x
- * PATH=` and plain `PATH=` are read, with their quoting; `~` and `~/x` are absolute (round 11).
- */
-export function agentPathCheck(env, home = os.homedir()) {
-    const name = "Agents' PATH";
-    const text = newestSnapshot(env, home);
-    if (text === undefined)
-        return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
-    let value;
-    for (const line of text.split("\n")) {
-        // `export FOO=1 PATH=...` too (round 12): every PATH= word of an export, declare, typeset or plain assignment line.
-        if (!/^(?:export\s|(?:declare|typeset)\s+-[A-Za-z]*\s|[A-Za-z_]\w*=)/.test(line.trim()))
-            continue;
-        for (const m of line.trim().matchAll(/(?:^|\s)PATH=((?:\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*)/g)) {
-            // `$PATH` and `${PATH}` are the value before (round 12): what the line adds is judged, not the inherited part.
-            value = shellWord(m[1])
-                .split(":")
-                .flatMap((e) => (e === "$PATH" || e === "${PATH}" ? (value === undefined ? [] : value.split(":")) : [e]))
-                .join(":");
-        }
-    }
-    if (value === undefined)
-        return { name, level: "ok", detail: "the shell snapshot sets no PATH" };
-    const absolute = (e) => e.startsWith("/") || /^~[^/]*(\/|$)/.test(e) || /^\$\{?HOME\b/.test(e) || /^[A-Za-z]:[\\/]/.test(e) || e.startsWith("\\\\");
-    const relative = [...new Set(value.split(":").filter((e) => !absolute(e)))];
-    if (!relative.length)
-        return { name, level: "ok", detail: "only absolute folders" };
-    const shown = relative.map((e) => (e === "" ? "an empty entry" : e)).join(", ");
-    return {
-        name,
-        level: "warn",
-        detail: `the shell Claude Code gives agents has ${shown} on PATH, from your shell's startup files: a program an agent writes into its folder under a name it runs (gzip, say, which tar runs for -z) would run in place of the real one`,
-        fix: "Remove the relative entries from PATH in your shell's startup files (~/.bashrc, ~/.zshrc, ~/.profile), or add them only in interactive shells.",
-    };
-}
-/**
- * Whether the shell Claude Code gives agents makes `cd`, `pushd` or `popd` a function (round 11):
- * zoxide (`--cmd cd`) and rvm do. Orchid works out the folder a command runs in from where bash's
- * own cd goes (src/shell/walk.ts); a function may go anywhere.
- */
-export function agentCdCheck(env, home = os.homedir()) {
-    const name = "Agents' cd";
-    const text = newestSnapshot(env, home);
-    if (text === undefined)
-        return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
-    // `eval $'cd () ...` (Claude Code's form), `cd () {`, `cd() {` and `function cd {`; and an alias
-    // (round 12: `alias cd=z`, `alias -- cd=z`), which a snapshot that sets expand_aliases uses.
-    const defined = /^\s*(?:eval\s+\$?['"])?\s*(?:function\s+(cd|pushd|popd)\b|(cd|pushd|popd)\s*\(\s*\)|alias\s+(?:--\s+)?['"]?(cd|pushd|popd)=)/m.exec(text);
-    if (!defined)
-        return { name, level: "ok", detail: "cd is bash's own" };
-    const which = defined[1] ?? defined[2] ?? defined[3];
-    return {
-        name,
-        level: "warn",
-        detail: `the shell Claude Code gives agents makes ${which} a function or an alias, from your shell's startup files (zoxide and rvm do this). Orchid works out which folder a command runs in from where bash's own ${which} goes, so it may judge a path from the wrong folder`,
-        fix: `Leave ${which} as bash's own in your shell's startup files: for zoxide, use \`zoxide init bash\` without \`--cmd cd\` and type z to jump.`,
-    };
-}
 /** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. */
 export function dashboardCheck(env) {
     const s = readDashboardSettings(dashboardSettingsFile(env));
@@ -329,6 +196,20 @@ export function dashboardCheck(env) {
     return refused
         ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
         : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
+}
+/**
+ * Orchid's hooks: the plugin alone (init --hooks plugin), or every required group in the settings
+ * (src/hooks/hook-set.ts). Settings that run some of Orchid's hooks but lack a group fail, naming
+ * it: an install from before that group (the check after an edit, say) runs without it.
+ */
+export function hooksCheck(root, pluginOn) {
+    const inSettings = settingsRunOrchid(root);
+    if (!inSettings)
+        return pluginOn ? { name: "Hooks", level: "ok", detail: "Orchid's plugin carries its hooks" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" };
+    const missing = missingHookGroups(root);
+    if (!missing.length)
+        return { name: "Hooks", level: "ok", detail: "every Orchid hook is in .claude/settings" };
+    return { name: "Hooks", level: "fail", detail: `.claude/settings lacks Orchid's ${missing.map((g) => `${groupLabel(g)} hook (${g.purpose})`).join(", ")}`, fix: "orchid init (it rewrites Orchid's hooks and keeps your own)" };
 }
 export function projectChecks(o) {
     const out = [];
@@ -350,10 +231,9 @@ export function projectChecks(o) {
     out.push({ name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` });
     out.push(usagePacingCheck(config));
     const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
-    out.push(/^\/?\.orchid\/?$/m.test(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
-    const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readFileSync(path.join(root, f), "utf8") : "")).join("\n");
-    const hooks = /orchid(\.js)?["']? hook |orchid hook /.test(settings) || settings.includes(`"${ORCHID_PLUGIN}": true`);
-    out.push(hooks ? { name: "Hooks", level: "ok", detail: "Orchid's hooks or plugin are in .claude/settings" } : { name: "Hooks", level: "fail", detail: "Claude Code will not call Orchid", fix: "orchid init" });
+    out.push(ignoresOrchid(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" });
+    const settings = [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n");
+    out.push(hooksCheck(root, settings.includes(`"${ORCHID_PLUGIN}": true`)));
     const credit = claudeAttributionProblem(root, config.attribution);
     out.push(credit
         ? { name: "Attribution", level: "warn", detail: credit, fix: "orchid init (it writes Claude Code's attribution setting to match)" }
@@ -405,7 +285,7 @@ export function githubLoginCheck(o, config) {
         return [{ name: "GitHub login", level: "warn", detail: `Orchid uses your gh login for ${repo}; a fine-grained token for this repo only is recommended, in ${file} as ${GITHUB_TOKEN_VAR} (docs/guide/github.md#a-narrow-github-token).` }];
     if (admin === false)
         return [{ name: "GitHub login", level: "ok", detail: `the token in ${file}, with no admin rights on ${repo}` }];
-    const why = (r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`;
+    const why = (r.stderr || r.stdout).trim().split(LINE_BREAK)[0] || `exit ${r.code}`;
     return [{ name: "GitHub login", level: "warn", detail: `could not read what the token in ${file} may do in ${repo} (${why})`, fix: `Check that the token is for ${repo}, has not expired, and has read access to metadata.` }];
 }
 /**

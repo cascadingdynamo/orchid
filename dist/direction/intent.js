@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { roadmapLeaves } from "../ledger/plans.js";
 import { listGoals } from "./goals.js";
 import { findPurpose, getPurpose, PURPOSE_END, setPurpose, withMarkedSection } from "./purpose.js";
+import { readText, rewriteText } from "../text/lines.js";
 export const INTENT_KINDS = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
@@ -17,7 +18,7 @@ export function openSections(root, roadmap = "ROADMAP.md") {
         const full = path.join(root, file);
         if (!existsSync(full))
             continue;
-        const leaves = roadmapLeaves(readFileSync(full, "utf8")).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
+        const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
         for (const s of leaves)
             headings.push({ file, heading: s.heading.trim() });
     }
@@ -152,8 +153,7 @@ export function applyIntent(ledger, roadmapFile, by, now = new Date()) {
         if (kind === "purpose")
             setPurpose(ledger, roadmapFile, text, undefined, who);
         if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-            const before = existsSync(roadmapFile) ? readFileSync(roadmapFile, "utf8") : "# Roadmap\n";
-            writeFileSync(roadmapFile, withOutOfScope(before, text));
+            rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
         }
         const answer = { text, question: q.id, at: now.toISOString() };
         ledger.setSetting(KEY(kind), JSON.stringify(answer));

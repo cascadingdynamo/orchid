@@ -14,6 +14,7 @@ import { describeWhen, nextRun, parseWhen } from "../schedule/when.js";
 import { afterRetire, applyProposals, formatResidue, proposeSkill, requestRetire, residue, setSkillOverride } from "../skills/manage.js";
 import { listSkills } from "../skills/skills.js";
 import type { CliDeps } from "./app.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -273,7 +274,7 @@ export function registerOpsCommands(program: Command, ctx: Ctx): void {
       const out = [a, b].map((n) => {
         const d = all.find((x) => x.name === n.replace(/\.md$/, ""));
         if (!d) throw new Error(`No decision ${n}.`);
-        return `## ${d.name}\ntopic: ${d.topic ?? "-"} · status: ${d.status}${d.areas.length ? ` · areas: ${d.areas.join(", ")}` : ""}\n${d.description ?? ""}\n\n${d.body.trim().split("\n").slice(0, 40).join("\n")}`;
+        return `## ${d.name}\ntopic: ${d.topic ?? "-"} · status: ${d.status}${d.areas.length ? ` · areas: ${d.areas.join(", ")}` : ""}\n${d.description ?? ""}\n\n${d.body.trim().split(LINE_BREAK).slice(0, 40).join("\n")}`;
       });
       deps.out(`${out.join("\n\n")}\n\nJudge: the same decision (merge), in conflict (merge into one that says which holds, or ask the owner), or distinct (orchid decisions distinct ${a} ${b}).`);
     });

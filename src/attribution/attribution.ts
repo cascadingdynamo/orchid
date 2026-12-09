@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Credit lines in commits, pull requests and releases, behind two switches (owner, 2026-12-05):
@@ -106,7 +107,7 @@ export interface CreditLine {
 /** Credit lines in `text` whose switch is off. */
 export function creditLines(text: string, a: AttributionConfig): CreditLine[] {
   const out: CreditLine[] = [];
-  text.split("\n").forEach((l, i) => {
+  text.split(LINE_BREAK).forEach((l, i) => {
     if (!a.claude && CLAUDE_LINES.some((re) => re.test(l))) out.push({ switch: "claude", line: i + 1, text: l.trim() });
     else if (!a.orchid && new RegExp(ORCHID_LINE.source, "i").test(l)) out.push({ switch: "orchid", line: i + 1, text: l.trim() });
   });
@@ -134,7 +135,7 @@ export function branchCreditLines(cwd: string, a: AttributionConfig, base?: stri
   for (const entry of git("log", "--format=%H%x00%B%x01", `${mergeBase}..HEAD`).split("\x01")) {
     const [sha, body] = entry.trim().split("\x00");
     if (!sha || body === undefined) continue;
-    const subject = body.split("\n")[0]!.trim();
+    const subject = body.split(LINE_BREAK)[0]!.trim();
     for (const c of creditLines(body, a)) out.push({ ...c, commit: sha, subject });
   }
   return out;

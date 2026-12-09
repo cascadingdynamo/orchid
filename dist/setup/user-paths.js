@@ -66,22 +66,13 @@ export function jobsDbPath(env = process.env, platform = process.platform, home 
 /** SQLite keeps a database's recent writes beside it: the file and these hold the same data. */
 export const SQLITE_SIDE_FILES = ["-wal", "-shm", "-journal"];
 /**
- * The files the updater and the daemon's keeper keep beside the job queue (src/update/update.ts):
- * the update in flight, the keeper's pid and the last update check. They name versions, project
- * roots and a pid.
- */
-export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json" };
-/**
  * The machine-state files, for the deny side: the account database and the job queue wherever
- * their variables put them, each with its SQLite side files, and the files kept beside the job
- * queue (BESIDE_JOBS_DB), which follow ORCHID_JOBS_DB out of the state folder (#226). A path set
- * outside the state folder is hidden only by this list.
+ * their variables put them, each with its SQLite side files. A path set outside the state folder
+ * is hidden only by this list.
  */
 export function orchidStateFiles(env = process.env, home = os.homedir()) {
-    const jobs = path.resolve(jobsDbPath(env, process.platform, home));
-    const dbs = [path.resolve(accountDbPath(env, process.platform, home)), jobs];
-    const beside = Object.values(BESIDE_JOBS_DB).map((f) => path.join(path.dirname(jobs), f));
-    return [...new Set([...dbs.flatMap((f) => [f, ...SQLITE_SIDE_FILES.map((s) => f + s)]), ...beside])];
+    const dbs = [accountDbPath(env, process.platform, home), jobsDbPath(env, process.platform, home)].map((f) => path.resolve(f));
+    return [...new Set(dbs.flatMap((f) => [f, ...SQLITE_SIDE_FILES.map((s) => f + s)]))];
 }
 /** The Linux app-menu folder: ~/.local/share/applications ($XDG_DATA_HOME/applications). The dashboard launcher goes here. */
 export function appMenuDir(env = process.env, home = os.homedir()) {

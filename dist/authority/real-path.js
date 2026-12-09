@@ -1,6 +1,5 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { unmarked } from "../shell/glob.js";
 /** A path Orchid cannot resolve (a symlink loop, too many links, or on Windows a UNC path or data stream): every caller refuses it. */
 export class UnresolvablePath extends Error {
     file;
@@ -83,26 +82,6 @@ export function streamless(p) {
         return p;
     parts[last] = file;
     return head + parts.join("");
-}
-/**
- * Where a path stops being literal (#226): the index of its first glob character (`*`, `?`, `[`,
- * `{`) or unexpanded variable (`$`) that is not marked literal (LIT, src/shell/glob.ts), or -1 for a
- * plain path. On Windows the device prefixes
- * (`\\?\`, `\\.\`, `\??\`) are not globs: their `?` is skipped, so `\\?\C:\x` is plain.
- */
-export function globStart(p) {
-    const skip = process.platform === "win32" ? (DEVICE.exec(p)?.[0].length ?? 0) : 0;
-    // A character marked literal in a glob source (src/shell/glob.ts) is no glob.
-    return unmarked(p, "*?[{$", skip);
-}
-/**
- * Whether `inner` is `outer` or under it, both compared by pathKey (on Windows and macOS letter
- * case does not count): the one comparison every protected-path rule makes (#180, #226).
- */
-export function within(inner, outer) {
-    const a = pathKey(inner);
-    const b = pathKey(outer);
-    return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
 }
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;

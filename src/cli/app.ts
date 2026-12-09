@@ -99,6 +99,7 @@ import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
+import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
 
@@ -691,7 +692,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const roadmapPhaseOf = (ref: string): string | undefined => {
     const p = open();
     try {
-      return roadmapPhase(readFileSync(path.join(p.paths.root, loadConfig(p.paths.root).roadmap), "utf8"), ref);
+      return roadmapPhase(readText(path.join(p.paths.root, loadConfig(p.paths.root).roadmap)), ref);
     } catch {
       return undefined;
     }
@@ -1154,7 +1155,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       const config = loadConfig(p.paths.root);
       const file = path.join(p.paths.root, config.roadmap);
-      const previous = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+      const previous = existsSync(file) ? readText(file) : undefined;
       const epics = new Map<string, number>();
       for (const t of p.ledger.listTasks()) {
         const n = t.milestone ? Number(p.ledger.getSetting(`github.epic:${t.milestone}`) ?? "0") : 0;
@@ -1164,7 +1165,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const purpose = getPurpose(p.ledger);
       const text = purpose ? withPurposeSection(rendered, purpose) : rendered;
       if (!opts.write) return deps.out(text.trimEnd());
-      writeFileSync(file, text);
+      rewriteText(file, () => text, { missing: "" });
       p.ledger.logEvent("roadmap.rendered", { file: config.roadmap });
       deps.out(`Wrote ${config.roadmap}. It is now generated: edit the issues and milestones on GitHub instead.`);
     });
@@ -1197,7 +1198,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const look = (source?: IssueSource) => openAdrsFor({ ledger: p.ledger, root: p.paths.root, docs: cfg.docs, source, task: opts.task, topic });
         // If the forge cannot be read, the record may land in docs/decisions/ (below), so check there.
         const found = await look(gh?.source).catch((err: Error) => {
-          deps.err(`Could not list ADRs on the forge (${err.message.split("\n")[0]}); checking docs/decisions/ only.`);
+          deps.err(`Could not list ADRs on the forge (${err.message.split(LINE_BREAK)[0]}); checking docs/decisions/ only.`);
           return look(undefined);
         });
         const open = found.filter((a) => !supersedes.includes(a.ref));
@@ -1231,7 +1232,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           }
           return deps.out(`Filed ADR #${issue.number}${issue.url ? ` (${issue.url})` : ""}. Link it from the PR: "Decision: #${issue.number}".`);
         } catch (err) {
-          deps.err(`Could not file the ADR on GitHub (${(err as Error).message.split("\n")[0]}); writing it to docs/decisions/ instead.`);
+          deps.err(`Could not file the ADR on GitHub (${(err as Error).message.split(LINE_BREAK)[0]}); writing it to docs/decisions/ instead.`);
         }
       }
       const description = opts.description ?? (/^[^.!?\n]+[.!?]?/.exec(opts.decision.trim())?.[0] ?? title).slice(0, 160);
@@ -1626,7 +1627,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const p = open();
       if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}`);
       const notes = streamNotesPath(p.paths.dir, name);
-      deps.out(existsSync(notes) ? readFileSync(notes, "utf8").trimEnd() : `Stream ${name} has no notes yet; add one with orchid stream note ${name} "..."`);
+      deps.out(existsSync(notes) ? readText(notes).trimEnd() : `Stream ${name} has no notes yet; add one with orchid stream note ${name} "..."`);
     });
 
   stream
@@ -1918,7 +1919,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const payload = raw.trim() ? JSON.parse(raw) : {};
       // The same hook can arrive twice: from the plugin and from settings.json, or from two
       // copies of the plugin. Only one may act (see pluginHookDuplicate).
-      if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot)) return;
+      if (opts.via === "plugin" && pluginHookDuplicate(name, projectPaths(deps.cwd, deps.env).root, deps.env, opts.pluginRoot, typeof payload.tool_name === "string" ? payload.tool_name : undefined)) return;
       const p = open("hook");
       const result = handler(payload, { project: p, config: loadConfig(p.paths.root), env: deps.env });
       if (result.stdout) deps.out(result.stdout);
@@ -2073,7 +2074,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .requiredOption("--note <text>", "what to look at or try, and any limits, in a sentence or two")
     .option("--task <id>", "the spike it belongs to (default: ORCHID_TASK_ID)")
     .option("--preview <file>", "a smaller preview or subset, posted when the file is too large for Discord")
-    .action((file: string, opts: { note: string; task?: string; preview?: string }) => {
+    .action(async (file: string, opts: { note: string; task?: string; preview?: string }) => {
       const p = open();
       ownTaskOnly(opts.task, "share");
       const taskId = opts.task ?? deps.env.ORCHID_TASK_ID;
@@ -2099,7 +2100,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return path.basename(real);
       };
       const agent = p.ledger.listAgents().find((a) => a.task_id === taskId && a.status === "running")?.id;
-      const post = shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
+      const post = await shareArtifact(p.ledger, p.paths.dir, roots, rel, { file: path.resolve(deps.cwd, file), note: opts.note, stream: task.stream_id, task: taskId, agent, preview: opts.preview ? path.resolve(deps.cwd, opts.preview) : undefined }, me().kind === "owner" ? "cli" : "agent");
       // The record is the stream notes, not the Discord message.
       const notes = streamNotesPath(p.paths.dir, task.stream_id);
       mkdirSync(path.dirname(notes), { recursive: true });
@@ -2222,7 +2223,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action(async (text: string | undefined, opts: { file?: string; task?: string; stream?: string }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      const body = opts.file ? readFileSync(agentPath(deps.env, open().paths.root, deps.cwd, opts.file), "utf8") : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
+      const body = opts.file ? readText(agentPath(deps.env, open().paths.root, deps.cwd, opts.file)) : text && text !== "-" ? text : await (deps.stdin ?? readStdin)();
       const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
       const r = recordBug(p.ledger, config, { text: body, kind: "error", source: me().kind === "owner" ? "cli" : "agent", task_id: taskId, stream_id: opts.stream, report: true });
       if (r.action === "ignored") throw new Error("Nothing to report: the text is empty. Describe the bug, or paste the error message or stack trace.");
