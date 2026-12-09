@@ -1,40 +1,72 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, lstatSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { runGit } from "./daemon-git.js";
-import { REFETCH } from "./process.js";
+import { execGit } from "./daemon-git.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { fromGit } from "./reported-path.js";
-export { failureOf, REFETCH } from "./process.js";
 const ok = (out) => ({ ok: true, out });
 const failed = (why, fix, kind = "error") => ({ ok: false, why, fix, kind });
 /** A failure carried over to an answer of another type. */
 const pass = (r) => failed(r.why, r.fix, r.kind);
+/** What to do when git's objects can't be read: a dropped object, or a branch fetched in part. */
+export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
 /** The most of one file, or of one listing, Orchid reads into memory. */
 export const GATE_READ_LIMIT = 64 * 1024 * 1024;
 /** How long one gate read may take before it counts as failed (a lock that never clears, a hung disk). */
 export const GATE_READ_TIMEOUT_MS = 5 * 60_000;
-let timeoutMs = GATE_READ_TIMEOUT_MS;
+/** The timeout gate reads use: a setting (tests shorten it), not a remembered answer. */
+const settings = { timeoutMs: GATE_READ_TIMEOUT_MS };
 /** For tests: a shorter timeout for gate reads, until the returned function puts it back. */
 export function setGateReadTimeout(ms) {
-    const was = timeoutMs;
-    timeoutMs = ms;
+    const was = settings.timeoutMs;
+    settings.timeoutMs = ms;
     return () => {
-        timeoutMs = was;
+        settings.timeoutMs = was;
     };
 }
 /** Every gate read: names unquoted, pathspecs literal. */
 const READ = ["-c", "core.quotePath=false", "--literal-pathspecs"];
+/** Why a git run failed: by how it ended and what it printed on stderr. */
+export function failureOf(err) {
+    const e = err;
+    const stderr = String(e.stderr ?? "").split(GIT_OUTPUT).map((l) => l.trim()).find(Boolean) ?? "";
+    if (e.code === "ENOENT")
+        return { kind: "missing", cause: "git is not installed, or not on PATH", fix: "Install git, or put its folder on PATH for Orchid (then restart the daemon); Orchid tries again on its own." };
+    if (e.code === "ETIMEDOUT")
+        return { kind: "timeout", cause: `git took longer than ${settings.timeoutMs >= 1000 ? `${Math.round(settings.timeoutMs / 1000)} s` : `${settings.timeoutMs} ms`}`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder); Orchid tries again on its own." };
+    if (e.code === "ENOBUFS")
+        return { kind: "too-big", cause: "git printed more than Orchid reads (64 MB)", fix: "Make the branch smaller (split it into PRs), or check it by hand; Orchid tries again on its own." };
+    if (e.signal)
+        return { kind: "signal", cause: `git was stopped (${e.signal})`, fix: "Something stopped git (the system ran low on memory, or a person or program ended it); Orchid tries again on its own." };
+    if (e.status === undefined || e.status === null)
+        return { kind: "refused", cause: `Orchid refused to run git (${String(e.message ?? err).split(GIT_OUTPUT)[0]})`, fix: "Fix what the refusal names; Orchid tries again on its own." };
+    if (/\.lock\b/.test(stderr))
+        return { kind: "lock", cause: `another git holds a lock (${stderr})`, fix: "Wait for the other git to finish; if none is running, remove the .lock file it names. Orchid tries again on its own." };
+    if (/not a git repository/i.test(stderr))
+        return { kind: "no-repo", cause: `there is no git repository there (${stderr})`, fix: "Run Orchid in the project's checkout, or recreate the worktree; Orchid tries again on its own." };
+    return { kind: "error", cause: "", fix: REFETCH };
+}
 /**
- * Run a read, through the one git runner (runGit, src/git/daemon-git.ts). `answers` lists exit
- * statuses besides 0 that can be answers, not failures (merge-base --is-ancestor's 1). One counts
- * only when git printed nothing on stderr but advice (`hint:`) and the lines `quiet` matches: a
- * status that comes with a warning ("ignoring broken ref") is a failure, never the clean "no" (#322
- * review). Callers prove the "no" further where git can't (refAbsent, notShallow).
+ * Run a read. `answers` lists exit statuses besides 0 that can be answers, not failures
+ * (merge-base --is-ancestor's 1). One counts only when git printed nothing on stderr but advice
+ * (`hint:`) and the lines `quiet` matches: a status that comes with a warning ("ignoring broken ref") is a failure,
+ * never the clean "no" (#322 review). Callers prove the "no" further where git can't (refAbsent,
+ * notShallow).
  */
 function run(root, args, answers = [], literal = true, quiet) {
-    const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: timeoutMs, answers, quiet });
-    return r.ok ? r : { ok: false, kind: r.kind, cause: r.cause, fix: r.fix };
+    try {
+        const out = execGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, killSignal: "SIGKILL" });
+        return { ok: true, out, status: 0 };
+    }
+    catch (err) {
+        const e = err;
+        const stderr = String(e.stderr ?? "").trim();
+        // git's advice ("hint: ...") says nothing about the read; every other line does.
+        const clean = stderr.split(GIT_OUTPUT).every((l) => l.trim() === "" || l.startsWith("hint:") || (quiet !== undefined && quiet.test(l.trim())));
+        if (typeof e.status === "number" && answers.includes(e.status) && !e.signal && !e.code && clean)
+            return { ok: true, out: String(e.stdout ?? ""), status: e.status };
+        return { ok: false, ...failureOf(err) };
+    }
 }
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const unproven = (what) => failed(`${what}, and Orchid can't confirm it is really absent`, "Check the ref with `git for-each-ref` and `git fsck` (a damaged or unreadable ref file, or a broken packed-refs); Orchid tries again on its own.");

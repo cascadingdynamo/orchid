@@ -1,6 +1,6 @@
 import type Database from "../db/sqlite.js";
 import { openLedgerDb } from "./open.js";
-import { branchKey, placeClaimProblem, readPlace, samePlaceOrInside, type ClaimHolder, type PlaceClaim, type PlaceRead } from "./stream-place.js";
+import { branchKey, holderConflict, placeClaimProblem, readPlace, samePlaceOrInside, type ClaimHolder, type HolderConflict, type PlaceClaim, type PlaceRead } from "./stream-place.js";
 import { hostname } from "node:os";
 import type { EventPayload } from "./gate-names.js";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
@@ -998,8 +998,18 @@ export class Ledger {
    * (streamPlaceProblem). A merged or dropped stream's branch and place are free again.
    */
   private requireClaim(claim: PlaceClaim, place: PlaceRead | undefined, make = false): void {
-    const problem = placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make, place });
+    const problem = this.claimProblem(claim, place, make);
     if (problem) throw new Error(problem);
+  }
+
+  /** The rule's answer for `claim` against the live streams and opens being made: why not, or undefined. */
+  private claimProblem(claim: PlaceClaim, place: PlaceRead | undefined, make = false): string | undefined {
+    return placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make, place });
+  }
+
+  /** The rule's holder half for `claim` (holderConflict): the live stream or open being made that has its branch or place. */
+  private claimHolder(claim: PlaceClaim): HolderConflict | undefined {
+    return holderConflict(claim, this.claimHolders(claim.id));
   }
 
   /**
@@ -1018,9 +1028,7 @@ export class Ledger {
 
   /** The live stream, or open being made, other than `id` whose branch is `branch` (as branchKey compares them), if any. */
   branchHolder(id: string, branch: string | null | undefined): string | undefined {
-    if (!branch) return undefined;
-    const key = branchKey(branch);
-    return this.claimHolders(id).find((h) => h.branch && branchKey(h.branch) === key)?.id;
+    return branch ? this.claimHolder({ id, branch })?.holder.id : undefined;
   }
 
   /** The live stream, or open being made, other than `id` whose place is `dir`, holds it or lies in it, if any. */
@@ -1253,9 +1261,30 @@ export class Ledger {
     return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
   }
 
-  /** Put a task's or stream's status back as it was before a forged owner action. For the watch only. */
-  restoreStatus(table: "tasks" | "streams", id: string, status: string): void {
-    this.db.prepare(`UPDATE ${table} SET status = ? WHERE id = ?`).run(status, id);
+  /** Put a task's status back as it was before a forged owner action. For the watch only. */
+  restoreTaskStatus(id: string, status: string): void {
+    this.db.prepare("UPDATE tasks SET status = ? WHERE id = ?").run(status, id);
+  }
+
+  /**
+   * Put a stream's status back as it was before a forged owner action (#374; #317 class 5). Putting
+   * a merged or dropped stream back to a live status revives it, so the rule's holder half
+   * (claimHolder) judges it in the same write transaction as the write: when another live stream,
+   * or an open being made, now has its branch or place, nothing is written and `held` names it and
+   * which of the two. Nothing else refuses a put-back: what the stream's own place has checked out
+   * (another branch, none, or a read that fails) takes nothing from another stream, and refusing on
+   * it would let a forged drop stick. It reads no place. For the watch only.
+   */
+  restoreStreamStatus(id: string, status: string): { held?: { by: string; making: boolean; branch?: string; place?: string } } {
+    return this.db.transaction(() => {
+      const before = this.getStream(id);
+      if (!before) return {};
+      const claim = streamClaimOf(before, { status: status as Stream["status"] });
+      const held = claim ? this.claimHolder(claim) : undefined;
+      if (held) return { held: { by: held.holder.id, making: held.holder.making === true, branch: held.branch, place: held.place } };
+      this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);
+      return {};
+    })();
   }
 
   /** Put a question's answer fields back as they were (no row before: open, unanswered). For the watch only. */

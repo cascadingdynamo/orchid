@@ -36,14 +36,15 @@ export const GATE_READ_LIMIT = 64 * 1024 * 1024;
 
 /** How long one gate read may take before it counts as failed (a lock that never clears, a hung disk). */
 export const GATE_READ_TIMEOUT_MS = 5 * 60_000;
-let timeoutMs = GATE_READ_TIMEOUT_MS;
+/** The timeout gate reads use: a setting (tests shorten it), not a remembered answer. */
+const settings: { timeoutMs: number } = { timeoutMs: GATE_READ_TIMEOUT_MS };
 
 /** For tests: a shorter timeout for gate reads, until the returned function puts it back. */
 export function setGateReadTimeout(ms: number): () => void {
-  const was = timeoutMs;
-  timeoutMs = ms;
+  const was = settings.timeoutMs;
+  settings.timeoutMs = ms;
   return () => {
-    timeoutMs = was;
+    settings.timeoutMs = was;
   };
 }
 
@@ -61,7 +62,7 @@ type Run = { ok: true; out: string; status: number } | ({ ok: false } & Failure)
  * review). Callers prove the "no" further where git can't (refAbsent, notShallow).
  */
 function run(root: string, args: string[], answers: number[] = [], literal = true, quiet?: RegExp): Run {
-  const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: timeoutMs, answers, quiet });
+  const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, answers, quiet });
   return r.ok ? r : { ok: false, kind: r.kind, cause: r.cause, fix: r.fix };
 }
 

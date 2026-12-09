@@ -15,7 +15,7 @@ import { configValue, protectedChange, setConfigValue } from "../../src/authorit
 import { startDaemon } from "../../src/daemon.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { projectChecks } from "../../src/setup/doctor.js";
-import { git, legacyStream, tempDir, tempRepo, testProject } from "../helpers.js";
+import { git, legacyStream, tempDir, tempRepo, testProject, rootLedger } from "../helpers.js";
 
 /**
  * #89, detect and block (owner's decision): main's real head comes from the forge, never from git.
@@ -404,7 +404,7 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
   it("the orchestrator's place starts from the verified head, not from main here", async () => {
     const w = world();
     git(w.repo, "update-ref", "HEAD", w.stream);
-    const dir = ensureOrchestratorPlace(w.repo, "main", "origin", w.main);
+    const dir = ensureOrchestratorPlace(rootLedger(w.repo), w.repo, "main", "origin", w.main);
     expect(git(dir, "rev-parse", "HEAD")).toBe(w.main);
   });
 

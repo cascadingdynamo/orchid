@@ -187,6 +187,7 @@ const CHILD_OK: Record<string, string> = {
   "src/cli/app.ts": "Orchid itself (process.execPath), for the supervised child",
   "src/dashboard-link.ts": "the system's opener for the dashboard link",
   "src/forge/cli.ts": "the forge's CLI",
+  "src/fs/process-holder.ts": "ps (macOS), to read a process's start the same way for a lease's holder and for the process checking it",
   "src/jobs/exec.ts": "the POSIX shell for `orchid run`",
   "src/jobs/process-probe.ts": "the OS's memory tools (vm_stat) for the job queue",
   "src/ledger/artifact-scan.ts": "Orchid's own artifact scanner, forked",

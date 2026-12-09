@@ -4,6 +4,7 @@ import path from "node:path";
 import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { inodeText } from "../fs/identity.js";
+import { StampCache } from "../fs/stamp-cache.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
@@ -290,27 +291,12 @@ export function systemConfigEnv(platform: NodeJS.Platform = process.platform, se
 /** The keys the overrides keep as the owner's global config sets them (SAFE_GIT_CONFIG). */
 const OWNER_KEYS = /^(core\.sshcommand|(commit|tag|push)\.gpgsign|log\.showsignature|merge\.verifysignatures|gpg\.(program|(openpgp|x509|ssh)\.program|ssh\.defaultkeycommand))$/;
 /**
- * The owner's values per place git works, with the files they were read from (#317, class 3: a
- * cache must not outlive what it describes). A value is used again only while every one of those
- * files (the global config, each file it includes or names to include, the HEAD an `onbranch:`
- * matches against) is as it was when read. The stamp-validated cache helper of #312
- * (src/backup/stamp-cache.ts) is not on main yet; move this to it when it lands.
+ * The owner's values per place git works (#317, class 3: a cache must not outlive what it
+ * describes; #367). A StampCache (src/fs/stamp-cache.ts): a value is used again only while every
+ * file it was read from (the global config, each file it includes or names to include, the HEAD an
+ * `onbranch:` matches against) is as it was when read, stamped before and after the read.
  */
-const ownerCache = new Map<string, { values: Map<string, string>; files: string[]; stamp: string }>();
-
-/** What a file is now, for ownerCache: its times in nanoseconds, size and exact inode (src/fs/identity.ts), or that it is not there. */
-function fileStamp(files: readonly string[]): string {
-  return files
-    .map((f) => {
-      try {
-        const s = statSync(f, { bigint: true });
-        return `${f}:${s.mtimeNs}:${s.ctimeNs}:${s.size}:${inodeText(s)}`;
-      } catch {
-        return `${f}:-`;
-      }
-    })
-    .join("\0");
-}
+const ownerCache = new StampCache<Map<string, string>>("the owner's global git config");
 
 /**
  * The files the owner's global config is read from where `at` says git works: the global config
@@ -455,24 +441,22 @@ function ownerValues(env: NodeJS.ProcessEnv, at?: GlobalAt): string {
  */
 export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: GlobalAt): OwnerConfig {
   const where = [env.GIT_CONFIG_GLOBAL, env.HOME, env.USERPROFILE, env.XDG_CONFIG_HOME, at ? JSON.stringify([at.cwd, at.gitDir, locationOptions(at.args ?? [])]) : ""].join("\0");
-  const cached = ownerCache.get(where);
-  let values = cached && fileStamp(cached.files) === cached.stamp ? cached.values : undefined;
-  if (!values) {
-    values = new Map();
-    // Stamped before the read: a change while it runs makes the next call read again.
-    const files = env.GIT_CONFIG_GLOBAL === DEV_NULL ? [] : ownerConfigFiles(env, at);
-    const stamp = files && fileStamp(files);
-    // agentRepoGit reads no global config: nothing to read.
-    const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ownerValues(env, at);
-    for (const e of out.split("\0").filter(Boolean)) {
-      const nl = e.indexOf("\n");
-      // The last value wins, as git reads one; a key with no value is true.
-      if (nl < 0) values.set(e.toLowerCase(), "true");
-      else values.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
-    }
-    if (files && stamp !== undefined) ownerCache.set(where, { values, files, stamp });
-    else ownerCache.delete(where);
-  }
+  const values = ownerCache.getFound(
+    where,
+    // agentRepoGit reads no global config: nothing to read, and no file to stamp.
+    () => (env.GIT_CONFIG_GLOBAL === DEV_NULL ? [] : ownerConfigFiles(env, at)),
+    () => {
+      const read = new Map<string, string>();
+      const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ownerValues(env, at);
+      for (const e of out.split("\0").filter(Boolean)) {
+        const nl = e.indexOf("\n");
+        // The last value wins, as git reads one; a key with no value is true.
+        if (nl < 0) read.set(e.toLowerCase(), "true");
+        else read.set(e.slice(0, nl).toLowerCase(), e.slice(nl + 1));
+      }
+      return read;
+    },
+  );
   const found = values;
   return (key) => found.get(key);
 }

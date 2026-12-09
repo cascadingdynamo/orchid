@@ -180,12 +180,13 @@ export class OwnerWatch {
     revertStatuses(action, argv, base, now, next) {
         const named = new Set(argv);
         const done = [];
+        const kept = [];
         for (const t of now.tasks) {
             const was = base.tasks.get(t.id);
             const put = was === undefined ? (action === "task.status" && t.status !== "inbox" ? "inbox" : undefined) : named.has(t.id) && was !== t.status ? was : undefined;
             if (!put)
                 continue;
-            this.ledger.restoreStatus("tasks", t.id, put);
+            this.ledger.restoreTaskStatus(t.id, put);
             next.tasks.set(t.id, put);
             done.push(`${t.id} ${t.status} -> ${put}`);
         }
@@ -193,11 +194,21 @@ export class OwnerWatch {
             const was = base.streams.get(st.id);
             if (!named.has(st.id) || was === undefined || was === st.status)
                 continue;
-            this.ledger.restoreStatus("streams", st.id, was);
+            // Judged by the holder half of the place-and-branch rule (#374): a stream that took this one's
+            // branch or place while it was merged or dropped keeps them, and this one stays as it is. The
+            // owner hears it once, in this forgery's alert, with what to do (that stream may be the
+            // forger's own); the baseline keeps the status as it stands.
+            const { held } = this.ledger.restoreStreamStatus(st.id, was);
+            if (held) {
+                const where = held.branch ? `on branch ${held.branch}` : `in place ${held.place}`;
+                const works = held.making ? `is being opened ${where}` : `now works ${where}`;
+                kept.push(`${st.id} stays ${st.status} because ${held.by} ${works}. To bring ${st.id} back, finish or drop ${held.by}, then run \`orchid stream update ${st.id} --status ${was}\`.`);
+                continue;
+            }
             next.streams.set(st.id, was);
             done.push(`stream ${st.id} ${st.status} -> ${was}`);
         }
-        return done;
+        return { done, kept };
     }
     /**
      * Find, put back and return the owner writes this process did not make since the last check.
@@ -271,9 +282,9 @@ export class OwnerWatch {
             if (e.kind === OWNER_ACTION_EVENT && typeof payload.action === "string") {
                 const action = String(payload.action ?? "");
                 const argv = Array.isArray(payload.argv) ? payload.argv.map(String) : [];
-                const reverted = this.revertStatuses(action, argv, base, now, next);
+                const { done: reverted, kept } = this.revertStatuses(action, argv, base, now, next);
                 const undo = UNDO[action];
-                found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${undo ? `. ${undo}` : ""}`, at: e.ts });
+                found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${kept.length ? `; ${kept.join(" ")}` : ""}${undo ? `${kept.length ? "" : "."} ${undo}` : ""}`, at: e.ts });
             }
             else {
                 found.push({ what: `event ${e.kind} by "${e.actor}"`, at: e.ts });
