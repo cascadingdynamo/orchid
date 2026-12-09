@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -7,7 +6,7 @@ import { asAgentCall, noteOwnerWrite, takeOwnerWrite, watching } from "../../src
 import { runThroughDaemon, sendsToDaemon } from "../../src/cli/agent-client.js";
 import { startDaemon } from "../../src/daemon.js";
 import { agentCliHandler, agentEnv } from "../../src/daemon/agent-call.js";
-import { agentSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions } from "../../src/daemon/rpc.js";
+import { agentSocketPath, workerSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions, type SocketPath } from "../../src/daemon/rpc.js";
 import { localExec, withProjectExec, type ProjectExec } from "../../src/jobs/exec.js";
 import { measure, DEFAULT_HEALTH } from "../../src/maintenance/health.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -271,7 +270,7 @@ describe("agents act through the daemon", () => {
 
   it("runs every call on a worker's socket with a worker's rights, whatever role the call claims (#105, #318)", async () => {
     const repo = tempRepo();
-    const socket = process.platform === "win32" ? `\\\\.\\pipe\\orchid-test-${randomUUID()}` : path.join(tempDir(), "run", "w.sock");
+    const socket = workerSocketPath(tempDir(), "w1");
     const server = await serveAgents(socket, agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { bound: { role: "worker", session: "s-w", agent: "w1" } });
     servers.push(server);
     // Merging a stream is the orchestrator's (or the owner's), never a worker's.
@@ -330,7 +329,7 @@ describe("agents act through the daemon", () => {
 
 describe("a socket's identity (#106)", () => {
   /** A fresh socket path: a file in a new folder, or a named pipe on Windows. */
-  const freshSocket = () => (process.platform === "win32" ? `\\\\.\\pipe\\orchid-test-${randomUUID()}` : path.join(tempDir(), "run", "s.sock"));
+  const freshSocket = () => workerSocketPath(tempDir(), "s");
   /** A socket in its own folder whose handler records who each call ran as. */
   async function recording(options: ServeOptions) {
     const seen: CallIdentity[] = [];
@@ -408,7 +407,7 @@ describe("a socket's identity (#106)", () => {
     const t = await recording({ bound: A });
     expect(statSync(path.dirname(t.server.path)).mode & 0o777).toBe(0o700);
     expect(statSync(t.server.path).mode & 0o777).toBe(0o600);
-    await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock"), async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
+    await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock") as SocketPath, async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
   });
 
   it.skipIf(process.platform === "win32")("says something still serves a worker's socket: its previous start, or another Orchid daemon", async () => {

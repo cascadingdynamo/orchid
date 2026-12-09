@@ -68,7 +68,8 @@ With no supervisor running there are no agents, and your terminal acts as before
 ## Agents act through the daemon
 
 Agents' `orchid` commands do not run in their own shell. The daemon listens on a socket at
-`<project>/.orchid/run/agent.sock` (a folder only your user can open) and gives each session its
+`<project>/.orchid/run/agent.sock` (a folder only your user can open; for a project whose path is
+too long for a socket there, a private folder of yours in the temp folder) and gives each session its
 path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
 carries it out as that agent, in its own process, with the ledger and your forge login that the
 agent's sandbox keeps out of its reach. Over the socket a command is always an agent's. Which

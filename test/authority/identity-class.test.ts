@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,7 +7,7 @@ import { decidePermission } from "../../src/supervisor/permissions.js";
 import { runThroughDaemon } from "../../src/cli/agent-client.js";
 import { runCli } from "../../src/cli/app.js";
 import { agentCliHandler } from "../../src/daemon/agent-call.js";
-import { serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
+import { serveAgents, workerSocketPath, type AgentServer } from "../../src/daemon/rpc.js";
 import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
 import { agentIdProblem, Ledger } from "../../src/ledger/ledger.js";
 import { streamLane, taskLane } from "../../src/streams/lane.js";
@@ -43,7 +42,7 @@ function world() {
 
 /** A call on a socket the daemon bound to `bound`, with `env` as the calling agent's environment. */
 async function onSocket(repo: string, bound: BoundCaller | (() => BoundCaller | undefined), argv: string[], env: NodeJS.ProcessEnv) {
-  const socket = process.platform === "win32" ? `\\\\.\\pipe\\orchid-test-${randomUUID()}` : path.join(tempDir(), "run", "s.sock");
+  const socket = workerSocketPath(tempDir(), "s");
   const server = await serveAgents(socket, agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { bound });
   servers.push(server);
   const out: string[] = [];

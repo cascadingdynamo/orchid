@@ -128,6 +128,10 @@ The settings are built in `src/authority/sandbox.ts`:
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 - **The daemon socket** (`.orchid/run/agent.sock`) is reachable, so `orchid` commands work.
+  - When the project's path is too long for a socket there (about 80 bytes on macOS, 84 on
+    Linux), the socket goes in `orchid-<uid>/<project hash>/` in the daemon's temp folder (or in
+    /tmp), a 0700 folder Orchid makes and checks before each start.
+  - No agent can write those folders, and a session can read only its own socket in them.
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
     systemd, ssh-agent and X11.

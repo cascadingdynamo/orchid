@@ -1,4 +1,5 @@
 import os from "node:os";
+import { onCI } from "../src/env/ci.js";
 
 /**
  * The test suite's time budget, in one place (#218, #336, #317 class 4).
@@ -152,13 +153,8 @@ export function guardAction(env?: NodeJS.ProcessEnv): "fail" | "warn" {
   return isCI(env) ? "warn" : "fail";
 }
 
-/**
- * Whether this is a CI run: `CI` is `true` or `1`, or GitHub Actions is running it. A leftover
- * `CI=false` or `CI=0` in a developer's shell is not CI (#363).
- */
-export function onCI(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(true|1)$/i.test(env.CI ?? "") || Boolean(env.GITHUB_ACTIONS);
-}
+/** Whether this is a CI run: the one rule, in src/env/ci.ts (#402). */
+export { onCI };
 
 /** Why a test that took `ms` of its `limit` fails the guard, or undefined. */
 export function budgetProblem(ms: number, limit: number): string | undefined {
