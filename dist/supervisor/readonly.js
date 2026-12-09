@@ -28,7 +28,7 @@
  * does and allows only commands that print (sedOnlyPrints).
  */
 import { globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
-import { literalWord, maySet, optionText } from "../shell/options.js";
+import { literalWord, maySet, optionTables, optionText, programName, readings } from "../shell/options.js";
 import { programWrites } from "../authority/writes.js";
 const anyArgs = () => undefined;
 const arg = (w) => (typeof w === "string" ? { text: w, source: w } : w);
@@ -140,7 +140,7 @@ function refuseFlags(flags, advice) {
  * word's text is read. Long options' values may be any text (`longOptional`, `anyValue`) only as `--name=value`.
  */
 function parseOptions(args, spec) {
-    const expands = expandingOptionWord(args, { valued: spec.valued, longValued: spec.longValued, anyValue: [...(spec.longOptional ?? []), ...(spec.anyValue ?? [])] });
+    const expands = expandingOptionWord(args, { valued: spec.valued, longValued: spec.longValued, files: spec.files, anyValue: [...(spec.longOptional ?? []), ...(spec.anyValue ?? [])] });
     if (expands !== undefined)
         return { expands };
     const out = { values: [], positional: [] };
@@ -291,6 +291,7 @@ export function sedOnlyPrints(script) {
 const SED_ADVICE = "Use sed only to print, such as `sed -n '1,80p' <file>`; edit files with the Edit tool.";
 // No -i/--in-place (edits), no -f/--file (a script Orchid cannot read first).
 const SED_OPTIONS = {
+    files: [],
     flags: "nErsuz",
     valued: "el",
     long: ["--quiet", "--silent", "--regexp-extended", "--separate", "--unbuffered", "--null-data", "--posix", "--debug", "--sandbox", "--help", "--version"],
@@ -318,6 +319,7 @@ function sedCheck(args) {
 const SORT_ADVICE = "Run sort with its ordering options only (no -o, -T or --compress-program); write files with the Write tool.";
 // No -o/--output (writes), -T/--temporary-directory (writes there), --compress-program (runs one).
 const SORT_OPTIONS = {
+    files: ["--random-source"],
     flags: "bdfghiMnRrVcCmsuz",
     valued: "ktS",
     long: [
@@ -333,6 +335,7 @@ const sortCheck = (args) => {
     return "expands" in parsed ? expandAdvice("sort", parsed.expands.word, parsed.expands.place, parsed.expands.option) : "unknown" in parsed ? SORT_ADVICE : undefined;
 };
 const UNIQ_OPTIONS = {
+    files: [],
     flags: "cdDiuz",
     valued: "fsw",
     long: ["--count", "--repeated", "--ignore-case", "--unique", "--zero-terminated", "--help", "--version"],
@@ -415,6 +418,7 @@ const GREP_ADVICE = "Run grep with its common options only (-r -i -n -l -c -v -w
  * and a recursion depth in ugrep: grep counts as always recursing, so either is judged.
  */
 const GREP_OPTIONS = {
+    files: ["-f", "--file"],
     flags: "abcEFGHhIiLlnoqsTvwxPr0123456789",
     valued: "efmABC",
     long: [
@@ -513,6 +517,7 @@ function patternIndexes(args, spec) {
 const GREP_PATTERNS = { ...GREP_OPTIONS, pattern: ["-e", "--regexp"], noOperand: ["-f", "--file"] };
 /** rg's options (ripgrep 14 and 15), by exact name: rg takes no abbreviations. */
 const RG_PATTERNS = {
+    files: ["-f", "--file", "--ignore-file"],
     flags: "zsFivxUPSawL.ubhnN0opqHIclV",
     valued: "efEmjgdtTABCMr",
     long: [
@@ -536,7 +541,7 @@ const RG_PATTERNS = {
     noOperand: ["-f", "--file", "--files", "--type-list", "--generate", "--pcre2-version", "--help", "-h", "--version", "-V"],
 };
 /** rg's option positions; a glob or a type name may be any text as `--name=value`. rg takes no abbreviations. */
-const RG_SHAPE = { valued: RG_PATTERNS.valued, longValued: RG_PATTERNS.longValued, anyValue: ["--glob", "--iglob", "--type", "--type-not", "--color", "--sort", "--sortr"] };
+const RG_SHAPE = { valued: RG_PATTERNS.valued, longValued: RG_PATTERNS.longValued, files: RG_PATTERNS.files, anyValue: ["--glob", "--iglob", "--type", "--type-not", "--color", "--sort", "--sortr"] };
 const PATTERN_SPECS = { grep: GREP_PATTERNS, egrep: GREP_PATTERNS, fgrep: GREP_PATTERNS, rg: RG_PATTERNS };
 /**
  * The indexes in `words` (the program first) of the words that are a search pattern, not a path:
@@ -619,19 +624,21 @@ function refuseOptions(options, advice) {
  * pattern of names or a format may be any text as `--name=value`.
  */
 const LS_SHAPE = {
+    files: [],
     valued: "ITwD",
     longValued: ["--block-size", "--format", "--hide", "--ignore", "--indicator-style", "--quoting-style", "--sort", "--time", "--time-style", "--tabsize", "--width"],
     anyValue: ["--block-size", "--format", "--hide", "--ignore", "--indicator-style", "--quoting-style", "--sort", "--time", "--time-style", "--tabsize", "--width", "--color", "--hyperlink", "--classify"],
     gnu: true,
 };
 const DU_SHAPE = {
+    files: ["-X", "--exclude-from", "--files0-from"],
     valued: "BdtXI",
     longValued: ["--block-size", "--max-depth", "--threshold", "--exclude", "--exclude-from", "--files0-from", "--time-style"],
     anyValue: ["--block-size", "--max-depth", "--threshold", "--exclude", "--time", "--time-style"],
     gnu: true,
 };
-const WC_SHAPE = { valued: "", longValued: ["--files0-from", "--total"], anyValue: ["--total"], gnu: true };
-const PRINTF_SHAPE = { valued: "v", longValued: [] };
+const WC_SHAPE = { valued: "", longValued: ["--files0-from", "--total"], files: ["--files0-from"], anyValue: ["--total"], gnu: true };
+const PRINTF_SHAPE = { valued: "v", longValued: [], files: [] };
 /** Every check in turn; the first refusal. The first should be the option-position one, so the later ones read words bash leaves as written. */
 function allOf(...checks) {
     return (args) => checks.map((c) => c(args)).find((r) => r !== undefined);
@@ -813,13 +820,70 @@ function writesProblem(name, args) {
     const many = mayExpand(w.source) ? " (bash may expand it into several names, and the program writes one of them)" : "";
     return `\`${name}\` would write ${w.text}${many}. Read-only programs only print: give ${name} its input written out, and write files with the Write tool.`;
 }
+/** The read-only programs' own option readings, by name (round 12; round 29 for flagOnlyWord and optionFiles). */
+export const SPECS = { sed: SED_OPTIONS, sort: SORT_OPTIONS, uniq: UNIQ_OPTIONS, grep: GREP_OPTIONS, egrep: GREP_OPTIONS, fgrep: GREP_OPTIONS, rg: RG_SHAPE, ls: LS_SHAPE, du: DU_SHAPE, wc: WC_SHAPE, printf: PRINTF_SHAPE };
+/**
+ * Whether an option word takes no value in EVERY reading Orchid has of the program (round 29): the
+ * option tables (options.ts) and the read-only specs (SPECS). A bundle passes only when each letter is a
+ * flag; a valued option, attached or not, an unknown one, an abbreviation, `--name=` or a word the
+ * tables can't classify does not. A program with no table: none does. For a command run from each found
+ * file's folder (writes.ts foundFolderWord), where a value may name a file relative to a folder Orchid
+ * can't name.
+ */
+export function flagOnlyWord(program, text) {
+    const name = programName(program);
+    const tables = optionTables(name);
+    const spec = Object.hasOwn(SPECS, name) ? SPECS[name] : undefined;
+    if (!tables.length && !spec)
+        return false;
+    if (text === "--")
+        return true;
+    if (!/^-[^-]|^--[^=]+$/.test(text))
+        return false;
+    const readings = tables.map((t) => ({
+        valued: new Set([...t.valued, ...(t.optional ?? []), ...(t.list ?? [])]),
+        ...(t.flags ? { flags: new Set(t.flags) } : {}),
+        long: new Set(t.long ?? []),
+        twoLetter: t.twoLetter === true,
+    }));
+    if (spec)
+        readings.push({ valued: new Set(spec.valued), ...("flags" in spec ? { flags: new Set(spec.flags) } : {}), long: new Set("long" in spec ? spec.long : []), twoLetter: false });
+    return readings.every((r) => {
+        if (text.startsWith("--"))
+            return r.long.has(text);
+        if (r.twoLetter)
+            return false;
+        return [...text.slice(1)].every((c) => /[A-Za-z0-9]/.test(c) && !r.valued.has(c) && (r.flags ? r.flags.has(c) : true));
+    });
+}
+/**
+ * The values of a program's file options (round 29: OptionTable.files, SPECS' files), in every reading:
+ * `grep -f k`, `--file=k`, `-fk`. For the callback, which judges each as a path.
+ */
+export function optionFiles(program, args) {
+    const name = programName(program);
+    const out = [];
+    for (const read of readings(name, args))
+        for (const o of read.options)
+            if (o.value !== undefined && o.could.some((c) => read.table.files.includes(c)))
+                out.push(o.value.replace(/^=/, ""));
+    const spec = Object.hasOwn(SPECS, name) ? SPECS[name] : undefined;
+    if (spec && "flags" in spec) {
+        const parsed = parseOptions(args, spec);
+        if ("values" in parsed)
+            for (const v of parsed.values)
+                if (spec.files.includes(v.option))
+                    out.push(v.value);
+    }
+    return out;
+}
 /**
  * Each read-only program's valued options (round 12), for the guard test that hands each one a glob:
  * a word in any of these places that bash may rewrite must be refused. Long ones as `--name`.
  */
 export function valuedOptions(name) {
     const short = (letters) => [...letters].map((c) => `-${c}`);
-    const shapes = { sed: SED_OPTIONS, sort: SORT_OPTIONS, uniq: UNIQ_OPTIONS, grep: GREP_OPTIONS, egrep: GREP_OPTIONS, fgrep: GREP_OPTIONS, rg: RG_SHAPE, ls: LS_SHAPE, du: DU_SHAPE, wc: WC_SHAPE, printf: PRINTF_SHAPE };
+    const shapes = SPECS;
     if (name === "find")
         return [...FIND_VALUED];
     if (name === "jq")
