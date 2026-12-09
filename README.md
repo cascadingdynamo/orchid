@@ -67,6 +67,7 @@ Agents run Claude Code as your user, on your machine.
 - [Questions and messages](docs/guide/questions.md): acknowledgements, Waiting on you, how you answer questions, owner actions.
 - [The agent sandbox](docs/guide/sandbox.md): what agents' commands can write, read and reach,
   restricted mode, destructive commands, snapshots and `orchid undo`.
+- [Guarantees by mode](docs/guide/guarantees.md): what holds sandboxed (Linux, WSL2, macOS), in restricted mode (native Windows) and for the daemon, and what enforces each.
 - [Who may do what](docs/guide/authority.md): you, the orchestrator or a worker; what only you do, who answers questions, the files no agent edits.
 - [Commands](docs/guide/commands.md): every `orchid` command (generated).
 - [Configuration](docs/guide/configuration.md): `orchid.config.json` and its defaults.
