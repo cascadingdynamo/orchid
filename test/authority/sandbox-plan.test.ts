@@ -398,8 +398,12 @@ describe("one session's sandbox (#106)", () => {
   });
   it("gives back the own socket alone when it is in a per-user socket folder: never that folder, nor another socket there (#304, #408)", () => {
     const t = layout();
+    // The folders the plan denies are the host's (sandboxPlan calls socketRoots() itself): on a Windows
+    // host there are none, its sockets being pipes, so the Unix socket cases run on Unix hosts only.
     const roots = socketRoots();
-    for (const platform of ["linux", "darwin", "win32"] as const) {
+    expect(roots.length > 0).toBe(process.platform !== "win32");
+    const platforms = roots.length ? (["linux", "darwin", "win32"] as const) : (["win32"] as const);
+    for (const platform of platforms) {
       // On Windows the socket is a named pipe; elsewhere a file in a per-user socket folder.
       const own = platform === "win32" ? "\\\\.\\pipe\\orchid-agent-0123456789abcdef-A" : path.join(roots[0]!, "0123456789abcdef", "w-A.sock");
       const session = { ...t.session("A"), socket: own };
