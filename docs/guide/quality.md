@@ -170,7 +170,8 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
   An area in `docs/doc-map.json` may also carry `"review": "before-merge"`: a stream PR that
   touches its code merges only after a blind review passes it
   ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). It is the only
-  setting for that review, and it is read from the map as main has it.
+  setting for that review, and it is read from the map as main has it. In Orchid itself a test
+  checks the map against the security code list (`src/docs/review-coverage.ts`).
 - **What a change hits.** An area may list `hits` (other areas or paths a change there also
   affects, each `{ "area" or "path", "why" }`) and `doesNotHit` (nearby areas it leaves alone).
   `orchid next` shows both for the areas a task's plan files and stream paths touch, and the
