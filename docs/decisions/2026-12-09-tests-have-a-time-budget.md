@@ -45,3 +45,14 @@ one cancelled at the old 20-minute limit with every test passing.
 **Rejected.** Raising timeouts or retrying failed tests: both hide the cost instead of showing it.
 A per-file budget table: vitest's own per-test timeout already states a budget beside the test,
 and a table would drift from the files.
+
+**Later the same day (#362, #363, #317 class 4).** The guard against bare timeouts read test files
+line by line, so a named constant, `30 * 1000`, an options object or `timeout:` on its own line
+passed it. It now reads them through the TypeScript program (`test/timeout-check.ts`, with the
+`typescript` dev dependency's API): every timeout of it/test/describe, a hook or `vi.setConfig` is
+followed through constants and imports, and only a call to test/time-budget.ts's own `budget()`
+passes. Its self-test writes each form bare and through `budget()`. That API is marked unstable in
+TypeScript 7; if it changes, the self-test fails rather than passing vacuously. CI is read as CI only
+when `CI` is `true` or `1`, or GitHub Actions runs the job, so a leftover `CI=false` fails a slow test
+locally. merge.test.ts was split by area into seven files (shared fixtures in
+test/streams/merge-world.ts), so its time spreads across workers.
