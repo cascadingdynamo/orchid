@@ -1,11 +1,13 @@
 import type { Ledger } from "../ledger/ledger.js";
 import { overrideReport } from "../ledger/warnings.js";
+import { SENT_EVENTS } from "../measure/ledger.js";
 
 const SINCE_KEY = "summary.last";
 
 /** What happened since `since`: tasks finished and added, questions, runs, overridden warnings. */
 export function workSummary(ledger: Ledger, since: number, now: number): string {
-  const events = ledger.listEvents({ limit: 20_000 }).filter((e) => {
+  // One row per Discord post or push (#285 F7) would crowd out the work in this window.
+  const events = ledger.listEvents({ limit: 20_000, exclude: SENT_EVENTS }).filter((e) => {
     const t = Date.parse(e.ts);
     return t > since && t <= now;
   });
