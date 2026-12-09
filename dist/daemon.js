@@ -588,7 +588,7 @@ export async function startDaemon(options) {
                         if (o.outcome === "skipped")
                             act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`);
                         else
-                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
+                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"${o.tasks?.length ? ` with its listed task${o.tasks.length === 1 ? "" : "s"} ${o.tasks.join(", ")} as planned work` : ""}` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
                     }
                     askPieces(ledger);
                 }

@@ -14,6 +14,7 @@ import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js"
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
+import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
 import { defaultDomains, installHelp, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { quote } from "../sandbox/sandbox.js";
@@ -419,7 +420,7 @@ export function projectChecks(o: DoctorOptions & { root: string }): Check[] {
     out.push(naming ? { name: "Forge", level: "warn", blocking: false, detail: `${naming}. Until then Orchid won't land, merge, sync, release or start streams`, fix: `Set "forge": {"kind": ..., "host": ...} in ${CONFIG_FILE}.` } : { name: "Forge", level: "ok", detail: "named in the config" });
   }
   out.push(...githubLoginCheck(o, config));
-  out.push(...worktreeSetupCheck(root, config), ...lockfileConflictCheck(root), ...networkCheck(o, root, config));
+  out.push(...worktreeSetupCheck(root, config), ...lockfileConflictCheck(root), ...sharedBranchCheck(root), ...networkCheck(o, root, config));
 
   const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings.includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
   out.push(
@@ -484,6 +485,29 @@ function worktreeSetupCheck(root: string, config: OrchidConfig): Check[] {
   const raw = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), "utf8")) as Record<string, unknown>;
   if (!lock || "worktreeSetup" in raw) return [];
   return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
+}
+
+/**
+ * Live streams on one branch (#317): the ledger refuses a new pair, but one from before the rule
+ * may hold some. Each is one piece of work counted as two streams'; the owner settles which keeps it.
+ */
+function sharedBranchCheck(root: string): Check[] {
+  const db = path.join(root, ".orchid", "orchid.db");
+  if (!existsSync(db)) return [];
+  let shared: { branch: string; streams: string[] }[];
+  try {
+    const ledger = new Ledger(db);
+    try {
+      shared = ledger.sharedBranches();
+    } finally {
+      ledger.close();
+    }
+  } catch {
+    return [];
+  }
+  if (!shared.length) return [];
+  const listed = shared.map((g) => `streams ${g.streams.slice(0, -1).join(", ")} and ${g.streams.at(-1)} share branch ${g.branch}`).join("; ");
+  return [{ name: "Stream branches", level: "warn", detail: `${listed}; one branch belongs to one stream`, fix: "Keep one stream on each branch: move the others with orchid stream update <name> --branch <new>, or drop them." }];
 }
 
 /** Two lockfiles that install differently: the first wins silently unless someone says so (#250). */

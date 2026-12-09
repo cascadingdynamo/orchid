@@ -100,7 +100,7 @@ itself. The ledger records the recommendation and whether your answer took it; t
 status page show the rate per kind ("⭐ Recommendations taken: confirm 95% (19/20)"). Orchid's own
 questions (a release, an update, a landing, a scheduled job...) recommend too. The first plan's
 questions use the same cards: three text questions about the purpose, the next release and what
-is out of scope, then one choose question per goal or task with Accept, Change and Drop
+is out of scope, then one choose question per goal (listing its tasks) with Accept, Change and Drop
 ([The first plan](direction.md#the-first-plan)).
 
 **One question per decision.** A question that restates an open one ("Question #7: ...") or has

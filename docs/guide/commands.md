@@ -58,7 +58,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
-- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.
+- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.
 - `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
 - `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.
 - `orchid stream pr <name>`: Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.
@@ -119,7 +119,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal set <name>`: Set or change a release goal (a milestone or roadmap phase). From an agent, this asks the owner with a button that sets it.
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
-- `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner on its own.
+- `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
 - `orchid plan propose-task <id> <title>`: Draft a task under a drafted or set goal. It is asked once its goal is accepted, and becomes a planned task only when the owner accepts it.

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { baseProblem, lastVerified, realBase, verifiedBase } from "../../src/authority/real-base.js";
@@ -494,6 +494,28 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     expect(r.err).not.toMatch(/reset|move the ref/);
     git(w.repo, "push", "-q", "origin", "main");
     expect((await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next")).code).toBe(0);
+  });
+
+  it("a stream open refused in its transaction takes back the place it just made (#317)", async () => {
+    const w = world();
+    const places = `${w.repo}-worktrees`;
+    // Another stream takes the branch while this open is between its checks and its write.
+    const orig = w.pulls.headOf;
+    let raced = false;
+    w.pulls.headOf = (b) => {
+      if (!raced) {
+        raced = true;
+        const p = w.project();
+        p.ledger.addStream({ id: "rival", branch: "orchid/next" });
+        p.close();
+      }
+      return orig(b);
+    };
+    const r = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
+    expect(raced).toBe(true);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/stream rival's/);
+    expect(existsSync(path.join(places, "next"))).toBe(false);
   });
 
   it("the land pass says a base problem again when a different set of refs is ahead", async () => {

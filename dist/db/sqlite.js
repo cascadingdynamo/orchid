@@ -105,8 +105,14 @@ export default class Database {
         return first ? Object.values(first)[0] : undefined;
     }
     /**
-     * Wrap `fn` so each call runs in one transaction: BEGIN (DEFERRED by default) on the outside,
+     * Wrap `fn` so each call runs in one transaction: BEGIN IMMEDIATE by default on the outside,
      * a SAVEPOINT when already inside one, so transactions nest. A throw rolls back and rethrows.
+     *
+     * Immediate, because nearly every transaction reads, then writes (does the task exist? then
+     * insert it). A deferred one takes the write lock only at its first write; if another process
+     * wrote in between, SQLite cannot upgrade the stale read and answers "database is locked" at
+     * once, with no busy wait (#317: parallel `task add`). Taking the lock at BEGIN waits out the
+     * other writer instead. `.deferred` stays for a caller that only reads.
      */
     transaction(fn) {
         const run = (mode) => (...args) => {
@@ -154,7 +160,7 @@ export default class Database {
                 throw err;
             }
         };
-        return Object.assign(run("deferred"), {
+        return Object.assign(run("immediate"), {
             deferred: run("deferred"),
             immediate: run("immediate"),
             exclusive: run("exclusive"),

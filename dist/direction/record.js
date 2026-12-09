@@ -10,8 +10,72 @@ export function foundBy(ledger, taskId) {
     return ledger.getSetting(FOUND(taskId));
 }
 export function recordServes(ledger, taskId, rec, actor) {
-    ledger.setSetting(KEY(taskId), JSON.stringify(rec));
-    ledger.logEvent("task.serves", { task: taskId, ...rec }, actor);
+    // What a task serves is one of the facts its admission read: frozen once it is admitted (#286 D2),
+    // checked in the write's own transaction (#317).
+    ledger.transaction(() => {
+        const frozen = admittedLock(ledger, taskId);
+        if (frozen)
+            throw new Error(`Refused: what ${taskId} serves is fixed, since ${frozen}.`);
+        ledger.setSetting(KEY(taskId), JSON.stringify(rec));
+        ledger.logEvent("task.serves", { task: taskId, ...rec }, actor);
+    });
+}
+/** The event a follow-up admitted straight to planned work logs (#286 D2). */
+export const TASK_ADMITTED = "task.admitted";
+/**
+ * Why `taskId`'s admission facts (serves.ts FROZEN_AFTER_ADMISSION) are frozen, or undefined when
+ * it was never admitted. Every path that changes one of them asks this; only the owner may go on.
+ */
+export function admittedLock(ledger, taskId) {
+    const e = ledger.eventsSince(0, TASK_ADMITTED).find((x) => x.payload.task === taskId);
+    return e ? `it was admitted to planned work on proof of a failure (${String(e.payload.evidence ?? "forge CI")})` : undefined;
+}
+const EVIDENCE_CLAIM = (identity) => `admission.evidence:${identity}`;
+/**
+ * Let the evidence `identities` (evidence.ts evidenceIdentity: a red commit) admit `taskId`,
+ * unless one already admitted another task: one piece of evidence admits at most one follow-up
+ * (#286 D2: admission must not scale past its evidence). The claim is keyed to the commit alone,
+ * never to a run or a stream, so every run recording the same red commit, under any task or stream
+ * label, is the same claim (#317). Checked and claimed in one write transaction; inside fileTask's,
+ * it rolls back with the rest. Returns why not, or undefined when the evidence is now the task's.
+ */
+export function claimEvidence(ledger, identities, taskId) {
+    return ledger.transaction(() => {
+        for (const id of identities) {
+            const by = ledger.getSetting(EVIDENCE_CLAIM(id));
+            if (by && by !== taskId)
+                return `the failure on ${id.slice(0, 10)} already admitted ${by}`;
+        }
+        for (const id of identities)
+            ledger.setSetting(EVIDENCE_CLAIM(id), taskId);
+        return undefined;
+    });
+}
+/**
+ * Why moving task `taskId` into stream `to` is the owner's, or undefined when anyone may. A task
+ * admitted to planned work keeps the stream it was admitted to (#286 D2, #317), but only while it
+ * has one: Orchid's own reopen after a revert or a regression (landed.ts, verify.ts) and Not now
+ * (not-now.ts) take it out of its stream, and the next stream it opens in is free to choose.
+ */
+export function streamLock(ledger, taskId, to) {
+    const t = ledger.getTask(taskId);
+    if (!t?.stream_id || t.stream_id === to)
+        return undefined;
+    return admittedLock(ledger, taskId);
+}
+/**
+ * The one way an existing task is put in a stream (#317 class 5): `stream open --task` and
+ * `orchid next`'s adoption both come here, and a guard test holds that nothing else writes a task's
+ * stream but Orchid's own clears to none. Checked and written in one write transaction; when the
+ * stream is fixed (streamLock), `allow` is asked with the reason and throws to refuse.
+ */
+export function assignStream(ledger, taskId, to, allow) {
+    return ledger.transaction(() => {
+        const why = streamLock(ledger, taskId, to);
+        if (why)
+            allow(why);
+        return ledger.updateTask(taskId, { stream_id: to });
+    });
 }
 export function servesOf(ledger, taskId) {
     const raw = ledger.getSetting(KEY(taskId));
