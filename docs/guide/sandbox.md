@@ -97,7 +97,11 @@ The settings are built in `src/authority/sandbox.ts`:
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
     elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too;
   - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
-  - the folder your other projects sit in (when it is under your home folder);
+  - the folder your other projects sit in, when it is inside your home folder (not home itself),
+    for the orchestrator and every worker alike. The project, its worktrees and checks areas, and
+    what the session writes (its place, cache and temp folder, your `extraWrite`) stay reachable.
+    This deny is skipped only when something the session writes is that folder or holds it (an
+    `extraWrite` of the folder or of your home, or a temp folder that is the folder itself);
   - your `agentSandbox.extraDenyRead` paths.
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a

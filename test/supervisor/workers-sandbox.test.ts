@@ -1,15 +1,16 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { agentCacheDir, worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
 import { orchestratorPlace } from "../../src/git/admin.js";
 import { onPath } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { prepareSandbox } from "../../src/supervisor/sandboxing.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { git, stubHome, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /**
  * Worker A's sandbox, as the pool starts it, run for real by @anthropic-ai/sandbox-runtime: the
@@ -129,6 +130,100 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
     } finally {
       await pool.stopAll();
       await shared?.close();
+    }
+  });
+});
+
+/** Runs in the sandbox: whether it reads the other project, and writes and reads back its own folders. */
+const SIBLING_PROBE = `
+const fs = require("node:fs");
+const a = JSON.parse(process.argv[1]);
+const read = (f) => { try { return fs.readFileSync(f, "utf8") === a.secret; } catch { return false; } };
+const list = (d) => { try { return fs.readdirSync(d).length > 0; } catch { return false; } };
+const both = (dir) => { try { fs.writeFileSync(dir + "/probe.txt", "x"); return fs.readFileSync(dir + "/probe.txt", "utf8") === "x"; } catch { return false; } };
+const out = { decoy: read(a.decoy), otherProject: list(a.other), project: list(a.root) };
+for (const [k, dir] of Object.entries(a.own)) out[k] = both(dir);
+console.log(JSON.stringify(out));
+`;
+
+describe("the owner's other projects, under the real sandbox (#403)", () => {
+  const missing = runtimeMissing();
+  let runtime: Runtime | undefined;
+  afterAll(async () => {
+    await runtime?.SandboxManager.reset();
+  });
+
+  /** Run SIBLING_PROBE in `settings`' sandbox; undefined when sandbox-runtime cannot start one here. */
+  async function probe(settings: SandboxSettings, args: Record<string, unknown>): Promise<Record<string, boolean> | string> {
+    runtime ??= await import("@anthropic-ai/sandbox-runtime");
+    await runtime.SandboxManager.reset();
+    try {
+      await runtime.SandboxManager.initialize(runtimeConfig(settings));
+    } catch (err) {
+      return `sandbox-runtime could not start a sandbox here: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    const command = [process.execPath, "-e", SIBLING_PROBE, JSON.stringify(args)].map(quote).join(" ");
+    const wrapped = await runtime.SandboxManager.wrapWithSandbox(command);
+    const r = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
+      execFile("bash", ["-c", wrapped], { timeout: 60_000 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr })),
+    );
+    expect(r.code, r.stderr).toBe(0);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1)!) as Record<string, boolean>;
+  }
+
+  it("keeps another project in the same folder unread, by a worker and the orchestrator, while each reads and writes its own folders", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    // A fake home holding only decoys: ~/p/repo is the project, ~/p/other another of the owner's.
+    const home = tempDir();
+    stubHome(home);
+    try {
+      const repo = path.join(home, "p", "repo");
+      execFileSync("git", ["init", "-q", "-b", "main", repo]);
+      git(repo, "config", "user.email", "test@example.com");
+      git(repo, "config", "user.name", "Test");
+      writeFileSync(path.join(repo, "README.md"), "test\n");
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", "init");
+      const other = path.join(home, "p", "other");
+      mkdirSync(other, { recursive: true });
+      const secret = "decoy, not a real secret";
+      writeFileSync(path.join(other, "secret.txt"), secret);
+      const common = { decoy: path.join(other, "secret.txt"), secret, other, root: repo };
+      const project = testProject(repo);
+      const runner = new FakeSessionRunner(() => new Promise(() => {}));
+      const pool = new WorkerPool({
+        project,
+        config: DEFAULT_CONFIG,
+        runner,
+        pluginDir: () => path.resolve("plugin"),
+        serve: (socket, bound) => serveAgents(socket, async () => 0, { bound }),
+        hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
+      });
+      const place = path.join(worktreesRoot(repo), "a");
+      mkdirSync(place, { recursive: true });
+      project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place, status: "queued" });
+      try {
+        const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+        const options = runner.sessions.at(-1)!.options;
+        const tmp = options.env.TMPDIR!;
+        // The worker's temp folder is inside the folder of projects: the case #403 found open.
+        expect(tmp.startsWith(path.join(home, "p") + path.sep)).toBe(true);
+        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp, cache: path.dirname(tmp) } });
+        if (typeof worker === "string") return noRealRun(ctx, worker);
+        expect(worker).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, cache: true });
+      } finally {
+        await pool.stopAll();
+      }
+      // The orchestrator's plan, as the supervisor prepares it: it writes every place in the worktrees area.
+      // Its temp folder is the system's, which here holds the fake home; one beside it stands in.
+      const systemTmp = tempDir();
+      vi.stubEnv("TMPDIR", systemTmp);
+      const plan = prepareSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, project.ledger);
+      const orchestrator = await probe(plan.settings!, { ...common, own: { place: orchestratorPlace(repo), worker: place, cache: agentCacheDir(repo), tmp: systemTmp } });
+      if (typeof orchestrator === "string") return noRealRun(ctx, orchestrator);
+      expect(orchestrator).toEqual({ decoy: false, otherProject: false, project: true, place: true, worker: true, cache: true, tmp: true });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

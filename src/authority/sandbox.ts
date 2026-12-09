@@ -7,7 +7,7 @@ import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } 
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
-import { appMenuDirs, envFileDenies, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
+import { appMenuDirs, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
 import { lockfilesIn } from "../setup/lockfile.js";
 import { pathKey, streamless, tryReal } from "./real-path.js";
 
@@ -508,6 +508,39 @@ export function hiddenRead(command: string, output: string, fs: { denyRead: stri
 }
 
 /**
+ * `folders` to give back to read inside a denied folder, without binding a read-only folder over one
+ * the session writes. sandbox-runtime (0.0.83, linux-sandbox-utils pushReadDenyDirMounts) binds the
+ * write paths back over a denied folder first and the read paths after, so a read path that holds a
+ * write path would make it read-only (#403: the worktrees area over a worker's own place). Such a
+ * folder is given back as its entries instead, down to the written folders, which come back
+ * writable (and readable) on their own. An entry inside a deny nested in the folder (the agents'
+ * cache folder in the worktrees area) is left out: that deny wins. A folder that holds no write
+ * path is given back whole, as before, and so is one that cannot be listed.
+ */
+export function readableAround(folders: string[], writes: string[], denyRead: string[]): string[] {
+  const out: string[] = [];
+  for (const top of folders) {
+    const nested = denyRead.filter((d) => holds(top, d) && !holds(d, top));
+    const walk = (f: string): void => {
+      if (writes.some((w) => holds(w, f)) || nested.some((d) => holds(d, f))) return;
+      if (!writes.some((w) => holds(f, w))) {
+        out.push(f);
+        return;
+      }
+      let names: string[];
+      try {
+        names = readdirSync(f);
+      } catch {
+        return;
+      }
+      for (const n of names) walk(path.join(f, n));
+    };
+    walk(top);
+  }
+  return out;
+}
+
+/**
  * What one agent session owns: its sandbox writes only these (and the owner's extraWrite), and of
  * the daemon's sockets in `.orchid/run/` it reaches only its own.
  */
@@ -573,30 +606,46 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // while the project's tracked Claude Code files there are the worker's to change.
   const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
   const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach)];
-  // Other projects next to this one stay unread; this project, its worktrees and checks do not.
+  // Other projects next to this one stay unread: the folder that holds them is denied, and what this
+  // session must reach in it is given back (allowRead below). Only a folder of projects inside the
+  // home directory (~/Projects): never home itself, a folder above it, /tmp or /.
   const parent = path.dirname(root);
-  // Only a folder of projects inside the home directory (~/Projects): never home itself, /tmp or /.
-  const underHome = path.relative(home, parent);
-  // (On Windows a temp folder on another drive is a path, not `..`: it is outside too.)
-  const toTmp = path.relative(parent, tmp);
-  const holdsTmp = toTmp === "" || (!toTmp.startsWith("..") && !path.isAbsolute(toTmp));
-  const siblings = underHome && !underHome.startsWith("..") && !path.isAbsolute(underHome) && !holdsTmp ? [parent] : [];
+  const projectsFolder = holds(home, parent) && !holds(parent, home);
   const linux = (input.platform ?? process.platform) === "linux";
-  const sockets = linux ? socketDenies(planEnv).filter((p) => p !== tmp && !tmp.startsWith(p + path.sep)) : [];
+  // What the session must reach: the project, its two areas and everything it writes (its place,
+  // cache and temp folder, the owner's extraWrite). An area deny (the folder of projects, a host
+  // socket folder) is skipped only when one of these is that folder or holds it: then it cannot be
+  // given back without giving back the whole folder. One inside is given back instead (#403: a
+  // worker's temp folder is always inside the folder of projects, so judging "holds the temp folder"
+  // against the folder itself turned the deny off for every worker).
+  const mustReach = [root, wt, checksRoot(root), ...allowWrite];
+  const keep = (deny: string) => !mustReach.some((p) => holds(p, deny));
+  const siblings = projectsFolder && keep(parent) ? [parent] : [];
+  const sockets = linux ? socketDenies(planEnv).filter(keep) : [];
   // Claude Code's own folder (transcripts of every session, settings) and the daemon's mirrors of
   // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
   // credentialPaths, so the Read tool and the shell's name check refuse it too.
   const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
   // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
-  const run = session ? [path.join(root, ".orchid", "run")] : [];
+  // Other agents' caches and temp folders too: the agents' cache folder is hidden, and the session's
+  // own is written, so it comes back (and supervisor/sandboxing.ts gives it back to read).
+  const run = session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : [];
   const denyRead = [...credentialPaths(planEnv, home, reach), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
+  // What the session writes inside a folder denied above is given back to read too: on Linux bubblewrap
+  // binds a write path back over the deny's empty folder anyway, but macOS's Seatbelt profile reads
+  // only allowRead back (sandbox-runtime's generateReadRules), so without it a file written there
+  // could not be read back. Credentials and the owner's extraDenyRead are never given back.
+  const areas = [...siblings, ...sockets, ...private_];
+  const writtenInside = allowWrite.filter((w) => areas.some((d) => holds(d, w) && !holds(w, d)));
   // Claude Code sources its shell snapshot from ~/.claude before each command.
   // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
-  const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];
+  const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];
+  const allowRead = [...readableAround(readBack, allowWrite, denyRead), ...writtenInside];
+  const mkdirs = session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp);
   return {
     mode: "sandboxed",
     env,
-    mkdirs: session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp),
+    mkdirs,
     fix: [],
     settings: {
       enabled: true,
@@ -607,7 +656,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
       // False: Claude Code ignores dangerouslyDisableSandbox, so no allow rule can approve an unsandboxed retry.
       allowUnsandboxedCommands: false,
       excludedCommands: [],
-      filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === session?.socket) },
+      filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === session?.socket || mkdirs.includes(p)) },
       network: {
         allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
         strictAllowlist: true,
