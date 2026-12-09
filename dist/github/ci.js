@@ -39,8 +39,17 @@ export class GhCiSource {
         return done;
     }
     async rerunRuns(ids) {
-        for (const id of ids)
-            await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+        const started = [];
+        for (const id of ids) {
+            try {
+                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+                started.push(id);
+            }
+            catch {
+                // Too old to rerun, or not allowed: the caller logs which did not start, and never asks again.
+            }
+        }
+        return started;
     }
     async failures(sha) {
         const out = [];

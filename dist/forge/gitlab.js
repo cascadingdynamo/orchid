@@ -182,8 +182,17 @@ export class GlabCiSource {
         return done;
     }
     async rerunRuns(ids) {
-        for (const id of ids)
-            await this.gl.api("POST", `${this.gl.project}/pipelines/${id}/retry`);
+        const started = [];
+        for (const id of ids) {
+            try {
+                await this.gl.api("POST", `${this.gl.project}/pipelines/${id}/retry`);
+                started.push(id);
+            }
+            catch {
+                // Not retryable or not allowed: the caller logs which did not start, and never asks again.
+            }
+        }
+        return started;
     }
 }
 /** GitLab pipeline statuses that have not finished. */
