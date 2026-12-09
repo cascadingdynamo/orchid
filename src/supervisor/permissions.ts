@@ -7,7 +7,7 @@ import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine, type ApprovalAsk, type WorkState } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith } from "../shell/glob.js";
-import { expandingOption, mayFollowLinks, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
+import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { gateMode, type OrchidConfig } from "../config.js";
@@ -361,7 +361,7 @@ const RECURSIVE_OTHERS: Record<string, Other> = {
   },
   rsync: {
     recurses: given("rsync", ["-r", "-a", "--recursive", "--archive"]),
-    followsLinks: given("rsync", ["-L", "-k", "-K", "--copy-links", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"]),
+    followsLinks: (args) => maySet("rsync", args, "links", "follow") || mayHave("rsync", args, ["-k", "-K", "--copy-dirlinks", "--copy-unsafe-links", "--keep-dirlinks"]),
     namesFrom: tableNames("rsync"),
     valueProblem: (could, value) => (could.includes("-f") || could.includes("--filter") ? rsyncRuleProblem(value) : undefined),
     operandProblem: rsyncRemote,

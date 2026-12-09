@@ -57,6 +57,9 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/options.ts", holds: 'if (a.startsWith("-") && a.length > 1)', why: "as above" },
   { file: "shell/options.ts", holds: 'rest.startsWith("=")', why: "the value part of an option whose name is fixed" },
   { file: "supervisor/permissions.ts", holds: 'o.value?.startsWith("=")', why: "an option's value; its own judging expands it as a path" },
+  { file: "shell/options.ts", holds: "const FIND_FLAGS = /^-(O", why: "find's leading options, read by findSetting after it refuses (as every value) a word bash may rewrite" },
+  { file: "shell/options.ts", holds: "if (/^-[HLP]+$/.test(w.text)) value = FIND_LINKS", why: "find's leading options, read by findSetting after it refuses (as every value) a word bash may rewrite" },
+  { file: "shell/options.ts", holds: "else if (!FIND_FLAGS.test(w.text)) break;", why: "find's leading options, read by findSetting after it refuses (as every value) a word bash may rewrite" },
   { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
   {
     file: "supervisor/permissions.ts",
@@ -295,7 +298,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["supervisor/readonly.ts", "return program !== undefined && JQ_REACHES.test(program.text) ? JQ_ADVIC"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a read-only program's words: its check refuses first any word bash may rewrite where an option, a value, its script or its program stands (expandingOptionWord, parseOptions, round 12)" })),
   ...([
-    ["supervisor/readonly.ts", "const findFollows = (args: string[]) => args.includes(\"-L\") || args.incl"],
+    ["supervisor/readonly.ts", "const findFollows = (args: string[]) => maySet(\"find\", args.map(literalW"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "find's followsLinks: pathHitInCommand refuses a word bash may turn into an option of find first (expandsToOption), configured runs too, and findCheck refuses it in every place" })),
   ...([
     ["supervisor/restricted.ts", "if (INSTALLS.test(text)) return { what: \"installs or runs packages from "],

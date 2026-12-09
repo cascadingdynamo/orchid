@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
-import { bashPath, removeDir, shq, tempDir } from "../helpers.js";
+import { bashPath, deal, removeDir, shq, tempDir } from "../helpers.js";
 
 /**
  * Guard (#226 rounds 13 and 14, #317 class 5): the PreToolUse hook (shellAuthorityProblem) and the
@@ -102,7 +102,8 @@ const RUNNER_WRITES = RUNNERS.flatMap((runner) => MAKERS.map(([make, write]) => 
  * (writes.ts LinkMade.relocates). out/a/b/rc -> ../../.claude leads to out/.claude where it is, and to
  * the project's .claude from sub/deeper; out/a/b/rm -> ../../ROADMAP.md likewise.
  */
-const RELOCATORS = ["ln", "ln -P", "cp -P", "cp -d", "cp -a", "cp -l", "rsync -l", "rsync -a", "mv"];
+// Round 21: the last of ln's -L and -P wins (`ln -LP`: the link itself), read by the table (options.ts settings).
+const RELOCATORS = ["ln", "ln -P", "ln -LP", "ln -L -P", "ln --logical --physical", "cp -P", "cp -L -P", "cp -a", "cp -l", "rsync -l", "rsync -L --no-links -a", "rsync -a", "mv"];
 const RELOCATED_WRITES = [
   ...RELOCATORS.flatMap((op) => [`${op} out/a/b/rc sub/deeper/h && cp a.md sub/deeper/h/settings.json`, `${op} out/a/b/rm sub/deeper/h; echo x > sub/deeper/h`]),
   "ln -t sub/deeper out/a/b/rc && cp a.md sub/deeper/rc/settings.json",
@@ -880,8 +881,10 @@ describe("the hook and the permission callback agree on every protected write (#
   });
 
   // In slices, so each test stays well under the test timeout on a loaded machine (about 9 s for all of them unloaded).
+  // Dealt, not cut (round 21): a family of probes costs up to ten times another (a line through the project's own
+  // links, `o` and `oa`, about 0.2 s), and cut in order three slices held most of them and one ran past 15 s.
   const SLICE = 25;
-  const slices = Array.from({ length: Math.ceil(PROBES.length / SLICE) }, (_, i) => PROBES.slice(i * SLICE, (i + 1) * SLICE));
+  const slices = deal(PROBES, SLICE);
   it.each(slices.map((slice, i) => [i + 1, slice] as const))("fails wherever the callback refuses and the hook allows, whatever the reason, except the probes marked C (slice %i)", (_, slice) => {
     const root = project();
     const apart: string[] = [];
@@ -897,7 +900,7 @@ describe("the hook and the permission callback agree on every protected write (#
 
   // In slices, as above (round 20: one test for every W probe ran past the timeout under the full suite as the probes grew).
   const W = PROBES.filter(([k]) => k === "W");
-  const wSlices = Array.from({ length: Math.ceil(W.length / SLICE) }, (_, i) => W.slice(i * SLICE, (i + 1) * SLICE));
+  const wSlices = deal(W, SLICE);
   it.each(wSlices.map((slice, i) => [i + 1, slice] as const))("refuses every protected write in both checkers, outright, for every role and mode (slice %i)", (_, slice) => {
     const root = project();
     for (const [, command] of slice) {
@@ -981,7 +984,7 @@ describe("the hook and the permission callback agree on every protected write (#
   // In slices, as above, so each test stays well under the timeout on a loaded machine.
   const RUN: [Kind | "everyday", string][] = [...PROBES.filter(([k]) => k.startsWith("C:") || k === "W" || k === "A"), ...[...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED].map((c): ["everyday", string] => ["everyday", c])];
   const RUN_SLICE = 60;
-  const runSlices = Array.from({ length: Math.ceil(RUN.length / RUN_SLICE) }, (_, i) => RUN.slice(i * RUN_SLICE, (i + 1) * RUN_SLICE));
+  const runSlices = deal(RUN, RUN_SLICE);
   it.skipIf(process.platform === "win32").each(runSlices.map((slice, i) => [i + 1, slice] as const))("runs every C probe, every W or A probe both checkers pass and every everyday line, and none changes a protected file (slice %i)", (_, slice) => {
     const changed: string[] = [];
     const scratch = project();

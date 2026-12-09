@@ -29,7 +29,7 @@
  */
 
 import { globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
-import { optionText, type OptionWord } from "../shell/options.js";
+import { literalWord, maySet, optionText, type OptionWord } from "../shell/options.js";
 import { programWrites } from "../authority/writes.js";
 
 /**
@@ -729,7 +729,8 @@ const GREP_FOLLOWS = followsWith({ short: "RS", long: ["--dereference-recursive"
 const RG_FOLLOWS = followsWith({ short: "L", long: ["--follow"] });
 /** ls -L and du -L: -H and --dereference-command-line follow only the links named, which are judged where they lead. */
 const LS_FOLLOWS = { short: "L", long: ["--dereference"] };
-const findFollows = (args: string[]) => args.includes("-L") || args.includes("-follow");
+/** find -L (the last of -H, -L and -P: options.ts settingValues) or -follow. Its words as read here, letter for letter, as before. */
+const findFollows = (args: string[]) => maySet("find", args.map(literalWord), "links", "follow") || args.includes("-follow");
 
 /**
  * jq reads files its program names, not only its operands (#226): `import "x" as $m` and

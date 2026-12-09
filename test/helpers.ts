@@ -282,3 +282,15 @@ export function shellWords(command: string): [string[], string[]] {
  * one there tests a state that cannot happen (#317, class 4).
  */
 export const SANDBOX_HOST = sandboxSupport(process.platform, () => true).supported;
+
+/**
+ * `items` dealt into slices of at most `size`, round-robin (round 21): item i goes to slice i mod n.
+ * Each slice holds an even share of every run of like items, so one family that costs more than the
+ * rest (probes listed together) can't fill one slice and push it past the test timeout.
+ */
+export function deal<T>(items: readonly T[], size: number): T[][] {
+  const n = Math.max(1, Math.ceil(items.length / size));
+  const out: T[][] = Array.from({ length: n }, () => []);
+  items.forEach((item, i) => out[i % n]!.push(item));
+  return out;
+}

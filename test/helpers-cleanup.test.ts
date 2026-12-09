@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { flatten, removeDir, runCleanups, tempDir } from "./helpers.js";
+import { deal, flatten, removeDir, runCleanups, tempDir } from "./helpers.js";
 
 describe("runCleanups", () => {
   it("runs every cleanup, last registered first, even when one throws, then throws the first error", async () => {
@@ -47,5 +47,17 @@ describe("removeDir on a tree deeper than a path may be long (round 20)", () => 
     expect(readdirSync(top).length).toBe(301);
     removeDir(top);
     expect(existsSync(top)).toBe(false);
+  });
+});
+
+describe("deal (round 21)", () => {
+  it("deals every item once, round-robin, into slices of at most the size", () => {
+    const items = Array.from({ length: 53 }, (_, i) => i);
+    const slices = deal(items, 10);
+    expect(slices).toHaveLength(6);
+    expect(slices.every((s) => s.length <= 10)).toBe(true);
+    expect(slices.flat().sort((a, b) => a - b)).toEqual(items);
+    expect(slices[0]!.slice(0, 2)).toEqual([0, 6]);
+    expect(deal([], 5)).toEqual([[]]);
   });
 });

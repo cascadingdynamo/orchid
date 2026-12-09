@@ -601,3 +601,17 @@ program in the table is listed with why it can't relocate a link.
 **tar's archive is a local path to the hook.** `tar` may be bsdtar (macOS, Windows), which reads
 `host:file` as a file here: `tar -cf xy:/../ROADMAP.md a.md` writes ROADMAP.md. So only rsync's
 remote words are left to the callback, and the callback's tar reason names both readings.
+
+**Options that set one thing, read by the table (round 21).** Round 20 read ln's -L as "follows",
+but the last of -L and -P wins: `ln -LP out/a/b/lk sub/deeper/h` hard-links the link itself, and the
+key it led to from sub/deeper was read. The class: options that set one thing several ways were read
+as if the first one named always won. The option table now declares each such setting
+(`OptionTable.settings`): ln -L/-P; cp -L/-P/-H/-d/-a; rsync -L/-l/-a/--no-links, where -L wins
+wherever it stands; tar -h/--dereference; bsdtar -L/-h/-H; and find -H/-L/-P, read from its leading
+words. `settingValues` gives the effective value in every reading. It gives every value where the
+order can't be seen: a word bash may rewrite, an option not placed for sure, an abbreviation that may
+be more than one, a word from xargs, or find's -L in its expression. Readers (ln's link marks, rsync's
+and find's link-following checks) ask it and never test one option alone.
+test/shell/option-settings.test.ts runs every order of every two options of each setting on disk and
+checks the answer. It also fails on any code outside options.ts that asks whether one of those options
+is there.
