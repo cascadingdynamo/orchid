@@ -1,5 +1,5 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers; a judgment reads the disk only where no other command on the same line may change it first, and a path through /proc/<pid>/cwd and its kin or /dev/fd is refused outright, never judged by name (#226 rounds 9 to 16).
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers; a judgment reads the disk only where no other command on the same line may change it first, and a path through /proc/<pid>/cwd and its kin or /dev/fd is refused outright, never judged by name (#226 rounds 9 to 19); every question about what the line does to a path is asked on each route the OS may take to it, through one entry point (DiskView.at).
 topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith mayExpand sed jq writers owner question
 status: active
 areas: src/shell, src/supervisor, src/authority
@@ -386,7 +386,9 @@ command of the same line makes, or into a folder another command of the line fil
   refused as before, now with its own reason ("goes through /proc or /dev/fd, which lead to wherever
   the process that opens them is"), not as a credential (round 15 said "credentials", F-2).
   `cat /dev/stdin` reads the command's own input and passes.
-- A write at or under a link another command of the line may make stays refused (round 15).
+- A write at or under a link another command of the line may make stays refused (round 15), on
+  every route the OS may take to the path, not only as written (round 19, below: rounds 15 to 18
+  asked only of the text, and a link already on disk led around it).
 
 **Why that ends the class.** The refusal reads only the text, with nothing after the link judged,
 so there is no later form of the link (a link in the tail, a cd before it, a `..`, a task id, a
@@ -443,3 +445,57 @@ names its exact reason category, checked in every context where the callback ref
 credential category matches only the credential sentence, not any refusal that mentions
 credentials. The round 16 repros, with a `cd X && ...` family, are W probes; the everyday lines
 above are in the everyday list, through both checkers.
+
+## One question for every link, on every route (round 19)
+
+The round 18 review found the same class again. Setup: a dangling link `rr -> r`, made earlier by
+an allowed `ln -s r rr`. Then `ln -s .claude r && cp evil rr/settings.json` wrote
+.claude/settings.json, as did `cp -s .claude/settings.json r && cp evil rr`, a tee, a redirect, `mv
+d r/` and `rsync -a d/ r/` (d holding `cl -> ../.claude`) followed by a write to
+`rr/cl/settings.json`, and `ln -s ~ r && cat rr/.ssh/id_ed25519` read a key. Writing `r/...` directly
+was refused. The sentence above, "a write at or under a link another command of the line may make
+stays refused", was false: it held only for the path as written.
+
+**Why.** Each question the line answers (may another command write here, make a link here, change
+where this leads) was asked of one spelling of the path: the text. real() then followed the links on
+disk (`rr` to the not yet made `r`) and the check judged where they lead as an ordinary path, since
+no question had been asked of that spelling. The same gap stood on the other side: a command's
+written names were recorded as written, so `mv d r/` never saw that `cp ... rr/cl/...` writes under
+r. This is the fourth round running to find a new member (rounds 15 to 18 each added a case), so
+this round removes the way to ask the question wrongly instead of adding a fifth case.
+
+**The class.** A question about what the line does to a path, asked of fewer spellings than the OS
+walks. A path's spellings are the text, then the text after each link on disk is followed, component
+by component, as real() walks it (real-path.ts `spellings`), down to real()'s answer. A link the line
+makes, a folder it fills or a file it replaces at any of those, or at a folder above one, is on the
+route.
+
+**The one entry point.** line-disk.ts `DiskView.at(path, tree)` answers every link question for a
+path (disturbed, relinked, linked, and where a link the line makes leads), on every spelling of the
+path. A command's own written names are recorded under every spelling too (`nameOf`), so both ends of
+each comparison are complete. The four raw questions are no longer reachable from outside the
+module: they live in a private field of DiskView, so code elsewhere cannot ask one of a single
+spelling, and a guard test (test/authority/line-disk-entry.test.ts) fails if any file in src/ outside
+line-disk.ts names them. writeProblem, holdsProtected, folderNow, globChanges in bash.ts, and the
+callback's redirect rule and credential read check in permissions.ts all ask `at()`.
+
+Where a path is judged as written because the line may change its links (round 15), every spelling
+is judged by name, and a callback redirect counts as inside the worktree only if every spelling is.
+The callback's redirect rule also refuses a write at or under a link the line makes, as the hook
+does.
+
+**Known over-refusals, kept.** A copy that may make a link at a name, then a write to that name, is
+refused even when the link would lead somewhere harmless (`cp -s a.md r && echo x > r`): Orchid
+can't follow a link before it is there. Run the two on lines of their own.
+
+**rsync and popt.** rsync reads popt aliases from ~/.popt, /etc/popt and /etc/popt.d before its own
+options. An owner's file there (`rsync alias -t -l`) turns an option on NO_LINK_OPTIONS into one
+that makes links, and a popt `exec` alias runs a program. Agents can't write ~/.popt (outside every place
+they may write) or /etc, so only the owner's own setup can do this; Orchid does not
+set rsync's environment, so turning the aliases off is no one-line change and is tracked as
+#347 (linked to #317 and #337).
+
+**The guard.** The `rr` family (a link on disk leading to a name the line makes) is a set of W probes
+in test/authority/hook-callback-agree.test.ts, run through both checkers and on disk: writes through
+ln, cp -s, tee, a redirect, mv and rsync, and credential reads, which the callback must refuse
+everywhere.
