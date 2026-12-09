@@ -189,7 +189,8 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
   `orchid next` shows both for the areas a task's plan files and stream paths touch, and the
   blind review brief lists them as "check these too" and "don't wander into these". The check
   fails on a name that is not an area or a path that does not exist; areas with neither list
-  get one line of advice.
+  get one line of advice. An area marked `"foundation": true` must list `hits`
+  ([Foundations](building-well.md#foundations)).
 - **Reads from the entry file.** A fresh agent starts at CLAUDE.md (else README.md) and follows
   Markdown links and backticked paths. For each area, the check counts the files read on the
   shortest chain to one of its docs or code files, and advises when it is more than three or
