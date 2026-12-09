@@ -1502,8 +1502,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             }
             from = real.sha;
           }
+          addStreamWorktree(p.paths.root, path.basename(worktree), opts.branch, from);
           madePlace = path.basename(worktree);
-          addStreamWorktree(p.paths.root, madePlace, opts.branch, from);
         }
         // The stream and its tasks in one write transaction, each task's stream checked again with
         // the write (an admission may have landed meanwhile, #317): a refusal leaves no stream behind.
