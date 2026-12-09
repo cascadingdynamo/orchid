@@ -39,8 +39,11 @@ export class FakeCi implements CiSource {
     const live = (this.runs.get(o.sha) ?? []).filter((r) => r.status !== "completed");
     return live.map((r, i) => ({ id: 1000 + this.cancelled.length * 10 + i, name: r.name }));
   }
+  /** Run ids whose rerun the forge refuses. */
+  readonly refuseRerun = new Set<number>();
   async rerunRuns(ids: number[]) {
     this.rerun.push(...ids);
+    return ids.filter((id) => !this.refuseRerun.has(id));
   }
 }
 

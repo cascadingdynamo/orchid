@@ -8,7 +8,7 @@ import { GhCiSource, type CiSource } from "../../src/github/ci.js";
 import { landReady } from "../../src/streams/land.js";
 import { ciWait } from "../../src/streams/merge.js";
 import { recordWait } from "../../src/streams/pressure.js";
-import { NOT_READY_LABEL, syncVerifyStage, verifyStage } from "../../src/streams/verify-stage.js";
+import { NOT_READY_LABEL, syncVerifyStage, syncVerifyStages, verifyStage } from "../../src/streams/verify-stage.js";
 import { finish, landEnv, world, type World } from "./merge-world.js";
 
 /**
@@ -61,7 +61,7 @@ describe("a landing candidate and a head sent back", () => {
     expect(env.ledger.listEvents({ kind: "stream.verify_stage" })).toHaveLength(2);
   });
 
-  it("a review withdrawn with no new push: the label comes off and the cancelled runs start again", async () => {
+  it("a review withdrawn with no new push: the label comes off, which starts the head's run, so nothing is rerun as well", async () => {
     const { w, env, stream } = await opened();
     w.ci.set(w.head(), null);
     await landReady(env);
@@ -72,7 +72,65 @@ describe("a landing candidate and a head sent back", () => {
     expect(verifyStage(env.ledger, stream()).stage).toBe("candidate");
     expect(labels(w)).not.toContain(NOT_READY_LABEL);
     expect(readyCalls(w)).toEqual(["ready 100 false", "ready 100 true"]);
-    expect(w.ci.rerun).toEqual([1010]);
+    expect(w.ci.rerun).toEqual([]);
+  });
+
+  it("where no label comes off, the cancelled runs start again, each tried once even when the forge refuses one (review of #445)", async () => {
+    const { w, env, stream } = await opened();
+    const pulls = Object.assign(Object.create(w.pulls) as PullRequests, { setReadyToLand: undefined });
+    const e = { ...env, pulls };
+    w.ci.runs.set(w.head(), [{ name: "a", status: "in_progress", conclusion: null }, { name: "b", status: "queued", conclusion: null }]);
+    w.pulls.reviews.set(100, ["alice"]);
+    await landReady(e);
+    expect(w.ci.cancelled).toHaveLength(1);
+    w.ci.refuseRerun.add(1011);
+    w.pulls.reviews.set(100, []);
+    await landReady(e);
+    await landReady(e);
+    await landReady(e);
+    expect(verifyStage(env.ledger, stream()).stage).toBe("candidate");
+    expect(w.ci.rerun).toEqual([1010, 1011]);
+    expect(env.ledger.listEvents({ kind: "stream.verify_stage" }).at(-1)!.payload.did).toEqual([`started again 1010 on ${w.head().slice(0, 7)}`, "could not start again 1011: rerun them on the forge"]);
+  });
+
+  it("a fix pushed before its task is marked done is the next candidate: its runs are neither cancelled nor started twice", async () => {
+    const { w, env, stream } = await opened();
+    const first = w.head();
+    // Between two passes: a fix task appears, and its fix is pushed as a new head.
+    env.ledger.addTask({ id: "PRE-parser-1", title: "Fix the finding", status: "ready", stream_id: "parser" });
+    w.commitOnBranch("fix: the finding");
+    expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
+    const fix = w.head();
+    expect(fix).not.toBe(first);
+    w.ci.set(fix, null);
+    await landReady(env);
+    expect(verifyStage(env.ledger, stream()).stage).toBe("working");
+    expect(w.ci.cancelled).toEqual([]);
+    env.ledger.updateTask("PRE-parser-1", { status: "done" });
+    await landReady(env);
+    expect(verifyStage(env.ledger, stream()).stage).toBe("candidate");
+    expect(readyCalls(w)).toEqual(["ready 100 false", "ready 100 true"]);
+    expect(w.ci.rerun).toEqual([]);
+  });
+
+  it("a forge that refuses the label is logged once per head, not every pass", async () => {
+    const { w, env, stream } = await opened();
+    const pulls = Object.assign(Object.create(w.pulls) as PullRequests, {
+      setReadyToLand: async () => {
+        throw new Error("HTTP 403: Resource not accessible by integration");
+      },
+    });
+    env.ledger.addTask({ id: "PRE-parser-1", title: "Fix", status: "ready", stream_id: "parser" });
+    for (let i = 0; i < 3; i++) await syncVerifyStages({ ...env, pulls });
+    expect(env.ledger.listEvents({ kind: "stream.verify_stage_failed" })).toHaveLength(1);
+    w.commitOnBranch("fix: more");
+    expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
+    for (let i = 0; i < 2; i++) await syncVerifyStages({ ...env, pulls });
+    expect(env.ledger.listEvents({ kind: "stream.verify_stage_failed" })).toHaveLength(2);
+    // Still not recorded, so a forge that recovers gets the label on the next pass.
+    await syncVerifyStages(env);
+    expect(verifyStage(env.ledger, stream()).stage).toBe("working");
+    expect(labels(w)).toContain(NOT_READY_LABEL);
   });
 
   it("a fix task makes the head not ready even though the land pass no longer merges the stream; a new head is not rerun", async () => {
@@ -170,13 +228,15 @@ describe("each forge", () => {
     const { run: cli, calls } = fakeCli([
       [/GET repos\/me\/app\/actions\/runs/, { workflow_runs: [run(1, {}), run(2, { status: "in_progress" }), run(3, { status: "completed" }), run(4, { head_sha: "b".repeat(40) }), run(5, { head_branch: "main" }), run(6, { head_repository: { full_name: "fork/app" } }), run(7, { status: "waiting" })] }],
       [/runs\/7\/cancel/, new Error("HTTP 409: Cannot cancel a workflow run that is completed.")],
+      [/runs\/2\/rerun/, new Error("HTTP 403: This workflow run is too old to rerun.")],
     ]);
     const ci = new GhCiSource("me/app", "gh", cli);
     expect(await ci.cancelRuns({ sha: SHA, branch: BRANCH, pr: 100 })).toEqual([{ id: 1, name: "CI 1" }, { id: 2, name: "CI 2" }]);
     expect(calls[0]).toContain(`head_sha=${SHA}`);
     expect(calls.filter((c) => c.includes("/cancel"))).toEqual(["gh api -X POST repos/me/app/actions/runs/1/cancel", "gh api -X POST repos/me/app/actions/runs/2/cancel", "gh api -X POST repos/me/app/actions/runs/7/cancel"]);
-    await ci.rerunRuns([1, 2]);
-    expect(calls.slice(-2)).toEqual(["gh api -X POST repos/me/app/actions/runs/1/rerun", "gh api -X POST repos/me/app/actions/runs/2/rerun"]);
+    // One refused rerun does not stop the rest, and the result says which started.
+    expect(await ci.rerunRuns([2, 1])).toEqual([1]);
+    expect(calls.slice(-2)).toEqual(["gh api -X POST repos/me/app/actions/runs/2/rerun", "gh api -X POST repos/me/app/actions/runs/1/rerun"]);
   });
 
   it("GitHub labels the PR not ready, and taking a label that is not there off is fine", async () => {
@@ -195,6 +255,8 @@ describe("each forge", () => {
     const ci = new GlabCiSource("me/app", undefined, run);
     expect((await ci.cancelRuns({ sha: SHA, branch: BRANCH, pr: 100 })).map((r) => r.id)).toEqual([1, 2]);
     expect(calls.filter((c) => c.includes("/cancel"))).toEqual(["glab api -X POST projects/me%2Fapp/pipelines/1/cancel", "glab api -X POST projects/me%2Fapp/pipelines/2/cancel"]);
+    const retry = new GlabCiSource("me/app", undefined, fakeCli([[/pipelines\/1\/retry/, new Error("HTTP 403")]]).run);
+    expect(await retry.rerunRuns([1, 2])).toEqual([2]);
     const pulls = new GlabPullRequests("me/app", undefined, run);
     await pulls.setReadyToLand(100, false);
     await pulls.setReadyToLand(100, true);
