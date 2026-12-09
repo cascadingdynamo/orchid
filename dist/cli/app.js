@@ -62,6 +62,7 @@ import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
@@ -705,6 +706,9 @@ export async function runCli(argv, deps) {
         // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
         if (to === "ready")
             fixDoneWhen(p.ledger, p.ledger.getTask(id), ["owner", "orchestrator"].includes(who().kind));
+        // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
+        if (to === "ready" && (task.status === "planned" || task.status === "inbox"))
+            noteFoundationChange(ctx, p.ledger.getTask(id));
         if (to === "done") {
             // A new done is new work on a branch: an older landing or verification no longer speaks for it.
             clearLanding(p.ledger, id);
@@ -930,8 +934,11 @@ export async function runCli(argv, deps) {
         if (status === "planned")
             draftFor(id);
         // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
-        if (status === "ready")
-            fixDoneWhen(open().ledger, { ...open().ledger.getTask(id), plan_path: planPath(open().paths.dir, id) }, true);
+        if (status === "ready") {
+            const added = { ...open().ledger.getTask(id), plan_path: planPath(open().paths.dir, id) };
+            fixDoneWhen(open().ledger, added, true);
+            noteFoundationChange({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
+        }
         refresh();
         deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });

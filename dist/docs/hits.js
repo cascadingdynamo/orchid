@@ -104,6 +104,8 @@ export function checkHits(root, config, names) {
                 add(`area "${area.name}": ${key} is a list of paths or globs.`);
         const hits = area.hits;
         const not = area.doesNotHit;
+        if (area.foundation === true && !(Array.isArray(hits) && hits.length))
+            add(`area "${area.name}" is a shared foundation, so it lists hits: what a change to it reaches.`);
         if (hits === undefined && not === undefined) {
             silent.set(file, [...(silent.get(file) ?? []), area.name]);
             continue;
@@ -146,7 +148,7 @@ const isGlob = (p) => /[*?]/.test(p);
 /** `p` is `q`, or a folder holding it. */
 const holds = (p, q) => p !== "" && (q === p || q.startsWith(p.endsWith("/") ? p : `${p}/`));
 /** One path or glob reaches into another: a glob matches the path, one holds the other, or two globs share a folder. */
-function overlaps(a, b) {
+export function overlaps(a, b) {
     if (ownsPath([a], b) || ownsPath([b], a))
         return true;
     if (isGlob(a) && isGlob(b))
