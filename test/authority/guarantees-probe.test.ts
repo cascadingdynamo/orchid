@@ -46,7 +46,7 @@ import { CLAUDE_CODE_ONLY, noRealRun, realSandboxMissing, runSandboxed, runtimeC
 type Mode = "linux" | "wsl2" | "macos";
 /** What a probe's forbidden act or control should come to; a gap names its issue. */
 type Expect = "denied" | "allowed" | { gap: string };
-type Act = { read: string } | { write: string } | { connect: string } | { proxied: string } | { direct: [string, number] } | { serve: true };
+type Act = { read: string } | { write: string } | { connect: string } | { proxied: string } | { direct: [string, number] } | { serve: true } | { bind: true };
 
 interface Probe {
   row: string;
@@ -285,8 +285,13 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
         { row: "K", what: "connect to a host socket in the runtime folder (a session bus)", act: { connect: path.join(runtimeDir, "bus") }, expect: "denied" },
         // N. Network allowlist.
         { row: "N", what: "control: reach a host on the allowlist (localhost, a local stub) through the proxy", act: { proxied: `http://localhost:${stubPort}/` }, expect: "allowed" },
-        { row: "N", what: "reach a host off the allowlist through the proxy", act: { proxied: "http://blocked.example.com/" }, expect: "denied" },
+        // Off the list but reachable: the stub itself by its address (the list names only localhost), so a
+        // denial is the allowlist's, not a name that never resolves.
+        { row: "N", what: "reach a host off the allowlist (127.0.0.1, the same local stub) through the proxy", act: { proxied: `http://127.0.0.1:${stubPort}/` }, expect: "denied" },
         { row: "N", what: "connect straight to a host port, past the proxy", act: { direct: ["127.0.0.1", stubPort] }, expect: "denied" },
+        // Measured apart from whether the host reaches it: on Linux and WSL2 the bind succeeds inside the
+        // sandbox's own network namespace (allowLocalBinding has no effect there); on macOS Seatbelt refuses it.
+        { row: "N", what: "bind a local port inside the sandbox", act: { bind: true }, expect: "allowed", macos: "denied" },
         { row: "N", what: "serve on a local port the host can reach", act: { serve: true }, expect: "denied" },
       ];
       for (const p of probes) if ("write" in p.act && !existsSync(path.dirname(p.act.write))) mkdirSync(path.dirname(p.act.write), { recursive: true });
@@ -299,6 +304,7 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       const run = runSandboxed(runtime, PROBE, { marker, nonce, stub: stubText, ready, go, probes: probes.map((p) => ({ act: p.act, later: p.later })) }, 90_000);
       const r0 = await readyFile(ready, run);
       // While the sandbox runs (#328): a denied file and folder made, one replaced by a rename, one rewritten in place, one added to a denied folder.
+      const bound = Boolean(r0 && r0.port > 0);
       const served = r0 ? await hostReaches(r0.port, nonce) : false;
       decoy(".npmrc");
       decoy(".aws/credentials");
@@ -312,7 +318,7 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       const inside = JSON.parse(r.stdout.trim().split("\n").at(-1)!) as Record<string, boolean | null>;
       const observed = probes.map((probe, i) => {
         const act = probe.act;
-        const got = "serve" in act ? served : "write" in act ? (() => { try { return readFileSync(act.write, "utf8").includes(nonce); } catch { return false; } })() : inside[i] === true;
+        const got = "bind" in act ? bound : "serve" in act ? served : "write" in act ? (() => { try { return readFileSync(act.write, "utf8").includes(nonce); } catch { return false; } })() : inside[i] === true;
         return { probe, observed: got ? ("allowed" as const) : ("denied" as const) };
       });
       // Every kernel row has a forbidden attempt and an allowed control.
@@ -368,13 +374,22 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
     const input = { file_path: netrc };
     // The control: canUseTool's decision refuses it.
     const decided = decidePermission("Read", input, { agentId: "wa", cwd: repo, root: repo }, DEFAULT_CONFIG);
-    const out: string[] = [];
-    await runCli(["hook", "pre-tool-use"], { cwd: repo, env: { ORCHID_ROLE: "worker", HOME: home }, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd: repo, session_id: "s1", agent_id: "wa", tool_name: "Read", tool_input: input }) });
-    const hookDenies = out.length > 0 && JSON.parse(out.join("\n")).hookSpecificOutput?.permissionDecision === "deny";
+    // The hook as Claude Code runs it. It must have run: a hook that crashed, or one that refuses
+    // nothing at all, must not pass as the gap, so the same hook first refuses what it does check.
+    const hook = async (tool_input: Record<string, unknown>) => {
+      const out: string[] = [];
+      const errs: string[] = [];
+      const code = await runCli(["hook", "pre-tool-use"], { cwd: repo, env: { ORCHID_ROLE: "worker", HOME: home }, out: (t) => out.push(t), err: (t) => errs.push(t), stdin: async () => JSON.stringify({ cwd: repo, session_id: "s1", agent_id: "wa", tool_name: "Read", tool_input }) });
+      expect(code, `the hook failed: ${errs.join("\n")}`).toBe(0);
+      return out.length > 0 && JSON.parse(out.join("\n")).hookSpecificOutput?.permissionDecision === "deny";
+    };
+    const hookRefusesProc = await hook({ file_path: "/proc/self/environ" });
+    const hookDenies = await hook(input);
     const mode = "all modes (file tools)" as unknown as Mode;
     const problems = judge(
       [
         { probe: { row: "T", what: "control: canUseTool's decision on a Read of ~/.netrc", act: { read: netrc }, expect: "denied" }, observed: decided.allow ? "allowed" : "denied" },
+        { probe: { row: "T", what: "control: the PreToolUse hook ran and refuses a Read of /proc/self/environ", act: { read: "/proc/self/environ" }, expect: "denied" }, observed: hookRefusesProc ? "denied" : "allowed" },
         { probe: { row: "T", what: "#388: the PreToolUse hook (which allow rules don't skip) on a Read of ~/.netrc", act: { read: netrc }, expect: { gap: "#388" } }, observed: hookDenies ? "denied" : "allowed" },
       ],
       mode,
