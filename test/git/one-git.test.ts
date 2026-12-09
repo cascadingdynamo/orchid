@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { agentRepoGit, execGit, HARDENED_FETCH, spawnGit } from "../../src/git/daemon-git.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
+import { fileUrl } from "./local-url.js";
 
 const SRC = path.join(__dirname, "..", "..", "src");
 
@@ -143,7 +144,7 @@ describe("one hardened way into an agent's repository (#317)", () => {
     for (const args of [
       ["-C", root, "push", "-q", clone, `${head}:refs/heads/x`],
       ["-C", root, "fetch", "-q", clone, "HEAD"],
-      ["-C", root, "fetch", "-q", `file://${clone}`, "HEAD"],
+      ["-C", root, "fetch", "-q", fileUrl(clone), "HEAD"],
       ["-C", root, "ls-remote", clone],
       ["clone", "-q", "--bare", clone, path.join(tempDir(), "c.git")],
     ]) {

@@ -5,6 +5,7 @@ import { agentRepoGit, execGit, HARDENED_FETCH, spawnGit } from "../../src/git/d
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { realShell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
+import { fileUrl, hostUrl, scpUrl } from "./local-url.js";
 
 /**
  * #317, class 2: the daemon runs the receive side or hooks of a repository an agent can write.
@@ -80,7 +81,7 @@ describe("the daemon never runs an agent-writable repository's receive side (#30
       ["-C", root, "push", "-q", viaSuffix, `${head}:refs/heads/x`],
       ["-C", root, "push", "-q", relative, `${head}:refs/heads/x`],
       ["-C", root, "fetch", "-q", viaSuffix],
-      ["-C", root, "ls-remote", `file://${viaSuffix}`],
+      ["-C", root, "ls-remote", fileUrl(viaSuffix)],
       // A path in an area that is not there at all is judged too.
       ["-C", root, "push", "-q", path.join(place, "nothing"), `${head}:refs/heads/x`],
     ]) {
@@ -94,14 +95,14 @@ describe("the daemon never runs an agent-writable repository's receive side (#30
     const root = tempRepo();
     const other = tempRepo();
     const head = git(root, "rev-parse", "HEAD");
-    for (const url of [`localhost:${other}`, `ssh://127.0.0.1${other}`, `ssh://[::1]${other}`, `git://localhost${other}`, `https://127.1${other}`]) {
+    for (const url of [scpUrl("localhost", other), hostUrl("ssh", "127.0.0.1", other), hostUrl("ssh", "[::1]", other), hostUrl("git", "localhost", other), hostUrl("https", "127.1", other)]) {
       expect(() => execGit(["-C", root, "push", "-q", url, `${head}:refs/heads/x`], { cwd: root, stdio: "pipe" }), url).toThrow(/network transport/);
       expect(() => execGit(["-C", root, "fetch", "-q", url], { cwd: root, stdio: "pipe" }), url).toThrow(/network transport/);
     }
-    git(root, "remote", "add", "loop", `ssh://localhost${other}`);
+    git(root, "remote", "add", "loop", hostUrl("ssh", "localhost", other));
     expect(() => execGit(["-C", root, "push", "-q", "loop", `${head}:refs/heads/x`], { cwd: root, stdio: "pipe" })).toThrow(/network transport/);
     // A pushInsteadOf that leads to a loopback host is refused like a local one.
-    expect(() => execGit(["-C", root, "-c", `url.ssh://localhost${other}.pushInsteadOf=https://x.invalid/`, "push", "-q", "https://x.invalid/", `${head}:refs/heads/x`], { cwd: root, stdio: "pipe" })).toThrow(/pushInsteadOf/);
+    expect(() => execGit(["-C", root, "-c", `url.${hostUrl("ssh", "localhost", other)}.pushInsteadOf=https://x.invalid/`, "push", "-q", "https://x.invalid/", `${head}:refs/heads/x`], { cwd: root, stdio: "pipe" })).toThrow(/pushInsteadOf/);
   });
 
   it("refuses an other side the caller names: only the hardened one runs (#341)", () => {
