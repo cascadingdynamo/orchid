@@ -33,9 +33,10 @@ export class Project {
   constructor(
     readonly paths: ProjectPaths,
     private readonly sessions: SessionProbe,
-    options: LedgerOptions & { worktrees?: WorktreeSource } = {},
+    options: LedgerOptions & { worktrees?: WorktreeSource; readOnly?: boolean } = {},
   ) {
-    this.ledger = new Ledger(paths.db, options);
+    // readOnly: the ledger through its one read-only opener (#332), for commands that promise to change nothing in it.
+    this.ledger = options.readOnly ? Ledger.openReadOnly(paths.db) : new Ledger(paths.db, { root: paths.root, ...options });
     this.worktrees = options.worktrees ?? new GitWorktreeSource(paths.root);
     this.now = options.now ?? (() => new Date());
   }

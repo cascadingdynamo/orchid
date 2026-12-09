@@ -10,7 +10,7 @@ import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from 
 import { handoffPath } from "../../src/streams/heal.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
 import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
-import { onCleanup, tempRepo, testProject, writeGitFile } from "../helpers.js";
+import { legacyStream, onCleanup, tempRepo, testProject, writeGitFile } from "../helpers.js";
 
 const PLUGIN = path.resolve("plugin");
 
@@ -514,7 +514,7 @@ describe("the worker pool (#106)", () => {
 describe("agentEnded (#106)", () => {
   it("keeps a status the agent set itself, and writes its stream's handoff", () => {
     const t = setup();
-    t.ledger.addStream({ id: "s1", branch: "feat/s1", worktree: t.a.worktree_path! });
+    legacyStream(t.ledger, { id: "s1", branch: "feat/s1", worktree: t.a.worktree_path! }); // a plain folder as its place: past the rule (#332)
     t.ledger.registerAgent({ id: "ws", role: "worker", stream_id: "s1", status: "running" });
     t.ledger.updateAgent("ws", { status: "abandoned" });
     const ended = agentEnded(t.project, t.ledger.getAgent("ws")!, { summary: "stopped early" }, "test");

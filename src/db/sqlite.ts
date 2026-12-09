@@ -1,4 +1,7 @@
 import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 
 /**
@@ -47,6 +50,30 @@ export type Transaction<A extends unknown[], T> = ((...args: A) => T) & {
   exclusive: (...args: A) => T;
 };
 
+/**
+ * What a read-only open opens. With no `-wal` or `-shm` beside the file, nothing has it open and
+ * all of it is in the file: it is opened immutable, so SQLite makes no side files (a read run as
+ * another user, `sudo orchid doctor`, leaves none it owns). Otherwise the side files are already
+ * there and a plain read-only open uses them, making nothing new.
+ */
+function readOnlyTarget(file: string): string | URL {
+  if (file === ":memory:" || existsSync(`${file}-wal`) || existsSync(`${file}-shm`)) return file;
+  const url = pathToFileURL(path.resolve(file));
+  url.searchParams.set("immutable", "1");
+  return url;
+}
+
+/** Write transactions open in this process, across every Database (inWriteTransaction). */
+let writeTransactions = 0;
+
+/**
+ * Whether this process holds a write transaction on any Orchid database now: code that must never
+ * run under the write lock (a git read, src/ledger/stream-place.ts readPlace) checks it and refuses.
+ */
+export function inWriteTransaction(): boolean {
+  return writeTransactions > 0;
+}
+
 export default class Database {
   readonly raw: DatabaseSyncType;
   private savepoints = 0;
@@ -62,11 +89,15 @@ export default class Database {
    * lock, and SQLite answers "database is locked" at once, without its busy wait, when two openers
    * each hold a read lock and want it; so the switch is retried until the timeout, as the busy wait
    * would have.
+   *
+   * `readOnly` opens the file so SQLite refuses every write, and leaves the journal mode as it is
+   * (a diagnostic reads, never changes, the file: #332).
    */
-  constructor(file: string, shared: { busyTimeoutMs: number }) {
-    const { busyTimeoutMs } = shared; // read before opening, so a bare open leaves no handle behind
-    this.raw = new DatabaseSync(file);
+  constructor(file: string, shared: { busyTimeoutMs: number; readOnly?: boolean }) {
+    const { busyTimeoutMs, readOnly } = shared; // read before opening, so a bare open leaves no handle behind
+    this.raw = new DatabaseSync(readOnly ? readOnlyTarget(file) : file, { readOnly: readOnly === true });
     this.pragma(`busy_timeout = ${busyTimeoutMs}`);
+    if (readOnly) return;
     const deadline = Date.now() + busyTimeoutMs;
     for (;;) {
       try {
@@ -167,6 +198,8 @@ export default class Database {
         }
       }
       this.raw.exec(`BEGIN ${mode.toUpperCase()}`);
+      const writes = mode !== "deferred";
+      if (writes) writeTransactions++;
       try {
         const out = fn(...args);
         this.raw.exec("COMMIT");
@@ -180,6 +213,8 @@ export default class Database {
           }
         }
         throw err;
+      } finally {
+        if (writes) writeTransactions--;
       }
     };
     return Object.assign(run("immediate"), {

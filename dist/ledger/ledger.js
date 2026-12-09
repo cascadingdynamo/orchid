@@ -1,4 +1,6 @@
 import { openLedgerDb } from "./open.js";
+import { branchKey, placeClaimProblem, readPlace, samePlaceOrInside } from "./stream-place.js";
+import { hostname } from "node:os";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
 import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
@@ -23,6 +25,60 @@ export function agentIdProblem(id) {
         return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
     return undefined;
 }
+export { branchKey } from "./stream-place.js";
+/** Ledger.openReadOnly's option: not in LedgerOptions, so only that one opener sets it. */
+const READ_ONLY = Symbol("read-only ledger");
+/** A stream open's reservation of its branch and place while it makes the place (Ledger.reservePlace). */
+const CLAIM_PREFIX = "stream.claim:";
+/** A reservation older than this, or held by a process that is gone, is taken to be left behind. */
+const CLAIM_STALE_MS = 60 * 60_000;
+/** How far ahead of this clock a reservation may be dated (clocks between processes on one host agree). */
+const CLAIM_FUTURE_MS = 60_000;
+/** The fields `patch` changes on `before` (undefined values left out, as updateStream writes them). */
+function streamChanges(before, patch) {
+    const changes = {};
+    for (const [field, value] of Object.entries(patch)) {
+        if (value === undefined)
+            continue;
+        if (JSON.stringify(before[field]) !== JSON.stringify(value))
+            changes[field] = value;
+    }
+    return changes;
+}
+/**
+ * The branch and place `patch` makes stream `before` claim, or undefined when it claims nothing new:
+ * only when it stays or comes alive and its branch or place changes, or it comes back to life.
+ */
+function streamClaimOf(before, patch) {
+    const changes = streamChanges(before, patch);
+    const dead = (st) => st === "merged" || st === "dropped";
+    const status = changes.status ?? before.status;
+    if (dead(status) || !("branch" in changes || "worktree" in changes || dead(before.status)))
+        return undefined;
+    return {
+        id: before.id,
+        branch: "branch" in changes ? changes.branch : before.branch,
+        worktree: "worktree" in changes ? changes.worktree : before.worktree,
+    };
+}
+/** Whether process `pid` (on this host) is running: a process we may not signal still runs. */
+function processRuns(pid) {
+    if (!(pid > 0))
+        return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (err) {
+        return err.code === "EPERM";
+    }
+}
+/** The project root a ledger file at `<root>/.orchid/orchid.db` belongs to, or undefined. */
+function rootOf(file) {
+    if (file === ":memory:" || path.basename(file) !== "orchid.db" || path.basename(path.dirname(file)) !== ".orchid")
+        return undefined;
+    return path.dirname(path.dirname(file));
+}
 /** The finished and the active agent statuses as SQL lists (fixed strings from the schema, never input). */
 const TERMINAL_IN = TERMINAL_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
 const ACTIVE_IN = AGENT_STATUSES.filter((s) => !TERMINAL_AGENT_STATUSES.includes(s)).map((s) => `'${s}'`).join(", ");
@@ -31,20 +87,6 @@ function assertOneOf(value, allowed, what) {
     if (!allowed.includes(value)) {
         throw new Error(`Invalid ${what} "${value}". Expected one of: ${allowed.join(", ")}`);
     }
-}
-/**
- * A branch name as the one-branch-per-stream rule compares it (#317): without `refs/heads/`, `./`,
- * repeated or outer slashes, and case-folded, since some filesystems fold ref names. Spellings git
- * would refuse or read as the same branch all compare equal: it may refuse more than git, never less.
- */
-export function branchKey(branch) {
-    return branch
-        .trim()
-        .replace(/\/{2,}/g, "/")
-        .replace(/^(?:\.\/|\/)+/, "")
-        .replace(/^refs\/heads\//i, "")
-        .replace(/\/+$/, "")
-        .toLowerCase();
 }
 /** The first string after every string that starts with `prefix`, for a key range (`>= prefix AND < end`). */
 const prefixEnd = (prefix) => prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
@@ -61,13 +103,17 @@ export class Ledger {
     actor;
     /** The database file, resolved: owner writes are noted per ledger (src/authority/applied.ts). */
     file;
+    /** The project's main checkout, when known (LedgerOptions.root): the place-and-branch rule judges places against it. */
+    root;
     constructor(file, options = {}) {
         this.file = file === ":memory:" ? file : path.resolve(file);
-        if (file !== ":memory:")
+        const readOnly = options[READ_ONLY] === true;
+        if (file !== ":memory:" && !readOnly)
             mkdirSync(path.dirname(file), { recursive: true });
-        this.db = openLedgerDb(file);
+        this.db = openLedgerDb(file, { readOnly });
         try {
-            migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
+            if (!readOnly)
+                migrate(this.db, undefined, file === ":memory:" ? undefined : (from) => backupLedger(this.db, file, from));
         }
         catch (err) {
             // A ledger refused (one from a newer Orchid, say) leaves no open handle behind (#178).
@@ -76,6 +122,16 @@ export class Ledger {
         }
         this.now = options.now ?? (() => new Date());
         this.actor = options.actor ?? "cli";
+        this.root = options.root ?? rootOf(this.file);
+    }
+    /**
+     * The one read-only way to open a ledger (#332), for diagnostics (`orchid doctor` and what it
+     * reads): no migration, no backup, no folder made, and SQLite refuses every write. A ledger from
+     * a newer Orchid is still refused; one from an older Orchid is read as it is, so a read that needs
+     * a newer column fails, and the caller says it could not read it.
+     */
+    static openReadOnly(file) {
+        return new Ledger(file, { [READ_ONLY]: true });
     }
     close() {
         this.db.close();
@@ -513,17 +569,25 @@ export class Ledger {
         return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all();
     }
     // ---- streams ------------------------------------------------------------
-    addStream(input) {
+    /**
+     * `options.place`: the stream's place as readPlace found it. Read here when not given; inside an
+     * outer write transaction it must be given, read before that transaction opened (git never runs
+     * under the write lock).
+     */
+    addStream(input, options = {}) {
         if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(input.id)) {
             throw new Error(`Stream name "${input.id}" must be a short slug: lowercase letters, digits and dashes.`);
         }
         const status = input.status ?? "open";
         assertOneOf(status, STREAM_STATUSES, "stream status");
+        const live = status !== "merged" && status !== "dropped";
+        const place = live ? (options.place ?? this.placeFor({ id: input.id, branch: input.branch, worktree: input.worktree })) : undefined;
         return this.db.transaction(() => {
             if (this.getStream(input.id))
                 throw new Error(`Stream ${input.id} already exists`);
-            if (status !== "merged" && status !== "dropped")
-                this.requireOwnBranch(input.id, input.branch);
+            if (live)
+                this.requireClaim({ id: input.id, branch: input.branch, worktree: input.worktree }, place);
+            this.takeOwnReservation(input.id);
             if (input.depends_on)
                 this.assertStreamDependencies(input.id, input.depends_on);
             const ts = this.ts();
@@ -536,31 +600,31 @@ export class Ledger {
             return stream;
         })();
     }
-    updateStream(id, patch) {
+    /** `options.place` as for addStream: read before any write transaction when the update claims a place. */
+    updateStream(id, patch, options = {}) {
         if (patch.status !== undefined)
             assertOneOf(patch.status, STREAM_STATUSES, "stream status");
+        // What git says about the place is read now, before the transaction (never under the write lock).
+        const first = this.getStream(id);
+        const ahead = first ? streamClaimOf(first, patch) : undefined;
+        const place = options.place ?? (ahead ? this.placeFor(ahead) : undefined);
         return this.db.transaction(() => {
             const before = this.getStream(id);
             if (!before)
                 throw new Error(`No stream with id ${id}`);
             if (patch.depends_on)
                 this.assertStreamDependencies(id, patch.depends_on);
-            const changes = {};
-            for (const [field, value] of Object.entries(patch)) {
-                if (value === undefined)
-                    continue;
-                if (JSON.stringify(before[field]) !== JSON.stringify(value))
-                    changes[field] = value;
-            }
+            const changes = streamChanges(before, patch);
             if (Object.keys(changes).length === 0)
                 return before;
-            const status = changes.status ?? before.status;
-            // A branch is claimed when it changes, or when a merged or dropped stream comes back to life.
+            // A branch and place are claimed when either changes, or when a merged or dropped stream comes
+            // back to life: the one rule (src/ledger/stream-place.ts) judges the pair as it will stand.
             // A live stream moving between live states (waiting to open, open to blocked) claims nothing
             // new: refusing it would wedge a ledger from before #317 (sharedBranches, orchid doctor).
-            const dead = (st) => st === "merged" || st === "dropped";
-            if (!dead(status) && ("branch" in changes || dead(before.status)))
-                this.requireOwnBranch(id, changes.branch ?? before.branch);
+            // The place read before the transaction must be the one the claim names now (the rule checks).
+            const claim = streamClaimOf(before, patch);
+            if (claim)
+                this.requireClaim(claim, place);
             const params = { ...changes, updated_at: this.ts(), id };
             for (const f of ["owned_paths", "depends_on"])
                 if (params[f])
@@ -571,30 +635,117 @@ export class Ledger {
             return this.getStream(id);
         })();
     }
+    /** The place a claim needs read (one with a branch and a place), read now; undefined when it needs none. */
+    placeFor(claim, make = false) {
+        return !make && claim.branch && claim.worktree ? readPlace(claim.worktree) : undefined;
+    }
     /**
-     * One branch belongs to one live stream (#317): two streams on one branch would make one piece of
-     * work two streams' (its runs, its evidence, its landing). A merged or dropped stream's branch is
-     * free again. Names compare as branchKey does, so `refs/heads/x` and `X` are taken by `x`.
-     * Asked inside addStream's and updateStream's own transactions (the authority), and by callers
-     * before they make anything on disk (branchHolder).
+     * One branch belongs to one live stream (#317), and a stream's place holds the branch it records
+     * (#332): the rule is src/ledger/stream-place.ts, asked here inside addStream's and updateStream's
+     * own transactions (the authority), and by callers before they make anything on disk
+     * (streamPlaceProblem). A merged or dropped stream's branch and place are free again.
      */
-    requireOwnBranch(id, branch) {
-        const problem = this.branchProblem(id, branch);
+    requireClaim(claim, place, make = false) {
+        const problem = placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make, place });
         if (problem)
             throw new Error(problem);
     }
-    /** Why stream `id` may not have `branch` (another live stream's), or undefined when it may. */
-    branchProblem(id, branch) {
-        const holder = this.branchHolder(id, branch);
-        return holder ? `Branch ${branch} is stream ${holder}'s; one branch belongs to one stream. Use another branch, or work in stream ${holder}.` : undefined;
+    /**
+     * Why stream `claim.id` may not have this branch and place, or undefined when it may
+     * (src/ledger/stream-place.ts). Reads the place with git: never inside a write transaction.
+     */
+    streamPlaceProblem(claim, options = {}) {
+        const place = this.placeFor(claim, options.make);
+        return placeClaimProblem(claim, this.claimHolders(claim.id), { root: this.root, make: options.make, place });
     }
-    /** The live stream other than `id` whose branch is `branch` (as branchKey compares them), if any. */
+    /** Why stream `id` may not have `branch` (another live stream's, or one being opened), or undefined when it may. */
+    branchProblem(id, branch) {
+        return branch ? this.streamPlaceProblem({ id, branch }) : undefined;
+    }
+    /** The live stream, or open being made, other than `id` whose branch is `branch` (as branchKey compares them), if any. */
     branchHolder(id, branch) {
         if (!branch)
             return undefined;
         const key = branchKey(branch);
-        const live = this.db.prepare("SELECT id, branch FROM streams WHERE branch IS NOT NULL AND id != ? AND status NOT IN ('merged', 'dropped') ORDER BY created_at, id").all(id);
-        return live.find((s) => branchKey(s.branch) === key)?.id;
+        return this.claimHolders(id).find((h) => h.branch && branchKey(h.branch) === key)?.id;
+    }
+    /** The live stream, or open being made, other than `id` whose place is `dir`, holds it or lies in it, if any. */
+    placeHolder(id, dir) {
+        return this.claimHolders(id).find((h) => h.worktree && (samePlaceOrInside(dir, h.worktree) || samePlaceOrInside(h.worktree, dir)))?.id;
+    }
+    /** What a claim by `id` must not take: the other live streams, then the other opens still making their places. */
+    claimHolders(id) {
+        const live = this.db
+            .prepare("SELECT id, branch, worktree FROM streams WHERE id != ? AND status NOT IN ('merged', 'dropped') ORDER BY created_at, id")
+            .all(id);
+        return [...live, ...this.liveReservations().filter((r) => r.id !== id)];
+    }
+    /** Tokens of the reservations this Ledger made (reservePlace): addStream takes only its own. */
+    reservations = new Map();
+    /**
+     * Reserve stream `claim.id`'s branch and place while `stream open` makes the place (#332 item 1),
+     * judged by the rule in the same write transaction. Until it is released, or addStream records the
+     * stream, every other claim of that branch or place is refused, so no other open can take a place
+     * this one made (and might remove on a refusal). A reservation left by a process that is gone, or
+     * older than an hour, no longer counts.
+     */
+    reservePlace(claim, options = {}) {
+        const key = CLAIM_PREFIX + claim.id;
+        const token = `${process.pid} ${hostname()} ${Math.random().toString(36).slice(2)}`;
+        const place = this.placeFor(claim, options.make);
+        this.transaction(() => {
+            if (this.getStream(claim.id))
+                throw new Error(`Stream ${claim.id} already exists`);
+            if (this.liveReservations().some((r) => r.id === claim.id))
+                throw new Error(`Stream ${claim.id} is being opened by another orchid process.`);
+            this.requireClaim(claim, place, options.make);
+            const value = JSON.stringify({ branch: claim.branch ?? null, worktree: claim.worktree ?? null, token, at: Date.now() });
+            this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+        });
+        this.reservations.set(claim.id, token);
+        return {
+            release: () => {
+                if (this.reservations.get(claim.id) !== token)
+                    return;
+                this.reservations.delete(claim.id);
+                this.db.prepare("DELETE FROM kv WHERE key = ? AND json_valid(value) AND json_extract(value, '$.token') = ?").run(key, token);
+            },
+        };
+    }
+    /** addStream's step: a live reservation of `id` must be this Ledger's own, and is then used up. */
+    takeOwnReservation(id) {
+        const held = this.liveReservations().find((r) => r.id === id);
+        if (held && held.token !== this.reservations.get(id))
+            throw new Error(`Stream ${id} is being opened by another orchid process.`);
+        this.db.prepare("DELETE FROM kv WHERE key = ?").run(CLAIM_PREFIX + id);
+        this.reservations.delete(id);
+    }
+    /** The reservations that still count: their process is running (on this host) and they are under an hour old. */
+    liveReservations() {
+        const out = [];
+        for (const { key, value } of this.settingsWithPrefix(CLAIM_PREFIX)) {
+            let r;
+            try {
+                r = JSON.parse(value);
+            }
+            catch {
+                continue;
+            }
+            // Over an hour old, or dated ahead of now (a clock set back, or a forged row): it does not count.
+            if (typeof r.token !== "string" || typeof r.at !== "number" || Date.now() - r.at > CLAIM_STALE_MS || r.at > Date.now() + CLAIM_FUTURE_MS)
+                continue;
+            const [pid, host] = r.token.split(" ");
+            if (host === hostname() && !processRuns(Number(pid)))
+                continue;
+            out.push({
+                id: key.slice(CLAIM_PREFIX.length),
+                branch: typeof r.branch === "string" ? r.branch : null,
+                worktree: typeof r.worktree === "string" ? r.worktree : null,
+                making: true,
+                token: r.token,
+            });
+        }
+        return out;
     }
     /** Live streams that share a branch (as branchKey compares them): a ledger from before #317 may hold some. */
     sharedBranches() {
