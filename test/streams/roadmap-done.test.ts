@@ -9,6 +9,7 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { FakeIssueSource, GhIssueSource } from "../../src/github/issues.js";
 import { makeForge } from "../../src/forge/forge.js";
 import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
+import { recordReproduction } from "../../src/streams/verify.js";
 import { nextWork } from "../../src/streams/next.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempDir, tempRepo, testProject } from "../helpers.js";
@@ -39,6 +40,11 @@ function doneProject(issueState: "open" | "closed" = "closed") {
   // check() asks the fake forge; check(other) asks another lookup, or none.
   const check = (...l: [IssueLookup | undefined] | []) => checkRoadmapDone(project.ledger, DEFAULT_CONFIG, project.paths.dir, repo, l.length ? l[0] : lookup);
   return { repo, project, ledger: project.ledger, issues, check };
+}
+
+/** A verifier's reproduction for `id`: Maintenance lets through only reproduced bugs (#415). */
+function reproduce(ledger: ReturnType<typeof testProject>["ledger"], id: string) {
+  recordReproduction(ledger, ledger.getTask(id)!, { command: "npm test", output: "the crash", actor: "verifier" });
 }
 
 describe("Idle when the roadmap is done (#130)", () => {
@@ -146,6 +152,7 @@ describe("Idle when the roadmap is done (#130)", () => {
     const t = doneProject();
     await t.check();
     t.ledger.addTask({ id: "BUG-1", title: "Crash on empty input", lane: "fix", status: "ready" });
+    reproduce(t.ledger, "BUG-1");
     const next = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo);
     expect(next).toMatchObject({ action: "open", lane: "fix", task: { id: "BUG-1" } });
     const opened = await orchid(t.repo, AGENT, undefined, "stream", "open", "crash", "--lane", "fix", "--task", "BUG-1");
@@ -165,10 +172,10 @@ describe("Idle when the roadmap is done (#130)", () => {
     t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     const next = nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo);
     expect(next.action).toBe("wait");
-    expect(next.action === "wait" && next.reason).toMatch(/^The roadmap is done, so only bug and security fixes start \(1 other task\(s\) wait\)\./);
+    expect(next.action === "wait" && next.reason).toMatch(/^Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start \(1 other task\(s\) wait\)\./);
     const opened = await orchid(t.repo, AGENT, undefined, "stream", "open", "dark", "--task", "F1");
     expect(opened.code).toBe(1);
-    expect(opened.err).toMatch(/^Refused: the roadmap is done, so opening stream dark waits\. Only bug and security fixes run/);
+    expect(opened.err).toMatch(/^Refused: Orchid is in Maintenance \(the roadmap is done\), so opening stream dark waits\. Only reproduced bug and security fixes run/);
     const start = await orchid(t.repo, AGENT, undefined, "task", "update", "F1", "--status", "running");
     expect(start.code).toBe(1);
     expect(start.err).toMatch(/starting F1 waits/);
@@ -179,6 +186,7 @@ describe("Idle when the roadmap is done (#130)", () => {
     await t.check();
     t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     t.ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
+    reproduce(t.ledger, "BUG-1");
     const laneOnly = await orchid(t.repo, AGENT, undefined, "stream", "open", "dark", "--lane", "fix", "--task", "F1");
     expect(laneOnly.code).toBe(1);
     // The lane is F1's own, so --lane fix is refused before anything else (#315).
@@ -230,8 +238,8 @@ describe("Idle when the roadmap is done (#130)", () => {
   it("`orchid next` enters it, tells the terminal once, and then offers only fixes", async () => {
     const t = doneProject();
     const first = await orchid(t.repo, AGENT, t.issues, "next");
-    expect(first.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed, so Orchid is idle \(roadmap done\)\./);
-    expect(first.out).toMatch(/The roadmap is done, so only bug and security fixes start/);
+    expect(first.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed, so Orchid is in Maintenance\./);
+    expect(first.out).toMatch(/Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start/);
     const second = await orchid(t.repo, AGENT, t.issues, "next");
     expect(second.err).toBe("");
   });
@@ -245,9 +253,9 @@ describe("Idle when the roadmap is done (#130)", () => {
     await t.check();
     await bot.sync();
     await bot.sync();
-    const notices = client.inChannel("alerts").filter((m) => m.content.includes("**Idle**"));
+    const notices = client.inChannel("alerts").filter((m) => m.content.includes("**Maintenance**"));
     expect(notices).toHaveLength(1);
-    expect(notices[0]!.content).toMatch(/the roadmap is done, and every ROADMAP task's issue is closed\. Bug and security fixes still run/);
+    expect(notices[0]!.content).toMatch(/the roadmap is done, and every ROADMAP task's issue is closed\. Reproduced bug and security fixes still run/);
     expect(notices[0]!.buttons?.map((b) => b.label)).toEqual(["Resume work"]);
     await bot.stop();
   });
@@ -260,6 +268,7 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     await t.check();
     t.ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     t.ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
+    reproduce(t.ledger, "BUG-1");
     t.ledger.registerAgent({ id: "wf", role: "worker", task_id: "F1" });
     t.ledger.registerAgent({ id: "wb", role: "worker", task_id: "BUG-1" });
     return t;
@@ -276,13 +285,13 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     };
     const feature = await start("wf");
     expect(feature.code).toBe(1);
-    expect(feature.err).toMatch(/Refused: the roadmap is done, so starting a worker waits\./);
+    expect(feature.err).toMatch(/Refused: Orchid is in Maintenance \(the roadmap is done\), so starting a worker waits\./);
     expect(await start("wb")).toEqual({ code: 0, err: "" });
     expect(started).toEqual(["wb"]);
     expect(t.ledger.getTask("BUG-1")!.status).toBe("running");
     expect(t.ledger.getTask("F1")!.status).toBe("ready");
     // An id that names no registered worker has no task to judge, so it waits too.
-    expect((await start("nobody")).err).toMatch(/the roadmap is done, so starting a worker waits/);
+    expect((await start("nobody")).err).toMatch(/Orchid is in Maintenance \(the roadmap is done\), so starting a worker waits/);
   });
 
   it("the supervisor starts no worker as a subagent: a tagged spawn goes to orchid agent start", async () => {
@@ -307,7 +316,7 @@ describe("A worker's start when the roadmap is done, at orchid agent start and i
     };
     const feature = await hook("[orchid:wf] build dark mode");
     expect(feature.decision).toBe("deny");
-    expect(feature.reason).toMatch(/^Refused: the roadmap is done, so starting a worker waits\./);
+    expect(feature.reason).toMatch(/^Refused: Orchid is in Maintenance \(the roadmap is done\), so starting a worker waits\./);
     const fix = await hook("[orchid:wb] fix the crash");
     expect(fix.decision).not.toBe("deny");
     expect(t.ledger.getTask("BUG-1")!.status).toBe("running");

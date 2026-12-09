@@ -309,7 +309,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     // Tied to this request as a Discord press is to its interaction, so the daemon's watch knows the owner did it (src/authority/applied.ts).
     await withOwnerInteraction({ id: `dashboard:${++interactions}`, via: "dashboard" }, async () => {
       if (action === "idle") ownerIdle(ledger, sup, DASHBOARD_OWNER_LABEL);
-      else await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL);
+      else await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL, loadConfig(r.project.paths.root));
     });
     send(res, 200, "application/json", JSON.stringify(renderRegions(view.fresh())));
   }

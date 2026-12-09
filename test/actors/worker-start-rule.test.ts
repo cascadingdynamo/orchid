@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { enterIdle, ROADMAP_DONE, workerStartHeld, workerStartRefusal } from "../../src/actors/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { spawnProblem } from "../../src/supervisor/spawn.js";
+import { recordReproduction } from "../../src/streams/verify.js";
 import { tempRepo, testProject } from "../helpers.js";
 
 /** Every .ts file under src/, relative to the repo, with its text. */
@@ -46,6 +47,8 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
     const { ledger } = project;
     ledger.addTask({ id: "F1", title: "Dark mode", status: "ready" });
     ledger.addTask({ id: "BUG-1", title: "Crash", lane: "fix", status: "ready" });
+    // Maintenance lets through reproduced bugs only (#415).
+    recordReproduction(ledger, ledger.getTask("BUG-1")!, { command: "npm test", output: "the crash", actor: "verifier" });
     ledger.registerAgent({ id: "wf", role: "worker", task_id: "F1" });
     ledger.registerAgent({ id: "wb", role: "worker", task_id: "BUG-1" });
     const ctx = { project, config: DEFAULT_CONFIG };
@@ -53,7 +56,7 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
     enterIdle(ledger, ROADMAP_DONE);
     expect(workerStartHeld(ledger, "F1")).toBe(true);
     expect(workerStartHeld(ledger, "BUG-1")).toBe(false);
-    expect(spawnProblem(ctx, "wf", "test")).toBe(workerStartRefusal(ledger, "F1", DEFAULT_CONFIG.hookCommand));
+    expect(spawnProblem(ctx, "wf", "test")).toBe(workerStartRefusal(ledger, "F1", DEFAULT_CONFIG));
     expect(spawnProblem(ctx, "wb", "test")).toBeUndefined();
   });
 

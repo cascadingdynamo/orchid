@@ -1,4 +1,4 @@
-import { isIdle, isPaused } from "./actors/index.js";
+import { idleStatus, isPaused } from "./actors/index.js";
 import { loadConfig, type OrchidConfig } from "./config.js";
 import type { RunningProject } from "./daemon.js";
 import type { JobQueue, JobRow } from "./jobs/queue.js";
@@ -31,8 +31,12 @@ export interface Badge {
   kind?: "mode";
 }
 
-/** The owner's switch: paused beats idle beats active. Null when no orchestrator runs here. */
-export type ControlState = "active" | "idle" | "paused" | null;
+/**
+ * The owner's switch: paused beats idle beats active. `maintenance` is how the roadmap-done Idle
+ * shows (#415); the stored state is the same Idle, and the button leaves it as it leaves Idle.
+ * Null when no orchestrator runs here.
+ */
+export type ControlState = "active" | "idle" | "maintenance" | "paused" | null;
 
 export interface WaitingRow {
   key: string;
@@ -70,6 +74,10 @@ export interface ProjectView {
   key: string;
   name: string;
   control: ControlState;
+  /** Why the state holds and when it next changes ("Idle outside working hours; work starts again Mon 09:00."), shown on the state button; null with nothing to add. */
+  reason: string | null;
+  /** When the working hours next change the state (ms), or null. */
+  until: number | null;
   health: Badge[];
   waiting: WaitingRow[];
   streams: StreamRow[];
@@ -251,8 +259,12 @@ export function projectView(src: ViewSource, now: number): ProjectView {
     softLimit: config.usage.softLimit ?? 0.75,
     hardLimit: config.usage.hardLimit,
   });
-  const control: ControlState = !src.supervisor ? null : isPaused(ledger) || src.supervisor.state === "paused" ? "paused" : isIdle(ledger) ? "idle" : "active";
-  return { key: src.name, name: src.name, control, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
+  const st = idleStatus(ledger, config, now);
+  const paused = isPaused(ledger) || src.supervisor?.state === "paused";
+  const control: ControlState = !src.supervisor ? null : paused ? "paused" : st.state === "working" ? "active" : st.state;
+  // The reason belongs to the Idle state it explains: none while paused, since Pause comes first.
+  const reason = control && !paused ? (st.line ?? null) : null;
+  return { key: src.name, name: src.name, control, reason, until: reason ? (st.until ?? null) : null, health, waiting: waitingRows(src, now), streams: streamRows(board.rows, ledger) };
 }
 
 /** The test and build queue in one line. */

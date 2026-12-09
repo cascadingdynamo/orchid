@@ -6,6 +6,8 @@ const project = (over: Partial<ProjectView> = {}): ProjectView => ({
   key: "orchid",
   name: "orchid",
   control: "active",
+  reason: null,
+  until: null,
   health: [{ text: "Context 10%", tone: "plain" }, { text: "5-hour limit 78%", tone: "warn", title: "Resets 14:00 UTC" }],
   waiting: [
     { key: "t:T3", kind: "blocked", critical: true, title: "T3 Tag check <fails>", from: "Release flow", minutes: 40, command: "orchid task show T3" },
