@@ -167,7 +167,6 @@ const RAW_OK: Record<string, { names: string[]; why: string }> = {
   "src/daemon.ts": { names: ["mainRepoRoot", "ownerGlobalConfig", "tidyBranches"], why: "mainRepoRoot() throws when git can't find the repository; ownerGlobalConfig() is the owner's settings for Orchid's own git (#317); branch upkeep reads through gate-read" },
   "src/forge/forge.ts": { names: ["execGit"], why: "originUrl(): the remote a forge is guessed from, for setup's advice; the forge Orchid acts on comes from orchid.config.json (forgeNamingProblem)" },
   "src/hooks/handlers.ts": { names: ["execGit"], why: "hookRole(): a folder git can't place is a worker's, the stricter role; linkedWorktree(): a folder git can't place is the main checkout, where every check is the strictest" },
-  "src/ledger/stream-place.ts": { names: ["checkedOutBranch"], why: "the place-and-branch rule (#332): a branch it can't read is 'no branch', which never equals the stream's branch, so the claim is refused" },
   "src/ledger/project.ts": { names: ["GitWorktreeSource", "mainRepoRoot"], why: "the project's root (mainRepoRoot throws when git can't find it) and the worktree list reconcile reports from; the list throws on a failed read" },
   "src/release/through-pr.ts": { names: ["cleanupMerged"], why: "branch upkeep after a release PR merged (a write); its reads go through gate-read and keep the branch when they fail" },
   "src/streams/bring-back.ts": { names: ["bringBack"], why: "brings agents' work into the main repository: a write" },

@@ -189,9 +189,3 @@ export function removeFreshStreamWorktree(root: string, name: string): void {
   rmSync(mirrorDir({ root, place: dest, area: "worktrees" }), { recursive: true, force: true });
 }
 
-/** The branch checked out in `dir` (git's own answer, through the hardened entry), or undefined when none is or git can't tell. */
-export function checkedOutBranch(dir: string): string | undefined {
-  const r = spawnGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: dir, encoding: "utf8" });
-  const b = r.status === 0 ? String(r.stdout).trim() : "";
-  return b || undefined;
-}

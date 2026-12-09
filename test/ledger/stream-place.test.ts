@@ -1,10 +1,12 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { projectPaths } from "../../src/ledger/project.js";
 import { branchKey } from "../../src/ledger/ledger.js";
+import { readPlace } from "../../src/ledger/stream-place.js";
 import { addWorktree, git, legacyStream, tempRepo, testLedger, testProject } from "../helpers.js";
 
 async function orchid(cwd: string, ...argv: string[]) {
@@ -133,6 +135,62 @@ describe("two opens of one place (#332 item 1)", () => {
     b.addStream({ id: "g2", branch: "orchid/g", worktree: path.join(places, "g") });
   });
 
+  it("a place git can't read refuses the claim", () => {
+    const { a, places } = twoOpeners();
+    const plain = path.join(places, "plain");
+    mkdirSync(plain, { recursive: true });
+    expect(readPlace(plain)).toMatchObject({ dir: plain, there: true, failed: expect.any(String) });
+    expect(() => a.addStream({ id: "s", branch: "orchid/s", worktree: plain })).toThrow(/could not tell which branch/);
+  });
+
+  it.skipIf(process.platform === "win32")("a place whose HEAD is a FIFO hangs git, but never under the write lock: other writers go on (review of #372)", async () => {
+    const { repo, b, places } = twoOpeners();
+    const w = path.join(places, "w");
+    makePlace(repo, w, "orchid/w");
+    b.addStream({ id: "s2", branch: "orchid/w" });
+    const gitHead = git(w, "rev-parse", "--git-path", "HEAD");
+    const head = path.isAbsolute(gitHead) ? gitHead : path.join(w, gitHead);
+    rmSync(head);
+    execFileSync("mkfifo", [head]);
+    // Another orchid process claims the place: its git read blocks on the FIFO.
+    const db = projectPaths(repo, {}).db;
+    const ledgerModule = path.join(SRC, "ledger", "ledger.ts");
+    const child = spawn(process.execPath, ["--import", "tsx", "-e", `import(${JSON.stringify(ledgerModule)}).then(({ Ledger }) => { const l = new Ledger(${JSON.stringify(db)}); console.log("start"); l.updateStream("s2", { worktree: ${JSON.stringify(w)} }); console.log("done"); })`], { cwd: path.join(SRC, ".."), stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (d) => (out += String(d)));
+    try {
+      const deadline = Date.now() + 30_000;
+      while (!out.includes("start") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      expect(out).toContain("start");
+      await new Promise((r) => setTimeout(r, 1_000));
+      expect(child.exitCode).toBeNull(); // still hung on git
+      // No write lock is held while it hangs: a write here goes straight through.
+      const t0 = Date.now();
+      b.setSetting("probe", "1");
+      b.updateStream("s2", { owned_paths: ["web/**"] });
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(out).not.toContain("done");
+    } finally {
+      child.kill("SIGKILL");
+      // Let any git still waiting on the FIFO read an end of file and exit.
+      for (let i = 0; i < 20; i++) {
+        try {
+          closeSync(openSync(head, constants.O_WRONLY | constants.O_NONBLOCK));
+        } catch {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      rmSync(head, { force: true });
+    }
+  });
+
+  it("a reservation dated ahead of now does not count", () => {
+    const { b, places } = twoOpeners();
+    b.setSetting("stream.claim:ahead", JSON.stringify({ branch: "orchid/f", worktree: path.join(places, "f"), token: `${process.pid} ${hostname()} z`, at: Date.now() + 24 * 60 * 60_000 }));
+    expect(b.branchHolder("x", "orchid/f")).toBeUndefined();
+  });
+
   it("a failed open removes its new place only while nothing else holds it", () => {
     const { a, places } = twoOpeners();
     const w = path.join(places, "w");
@@ -185,18 +243,39 @@ describe("every write of a stream's branch or place goes through the rule (guard
     expect(unjudgedStreamWrites(ledger)).toEqual([]);
     expect([...ledger.matchAll(STREAM_WRITE)].length).toBe(3);
     // updateStream asks it whenever the branch or the place changes, or a dead stream revives.
-    expect(ledger).toMatch(/if \(!dead\(status\) && \("branch" in changes \|\| "worktree" in changes \|\| dead\(before\.status\)\)\) \{\s*this\.requireClaim\(/);
+    expect(ledger).toMatch(/if \(dead\(status\) \|\| !\("branch" in changes \|\| "worktree" in changes \|\| dead\(before\.status\)\)\) return undefined;/);
+    expect(ledger).toMatch(/const claim = streamClaimOf\(before, patch\);\s*if \(claim\) this\.requireClaim\(claim, place\);/);
     // Mutation: the same file with the call taken out of updateStream is caught.
-    const cut = ledger.replace(/\{\s*this\.requireClaim\(\{\s*id,[\s\S]*?\}\);\s*\}/, "{}");
+    const cut = ledger.replace(/if \(claim\) this\.requireClaim\(claim, place\);/, "");
     expect(cut).not.toBe(ledger);
     expect(unjudgedStreamWrites(cut)).toHaveLength(1);
   });
 
-  it("no command judges a place's checked-out branch on its own: only the rule asks git", () => {
-    const askers = files(SRC).filter((f) => /\bcheckedOutBranch\(/.test(readFileSync(f, "utf8"))).map(rel).sort();
-    expect(askers).toEqual(["git/admin.ts", "ledger/stream-place.ts"]);
+  it("no command judges a place's checked-out branch on its own: only the rule reads it, through gate-read, outside any write transaction", () => {
+    const rule = readFileSync(path.join(SRC, "ledger/stream-place.ts"), "utf8");
+    expect(rule).toMatch(/import \{ currentBranch \} from "\.\.\/git\/gate-read\.js";/);
+    expect(rule).not.toMatch(/spawnGit|execGit|child_process|spawnSync|execFileSync/);
+    // The judgement runs no process: only readPlace reads git, and it refuses under a write transaction.
+    const judge = rule.slice(rule.indexOf("export function placeClaimProblem("));
+    expect(judge).not.toMatch(/currentBranch\(|readPlace\(|existsSync\(/);
+    expect(rule.slice(rule.indexOf("export function readPlace("), rule.indexOf("export function readPlace(") + 600)).toMatch(/if \(inWriteTransaction\(\)\) throw[^\n]*\n\s*const r = currentBranch\(dir\);/);
+    // Nothing else asks git which branch a stream's place has.
+    expect(files(SRC).filter((f) => /\bcheckedOutBranch\b/.test(readFileSync(f, "utf8"))).map(rel)).toEqual([]);
     const app = readFileSync(path.join(SRC, "cli/app.ts"), "utf8");
-    // Open and update both go through the ledger's one entry to it.
+    // Open and update both go through the ledger's one entry to it, and open reads its place before its transaction.
     expect([...app.matchAll(/\.reservePlace\(|\.streamPlaceProblem\(/g)]).toHaveLength(2);
+    expect(app).toMatch(/const place = worktree && opts\.branch \? readPlace\(worktree\) : undefined;\s*(\/\/[^\n]*\s*)*who\(\);\s*(\/\/[^\n]*\s*)*created = p\.ledger\.transaction\(/);
+  });
+
+  it("a place read is refused inside a ledger write transaction (registry guard)", () => {
+    const { a, repo, places } = twoOpeners();
+    const w = path.join(places, "w");
+    // A place not there needs no git, so it is read anywhere.
+    expect(a.transaction(() => readPlace(w))).toEqual({ dir: w, there: false });
+    makePlace(repo, w, "orchid/w");
+    expect(() => a.transaction(() => readPlace(w))).toThrow(/inside a ledger write transaction/);
+    // ...so a claim needing one, written inside an outer transaction without it, is refused, not judged under the lock.
+    expect(() => a.transaction(() => a.addStream({ id: "s", branch: "b", worktree: w }))).toThrow(/inside a ledger write transaction/);
+    expect(readPlace(w)).toEqual({ dir: w, there: true, branch: "orchid/w" });
   });
 });

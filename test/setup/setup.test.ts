@@ -93,9 +93,13 @@ describe("orchid doctor", () => {
     old.pragma("wal_checkpoint(TRUNCATE)");
     old.close();
     const bytes = readFileSync(file);
+    const sides = () => ["-wal", "-shm", "-journal"].filter((x) => existsSync(file + x));
+    expect(sides()).toEqual([]);
     const found = runDoctor({ root: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, shell: fakeShell(), home: tempDir(), loaded: lastLoaded(repo, {}) }).find((c) => c.name === "Stream branches");
     expect(found).toMatchObject({ level: "warn", detail: expect.stringContaining("streams a and b share branch orchid/x") });
     expect(readFileSync(file).equals(bytes)).toBe(true);
+    // No side files either: a doctor run as another user (sudo) leaves none it owns.
+    expect(sides()).toEqual([]);
     expect(existsSync(path.join(path.dirname(file), "backups"))).toBe(false);
     const after = openLedgerDb(file);
     expect(schemaVersionOf(after)).toBe(SCHEMA_VERSION - 1);
