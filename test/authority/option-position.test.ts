@@ -112,7 +112,8 @@ describe("options after the first operand (#226 round 10)", () => {
   });
 
   it("refuses an rsync word after an operand that would be a remote operand where rsync stops there", () => {
-    expectDenied("rsync -a src/ dst/ --include=h:x", linkedPlace(), /ssh/, true);
+    // Windows reads the option's value h:x as a drive-relative path, refused outright (#317 review).
+    expectDenied("rsync -a src/ dst/ --include=h:x", linkedPlace(), process.platform === "win32" ? /drive-relative/ : /ssh/, process.platform !== "win32");
   });
 });
 

@@ -47,9 +47,12 @@ describe("a word naming another host is one on every host (#317 class 4, round 2
     }
   });
 
-  it("gets the callback's remote refusal on every host, and an ask in restricted mode", () => {
+  it("gets the callback's remote refusal, and an ask in restricted mode (an option word's drive-relative value is refused on Windows)", () => {
     const root = tempDir();
-    for (const [command, why] of [["rsync -a src/ host:/tmp/x", /another host/], ["rsync -a src/ dst/ --include=h:x", /ssh/]] as const) {
+    // `--include=h:x` after a path is remote only in the reading that stops at the first path; in every reading
+    // its value is judged too, and Windows reads h:x as a drive-relative path (#317 review): the host-correct reason.
+    const optionWhy = process.platform === "win32" ? /drive-relative/ : /after a path .*another host, and starts ssh/;
+    for (const [command, why] of [["rsync -a src/ host:/tmp/x", /another host/], ["rsync -a src/ dst/ --include=h:x", optionWhy]] as const) {
       for (const kind of ["orchestrator", "worker"] as const) {
         expect(shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `hook ${kind}: ${command}`).toBeUndefined();
       }
@@ -88,7 +91,7 @@ describe("a word naming another host is one on every host (#317 class 4, round 2
   it("judges a brace word as the words bash makes of it, and a merge rule's file as a path (#317 review)", () => {
     const root = tempDir();
     const key = `${homedir().split("\\").join("/")}/.ssh/id_rsa`;
-    for (const command of [`rsync -a {h:x,${key}} out/`, `rsync -a a/ out/ "-f. ${key}"`, `rsync -a a/ out/ "--filter=. ${key}"`, `rsync -a a/ out/ "--filter=merge ${key}"`, `rsync -a a/ out/ "-f: ${key}"`]) {
+    for (const command of [`rsync -a {h:x,${key}} out/`, `rsync -a a/ out/ "-f. ${key}"`, `rsync -a a/ out/ "--filter=. ${key}"`, `rsync -a a/ out/ "--filter=merge ${key}"`, `rsync -a a/ out/ "-f: ${key}"`, `rsync -a a/ out/ --exclude-from=${key}`, `rsync -a a/ out/ --password-file=${key}`]) {
       deny(command, root, /credentials/);
     }
   });

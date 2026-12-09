@@ -37,7 +37,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // never skipped: it is judged as the words bash makes of it. An option word is judged in every reading
   // before the operand skip (permissions.ts), and a remote source's landing here is judged (writes.ts remotePath).
   ...([
-    ["supervisor/permissions.ts", "for (const word of words.slice(1)) if (local(word)) check("],
     ["supervisor/permissions.ts", "if (!local(word)) continue;"],
     ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, target);"],
     ["authority/destructive.ts", "if (!local(w)) return;"],
@@ -308,7 +307,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", "if ((name === \"timeout\" || name === \"nice\") && /^\\d/.test(words[i]?.text"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "walkCommandIn makes a wrapper or shell with any word bash may rewrite unknown before reading its options" })),
   ...([
-    ["supervisor/permissions.ts", "for (const word of words.slice(1)) if (local(word)) check(word.includes(\"=\") && !/^[A-Za-"],
+    ["supervisor/permissions.ts", "check(word.includes(\"=\") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf(\"=\") + 1) : word);"],
     ["supervisor/permissions.ts", "if (win && !/[\\\\/]/.test(w) && !/^\\.+$/.test(w)) w = w.replace(/:.*$/, \""],
   ] as const).map(([file, holds]) => ({ file, holds, why: "Windows paths: no file name there holds a colon, so no glob expands to a drive-relative path; such text is judged as written" })),
   ...([

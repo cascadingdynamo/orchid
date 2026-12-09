@@ -37,7 +37,7 @@ describe("an rsync word naming another host gets the remote reason on Windows (#
     // Each local-path rule once: drive-relative (unplacedInCommand), alternate data stream (pathHitInCommand,
     // the hook's landing), the restricted place a write must stay in (restrictedTier: host::mod/, the daemon
     // form, and host:/tmp/x), and a delete (destructiveCommand: --delete into a remote target).
-    for (const command of ["rsync -a src/ dst/ --include=h:x", "rsync -a src/ :x", "rsync -a host:.netrc .", "rsync -a src/ host::mod/", "rsync -a src/ host:/tmp/x", "rsync -a --delete src/ host:x", "rsync -a --delete src/ host::mod/"]) {
+    for (const command of ["rsync -a src/ :x", "rsync -a host:.netrc .", "rsync -a src/ host::mod/", "rsync -a src/ host:/tmp/x", "rsync -a --delete src/ host:x", "rsync -a --delete src/ host::mod/"]) {
       for (const agentId of [undefined, "w1"]) {
         for (const restricted of [false, true]) {
           const d = decidePermission("Bash", { command }, { root, cwd: root, restricted, ...(agentId ? { agentId, worktree: root } : {}) }, config);
@@ -73,6 +73,23 @@ describe("an rsync word naming another host gets the remote reason on Windows (#
           expect(d.allow, who).toBe(false);
           expect((d as { ask?: unknown }).ask, who).toBeUndefined();
           expect((d as { reason: string }).reason, who).toMatch(/writes \.[\\/]\.(orchid|git|claude)/);
+        }
+      }
+    }
+  });
+
+  // #317 review: an option word after a path is an option to rsync's own parser, naming a file HERE
+  // (`--exclude-from=h:x` reads the drive-relative file h:x; --password-file's is sent to a daemon). Only
+  // a reading that stops at the first path calls it remote; the drive-relative check judges it in every reading.
+  it("refuses an option word's drive-relative value after a path, in every context", () => {
+    for (const command of ["rsync -a a/ out/ --exclude-from=h:x", "rsync -a a/ out/ --compare-dest=h:x", "rsync -a a/ out/ --password-file=h:x", "rsync -a src/ dst/ --include=h:x"]) {
+      for (const agentId of [undefined, "w1"]) {
+        for (const restricted of [false, true]) {
+          const d = decidePermission("Bash", { command }, { root, cwd: root, restricted, ...(agentId ? { agentId, worktree: root } : {}) }, config);
+          const who = `${agentId ? "worker" : "orchestrator"}${restricted ? " (restricted)" : ""}: ${command}`;
+          expect(d.allow, who).toBe(false);
+          expect((d as { ask?: unknown }).ask, who).toBeUndefined();
+          expect((d as { reason: string }).reason, who).toMatch(/h:x is a drive-relative path/);
         }
       }
     }
