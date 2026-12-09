@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
+import { socketRoots } from "../daemon/socket-path.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
@@ -108,13 +109,15 @@ export function credentialPaths(env = process.env, home = os.homedir(), places =
  * Folders no agent writes, in the sandbox (denyWrite, which wins over the owner's extraWrite) and
  * in every mode's refusals: the app menu, where an entry's Exec runs as the owner; Orchid's
  * machine state, which holds the empty folder git takes hooks from on Windows and tools run in
- * (src/setup/empty-dir.ts, #184); and Orchid's private files (#303): its folder wherever it may
- * be, the folder the running Orchid recorded, and the secrets file (as credentialPaths). An agent
- * that wrote there could point the owner's commands at a folder it reads, or plant settings.
+ * (src/setup/empty-dir.ts, #184); Orchid's private files (#303): its folder wherever it may
+ * be, the folder the running Orchid recorded, and the secrets file (as credentialPaths); and the
+ * per-user folders the daemon's sockets go in when a project's own is too long (#304). An agent
+ * that wrote there could point the owner's commands at a folder it reads, or plant settings, or
+ * put its own socket where another agent reaches the daemon.
  */
 export function writeDeniedPaths(env = process.env, home = os.homedir(), places = []) {
     const running = runningUserDir(home);
-    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places)])];
+    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots()])];
 }
 /** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
 export function privateWriteDenied(env = process.env, home = os.homedir(), places = []) {
@@ -461,12 +464,14 @@ export function sandboxPlan(input) {
     // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
     // credentialPaths, so the Read tool and the shell's name check refuse it too.
     const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
-    // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden.
-    const run = session ? [path.join(root, ".orchid", "run")] : [];
+    // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden,
+    // and so is every socket in the per-user socket folders (other projects' too), the own one aside (#304).
+    const own = session?.socket ?? agentSocketPath(root);
+    const run = [...(session ? [path.join(root, ".orchid", "run")] : []), ...socketRoots()];
     const denyRead = [...credentialPaths(planEnv, home, reach), ...private_, ...siblings, ...sockets, ...run, ...input.config.extraDenyRead.map(expand)];
     // Claude Code sources its shell snapshot from ~/.claude before each command.
     // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
-    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), ...(session ? [session.socket] : [])];
+    const allowRead = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins), own];
     return {
         mode: "sandboxed",
         env,
@@ -481,14 +486,14 @@ export function sandboxPlan(input) {
             // False: Claude Code ignores dangerouslyDisableSandbox, so no allow rule can approve an unsandboxed retry.
             allowUnsandboxedCommands: false,
             excludedCommands: [],
-            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === session?.socket) },
+            filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => exists(p) || p === root || p === own) },
             network: {
                 allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
                 strictAllowlist: true,
                 allowLocalBinding: false,
                 // The daemon's socket (a session's own, with `session`), through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured
                 // on macOS; on Linux the list is ignored, so all Unix sockets are open and socketDenies hides the dangerous ones.
-                allowUnixSockets: [session?.socket ?? agentSocketPath(root)],
+                allowUnixSockets: [own],
                 allowAllUnixSockets: linux,
             },
         },
