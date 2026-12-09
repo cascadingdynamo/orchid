@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
-import { inWriteTransaction } from "../db/sqlite.js";
+import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 
