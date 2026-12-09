@@ -576,6 +576,18 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect(stale).toEqual([]);
   });
 
+  it("sends every spelling of git through the runner from the real Shell (#382 review)", async () => {
+    const { isGitProgram } = await import("../../src/update/update.js");
+    for (const g of ["git", "GIT", "git.exe", "Git.EXE", "/usr/bin/git", "C:\\Program Files\\Git\\cmd\\git.exe", "./git"]) expect(isGitProgram(g), g).toBe(true);
+    for (const other of ["npm", "gitk", "git-lfs", "/usr/bin/legit", "git.cmd", "github"]) expect(isGitProgram(other), other).toBe(false);
+    // The real Shell and its step runner decide by isGitProgram, never by comparing to "git".
+    const text = code(read("src/update/update.ts"));
+    expect(text.match(/if \(isGitProgram\(cmd\)\)/g)?.length).toBe(2);
+    expect(text).not.toMatch(/cmd\s*===?\s*["'`]git["'`]/);
+    // Mutation: the old exact comparison is caught.
+    expect(text.replace("if (isGitProgram(cmd))", 'if (cmd === "git")')).toMatch(/cmd\s*===?\s*["'`]git["'`]/);
+  });
+
   it("turns no failed checked git result into an empty answer, except where listed with why", () => {
     const found = SRC.filter((f) => !(f in CHECKED_EMPTY_OK)).flatMap((f) => defaultedChecked(read(f)).map((l) => `${f}:${l}`));
     expect(found).toEqual([]);
