@@ -38,7 +38,11 @@ export const GATE_PRIMITIVES = [
     { module: "src/discord/hello.ts", names: ["isFromOwner"], why: "whether a Discord message is the owner's" },
     { module: "src/dashboard-access.ts", via: ["src/dashboard.ts"], names: ["Sessions", "WrongKeys", "keyMatches", "sameSecret", "newAccessKey", "localRequest", "sameOrigin", "readableHost", "loopbackAddress", "loopbackHost", "overHttps"], why: "the dashboard's access check" },
     { module: "src/github/ci.ts", names: ["ciVerdict"], why: "the CI verdict merging and landing gate on" },
-    { module: "src/git/daemon-git.ts", names: ["spawnGit", "gitInvocation", "HARDENED_FETCH", "RECEIVE_PACK", "UPLOAD_PACK", "makePlace", "syncMirror", "bringBack", "placeEnv"], why: "git whose exit status a check reads as an answer, and the way into agents' clones" },
+    { module: "src/git/daemon-git.ts", names: ["spawnGit", "agentRepoGit", "hardened", "gitInvocation", "HARDENED_FETCH", "historyCopy", "makePlace", "syncMirror", "bringBack", "placeEnv"], why: "git whose exit status a check reads as an answer, git run in an agent-writable repository, and the way into agents' clones" },
+    { module: "src/git/gate-read.ts", names: ["changedFiles", "sameTree", "blobAt"], why: "the one reader for what a branch changes and what a path is at a commit, which gates and holds decide on" },
+    { module: "src/git/agent-git.ts", names: ["agentGitOut", "agentConfig", "agentConfigValues"], why: "reads git settings an agent controls, for the checks that judge them" },
+    { module: "src/git/remote-url.ts", names: ["judgeUrl", "urlAccepted", "judgeRewrite", "judgeRemoteName"], why: "whether a remote, a URL rewrite or a remote name is local or may be reached" },
+    { module: "src/authority/git-repo.ts", names: ["discoveredRepoProblem", "namedRepoProblem"], why: "refuses git in a repository planted outside the agent's own checkout" },
     { module: "src/authority/sandbox.ts", via: ["src/authority/index.ts"], names: ["sandboxPlan"], why: "the OS sandbox plan an agent starts under" },
 ];
 /** A comparison with the owner's Discord id, wherever it is written. */
