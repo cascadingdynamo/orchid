@@ -5,10 +5,11 @@ import { describe, expect, it } from "vitest";
 import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
-import { hiddenRead } from "../../src/authority/sandbox.js";
+import { hiddenRead, readableAround } from "../../src/authority/sandbox.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
+import { socketRoots } from "../../src/daemon/socket-path.js";
 import { git, tempDir, tempRepo, testProject, rootLedger } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
@@ -35,7 +36,10 @@ describe("the sandbox options", () => {
     expect(s.filesystem.allowWrite.some((p) => p.includes(path.join(".local", "state", "orchid")))).toBe(false);
     expect(s.filesystem.denyWrite).toContain(root);
     expect(s.filesystem.denyRead).toEqual(expect.arrayContaining([path.join(home, ".ssh"), path.join(home, ".config", "gh"), path.join(home, "code"), path.join(home, ".claude"), path.join(home, ".local", "state", "orchid"), path.join(root, ".orchid", "mirrors")]));
-    expect(s.filesystem.allowRead).toEqual(expect.arrayContaining([root, worktreesRoot(root)]));
+    // The project and its places come back to read; the worktrees area, which holds the places it
+    // writes, never whole: a read-only bind over it would make them read-only on Linux (#403).
+    expect(s.filesystem.allowRead).toEqual(expect.arrayContaining([root, ...s.filesystem.allowWrite.filter((w) => w !== "/tmp")]));
+    expect(s.filesystem.allowRead).not.toContain(worktreesRoot(root));
     expect(s.network.allowedDomains).toEqual(["registry.npmjs.org"]);
     expect(plan.env.npm_config_cache).toContain(".agent-cache");
   });
@@ -391,6 +395,174 @@ describe("one session's sandbox (#106)", () => {
       expect(probed).not.toContain(own);
       expect(probed.filter((p) => p.endsWith(".sock") || /pipe/i.test(p))).toEqual([]);
     }
+  });
+  it("gives back the own socket alone when it is in a per-user socket folder: never that folder, nor another socket there (#304, #408)", () => {
+    const t = layout();
+    // The folders the plan denies are the host's (sandboxPlan calls socketRoots() itself): on a Windows
+    // host there are none, its sockets being pipes, so the Unix socket cases run on Unix hosts only.
+    const roots = socketRoots();
+    expect(roots.length > 0).toBe(process.platform !== "win32");
+    const platforms = roots.length ? (["linux", "darwin", "win32"] as const) : (["win32"] as const);
+    for (const platform of platforms) {
+      // On Windows the socket is a named pipe; elsewhere a file in a per-user socket folder.
+      const own = platform === "win32" ? "\\\\.\\pipe\\orchid-agent-0123456789abcdef-A" : path.join(roots[0]!, "0123456789abcdef", "w-A.sock");
+      const session = { ...t.session("A"), socket: own };
+      const probed: string[] = [];
+      const exists = (p: string) => (probed.push(p), true);
+      const s = sandboxPlan({ root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform, support: supported, env: {}, session, exists }).settings!;
+      expect(s.filesystem.denyRead).toEqual(expect.arrayContaining(roots));
+      expect(s.filesystem.denyWrite).toEqual(expect.arrayContaining(roots));
+      expect(s.filesystem.allowRead).toContain(own);
+      expect(s.network.allowUnixSockets).toEqual([own]);
+      for (const r of roots) {
+        expect(s.filesystem.allowRead).not.toContain(r);
+        expect(s.filesystem.allowRead.filter((p) => p !== own && (p.startsWith(r + path.sep) || p === r))).toEqual([]);
+      }
+      expect(s.filesystem.allowRead).not.toContain(path.dirname(own));
+      expect(probed).not.toContain(own);
+    }
+  });
+});
+
+describe("other projects stay unread (#403)", () => {
+  /** A fake home with the project in ~/p and another project beside it. */
+  function projects() {
+    const home = tempDir();
+    const parent = path.join(home, "p");
+    const root = path.join(parent, "repo");
+    const wt = worktreesRoot(root);
+    for (const d of [path.join(wt, "A"), path.join(parent, "other"), path.join(root, ".orchid", "run")]) mkdirSync(d, { recursive: true });
+    const cache = sessionCacheDir(root, "A");
+    // As WorkerPool makes it: the session's temp folder is inside its cache, inside the worktrees area.
+    const session = { place: path.join(wt, "A"), socket: path.join(root, ".orchid", "run", "A.sock"), cache, tmp: path.join(cache, "tmp") };
+    return { home, parent, root, wt, session };
+  }
+  const plan = (t: ReturnType<typeof projects>, o: { platform: NodeJS.Platform; session?: boolean; tmp?: string; home?: string; extraWrite?: string[]; env?: NodeJS.ProcessEnv }) =>
+    sandboxPlan({ root: t.root, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite: o.extraWrite ?? [] }, base: "main", remote: "origin", home: o.home ?? t.home, tmp: o.tmp ?? "/tmp", platform: o.platform, support: supported, env: o.env ?? {}, ...(o.session ? { session: t.session } : {}) }).settings!.filesystem;
+  const PLATFORMS = ["linux", "darwin", "win32"] as const;
+
+  it("denies the folder of projects to a worker, whose temp folder is inside it, and gives its own place, cache and temp folder back", () => {
+    const t = projects();
+    for (const platform of PLATFORMS) {
+      const fs = plan(t, { platform, session: true });
+      expect(fs.denyRead, platform).toContain(t.parent);
+      expect(fs.allowRead, platform).toEqual(expect.arrayContaining([t.root, checksRoot(t.root), t.session.cache, t.session.tmp]));
+      // No folder given back to read holds one it writes: on Linux that read-only bind would cover the write.
+      for (const r of fs.allowRead.filter((r) => !fs.allowWrite.includes(r))) expect(fs.allowWrite.filter((w) => w !== r && w.startsWith(r + path.sep)), r).toEqual([]);
+      expect(fs.allowRead, platform).not.toContain(path.join(t.parent, "other"));
+      expect(fs.allowWrite, platform).toEqual(expect.arrayContaining([t.session.place, t.session.cache, t.session.tmp]));
+    }
+  });
+
+  it("denies it to the orchestrator too, with the system temp folder or one inside the folder of projects", () => {
+    const t = projects();
+    for (const platform of PLATFORMS) {
+      expect(plan(t, { platform }).denyRead, platform).toContain(t.parent);
+      const tmp = path.join(t.parent, ".tmp");
+      mkdirSync(tmp, { recursive: true });
+      const fs = plan(t, { platform, tmp });
+      expect(fs.denyRead, platform).toContain(t.parent);
+      expect(fs.allowRead, platform).toContain(tmp);
+    }
+  });
+
+  it("gives back an extra write inside the folder of projects, and skips the deny only when a written folder is that folder or holds it", () => {
+    const t = projects();
+    const shared = path.join(t.parent, "shared-cache");
+    mkdirSync(shared);
+    const inside = plan(t, { platform: "linux", session: true, extraWrite: [shared] });
+    expect(inside.denyRead).toContain(t.parent);
+    expect(inside.allowRead).toContain(shared);
+    for (const covering of [{ extraWrite: [t.parent] }, { tmp: t.parent }]) {
+      expect(plan(t, { platform: "linux", ...covering }).denyRead, JSON.stringify(covering)).not.toContain(t.parent);
+    }
+  });
+
+  it("keeps the deny when a written folder holds the folder of projects (extraWrite of home), and still gives back the session's socket and shell snapshots", () => {
+    const t = projects();
+    const snapshots = path.join(t.home, ".claude", "shell-snapshots");
+    mkdirSync(snapshots, { recursive: true });
+    for (const platform of PLATFORMS) {
+      const worker = plan(t, { platform, session: true, extraWrite: [t.home] });
+      expect(worker.denyRead, platform).toContain(t.parent);
+      expect(worker.allowRead, platform).toEqual(expect.arrayContaining([t.root, t.session.socket, snapshots]));
+      expect(worker.allowRead, platform).not.toContain(path.join(t.parent, "other"));
+      for (const extraWrite of [[t.home], [path.join(t.home, "..")]]) {
+        expect(plan(t, { platform, extraWrite }).denyRead, `${platform} ${extraWrite}`).toContain(t.parent);
+      }
+    }
+  });
+
+  it("does not give back to read, on macOS, a written folder the owner also listed in extraDenyRead", () => {
+    const t = projects();
+    const both = path.join(t.parent, "both");
+    mkdirSync(both);
+    const fs = sandboxPlan({ root: t.root, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite: [both], extraDenyRead: [both] }, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "darwin", support: supported, env: {}, session: t.session }).settings!.filesystem;
+    expect(fs.denyRead).toEqual(expect.arrayContaining([t.parent, both]));
+    expect(fs.allowRead).not.toContain(both);
+  });
+
+  it("gives back a folder that holds a written one as its entries, never over a nested deny", () => {
+    const top = tempDir();
+    for (const d of ["mine/tmp", "theirs", "hidden/x", "plain"]) mkdirSync(path.join(top, d), { recursive: true });
+    const read = readableAround([top, path.join(top, "plain")], [path.join(top, "mine")], [path.join(top, "hidden")]);
+    expect(read.sort()).toEqual([path.join(top, "plain"), path.join(top, "plain"), path.join(top, "theirs")].sort());
+    // A folder with nothing written inside comes back whole.
+    expect(readableAround([top], [path.join(tempDir(), "elsewhere")], [])).toEqual([top]);
+  });
+
+  it("judges the home folder where it really leads, so a linked home still hides other projects", () => {
+    const t = projects();
+    const link = path.join(tempDir(), "home-link");
+    symlinkSync(t.home, link);
+    expect(plan(t, { platform: "linux", session: true, home: link }).denyRead).toContain(t.parent);
+  });
+
+  it("denies nothing more for a project directly in home or outside it", () => {
+    const t = projects();
+    expect(plan(t, { platform: "linux", session: true, home: t.parent }).denyRead).not.toContain(t.parent);
+    expect(plan(t, { platform: "linux", session: true, home: path.join(tempDir(), "elsewhere") }).denyRead).not.toContain(t.parent);
+  });
+
+  it("keeps a host socket folder hidden when the temp folder is inside it, and gives the temp folder back", () => {
+    const t = projects();
+    const runtime = path.join(tempDir(), "run-user");
+    const tmp = path.join(runtime, "tmp");
+    mkdirSync(tmp, { recursive: true });
+    const fs = plan(t, { platform: "linux", tmp, env: { XDG_RUNTIME_DIR: runtime } });
+    expect(fs.denyRead).toContain(runtime);
+    expect(fs.allowRead).toContain(tmp);
+    // The temp folder that is the socket folder itself cannot be given back without it.
+    expect(plan(t, { platform: "linux", tmp: runtime, env: { XDG_RUNTIME_DIR: runtime } }).denyRead).not.toContain(runtime);
+  });
+
+  it("keeps the ssh-agent and X11 folders hidden when they are inside the temp folder or an extraWrite (/tmp)", () => {
+    const t = projects();
+    const env = { SSH_AUTH_SOCK: "/tmp/ssh-x/agent.1" };
+    for (const o of [{ tmp: "/tmp" }, { tmp: "/tmp", session: true, extraWrite: ["/tmp"] }, { tmp: tempDir(), extraWrite: ["/tmp"] }]) {
+      expect(plan(t, { platform: "linux", env, ...o }).denyRead, JSON.stringify(o)).toEqual(expect.arrayContaining(["/tmp/ssh-x", "/tmp/.X11-unix"]));
+    }
+    // An agent socket directly in the temp folder: its folder is the temp folder, which can't be
+    // hidden, so the socket itself is denied (a /dev/null bind under bubblewrap).
+    const direct = plan(t, { platform: "linux", tmp: "/tmp", env: { SSH_AUTH_SOCK: "/tmp/agent.1" } });
+    expect(direct.denyRead).not.toContain("/tmp");
+    expect(direct.denyRead).toContain("/tmp/agent.1");
+    expect(direct.allowWrite).toContain("/tmp");
+    // A socket whose folder is hidden needs no deny of its own.
+    expect(plan(t, { platform: "linux", tmp: "/tmp", env }).denyRead).not.toContain("/tmp/ssh-x/agent.1");
+  });
+
+  it("denies the session bus socket itself when the runtime folder is an extraWrite or the temp folder", () => {
+    const t = projects();
+    const runtime = path.join(tempDir(), "run-user");
+    const env = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus,guid=x` };
+    for (const o of [{ extraWrite: [runtime] }, { tmp: runtime }]) {
+      const fs = plan(t, { platform: "linux", env, ...o });
+      expect(fs.denyRead, JSON.stringify(o)).not.toContain(runtime);
+      expect(fs.denyRead, JSON.stringify(o)).toContain(path.join(runtime, "bus"));
+    }
+    // Not on macOS: Seatbelt allows only the session's own socket (allowUnixSockets).
+    expect(plan(t, { platform: "darwin", env, extraWrite: [runtime] }).denyRead).not.toContain(path.join(runtime, "bus"));
   });
 });
 

@@ -104,8 +104,16 @@ The settings are built in `src/authority/sandbox.ts`:
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
     elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too;
   - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
-  - the folder your other projects sit in (when it is under your home folder);
-  - your `agentSandbox.extraDenyRead` paths.
+  - the folder your other projects sit in, when it is inside your home folder (not home itself),
+    for the orchestrator and every worker alike. It is judged as written and where links lead: a
+    folder of projects reached through a link is judged where it leads, so one that leads out of
+    your home folder isn't hidden. The project, its worktrees and checks areas, and what the
+    session writes (its place, cache and temp folder, your `extraWrite`) stay reachable. This deny
+    is skipped only when something the session writes is that very folder (an `extraWrite` of the
+    folder, or a temp folder that is the folder itself);
+  - your `agentSandbox.extraDenyRead` paths. Don't also list one of them in `extraWrite`: the two
+    conflict. On Linux the write wins and the folder stays readable; on macOS it is written but not
+    read back (not verified on macOS).
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
   write there seems to work but never reaches the real folder. When a command fails with "No such
@@ -134,7 +142,11 @@ The settings are built in `src/authority/sandbox.ts`:
   - No agent can write those folders, and a session can read only its own socket in them.
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
-    systemd, ssh-agent and X11.
+    systemd, ssh-agent and X11. They stay hidden when the temp folder or an `extraWrite` holds
+    them (`/tmp/.X11-unix`, the ssh-agent's `/tmp/ssh-XXXX`). When the folder can't be hidden
+    because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
+    socket and the session bus are hidden as files instead. Other sockets in such a folder (in
+    `/run/user/<uid>` as an `extraWrite`) are reachable.
 
 ### Git under the sandbox
 
