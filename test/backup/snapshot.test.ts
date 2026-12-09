@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utime
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
-import { identityOf } from "../../src/fs/identity.js";
+import { knownIdentityOf } from "../same-file.js";
 import { addWorktree, bashPath, git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
@@ -173,7 +173,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const before = statSync(index, { bigint: true });
     expect(snapshotWorktree(repo, wt)!.stored).toBe(false);
     const after = statSync(index, { bigint: true });
-    expect([identityOf(after), after.mtimeNs, after.size]).toEqual([identityOf(before), before.mtimeNs, before.size]);
+    expect([knownIdentityOf(after, index), after.mtimeNs, after.size]).toEqual([knownIdentityOf(before, index), before.mtimeNs, before.size]);
     // A change is still seen.
     writeFileSync(path.join(wt, "a.txt"), "b\n");
     utimesSync(path.join(wt, "a.txt"), future, future);
@@ -276,7 +276,7 @@ exec "${realGit}" "$@"
     const before = statSync(index, { bigint: true });
     expect(() => snapshotWorktree(repo, wt)).toThrow(/locked\.txt/);
     const after = statSync(index, { bigint: true });
-    expect([identityOf(after), after.mtimeNs]).toEqual([identityOf(before), before.mtimeNs]);
+    expect([knownIdentityOf(after, index), after.mtimeNs]).toEqual([knownIdentityOf(before, index), before.mtimeNs]);
   });
 
   // PR #283 review: the listing that decided `add` came from the broken index; after the index is

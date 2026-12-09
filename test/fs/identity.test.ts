@@ -1,8 +1,9 @@
-import { closeSync, linkSync, openSync, writeFileSync, type BigIntStats } from "node:fs";
+import { closeSync, linkSync, openSync, renameSync, writeFileSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { fdIdentity, fileIdentity, identityOf, sameFile, sameIdentity } from "../../src/fs/identity.js";
 import { tempDir } from "../helpers.js";
+import { expectDifferentFiles, expectSameFile, knownIdentity, knownIdentityOf } from "../same-file.js";
 
 const stat = (dev: bigint, ino: bigint) => ({ dev, ino }) as BigIntStats;
 
@@ -36,5 +37,28 @@ describe("a file's identity (#317 class 4)", () => {
     } finally {
       closeSync(fd);
     }
+  });
+});
+
+describe("the tests' same-file checks (#344)", () => {
+  it("fail when the file system gives no inode, rather than pass without checking", () => {
+    expect(() => knownIdentityOf(stat(7n, 0n), "f")).toThrow(/reports no inode for f/);
+    expect(knownIdentityOf(stat(7n, 5n), "f")).toBe("7:5");
+  });
+
+  it("tell a kept file from a replaced one, and two files from one", () => {
+    const dir = tempDir();
+    const a = path.join(dir, "a");
+    writeFileSync(a, "a");
+    const before = knownIdentity(a);
+    writeFileSync(a, "b");
+    expectSameFile(before, a);
+    writeFileSync(path.join(dir, "new"), "c");
+    renameSync(path.join(dir, "new"), a);
+    expect(() => expectSameFile(before, a)).toThrow(/was replaced/);
+    writeFileSync(path.join(dir, "b"), "a");
+    expectDifferentFiles(a, path.join(dir, "b"));
+    linkSync(a, path.join(dir, "c"));
+    expect(() => expectDifferentFiles(a, path.join(dir, "c"))).toThrow(/are the same file/);
   });
 });

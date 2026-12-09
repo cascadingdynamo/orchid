@@ -7,7 +7,7 @@ import { readEnvFile, readPrivateFile, writeEnvFile, writePrivateFile, type Comm
 import { secretsFolderIsOrchids } from "../../src/setup/user-paths.js";
 import { windowsProgram } from "../../src/shell/system-program.js";
 import { tempDir } from "../helpers.js";
-import { fileIdentity } from "../../src/fs/identity.js";
+import { expectSameFile, knownIdentity } from "../same-file.js";
 
 const posix = process.platform !== "win32";
 const SID = "S-1-5-21-1004336348-1177238915-682003330-1001";
@@ -135,9 +135,9 @@ describe.runIf(posix)("writePrivateFile on Linux and macOS", () => {
     const dir = tempDir();
     const file = path.join(dir, "f");
     writePrivateFile(file, "A=a-long-first-value\nB=2\n");
-    const ino = fileIdentity(file);
+    const ino = knownIdentity(file);
     writePrivateFile(file, "A=1\n");
-    expect(fileIdentity(file)).toBe(ino);
+    expectSameFile(ino, file);
     expect(readFileSync(file, "utf8")).toBe("A=1\n");
     writePrivateFile(file, "A=a-value-longer-than-before\n");
     expect(readFileSync(file, "utf8")).toBe("A=a-value-longer-than-before\n");
