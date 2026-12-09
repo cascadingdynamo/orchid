@@ -116,10 +116,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     proposeTask(ledger, { task: "T2", title: "A --json flag", goal: "Correct counts" }, "orchestrator");
     askPieces(ledger);
     answerPiece(ledger, goalPieceId("Correct counts"), "Accept");
-    applyPieces(ledger, paths, "approvals");
-    askPieces(ledger);
-    answerPiece(ledger, taskPieceId("T1"), "Accept");
-    answerPiece(ledger, taskPieceId("T2"), "Accept");
+    // The goal's Accept covers the tasks its question listed (#286 D1), each in its own lane.
     applyPieces(ledger, paths, "approvals");
     expect(ledger.getTask("T1")!.lane).toBe("fix");
     expect(ledger.getTask("T2")!.lane).toBe("feature");
@@ -137,10 +134,6 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     askPieces(other.ledger);
     answerPiece(other.ledger, goalPieceId("Plugins"), "Accept");
     answerPiece(other.ledger, goalPieceId("Stability"), "Accept");
-    applyPieces(other.ledger, otherPaths, "approvals");
-    askPieces(other.ledger);
-    answerPiece(other.ledger, taskPieceId("P1"), "Accept");
-    answerPiece(other.ledger, taskPieceId("S1"), "Accept");
     applyPieces(other.ledger, otherPaths, "approvals");
     expect([other.ledger.getTask("P1")!.lane, other.ledger.getTask("S1")!.lane]).toEqual(["feature", "feature"]);
     other.close();
@@ -169,9 +162,6 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     askPieces(q.ledger);
     answerPiece(q.ledger, goalPieceId("v0.2"), "Accept");
     applyPieces(q.ledger, paths, "approvals");
-    askPieces(q.ledger);
-    for (const id of ["X1", "D1", "P1"]) answerPiece(q.ledger, taskPieceId(id), "Accept");
-    applyPieces(q.ledger, paths, "approvals");
     expect(["X1", "D1", "P1"].map((id) => q.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
     q.close();
   });
@@ -187,9 +177,6 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     proposeTask(p.ledger, { task: "P1", title: "Plugin browser panel", goal: "v0.2" }, "orchestrator");
     askPieces(p.ledger);
     answerPiece(p.ledger, goalPieceId("v0.2"), "Accept");
-    applyPieces(p.ledger, paths, "approvals");
-    askPieces(p.ledger);
-    for (const id of ["X1", "D1", "P1"]) answerPiece(p.ledger, taskPieceId(id), "Accept");
     applyPieces(p.ledger, paths, "approvals");
     expect(["X1", "D1", "P1"].map((id) => p.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
     p.close();

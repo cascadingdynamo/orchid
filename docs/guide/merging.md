@@ -28,8 +28,20 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
 2. **Orchid merges it.** Every 5 minutes the daemon looks at each finished stream (all its
    tasks done): it opens the PR if there is none, rewrites its links if a task finished after
    it was opened, and merges it through the forge once the checks below pass. Nobody is asked
-   per PR. Only a stream with high-risk work (a task with risk `high`) waits for your yes: Orchid
-   asks once in #inbox, and asks again only after a new push. In restricted mode (agents without
+   per PR. High-risk work (a task with risk `high`) lands on your approval of its plan, given
+   once when the task became ready. Orchid asks you again in #inbox only when the work departs
+   from that plan materially: the plan reads differently from when you approved it. Adding or
+   removing a bare file path under Files, adding one of your configured test commands under Test
+   plan (a `release.checks` entry or a test-kind command such as `npm test`, alone, with the
+   runner's own word such as `vitest run`, with flag or path arguments such as `--grep=keys` or
+   a test file's path, or in `orchid run test -- ...`, but with no other words, no `&&`, `&`,
+   `|`, `;`, redirect or `$`, and no sentence written as a long flag or a path of plain words), re-wrapping
+   text, moving a section and deleting the template's own comments do not count; other wording
+   under Files, any other line added to the Test plan, any other comment, and removing or changing
+   an approved test line do,
+   a gate on it was forced past after your yes, or it has no approval
+   on record. That question is asked once per push. The protected-file question and the release
+   question stay separate. In restricted mode (agents without
    the operating system sandbox, [The agent sandbox](sandbox.md#restricted-mode-no-operating-system-sandbox))
    it merges nothing: every PR waits for `orchid stream merge`. The stream's thread says what a PR
    still waits for, once per change. **`orchid stream merge <stream>`** does the same now; run

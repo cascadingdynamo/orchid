@@ -218,6 +218,32 @@ describe("orchid check", () => {
     expect((await orchid(r, ["task", "done", "T1"])).out).toBe("T1: built");
   });
 
+  it("records a check under the stream it checked, never the caller's task, and a check against another base under no task (#317)", async () => {
+    const r = repo({ requiredKinds: ["check"], duplicateMinLines: 0 });
+    write(r, "orchid.config.json", JSON.stringify({ checks: { requiredKinds: ["check"] } }));
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "config");
+    await orchid(r, ["stream", "open", "s1", "--branch", "feat/x"]);
+    await orchid(r, ["stream", "open", "s2"]);
+    await orchid(r, ["task", "add", "T1", "x", "--status", "running", "--stream", "s1"]);
+    await orchid(r, ["task", "add", "T2", "y", "--status", "running", "--stream", "s2"]);
+    const agent = { ORCHID_ROLE: "worker", ORCHID_TASK_ID: "T1" };
+    // --stream names another stream: the run is that stream's, for its task at hand, not T1.
+    await orchid(r, ["check", "--stream", "s2"], agent);
+    // --base HEAD compares with nothing, so it passes; it must not count for T1.
+    await orchid(r, ["check", "--base", "HEAD"], agent);
+    // Naming another task is refused; naming a task outside the stream checked is too.
+    expect((await orchid(r, ["check", "--task", "T2"], agent)).err).toMatch(/you work on T1/);
+    expect((await orchid(r, ["check", "--task", "T1", "--stream", "s2"], agent)).err).toMatch(/T1 is not in stream s2/);
+    const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    const runs = l.listRuns({ limit: 10 }).filter((x) => x.kind === "check");
+    expect(runs.map((x) => ({ task: x.task_id, stream: x.stream_id, command: x.command }))).toEqual([
+      { task: "T2", stream: "s2", command: "orchid check" },
+      { task: null, stream: "s1", command: "orchid check --base HEAD" },
+    ]);
+    l.close();
+  });
+
   it("warns an agent about a raw colour as it writes it, through the hook", async () => {
     const r = repo({ patterns: ["raw-colour"] });
     const res = await orchid(r, ["hook", "pre-tool-use"], {}, {

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
-import { makePlace, PLACE_NAME } from "./daemon-git.js";
+import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
 import { GIT_LINE } from "../text/lines.js";
 
 /**
@@ -195,4 +195,21 @@ export function streamPlaceName(root: string, dir: string, others: { id: string;
 /** Make a stream's clone `<project>-worktrees/<name>` on `branch` (new, from `from`). */
 export function addStreamWorktree(root: string, name: string, branch: string, from: string): string {
   return makePlace(root, "worktrees", name, { branch, from });
+}
+
+/**
+ * Take back a stream clone this same call just made with addStreamWorktree, when what it was made
+ * for was then refused: nothing has worked in it yet. Never for a place that existed before.
+ */
+export function removeFreshStreamWorktree(root: string, name: string): void {
+  const dest = path.join(worktreesRoot(root), name);
+  rmSync(dest, { recursive: true, force: true });
+  rmSync(mirrorDir({ root, place: dest, area: "worktrees" }), { recursive: true, force: true });
+}
+
+/** The branch checked out in `dir` (git's own answer, through the hardened entry), or undefined when none is or git can't tell. */
+export function checkedOutBranch(dir: string): string | undefined {
+  const r = spawnGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: dir, encoding: "utf8" });
+  const b = r.status === 0 ? String(r.stdout).trim() : "";
+  return b || undefined;
 }

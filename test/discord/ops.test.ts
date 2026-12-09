@@ -402,13 +402,13 @@ describe("changing an answer and adding a note", () => {
     t.ledger.addTask({ id: "T1", title: "Rewrite the parser", risk: "high" });
     const risky = [t.ledger.getTask("T1")!];
     const pr = { number: 7, url: "https://github.com/me/app/pull/7", headSha: "abc123", base: "main" };
-    const asked = ownerHold(t.ledger, "web", pr, risky);
+    const asked = ownerHold(t.ledger, DEFAULT_CONFIG, "web", pr, risky);
     expect(asked.hold).toMatch(/waits for the owner's yes/);
     await t.bot.sync();
     const card = t.ledger.getQuestion(asked.question!)!.discord_message_id!;
     await t.client.press(card, `q:${asked.question}:approve`, OWNER);
     expect(t.ledger.getQuestion(asked.question!)!.acted_at).toBeNull();
-    expect(ownerHold(t.ledger, "web", pr, risky)).toEqual({});
+    expect(ownerHold(t.ledger, DEFAULT_CONFIG, "web", pr, risky)).toEqual({});
     expect(t.ledger.getQuestion(asked.question!)!.acted_at).not.toBeNull();
     await t.client.press(card, `q:${asked.question}:change`, OWNER);
     await t.client.press(card, `q:${asked.question}:reject`, OWNER);

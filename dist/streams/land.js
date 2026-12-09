@@ -6,6 +6,7 @@ import { blobAt } from "../git/gate-read.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
+import { planDeparture } from "../ledger/spec.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
@@ -17,11 +18,20 @@ export function highRiskTasks(ledger, stream) {
 }
 const approvalKey = (stream) => `land.approval:${stream}`;
 /**
- * The owner's say on landing the stream's high-risk work at commit `sha`: a question is asked
- * once per head commit (a new push needs a new yes). Undefined when approved, else the reason
- * the merge waits, with the question it waits on.
+ * The owner's say on landing the stream's high-risk work at commit `sha`. Their approval of each
+ * task's plan covers it while the work keeps to that plan (#286 D3). Otherwise a question is
+ * asked once per head commit (a new push needs a new yes), naming what departed. Undefined when
+ * approved, else the reason the merge waits, with the question it waits on.
  */
-export function ownerHold(ledger, stream, pr, risky) {
+export function ownerHold(ledger, checks, stream, pr, risky) {
+    const departed = risky.flatMap((t) => planDeparture(ledger, checks, t) ?? []);
+    if (!departed.length) {
+        if (ledger.getSetting(approvalKey(stream)) !== JSON.stringify({ covered: pr.headSha })) {
+            ledger.setSetting(approvalKey(stream), JSON.stringify({ covered: pr.headSha }));
+            ledger.logEvent("stream.land_covered", { stream, pr: pr.number, sha: pr.headSha, tasks: risky.map((t) => t.id) }, "supervisor");
+        }
+        return {};
+    }
     let saved;
     try {
         saved = JSON.parse(ledger.getSetting(approvalKey(stream)) ?? "null") ?? undefined;
@@ -35,7 +45,7 @@ export function ownerHold(ledger, stream, pr, risky) {
             kind: "confirm",
             subject: `landing:${stream}`,
             unblocks: `merging stream ${stream}`,
-            text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}), so it waits for your yes. Approve to merge it now.`,
+            text: `PR #${pr.number} for stream ${stream} is ready to merge into ${pr.base}: checks are green and the review is clean. It has high-risk work (${risky.map((t) => `${t.id}: ${t.title}`).join("; ")}) that your plan approval does not cover: ${departed.join("; ")}. Approve to merge it now.`,
             recommend: "approve",
             why: "Checks are green and the review is clean.",
         });
@@ -221,7 +231,7 @@ export async function landStream(env, stream, o = {}) {
         }
         if (!risky.length)
             return undefined;
-        const held = ownerHold(env.ledger, stream, pr, risky);
+        const held = ownerHold(env.ledger, env.config, stream, pr, risky);
         asked = held.question;
         return held.hold;
     });

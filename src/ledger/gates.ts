@@ -1,7 +1,7 @@
 import { isYes, latestOwnerDecision } from "./answers.js";
 import type { GateName } from "./gate-names.js";
 import { identityGate } from "../identity/identity.js";
-import { acceptanceGate, specGate } from "./spec.js";
+import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
 import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
@@ -56,13 +56,24 @@ export function checkPlan(text: string): PlanCheck {
     }
   }
   const missing: string[] = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
-  const riskText = (sections.get("risk") ?? "").toLowerCase();
+  // The definition of high risk sits in a comment in drafts and the template; only the plan's own words set the tier.
+  const riskText = (sections.get("risk") ?? "").replace(/<!--[\s\S]*?-->/g, "").toLowerCase();
   const risk = (["high", "medium", "low"] as const).find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
   if (!missing.includes("Risk") && !risk) missing.push("Risk (say low, medium or high)");
   // Orchid's own draft (see plans.ts) needs reading first; the marker line is the proof.
   if (text.includes("<!-- draft:")) missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
   return { ok: missing.length === 0, missing, risk };
 }
+
+/**
+ * What high risk means, proportionately (#286 D4): the plan template, the drafted plan and the
+ * gates use this one definition. High risk is strict and waits for the owner's plan approval.
+ */
+export const HIGH_RISK_MEANS =
+  "High risk means it touches security, permissions or sandboxing; spending; publishing; the owner's config or protected files; " +
+  "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
+  "or a compatibility break or data migration that is hard to undo for users or their data. " +
+  "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
 
 export const PLAN_TEMPLATE = `# <task id>: <title>
 
@@ -71,6 +82,7 @@ What changes, and what is deliberately left out.
 
 ## Risk
 low | medium | high, and why. High-risk plans wait for the owner's approval.
+<!-- ${HIGH_RISK_MEANS} -->
 
 ## Test plan
 Which tests prove it works, run with \`orchid run test --task <id> -- <command>\`.
@@ -108,8 +120,7 @@ export interface GateResult {
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
 
-/** The plan-approval question for a task is tagged so it can be found again. */
-export const approvalTag = (taskId: string) => `plan:${taskId}`;
+export { approvalTag };
 /** The planned-regression approval question for a task. */
 export const regressionTag = (taskId: string) => `regression:${taskId}`;
 
@@ -179,13 +190,18 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       const plan = checkPlan(readText(file));
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
+      const text = readText(file);
       if (plan.risk === "high") {
-        const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
-        if (!q || !isYes(q) || !/^approved?$/i.test(q.answer ?? "")) {
-          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
+        // Where the spec gate holds the task, its spec is written first, so the one approval the
+        // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
+        const holds = ctx.config && RANK[effectiveMode(ctx.ledger, ctx.config, "spec", { ...task, risk: "high" })] >= RANK.block;
+        const spec = holds && !planApproval(ctx.ledger, task.id) ? specGate(ctx.ledger, ctx.config!, task, file, text, plan.risk) : undefined;
+        if (spec && !/approves its spec/.test(spec.reason)) return { ...spec, patch };
+        if (!planApproval(ctx.ledger, task.id)) {
+          const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
+          return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}. ${HIGH_RISK_MEANS}`, patch, gate: "approval" };
         }
       }
-      const text = readText(file);
       // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
       if (plannedRegressions(text).length) {
         const q = latestOwnerDecision(ctx.ledger, regressionTag(task.id));
