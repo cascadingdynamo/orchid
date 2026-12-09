@@ -37,9 +37,11 @@ with a shell operator, a `${` or a comment after it: `npm test || true` always p
 yarn, bun) runs. It warns by default
 ([why](../decisions/2026-12-08-adopt-drafts-only-what-the-project-supports.md)).
 
-A gate that reads git and gets no answer says so. This covers a bad base ref, a damaged object,
+A gate that reads git and gets no answer says so. This covers a bad base ref (one git reads as
+missing because its file is garbage or unreadable counts too), a shallow clone, a damaged object,
 git missing, a timeout and a lock another git holds. It never treats the failure as "no
-changes", "no base" or "no commits". The gate reports why git failed and what to do about it, in
+changes", "no base" or "no commits". The evidence gate also refuses when git can't tell whether
+the tree is clean. The gate reports why git failed and what to do about it, in
 its own mode: a warning in warn mode, a refusal in block mode. The ratchet's health check and
 `orchid check` stop and fail
 ([why](../decisions/2026-12-09-a-failed-git-read-is-never-nothing-changed.md)).

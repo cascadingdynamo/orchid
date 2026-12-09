@@ -19,7 +19,6 @@ import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";

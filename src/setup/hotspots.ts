@@ -1,5 +1,4 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";

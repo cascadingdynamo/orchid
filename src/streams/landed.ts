@@ -1,6 +1,5 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { commitAt, isAncestor as gateIsAncestor, mergeBase } from "../git/gate-read.js";
-import { execFileSync, spawnSync } from "node:child_process";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { clearLanding } from "./work-state.js";
 

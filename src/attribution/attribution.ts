@@ -1,6 +1,5 @@
 import { baseRefs } from "../git/refs.js";
 import { commits, mergeBase, type Checked } from "../git/gate-read.js";
-import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

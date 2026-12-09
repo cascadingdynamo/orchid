@@ -1,6 +1,5 @@
 import { baseRefs } from "../git/refs.js";
 import { changes, mergeBase } from "../git/gate-read.js";
-import { execFileSync } from "node:child_process";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";

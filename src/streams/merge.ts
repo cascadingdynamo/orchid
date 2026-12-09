@@ -1,7 +1,6 @@
 import { execGit } from "../git/daemon-git.js";
 import { commitAt, currentBranch, isAncestor, remoteUrl, symbolicTarget, topLevel, trackedClean } from "../git/gate-read.js";
 import { isMainPlace } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import path from "node:path";

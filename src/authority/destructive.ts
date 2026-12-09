@@ -1,6 +1,5 @@
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
 import { worktreesRoot } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";

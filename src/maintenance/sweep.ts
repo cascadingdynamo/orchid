@@ -1,7 +1,6 @@
 import { commits } from "../git/gate-read.js";
 import { ownerAnswered } from "../authority/index.js";
 import { consumeAnswer } from "../ledger/answers.js";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";

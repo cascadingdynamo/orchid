@@ -1,6 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger } from "../ledger/ledger.js";

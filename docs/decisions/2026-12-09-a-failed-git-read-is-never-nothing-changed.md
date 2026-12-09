@@ -30,10 +30,18 @@ checks.
    branded `GateRead<T>`: `{ ok: true, out }`, or `{ ok: false, why, fix, kind }`. A failed answer has
    no `out`, so a caller can't reach a value without checking `ok`. Code that works an answer out
    from reads returns the same shape, unbranded (`Checked<T>`).
-2. **Exit codes that are answers are named.** Only `merge-base` 1 (no common ancestor),
-   `rev-parse --verify --quiet` 1 with no output (no such ref), `symbolic-ref` 1 (not symbolic) and
-   `remote get-url` 2 (no such remote) are answers. Every other non-zero exit, any signal, a timeout
-   (5 minutes, `setGateReadTimeout` for tests) and output over 64 MB are failures.
+2. **Exit codes that are answers are named, and taken only when proven.** Only `merge-base` 1 (no
+   common ancestor), `rev-parse --verify --quiet` 1 with no output (no such ref), `symbolic-ref` 1
+   (not symbolic), `remote get-url` 2 (no such remote), `cat-file -e` 1 (no such object) and
+   `git config` 1 (not set) are answers. Every other non-zero exit, any signal, a timeout (5
+   minutes, `setGateReadTimeout` for tests) and output over 64 MB are failures. An answer counts
+   only when git said nothing on stderr but advice (`hint:`): git reads a garbage ref file as
+   missing and warns "ignoring broken ref", and an unreadable ref file as missing without a word.
+   So a ref's absence is proven on disk too: no loose file at its path, no line for it in
+   packed-refs, both readable, and `for-each-ref` lists nothing. "No common ancestor" and "not on
+   it" are proven only in a repository whose history is whole: in a shallow clone they are
+   failures. A full commit id is "absent" only through `hasObject` (`cat-file -e`); `commitAt` on a
+   missing object is a damaged repository.
 3. **Each cause has its own advice.** `kind` is one of: `missing`, `timeout`, `signal`,
    `too-big`, `refused`, `no-repo`, `lock` or `error`. `fix` says what to do about that cause.
 4. **Every gate fails closed on it, in its own mode:**
@@ -50,22 +58,40 @@ checks.
    - The pre-merge hold, landed and branch-on-base checks, the PR's branch check, syncing the base
      and real-base's ref checks hold with the reason.
    - `prRequired` requires a PR when it can't read the remote.
-   - The landing guard counts a HEAD it can't read as main.
+   - The landing guard counts a HEAD it can't read as main, judges a repository it can't name as
+     the project's own, and refuses a command whose git setting it can't read (`agentConfig` and
+     `agentConfigValues` are `Checked`; output over 16 MB is a failure, not "unset").
+   - The evidence gate refuses when git can't tell whether the tree is clean (`gitState` reads
+     through gate-read and gives `problem`, never `clean`); a run from such a tree is not evidence.
+   - Branch upkeep keeps a branch, and its worktree, when it can't read the ref, the base, the
+     remote or whether the tree is clean.
+   - The push check refuses when it can't read the push URL rewrites; a stream place is never made
+     from the base when its branch can't be read.
    - The destructive-command check counts a path as tracked, a range as holding commits and a
      stash as there when git can't say.
 5. **Names come back raw** (`-z`, `core.quotePath=false`, literal pathspecs). The changes in a
    working tree are read with `diff-index --numstat`, which compares the text: a file whose stat
    alone changed is not listed. Commits are split on a random marker, so a message or a file name
    can't forge a record boundary.
-6. **Guard:** test/git/git-failure-guard.test.ts. Gate code is every src file in a before-merge
-   area, every user of a gate primitive, and the gate readers #322 names. Gate code may not wrap a
-   git call in a `try` whose `catch` is empty or returns an empty value, and may not default git's
-   output with `?? ""` or `|| []`. The gate readers also may not run a git read of their own. Each
-   allowed exception is listed by file with why it decides nothing or fails closed, and an entry
-   that no longer applies fails the test. test/git/gate-failures.test.ts makes each failure (a bad
-   base ref, a damaged commit, a damaged tree, git missing, a timeout, a log that alone fails) reach
-   each gate. It also shows that a held index.lock stops no read: the gates still see the real
-   changes.
+6. **Guard:** test/git/git-failure-guard.test.ts, in two layers. Gate code is every src file in a
+   before-merge area, every user of a gate primitive, and the gate readers #322 names.
+   - **Structural.** Every import of gate code is resolved to its module and the names it takes.
+     Gate code outside src/git imports no raw git runner: node:child_process's process starters
+     (a file that starts other programs is listed with them, and none may start git), or any
+     src/git export but gate-read's that runs git. The runners are worked out from the git layer
+     itself: a declaration that uses a process starter or another runner is one, so a new helper
+     is caught without a list to keep. Each file allowed a runner is listed with the names, the
+     decision each read feeds and why a failed read can't pass it; an entry that no longer applies
+     fails the test.
+   - **Patterns**, over gate code and the git layer: no `try` around a git call whose `catch` is
+     empty or returns an empty value (or `false`/`true` after a read), no git output defaulted
+     with `?? ""`, `|| []` or `.catch(() => [])`, no `spawnGit` or `spawnSync("git")` whose status
+     is never read (`.stdout` straight off the call, `{ stdout = "" }`, a later `r.stdout ?? ""`).
+     The review's nine evasions are mutation cases planted in a real gate file.
+   test/git/gate-failures.test.ts makes each failure (a base ref to a missing object, holding
+   garbage, unreadable, or in a packed-refs git can't read; a shallow clone; a damaged commit; a
+   damaged tree; git missing; a timeout; a log that alone fails) reach each gate, and shows that a
+   truly absent ref is still "no base" and that a held index.lock stops no read.
 
 ## Why not
 

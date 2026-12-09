@@ -5,7 +5,6 @@ import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js"
 import { taskKind } from "../ledger/spec.js";
 import { isSpikeTask } from "../streams/spike.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";

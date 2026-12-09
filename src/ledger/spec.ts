@@ -3,7 +3,6 @@ import type { GateName } from "./gate-names.js";
 import { changes, mergeBase, WORKTREE, type Checked } from "../git/gate-read.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { TEST_FILE } from "../maintenance/diff.js";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";

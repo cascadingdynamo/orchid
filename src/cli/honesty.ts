@@ -5,7 +5,7 @@ import path from "node:path";
 import { agentPath, callerOf } from "../authority/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
-import { gitState } from "../git/worktrees.js";
+import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
 import type { Project } from "../ledger/project.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";

@@ -1,6 +1,5 @@
 import { repoRelative } from "../git/worktrees.js";
 import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";

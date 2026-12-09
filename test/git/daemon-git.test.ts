@@ -132,7 +132,7 @@ describe("git Orchid runs does not go into submodules (#317)", () => {
   });
 
   it("gitState, status, diff, diff-files and diff-index run nothing the submodule's config names", async () => {
-    const { gitState } = await import("../../src/git/worktrees.js");
+    const { gitState } = await import("../../src/git/git-state.js");
     const t = plantedSubmodule();
     gitState(t.place);
     execGit(["status", "--porcelain"], { cwd: t.place, encoding: "utf8" });

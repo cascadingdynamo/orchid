@@ -1,6 +1,5 @@
 import { baseRefs } from "../git/refs.js";
 import { addedLines as gateAddedLines, mergeBase as gateMergeBase, WORKTREE } from "../git/gate-read.js";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";

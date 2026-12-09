@@ -1,7 +1,6 @@
 import { execGit } from "../git/daemon-git.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { writeProtected } from "../authority/protected-write.js";
-import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest, type ArchiveRecommendation, type ArchiveRequest } from "../archive/archive.js";

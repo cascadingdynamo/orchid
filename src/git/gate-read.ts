@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { execGit } from "./daemon-git.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { fromGit } from "./reported-path.js";
@@ -80,16 +82,71 @@ export function failureOf(err: unknown): Failure {
   return { kind: "error", cause: "", fix: REFETCH };
 }
 
-/** Run a read. `answers` lists exit statuses besides 0 that are answers, not failures (merge-base --is-ancestor's 1). */
-function run(root: string, args: string[], answers: number[] = [], literal = true): Run {
+/**
+ * Run a read. `answers` lists exit statuses besides 0 that can be answers, not failures
+ * (merge-base --is-ancestor's 1). One counts only when git printed nothing on stderr but advice
+ * (`hint:`) and the lines `quiet` matches: a status that comes with a warning ("ignoring broken ref") is a failure,
+ * never the clean "no" (#322 review). Callers prove the "no" further where git can't (refAbsent,
+ * notShallow).
+ */
+function run(root: string, args: string[], answers: number[] = [], literal = true, quiet?: RegExp): Run {
   try {
     const out = execGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GATE_READ_LIMIT, timeout: timeoutMs, killSignal: "SIGKILL" });
     return { ok: true, out, status: 0 };
   } catch (err) {
-    const e = err as { status?: number | null; signal?: string | null; code?: string; stdout?: string };
-    if (typeof e.status === "number" && answers.includes(e.status) && !e.signal && !e.code) return { ok: true, out: String(e.stdout ?? ""), status: e.status };
+    const e = err as { status?: number | null; signal?: string | null; code?: string; stdout?: string; stderr?: string };
+    const stderr = String(e.stderr ?? "").trim();
+    // git's advice ("hint: ...") says nothing about the read; every other line does.
+    const clean = stderr.split(GIT_OUTPUT).every((l) => l.trim() === "" || l.startsWith("hint:") || (quiet !== undefined && quiet.test(l.trim())));
+    if (typeof e.status === "number" && answers.includes(e.status) && !e.signal && !e.code && clean) return { ok: true, out: String(e.stdout ?? ""), status: e.status };
     return { ok: false, ...failureOf(err) };
   }
+}
+
+const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const unproven = <T>(what: string) => failed<T>(`${what}, and Orchid can't confirm it is really absent`, "Check the ref with `git for-each-ref` and `git fsck` (a damaged or unreadable ref file, or a broken packed-refs); Orchid tries again on its own.");
+
+/**
+ * Whether the full ref name `ref` is truly absent: git's own "no such ref" (rev-parse exit 1) is
+ * taken only when nothing of it is on disk. A loose file at its path (garbage, unreadable, or a
+ * folder), a packed-refs line for it, an unreadable packed-refs, or a for-each-ref that warns or
+ * fails is not ok: git reads such a ref as missing, and an agent can write the refs folder.
+ */
+function refAbsent(root: string, ref: string): GateRead<true> {
+  const listed = run(root, ["for-each-ref", "--format=%(refname)", "--end-of-options", ref]);
+  if (!listed.ok) return fail(listed, `git could not list ${ref}`);
+  if (listed.out.trim()) return unproven(`${ref} is listed but can't be read`);
+  for (const name of [ref, "packed-refs"]) {
+    const where = run(root, ["rev-parse", "--git-path", name]);
+    if (!where.ok) return fail(where, `git could not find where ${name} is kept`);
+    const file = path.resolve(root, where.out.split(GIT_OUTPUT)[0] ?? "");
+    let exists: boolean;
+    try {
+      lstatSync(file);
+      exists = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" && (err as NodeJS.ErrnoException).code !== "ENOTDIR") return unproven(`${ref} can't be looked for (${(err as Error).message})`);
+      exists = false;
+    }
+    if (!exists) continue;
+    if (name === ref) return unproven(`${ref} has a file git can't read`);
+    let packed: string;
+    try {
+      packed = readFileSync(file, "utf8");
+    } catch (err) {
+      return unproven(`packed-refs can't be read (${(err as Error).message})`);
+    }
+    if (packed.split(GIT_OUTPUT).some((l) => !l.startsWith("#") && !l.startsWith("^") && l.slice(l.indexOf(" ") + 1).replace(/\r$/, "") === ref)) return unproven(`${ref} is in packed-refs but can't be read`);
+  }
+  return ok(true);
+}
+
+/** Not ok in a shallow repository, where history is cut and "no common ancestor" or "not on it" is not proven. */
+function notShallow(root: string): GateRead<true> {
+  const r = run(root, ["rev-parse", "--is-shallow-repository"]);
+  if (!r.ok) return fail(r, "git could not tell whether this repository's history is complete");
+  if (r.out.trim() === "false") return ok(true);
+  return failed("this repository is a shallow clone, so git can't see all of its history", "Fetch the full history (`git fetch --unshallow`); Orchid tries again on its own.");
 }
 
 /** The failed answer for a run: the caller's words for what failed, then the cause when it is not a plain git error. */
@@ -219,25 +276,64 @@ export function sameTree(root: string, a: string, b: string): GateRead<boolean> 
 }
 
 /**
- * The commit `rev` names, or undefined only when git confirms there is no such ref or revision
- * (`rev-parse --verify --quiet` exits 1 and prints nothing). A ref to an object git can't read, a
- * ref to something not a commit, or any other failure is not ok.
+ * The commit `rev` names, or undefined only when its absence is proven: a full ref name (or HEAD
+ * on an unborn branch) git can't resolve and that nothing on disk holds (refAbsent), or `X^1` of a
+ * root commit. A full commit id whose object is missing is not ok here (a damaged repository);
+ * hasObject asks whether one was ever fetched. Any other revision git can't resolve, a ref to an object git can't read, a ref to
+ * something not a commit, or any other failure is not ok.
  */
 export function commitAt(root: string, rev: string): GateRead<string | undefined> {
   const named = run(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", rev], [1]);
   if (!named.ok) return fail(named, `git could not read ${short(rev)}`);
-  if (named.status === 1) return named.out.trim() ? failed(`git could not read ${short(rev)}`, REFETCH) : ok(undefined);
+  if (named.status === 1) {
+    if (named.out.trim()) return failed(`git could not read ${short(rev)}`, REFETCH);
+    return absent(root, rev);
+  }
   const commit = run(root, ["rev-parse", "--verify", "--end-of-options", `${named.out.split(GIT_OUTPUT)[0]}^{commit}`]);
   if (!commit.ok) return fail(commit, `git could not read the commit ${short(rev)} names`);
   const sha = commit.out.split(GIT_OUTPUT)[0] ?? "";
-  return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) ? ok(sha) : failed(`git could not read the commit ${short(rev)} names`, REFETCH);
+  return FULL_SHA.test(sha) ? ok(sha) : failed(`git could not read the commit ${short(rev)} names`, REFETCH);
+}
+
+/** `rev` resolved to nothing: undefined when that is proven, else not ok. */
+function absent(root: string, rev: string): GateRead<string | undefined> {
+  if (rev.startsWith("refs/")) {
+    const gone = refAbsent(root, rev);
+    return gone.ok ? ok(undefined) : pass(gone);
+  }
+  if (rev === "HEAD") {
+    // An unborn branch: HEAD names a branch that is proven absent.
+    const target = run(root, ["symbolic-ref", "--quiet", "HEAD"]);
+    if (!target.ok) return fail(target, "git could not read HEAD");
+    const ref = target.out.split(GIT_OUTPUT)[0] ?? "";
+    const gone = ref.startsWith("refs/") ? refAbsent(root, ref) : unproven<true>("HEAD names nothing");
+    return gone.ok ? ok(undefined) : pass(gone);
+  }
+  const parent = /^(.+)\^1$/.exec(rev);
+  if (parent) {
+    // The parent of a root commit: the commit itself is read, and has no parent.
+    const line = run(root, ["rev-list", "--parents", "-n", "1", "--end-of-options", `${parent[1]}^{commit}`, "--"]);
+    if (!line.ok) return fail(line, `git could not read ${short(parent[1]!)}`);
+    const ids = line.out.trim().split(" ");
+    return ids.length === 1 && FULL_SHA.test(ids[0]!) ? ok(undefined) : failed(`git could not read ${short(rev)}`, REFETCH);
+  }
+  return unproven(`git could not find ${short(rev)}`);
+}
+
+/** Whether this repository holds the object `id` (a full id): cat-file -e's 0, or its silent 1. */
+export function hasObject(root: string, id: string): GateRead<boolean> {
+  if (!FULL_SHA.test(id)) return failed(`${short(id)} is not a full commit id`, REFETCH);
+  const r = run(root, ["cat-file", "-e", "--end-of-options", id], [1]);
+  if (!r.ok) return fail(r, `git could not tell whether it has ${short(id)}`);
+  return ok(r.status === 0);
 }
 
 /**
  * Where `head` left the base: the merge base with the first of `refs` that exists. Undefined when
- * none exists, or `head` shares no history with any (merge-base exits 1). A ref that exists but
- * can't be read, or a merge base git can't work out (exit 128, a timeout, git missing), is not ok:
- * a gate that compares with the base can't tell what the branch changed.
+ * none exists (proven, commitAt), or `head` shares no history with any (merge-base exits 1 in a
+ * repository whose history is whole). A ref that exists but can't be read, a shallow clone, or a
+ * merge base git can't work out (exit 128, a timeout, git missing) is not ok: a gate that compares
+ * with the base can't tell what the branch changed.
  */
 export function mergeBase(root: string, refs: string[], head = "HEAD"): GateRead<string | undefined> {
   for (const ref of refs) {
@@ -246,9 +342,13 @@ export function mergeBase(root: string, refs: string[], head = "HEAD"): GateRead
     if (at.out === undefined) continue;
     const r = run(root, ["merge-base", "--end-of-options", head, at.out], [1]);
     if (!r.ok) return fail(r, `git could not find where ${short(head)} left ${ref.replace(/^refs\/(heads|remotes)\//, "")}`);
-    if (r.status === 1) continue;
+    if (r.status === 1) {
+      const whole = notShallow(root);
+      if (!whole.ok) return pass(whole);
+      continue;
+    }
     const sha = r.out.split(GIT_OUTPUT)[0] ?? "";
-    if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) return failed(`git could not find where ${short(head)} left ${ref}`, REFETCH);
+    if (!FULL_SHA.test(sha)) return failed(`git could not find where ${short(head)} left ${ref}`, REFETCH);
     return ok(sha);
   }
   return ok(undefined);
@@ -258,6 +358,11 @@ export function mergeBase(root: string, refs: string[], head = "HEAD"): GateRead
 export function isAncestor(root: string, a: string, b: string): GateRead<boolean> {
   const r = run(root, ["merge-base", "--is-ancestor", "--end-of-options", a, b], [1]);
   if (!r.ok) return fail(r, `git could not tell whether ${short(a)} is on ${short(b)}`);
+  if (r.status === 1) {
+    // "Not on it" is proven only where the history is whole.
+    const whole = notShallow(root);
+    if (!whole.ok) return pass(whole);
+  }
   return ok(r.status === 0);
 }
 
@@ -308,9 +413,19 @@ export function trackedClean(root: string): GateRead<boolean> {
   return ok(r.out === "");
 }
 
+/**
+ * Whether the checkout at `root` has no uncommitted change to a tracked or untracked (not ignored)
+ * file outside Orchid's own `.orchid/` folder.
+ */
+export function treeClean(root: string): GateRead<boolean> {
+  const r = run(root, ["status", "--porcelain", "-z", "--", ":(top)", ":(top,exclude).orchid"], [], false);
+  if (!r.ok) return fail(r, "git could not tell whether this checkout has uncommitted changes");
+  return ok(r.out === "");
+}
+
 /** The URL of the remote `name`, or undefined when there is no such remote (`remote get-url` exits 2). */
 export function remoteUrl(root: string, name: string): GateRead<string | undefined> {
-  const r = run(root, ["remote", "get-url", "--", name], [2]);
+  const r = run(root, ["remote", "get-url", "--", name], [2], true, /^error: No such remote /);
   if (!r.ok) return fail(r, `git could not read the remote ${name}`);
   return ok(r.status === 2 ? undefined : r.out.split(GIT_OUTPUT)[0] || undefined);
 }

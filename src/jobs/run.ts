@@ -3,7 +3,7 @@ import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { isFlaky, recordBug } from "../bugs/bugs.js";
 import type { OrchidConfig } from "../config.js";
-import { gitState, type GitState } from "../git/worktrees.js";
+import { gitState, type GitState } from "../git/git-state.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";

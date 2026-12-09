@@ -1,6 +1,5 @@
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, commits, mergeBase as gateMergeBase, trackedFiles as gateTrackedFiles, type Checked } from "../git/gate-read.js";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";

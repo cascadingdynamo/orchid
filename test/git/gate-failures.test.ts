@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { branchCreditLines } from "../../src/attribution/attribution.js";
@@ -6,7 +6,7 @@ import { branchFiles } from "../../src/bugs/bugs.js";
 import { addedLines } from "../../src/checks/checks.js";
 import { loadConfig } from "../../src/config.js";
 import { touchedWithoutDocs } from "../../src/docs/docs.js";
-import { changes, commits, mergeBase, setGateReadTimeout, trackedFiles } from "../../src/git/gate-read.js";
+import { changes, commitAt, commits, isAncestor, mergeBase, setGateReadTimeout, trackedFiles } from "../../src/git/gate-read.js";
 import { identityFindings } from "../../src/identity/identity.js";
 import { changedPromiseDocs } from "../../src/ledger/selfcheck.js";
 import { changedTests } from "../../src/ledger/spec.js";
@@ -16,12 +16,20 @@ import { modularityFindings } from "../../src/maintenance/modularity.js";
 import { HealthReadError, touchedScopes } from "../../src/maintenance/ratchet.js";
 import { runStandards } from "../../src/maintenance/standards.js";
 import { changedAgainstBase, unknownChanges } from "../../src/streams/pre-merge.js";
+import { fileUrl } from "./local-url.js";
 import { dropObject, git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { gitState } from "../../src/git/git-state.js";
+import { checkMove } from "../../src/ledger/gates.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { landsOnBase } from "../../src/streams/landing.js";
+import { agentConfig, agentConfigValues, agentGitWhere } from "../../src/git/agent-git.js";
 
 /**
  * Each way a git read fails makes each gate that reads git say it can't tell, never "nothing
- * changed" (#322, #307): a bad base ref, a damaged object, git missing from PATH, a timeout, and
- * a log that alone fails. An index.lock another git holds stops no read here: the gates still see
+ * changed" (#322, #307): a bad base ref (to a missing object, garbage, unreadable), a shallow
+ * clone, a damaged object, git missing from PATH, a timeout, and a log that alone fails. Git reads
+ * a garbage or unreadable ref as missing and a shallow clone's cut history as "no common
+ * ancestor": an answer is taken only once Orchid has proven it (#322 review). An index.lock another git holds stops no read here: the gates still see
  * the branch's real changes. Each probe returns the gate's "can't tell" text, or undefined.
  */
 
@@ -47,6 +55,20 @@ function branchRepo(): string {
   write(repo, "docs/guide/a.md", "# A\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "feat: a");
+  heads.set(repo, git(repo, "rev-parse", "HEAD"));
+  ledgers.set(repo, testProject(repo).ledger);
+  return repo;
+}
+
+/** branchRepo's branch, cloned one commit deep: main and the branch each without history. */
+function shallowRepo(): string {
+  const from = branchRepo();
+  const repo = path.join(tempDir(), "shallow");
+  git(path.dirname(repo), "clone", "-q", "--depth", "1", "--no-single-branch", fileUrl(from), repo);
+  git(repo, "config", "user.email", "t@example.com");
+  git(repo, "config", "user.name", "T");
+  git(repo, "checkout", "-q", "feat/x");
+  git(repo, "branch", "-q", "main", "origin/main");
   heads.set(repo, git(repo, "rev-parse", "HEAD"));
   ledgers.set(repo, testProject(repo).ledger);
   return repo;
@@ -128,6 +150,45 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
     expect(mergeBase(repo, ["refs/heads/main"])).toMatchObject({ ok: false, kind: "error" });
   });
 
+  it("a base ref holding garbage: git reads it as missing, and every gate says why, none reads 'no base'", () => {
+    const repo = branchRepo();
+    writeFileSync(path.join(repo, ".git", "refs", "heads", "main"), "not a commit\n");
+    for (const [gate, probe] of Object.entries(PROBES)) expect(probe(repo), gate).toMatch(/git could not read|can't/);
+    expect(commitAt(repo, "refs/heads/main")).toMatchObject({ ok: false, why: expect.stringContaining("refs/heads/main") });
+    expect(mergeBase(repo, ["refs/heads/main"]).ok).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a base ref git can't read: every gate says why, none reads 'no base'", () => {
+    const repo = branchRepo();
+    const ref = path.join(repo, ".git", "refs", "heads", "main");
+    chmodSync(ref, 0o000);
+    restore.push(() => chmodSync(ref, 0o644));
+    for (const [gate, probe] of Object.entries(PROBES)) expect(probe(repo), gate).toMatch(/git could not read|can't/);
+    expect(commitAt(repo, "refs/heads/main").ok).toBe(false);
+  });
+
+  it("a base ref only in packed-refs that git can't read: not 'no base'", () => {
+    const repo = branchRepo();
+    rmSync(path.join(repo, ".git", "refs", "heads", "main"));
+    writeFileSync(path.join(repo, ".git", "packed-refs"), `# pack-refs with: peeled fully-peeled sorted\nnot-a-sha refs/heads/main\n`);
+    expect(commitAt(repo, "refs/heads/main").ok).toBe(false);
+    expect(mergeBase(repo, ["refs/heads/main"]).ok).toBe(false);
+  });
+
+  it("a base that is truly absent is still 'no base': nothing of it on disk", () => {
+    const repo = branchRepo();
+    expect(commitAt(repo, "refs/heads/nothing-here")).toEqual({ ok: true, out: undefined });
+    expect(mergeBase(repo, ["refs/remotes/origin/main", "refs/heads/nothing-here"])).toEqual({ ok: true, out: undefined });
+    expect(commitAt(repo, `${git(repo, "rev-list", "--max-parents=0", "HEAD")}^1`)).toEqual({ ok: true, out: undefined });
+  });
+
+  it("a shallow clone, where git sees no common ancestor: every gate says why, none reads 'no base'", () => {
+    const repo = shallowRepo();
+    for (const [gate, probe] of Object.entries(PROBES)) expect(probe(repo), gate).toMatch(/shallow clone/);
+    expect(mergeBase(repo, ["refs/heads/main"])).toMatchObject({ ok: false, why: expect.stringContaining("shallow clone") });
+    expect(isAncestor(repo, "HEAD", "main").ok).toBe(false);
+  });
+
   it("a damaged object (the branch's own commit gone): every gate says why", () => {
     const repo = branchRepo();
     dropObject(repo, "HEAD");
@@ -166,6 +227,35 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
     withPath([fakeGit("fail", ["log"]), "/usr/bin", "/bin"]);
     expect(PROBES.attribution!(repo)).toMatch(/git could not read the commits this branch adds/);
     expect(PROBES["conventional commits"]!(repo)).toMatch(/can't check this branch's commit messages/);
+  });
+
+  it("a damaged index: git finds the commit but can't say whether the tree is clean, and the evidence gate refuses", () => {
+    const repo = branchRepo();
+    const index = readFileSync(path.join(repo, ".git", "index"));
+    writeFileSync(path.join(repo, ".git", "index"), "not an index");
+    const state = gitState(repo);
+    // The gate is judged on that answer; the index comes back so the other gates can read the checkout.
+    writeFileSync(path.join(repo, ".git", "index"), index);
+    expect(state).toMatchObject({ commit: heads.get(repo), branch: "feat/x" });
+    expect(state.clean).toBeUndefined();
+    expect(state.problem).toMatch(/uncommitted changes/);
+    const ledger = ledgers.get(repo)!;
+    ledger.addTask({ id: "T9", title: "x", status: "verifying" });
+    ledger.finishRun(ledger.startRun({ task_id: "T9", kind: "test", command: "npm test", cwd: repo, commit_sha: heads.get(repo)!, clean: true }).id, 0, 1);
+    const ctx = { ledger, orchidDir: path.join(repo, ".orchid"), root: repo, config: DEFAULT_CONFIG, git: () => state };
+    expect(checkMove(ctx, ledger.getTask("T9")!, "done")).toMatchObject({ ok: false, gate: "evidence", reason: expect.stringContaining("can't tell whether") });
+    // The same task, with git able to say the tree is clean, passes the evidence gate.
+    expect(checkMove({ ...ctx, git: () => ({ ...state, clean: true }) }, ledger.getTask("T9")!, "done").gate).not.toBe("evidence");
+  });
+
+  it("the landing check refuses a push in a repository whose git config it can't read, never reading it as 'not set'", () => {
+    const repo = branchRepo();
+    expect(landsOnBase("git push", repo, "main", "origin", { repo })).toBeUndefined();
+    expect(agentConfig(agentGitWhere(repo, [], {}), "push.default")).toEqual({ ok: true, out: undefined });
+    writeFileSync(path.join(repo, ".git", "config"), "[core\n\tbroken");
+    expect(landsOnBase("git push", repo, "main", "origin", { repo })).toBeDefined();
+    expect(agentConfig(agentGitWhere(repo, [], {}), "push.default")).toMatchObject({ ok: false, why: expect.stringContaining("push.default") });
+    expect(agentConfigValues(agentGitWhere(repo, [], {}), "remote.origin.push").ok).toBe(false);
   });
 
   it("an index.lock another git holds stops no read: the gates still see the branch's changes", () => {

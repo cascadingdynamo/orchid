@@ -1,6 +1,5 @@
 import { baseRefs } from "../git/refs.js";
 import { addedLines, blobAt, changes, mergeBase } from "../git/gate-read.js";
-import { execFileSync } from "node:child_process";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";

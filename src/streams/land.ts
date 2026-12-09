@@ -1,6 +1,5 @@
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { isProtectedPath, protectedChange, protectedUnder } from "../authority/index.js";
 import { blobAt, treeDiff, type Entry } from "../git/gate-read.js";
 import type { CiSource } from "../github/ci.js";

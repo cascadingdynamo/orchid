@@ -2,7 +2,6 @@ import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig, type OrchidConfig } from "../config.js";
