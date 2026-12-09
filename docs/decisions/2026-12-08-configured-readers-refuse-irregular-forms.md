@@ -633,3 +633,15 @@ Wherever a run reaches the key, the callback must refuse it. It also checks that
 operand-substituting program is in HANDS or refused, and that only writes.ts tests for `{}`.
 `find -L -P` is unchanged by this: find's own reading (round 21) decides whether find follows links,
 and `{}` is judged for what it hands on either way.
+
+**The walk is what the runner sees (round 23).** Two forms passed the round-22 walk. In the first, a
+start folder was itself a link (`ls -> sub/s`, with a key link in sub/s): find -H, a trailing `/` and fd
+follow such a start link, and a command handed the link (`grep -r {}`) does too, but the walk recorded
+the link and stopped. In the second, the runner made the link itself: `find out -exec ln -sf <key> out/z
+\; -exec cat {} +`. The line rule pins only the line's other commands. Now each start folder is walked
+both as named and where it leads (real()); a start folder Orchid can't resolve is refused. HANDS
+carries the runner's own write set (runnerWrites), and a write by its commands at, under or above a
+start folder makes the walk stale and is refused. So is a write Orchid can't place (-execdir, a word
+bash may rewrite, a word from xargs). Known usability limit: the walk doesn't honour -prune or
+-maxdepth, so `find . -exec … {}` on a tree with more than 20,000 entries (node_modules) is refused
+even when the command prunes it. Name the folders to search instead.

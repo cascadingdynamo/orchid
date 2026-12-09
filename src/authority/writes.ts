@@ -370,11 +370,13 @@ export const holdsEach = (word: Arg) => word.made === true || mayExpand(word.sou
  * What a runner hands the command it runs (round 22, #226): every entry under its start folders, links
  * included, which that command follows (`find out -exec cat {} +` with out/a/b/lk -> ~/.ssh/id_ed25519
  * reads the key, whether or not find itself follows links). `roots`: the start folders, as written.
+ * `writes`: what the runner's own commands write (runnerWrites, round 23): one under a start folder makes
+ * the folder the checker walked stale (`-exec ln -s ~/.ssh/k out/z \; -exec cat {} +`).
  * A string: Orchid can't tell them, so the command may reach anything. Undefined: it hands on none.
  * THE one model of a substituted operand: every runner that substitutes one is in HANDS, and the
  * callback judges what each hands on through it (permissions.ts handedProblem).
  */
-export type Handed = { roots: Arg[] } | string | undefined;
+export type Handed = { roots: Arg[]; writes: Written[] } | string | undefined;
 
 /**
  * The runners that substitute an operand, by program (round 22). xargs is not here: its words come from
@@ -412,7 +414,7 @@ function findHands(args: Arg[]): Handed {
   // A word that may be a start folder or the expression's first (`find * -exec`, a word from xargs): Orchid can't tell the folders.
   const next = args[i];
   if (next !== undefined && (next.made || mayExpand(next.source))) return `find's start folder \`${next.text}\` may be any folder`;
-  return { roots: roots.length ? roots : [{ text: ".", source: "." }] };
+  return { roots: roots.length ? roots : [{ text: ".", source: "." }], writes: [] };
 }
 
 /** Where fd's command list starts: -x/--exec or -X/--exec-batch, alone or last in a bundle (`-HIx`); a word bash may rewrite counts. */
@@ -453,13 +455,17 @@ function fdHands(args: Arg[]): Handed {
   const before = args.slice(0, fdExecAt(args));
   if (before.some((a) => /^--(base-directory|search-path)/.test(a.text))) return "fd's --base-directory or --search-path, which Orchid doesn't read";
   const words = before.filter((a) => !a.text.startsWith("-"));
-  return { roots: [...words, ...(words.length < 2 ? [{ text: ".", source: "." }] : [])] };
+  return { roots: [...words, ...(words.length < 2 ? [{ text: ".", source: "." }] : [])], writes: [] };
 }
 
 /** THE reading of what a command's runner hands on (HANDS), for the callback. */
 export function handed(program: string, args: Arg[]): Handed {
   const name = commandName(program);
-  return Object.hasOwn(HANDS, name) ? HANDS[name]!(args) : undefined;
+  if (!Object.hasOwn(HANDS, name)) return undefined;
+  const hands = HANDS[name]!(args);
+  if (hands === undefined || typeof hands === "string") return hands;
+  const writes = runnerWrites(name, args);
+  return typeof writes === "string" ? writes : { ...hands, writes };
 }
 
 interface FindRun {

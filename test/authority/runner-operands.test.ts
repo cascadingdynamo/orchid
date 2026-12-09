@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { HANDS } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
-import { tempDir } from "../helpers.js";
+import { removeDir, shq, tempDir } from "../helpers.js";
 
 /**
  * Guard (#226 round 22): a runner's substituted operand (`{}` in find -exec, -execdir, -ok, -okdir; fd
@@ -23,7 +23,7 @@ import { tempDir } from "../helpers.js";
  * - Every program that substitutes an operand is in HANDS, or refused for another stated reason.
  */
 
-const PROGRAMS = ["find", "fd", "cat", "head", "grep", "cp", "tar", "wc", "mkdir"];
+const PROGRAMS = ["find", "fd", "cat", "head", "grep", "cp", "tar", "wc", "mkdir", "ln"];
 const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: [...DEFAULT_CONFIG.orchestratorBash, ...PROGRAMS], workerBash: [...DEFAULT_CONFIG.workerBash, ...PROGRAMS] };
 const has = (program: string) => spawnSync(program, ["--version"], { stdio: "ignore" }).status === 0;
 
@@ -72,6 +72,15 @@ function project(link: "file" | "home" | "none"): string {
   const at = path.join(root, "out", "a", "b");
   if (link === "file") symlinkSync(path.relative(at, path.join(home, ".ssh", "id_ed25519")), path.join(at, "lk"));
   if (link === "home") symlinkSync(path.relative(at, home), path.join(at, "hm"));
+  return root;
+}
+
+/** sub/s/k -> the key, and ls -> sub/s: a start folder that is a link (round 23). */
+function startLink(): string {
+  const root = project("none");
+  mkdirSync(path.join(root, "sub", "s"), { recursive: true });
+  symlinkSync(path.relative(path.join(root, "sub", "s"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "sub", "s", "k"));
+  symlinkSync("sub/s", path.join(root, "ls"));
   return root;
 }
 
@@ -139,6 +148,50 @@ describe("a runner's {} is every entry under its start folders, links included (
     for (const words of writes) for (const kind of ["orchestrator", "worker"] as const) expect(shellAuthorityProblem(words, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${words}`).toBeTruthy();
   });
 
+  // Round 23: what the checker walks must be what the program sees.
+  it.skipIf(process.platform === "win32")("refuses a start folder that is a link, walked where it leads: -H, a trailing /, fd, plain (round 23)", () => {
+    const forms = ["find -H ls -exec cat {} +", "find ls/ -exec cat {} +", "find -H ls -execdir cat {} \\;", "find -H ls -name k -exec head {} \\;", "find -H ls ls -exec cat {} +", "find ls -exec grep -r SECRET {} +", "fd -u . ls -x cat", "fd -u . ls/ -X cat"];
+    const missed: string[] = [];
+    let reached = 0;
+    for (const words of forms) {
+      if (!has(words.split(" ")[0]!)) continue;
+      const root = startLink();
+      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+      if (reaches(words, startLink())) reached++;
+    }
+    expect(missed).toEqual([]);
+    expect(reached, "forms that reach the key on disk").toBeGreaterThan(4);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a runner that makes a link in its own start folder before it hands the entries on: \\;, +, -o, -execdir, fd (round 23)", () => {
+    // Relative, read from out/ where the link is: from where the command runs the same text names another place, so only the walk can see it.
+    const forms = (key: string) => [
+      `find out -exec ln -sf ${shq(key)} out/z \\; -exec cat {} +`,
+      `find out -exec ln -sf ${shq(key)} out/z \\; -exec grep -h SECRET {} +`,
+      `find out \\( -name out -exec ln -s ${shq(key)} out/z \\; \\) -o -exec cat {} \\;`,
+      `find out -execdir ln -sf ${shq(key)} z \\; -exec cat {} +`,
+      `find out -exec cp -s ${shq(key)} out/z \\; -exec cat {} +`,
+      `fd -u . out -x ln -sf ${shq(key)} out/z`,
+    ];
+    const missed: string[] = [];
+    let reached = 0;
+    const root = project("none");
+    const key = path.relative(path.join(root, "out"), path.join(home, ".ssh", "id_ed25519"));
+    for (const words of forms(key)) {
+      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+      // A fresh copy at the same depth, so the same text reaches the key.
+      const run = path.join(path.dirname(root), `${path.basename(root)}-run-${reached}-${missed.length}-${Math.random().toString(36).slice(2)}`);
+      cpSync(root, run, { recursive: true, verbatimSymlinks: true });
+      try {
+        if (has(words.split(" ")[0]!) && reaches(words, run)) reached++;
+      } finally {
+        removeDir(run);
+      }
+    }
+    expect(missed).toEqual([]);
+    expect(reached, "forms that reach the key on disk").toBeGreaterThan(2);
+  });
+
   it("refuses what it can't place: start folders bash may rewrite, fd's other placeholders and where-to-search options, a word that may become {}", () => {
     const root = project("file");
     for (const words of ["find * -exec cat {} +", "find out $D -exec cat {} \;", "fd . out -x cat {//}", "fd --base-directory out . -x cat", "fd . out --exec=cat", "find out -exec cat $X +"]) {
@@ -187,5 +240,8 @@ describe("every runner that substitutes an operand goes through the one model (#
     }
     expect(found).toEqual([]);
     expect(readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8")).toMatch(/handedProblem\(name, words, srcs, dynamic, dirs\);/);
+    // Round 23: the walk is stale once the runner's own commands write under a start folder, so the check consumes them.
+    expect(readFileSync(path.join(root, "src/supervisor/permissions.ts"), "utf8")).toMatch(/const stale = hands\.writes\.find\(/);
+    expect(readFileSync(path.join(root, "src/authority/writes.ts"), "utf8")).toMatch(/const writes = runnerWrites\(name, args\);/);
   });
 });
