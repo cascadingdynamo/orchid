@@ -133,6 +133,17 @@ export function dropObject(repo: string, rev: string): void {
 }
 
 /** Add a linked worktree on a new branch next to the repo. Returns its path. */
+/**
+ * A stream row as a ledger from before the place-and-branch rule (#317, #332) may hold one: written
+ * straight into the table, past the rule, for tests of what Orchid does with such a record.
+ */
+export function legacyStream(ledger: Ledger, row: { id: string; branch?: string; worktree?: string; status?: string }): void {
+  const ts = new Date().toISOString();
+  ledger.db
+    .prepare("INSERT INTO streams (id, display_name, lane, status, branch, worktree, milestone, owned_paths, depends_on, created_at, updated_at) VALUES (?, ?, 'feature', ?, ?, ?, NULL, '[]', '[]', ?, ?)")
+    .run(row.id, row.id, row.status ?? "open", row.branch ?? null, row.worktree ?? null, ts, ts);
+}
+
 export function addWorktree(repo: string, name: string): string {
   const wt = path.join(path.dirname(repo), name);
   git(repo, "worktree", "add", "-q", "-b", `feat/${name}`, wt);
