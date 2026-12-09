@@ -8,7 +8,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { MODE_SETTING } from "../../src/supervisor/sandboxing.js";
 
 import { applyUndo } from "../../src/authority/index.js";
-import { addWorktree, git, onCleanup, SANDBOX_HOST, tempDir, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, git, onCleanup, SANDBOX_HOST, shq, tempDir, tempRepo, testProject } from "../helpers.js";
 import { accountFromEnv } from "../../src/streams/account.js";
 import { testSupervisor } from "../test-supervisor.js";
 
@@ -347,7 +347,7 @@ describe("the agent sandbox in the supervisor", () => {
         expect((await ask("Read", { file_path: path.join(dir, "q", "daemon.json") }, ctx)).allow, what).toBe(false);
         expect((await ask("Grep", { pattern: "x", path: dir }, ctx)).allow, what).toBe(false);
         expect((await ask("Bash", { command: `cat ${jobs}` }, ctx)).allow, what).toBe(false);
-        expect((await ask("Bash", { command: `cat ${path.join(dir, "acct")}/*` }, ctx)).allow, what).toBe(false);
+        expect((await ask("Bash", { command: `cat ${shq(path.join(dir, "acct"))}/*` }, ctx)).allow, what).toBe(false);
       }
       await sup.stop();
     }

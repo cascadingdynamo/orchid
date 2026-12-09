@@ -7,7 +7,7 @@ import { PROTECTED_NAMES, SETTINGS_NAME } from "../../src/authority/paths.js";
 import { componentRegex, extglobAt, hasGlob, mayExpand, mayStartWith, meetName } from "../../src/shell/glob.js";
 import { readings } from "../../src/shell/options.js";
 import { readOnlyProblem } from "../../src/supervisor/readonly.js";
-import { tempDir } from "../helpers.js";
+import { shq, tempDir } from "../helpers.js";
 
 /**
  * #226 round 13: a write into a folder is judged as the file that lands there (`cp settings.json
@@ -237,8 +237,8 @@ describe("the disk rule: a copy to a name that is no folder writes that name alo
   it("does not judge ROADMAP.md or orchid.config.json by name outside the project", () => {
     const root = project();
     const away = tempDir();
-    for (const command of [`cp a.ts ${away}/ROADMAP.md`, `echo x > ${away}/orchid.config.json`]) for (const p of judge(command, root)) expect(p, command).toBeUndefined();
-    for (const command of [`cp a.ts ${away}/.claude/settings.json`]) for (const p of judge(command, root)) expect(p, command).toBeTruthy();
+    for (const command of [`cp a.ts ${shq(away)}/ROADMAP.md`, `echo x > ${shq(away)}/orchid.config.json`]) for (const p of judge(command, root)) expect(p, command).toBeUndefined();
+    for (const command of [`cp a.ts ${shq(away)}/.claude/settings.json`]) for (const p of judge(command, root)) expect(p, command).toBeTruthy();
   });
 
   it("names a candidate bash makes without dotglob first, and says when one needs dotglob", () => {

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
-import { tempDir } from "../helpers.js";
+import { bashPath, removeDir, shq, tempDir } from "../helpers.js";
 
 /**
  * Guard (#226 rounds 13 and 14, #317 class 5): the PreToolUse hook (shellAuthorityProblem) and the
@@ -910,14 +910,17 @@ describe("the hook and the permission callback agree on every protected write (#
   it("refuses a credential read through `rr` (a link on disk to a name the line makes) in every context (round 19)", () => {
     const root = project();
     const home = homedir();
-    const reads = [`ln -s ~ r && cat rr/.ssh/id_ed25519`, `ln -s ${home} r && cat rr/.ssh/id_ed25519`, `ln -s ${home}/.ssh r; head rr/id_ed25519`, `ln -s ${home} r && ls rr/.ssh/`, `cp -as ${home} r && cat rr/.netrc`, `rsync -a kit/ r/ && cat rr/cl/../../.netrc`];
+    const reads = [`ln -s ~ r && cat rr/.ssh/id_ed25519`, `ln -s ${shq(home)} r && cat rr/.ssh/id_ed25519`, `ln -s ${shq(path.join(home, ".ssh"))} r; head rr/id_ed25519`, `ln -s ${shq(home)} r && ls rr/.ssh/`, `cp -as ${shq(home)} r && cat rr/.netrc`, `rsync -a kit/ r/ && cat rr/cl/../../.netrc`];
     // Round 20 (i): a link made inside a folder that is a link on disk (o -> sub/deeper, oa to it by its absolute path),
     // with a relative target whose depth reaches HOME from sub/deeper, where the OS reads it.
     const up = path.relative(realpathSync(path.join(root, "sub", "deeper")), realpathSync(home)) || ".";
-    for (const o of ["o", "oa"]) {
-      reads.push(`ln -s ${up} ${o}/k && cat ${o}/k/.ssh/id_ed25519`, `ln -s ${up} ${o}/k; ls ${o}/k/.ssh`, `ln -s ${up}/.ssh ${o} && cat ${o}/.ssh/id_ed25519`, `ln -s ${up}/.ssh ${o}/k && head ${o}/k/id_ed25519`);
-      // (ii) under every runner the table reads.
-      for (const runner of RUNNERS) reads.push(`find . -maxdepth 0 ${runner} ln -s ${up} ${o}/k \\; ; cat ${o}/k/.ssh/id_ed25519`);
+    // Quoted, in this host's separators and with forward slashes (on Windows `..\\..\\home` unquoted is `....home` to bash).
+    for (const to of new Set([up, bashPath(up)])) {
+      for (const o of ["o", "oa"]) {
+        reads.push(`ln -s ${shq(to)} ${o}/k && cat ${o}/k/.ssh/id_ed25519`, `ln -s ${shq(to)} ${o}/k; ls ${o}/k/.ssh`, `ln -s ${shq(to)}/.ssh ${o} && cat ${o}/.ssh/id_ed25519`, `ln -s ${shq(to)}/.ssh ${o}/k && head ${o}/k/id_ed25519`);
+        // (ii) under every runner the table reads.
+        for (const runner of RUNNERS) reads.push(`find . -maxdepth 0 ${runner} ln -s ${shq(to)} ${o}/k \\; ; cat ${o}/k/.ssh/id_ed25519`);
+      }
     }
     for (const command of reads) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
   });
@@ -968,6 +971,9 @@ describe("the hook and the permission callback agree on every protected write (#
       spawnSync("bash", ["-c", command], { cwd: root, timeout: 5000, stdio: "ignore", env: { ...process.env, HOME: root, RSYNC_RSH: "false", GIT_SSH_COMMAND: "false", npm_config_offline: "true" } });
       const after = protectedState(root);
       if (after !== before) changed.push(command);
+      // Each probe's tree is removed before the next runs: on macOS `cp -r .. docs` copies the folder into
+      // itself until the names are too long (BSD cp has no into-itself check), and removeDir flattens that.
+      removeDir(root);
     }
     expect(changed).toEqual([]);
   });

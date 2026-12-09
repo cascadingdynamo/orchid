@@ -11,6 +11,7 @@ import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { LineDisk, STEADY, type DiskView } from "./line-disk.js";
 import { pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
+import { remoteWords } from "./remote.js";
 import { programHardLinks, programWrites, WRITER_NAMES, type Arg, type Written } from "./writes.js";
 
 /**
@@ -896,7 +897,10 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   // The one table of what a program writes (src/authority/writes.ts), shared with the callback's read-only check.
   const writes = programWrites(name, argWords);
   if (typeof writes === "string") return writes;
+  // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
+  const remote = remoteWords(name, argWords);
   for (const written of writes) {
+    if (remote.has(written.text) || (written.lands && remote.has(written.lands.target.text))) continue;
     // A move is written whole where what it moves may be a folder (writes.ts treeIf).
     const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;
     if (file.unlessFolder && folderNow(file, at.dir, scope) === true) continue;

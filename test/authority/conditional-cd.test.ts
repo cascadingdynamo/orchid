@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, judgeBash, pathHitInCommand, type PermissionContext } from "../../src/supervisor/permissions.js";
-import { tempDir } from "../helpers.js";
+import { shq, tempDir } from "../helpers.js";
 
 /**
  * #226 round 10, class 1 of #317: where a command runs after a `cd`. The rule, written once
@@ -123,7 +123,7 @@ describe("restricted mode reads a bare cd like any other mode (#226 round 10)", 
       } else expect(npm, who).toEqual({ allow: true });
     }
     // A command that names CDPATH may still set it.
-    expect(pathHitInCommand(`CDPATH=${at} cd src && cat x.ts`, at, nothing)?.what).toMatch(/cannot follow/);
+    expect(pathHitInCommand(`CDPATH=${shq(at)} cd src && cat x.ts`, at, nothing)?.what).toMatch(/cannot follow/);
   });
 });
 

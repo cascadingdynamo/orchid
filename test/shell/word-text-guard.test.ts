@@ -57,6 +57,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/options.ts", holds: 'if (a.startsWith("-") && a.length > 1)', why: "as above" },
   { file: "shell/options.ts", holds: 'rest.startsWith("=")', why: "the value part of an option whose name is fixed" },
   { file: "supervisor/permissions.ts", holds: 'o.value?.startsWith("=")', why: "an option's value; its own judging expands it as a path" },
+  { file: "authority/remote.ts", holds: 'o.value?.startsWith("=")', why: "an option's value, read for whether it names another host; as a path it is judged as written (the callback) or as a write (the hook)" },
   {
     file: "supervisor/permissions.ts",
     holds: 'target.startsWith("~/")',
@@ -185,7 +186,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/options.ts", "const list = could.some((c) => c === \"--include\" || c === \"--exclude\") &"],
     ["shell/options.ts", "if (a === \"--\") {"],
     ["shell/options.ts", "const negated = table.twoLetter === true && a[j] === \"-\";"],
-    ["supervisor/permissions.ts", "(could.includes(\"-f\") || could.includes(\"--file\")) && value !== undefine"],
+    ["authority/remote.ts", "(could.includes(\"-f\") || could.includes(\"--file\")) && value !== undefined && REMOTE.test(value)"],
     ["supervisor/permissions.ts", "return recurses(args, GIT_WHOLE) || sub === \"grep\" || sub === \"diff\" || "],
     ["supervisor/permissions.ts", "valueProblem: (could, value) => (could.includes(\"-f\") || could.includes("],
     ["supervisor/permissions.ts", "!read.options.some((o) => o.expands || o.could.some((c) => c === \"-t\" ||"],

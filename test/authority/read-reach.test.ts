@@ -6,7 +6,7 @@ import { credentialPath } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission, pathInCommand, recursiveReader, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { readOnlyProblem } from "../../src/supervisor/readonly.js";
-import { shellWords, tempDir } from "../helpers.js";
+import { bashPath, shellWords, tempDir } from "../helpers.js";
 import { globEscape } from "../../src/shell/glob.js";
 
 /**
@@ -141,7 +141,7 @@ describe("a bare file name after cd is a path (#226 round 5)", () => {
   it("judges a value attached to a short option, and an option's value after =", () => {
     const place = worktree();
     const up = path.relative(place, home).split(path.sep).join("/");
-    for (const command of [`grep -f${home}/.netrc a.md`, `grep -f${up}/.netrc a.md`, `grep -nf${up}/.ssh/id_rsa a.md`, `grep --file=${up}/.netrc a.md`, `sort -k1 -T${home}/.ssh a.md`]) {
+    for (const command of [`grep -f${bashPath(home)}/.netrc a.md`, `grep -f${up}/.netrc a.md`, `grep -nf${up}/.ssh/id_rsa a.md`, `grep --file=${up}/.netrc a.md`, `sort -k1 -T${bashPath(home)}/.ssh a.md`]) {
       expect(pathInCommand(command, place, judge), command).toBeDefined();
     }
     for (const command of [`grep -f${up}/.netrc a.md`, `grep --file=${up}/.netrc a.md`]) expectDenied(command, place);

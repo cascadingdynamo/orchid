@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
@@ -82,7 +82,39 @@ export function tempDir(prefix = TEMP_PREFIX): string {
  */
 export function removeDir(dir: string): void {
   closeDatabasesUnder(dir);
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw e;
+    // A tree deeper than a path may be long (a probe's `cp -r .. docs` on macOS copies the folder into
+    // itself until the names are too long): hoisted flat, then removed.
+    flatten(dir);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+/** Every folder under `dir` moved up to `dir` itself, one level at a time, so no path is longer than `dir/<name>/<name>`. */
+export function flatten(dir: string): void {
+  const todo = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  for (let k = 0, n = 0; k < todo.length; k++) {
+    const at = path.join(dir, todo[k]!);
+    for (const e of readdirSync(at, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const name = `~flat${n++}`;
+      renameSync(path.join(at, e.name), path.join(dir, name));
+      todo.push(name);
+    }
+  }
+}
+
+/**
+ * `p` as one quoted word in a bash command line, whatever it holds: a test's temp folder on Windows
+ * (`C:\Users\...`), one with a space, a quote. Bash reads an unquoted `\` as an escape (Git Bash turns
+ * `C:\Users` into `C:Users`, a drive-relative path), so a path a test puts into a command goes through
+ * this or bashPath (round 20, #317 class 4; test/env/command-paths.test.ts guards it).
+ */
+export function shq(p: string): string {
+  return `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
 /**

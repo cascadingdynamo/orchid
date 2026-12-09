@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LineDisk, STEADY } from "../../src/authority/line-disk.js";
 import { spellings } from "../../src/authority/real-path.js";
-import { tempDir } from "../helpers.js";
+import { shq, tempDir } from "../helpers.js";
 
 /**
  * Guard (#317 class 1, #226 round 19): every question about what a line does to a path (disturbed,
@@ -54,7 +54,7 @@ describe("one entry point for every link question (#317 class 1, round 19)", () 
   it("asks every question of every spelling: a link on disk to a name the line makes", () => {
     const dir = tempDir();
     symlinkSync("r", path.join(dir, "rr"));
-    const view = new LineDisk(`ln -s .claude r && cp a ${dir}/rr/x`, dir).any();
+    const view = new LineDisk(`ln -s .claude r && cp a ${shq(dir)}/rr/x`, dir).any();
     const at = view.at(path.join(dir, "rr", "settings.json"));
     expect(at.linked).toBe(true);
     expect(at.relinked).toBe(true);

@@ -6,7 +6,7 @@ import { credentialPath } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, pathHitInCommand, pathInCommand, type PermissionContext } from "../../src/supervisor/permissions.js";
 import { mayFollowLinks, namesFromList, unallowedOption } from "../../src/shell/options.js";
-import { tempDir } from "../helpers.js";
+import { shq, tempDir } from "../helpers.js";
 
 /**
  * #226 round 9: where a program's grammar is irregular or differs by platform, Orchid refuses the
@@ -199,7 +199,7 @@ describe("rsync's popt `=` after a short option (#226 round 9)", () => {
     const place = linkedPlace();
     expectRefused("rsync -av -f=merge\\ x src/ d/", place, /merge/);
     expectRefused("rsync -av -f=:\\ x src/ d/", place);
-    expect(pathInCommand(`rsync -a -T=${path.join(home, ".ssh")} src/ d/`, place, judge)).toBeDefined();
+    expect(pathInCommand(`rsync -a -T=${shq(path.join(home, ".ssh"))} src/ d/`, place, judge)).toBeDefined();
   });
 });
 
@@ -232,9 +232,9 @@ describe("a cd that may fail leaves the folder unknown (#226 round 9)", () => {
     expect(pathHitInCommand("cd src && cat x.ts", place, nothing)).toBeUndefined();
     // A caller that asks, or a command that names it.
     expect(pathHitInCommand("cd src && cat x.ts", place, nothing, { cdpath: true })?.what).toMatch(/cannot follow/);
-    expect(pathHitInCommand(`CDPATH=${home} cd .ssh && cat id_rsa`, place, nothing)?.what).toMatch(/cannot follow/);
+    expect(pathHitInCommand(`CDPATH=${shq(home)} cd .ssh && cat id_rsa`, place, nothing)?.what).toMatch(/cannot follow/);
     // CDPATH is not searched for ./, ../, / or . and ..
-    for (const command of ["cd ./src && cat x.ts", "cd ../ && cat x", `cd ${place} && cat a`, "cd . && cat a"]) {
+    for (const command of ["cd ./src && cat x.ts", "cd ../ && cat x", `cd ${shq(place)} && cat a`, "cd . && cat a"]) {
       expect(pathHitInCommand(command, place, nothing, { cdpath: true }), command).toBeUndefined();
     }
     // Round 10: restricted mode reads it like any other mode.

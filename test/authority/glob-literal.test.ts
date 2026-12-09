@@ -9,7 +9,7 @@ import { componentRegex, DIR_CAP, globEscape, globMatches, globUnescape, LIT, MA
 import { mayHave, normalizeArgs, optionTable, readOptions, surelyHas } from "../../src/shell/options.js";
 import { parseShell, type Command } from "../../src/shell/shell.js";
 import { UNKNOWN, windowsPath, workingDirs } from "../../src/shell/walk.js";
-import { tempDir } from "../helpers.js";
+import { bashPath, tempDir } from "../helpers.js";
 
 /**
  * #226 round 7: brackets never build a regex that can throw or match less than bash; a word's
@@ -186,7 +186,7 @@ describe.skipIf(!posix)("git reading its whole work tree (#226 round 7)", () => 
   const config: OrchidConfig = { ...DEFAULT_CONFIG, orchestratorBash: ["git"], workerBash: ["git"] };
   it("judges every folder git runs in or is moved to by everything under it with --untracked, --no-exclude-standard, grep, diff or --work-tree", () => {
     const place = oddPlace();
-    const toHome = path.relative(place, home);
+    const toHome = bashPath(path.relative(place, home));
     for (const command of [
       `git --work-tree=${toHome} grep --untracked -h . -- :/`,
       "git -C homelink grep --untracked SECRET",

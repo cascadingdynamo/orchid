@@ -568,3 +568,16 @@ around every link maker (ln -s, ln, cp -s, -P, -a, -d, mv, rsync -l, -a).
 **A flake, by class.** The test that refuses every W probe in both checkers ran all of them in one
 test, serially; each round added probes, and under the full suite it passed its time limit. It runs
 in slices of 25 now, as the agreement test does, so its time no longer grows with the probe count.
+
+**Host-dependent answers (#317 class 4, round 20 CI).** On Windows, the hook read an rsync or tar
+word naming another host (`host:/x`, `host:o.tar`) as a local file with a `:` in its name and refused
+it as an alternate data stream. On Linux and macOS it read the same word as a plain file name and
+passed it, leaving the refusal (or, in restricted mode, the owner's question) to the callback.
+remote.ts is now the one reading of such words for both checkers. The hook leaves them to the
+callback on every host, so every host refuses them for the same reason. Words that start with a
+drive letter, tar's archive with --force-local, and a word that is an option's value in any reading
+are still judged as paths. A made
+link's relative target is split only at this host's separators (on Linux `..\x` is one name). The
+other Windows failures were tests writing a temp path raw into a bash command, where bash reads `\`
+as an escape. test/helpers.ts `shq` quotes such paths, and test/env/command-paths.test.ts fails on any
+that is left raw.

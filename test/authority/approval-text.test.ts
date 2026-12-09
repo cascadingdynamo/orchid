@@ -102,7 +102,10 @@ describe("the owner's approval question reads as plain sentences for every kind 
 
   it("asks about a tar archive in the words the owner was promised, with a true risk for each mode (round 12)", () => {
     const unseen = all.find((a) => a.kind === "unseen" && a.command === "tar -xf o.tar")!;
-    expect(unseen.risk).toMatch(/^may copy files from anywhere on this computer, such as your SSH keys, into \/\S+, where the agent can read them$/);
+    // Into the folder it runs in, an absolute path on this host (`/tmp/...`, `C:\\Users\\...`).
+    const into = /^may copy files from anywhere on this computer, such as your SSH keys, into (\S+), where the agent can read them$/.exec(unseen.risk)?.[1];
+    expect(into, unseen.risk).toBeDefined();
+    expect(path.isAbsolute(into!), into).toBe(true);
     expect(unseen.what).toBe("unpacks an archive; on macOS and Windows, tar can treat a crafted archive as a list of files to copy");
     expect(unseen.why).toBe("Orchid can't see what the archive contains. Allow it only if you know where the archive came from.");
     // Listing and appending copy nothing from a crafted archive (checked with bsdtar 3.8.8): no copy risk.
