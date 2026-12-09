@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
+import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { GIT_LINE } from "../text/lines.js";
 export const realShell = {
@@ -25,7 +26,7 @@ export function orchidHome(env = process.env) {
     return path.dirname(defaultJobsDbPath(env));
 }
 export function updateStateFile(env = process.env) {
-    return path.join(orchidHome(env), "update.json");
+    return path.join(orchidHome(env), BESIDE_JOBS_DB.update);
 }
 export function readUpdateState(env = process.env) {
     const file = updateStateFile(env);
@@ -182,7 +183,7 @@ export function describePlan(plan) {
 }
 /** The daemon's keeper, if one is running: { pid } in daemon.json, checked for life. */
 export function runningKeeper(env = process.env, alive = isAlive) {
-    const file = path.join(orchidHome(env), "daemon.json");
+    const file = path.join(orchidHome(env), BESIDE_JOBS_DB.daemon);
     if (!existsSync(file))
         return undefined;
     try {
@@ -195,7 +196,7 @@ export function runningKeeper(env = process.env, alive = isAlive) {
 }
 export function writeKeeperPid(pid, env = process.env) {
     mkdirSync(orchidHome(env), { recursive: true });
-    writeFileSync(path.join(orchidHome(env), "daemon.json"), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
+    writeFileSync(path.join(orchidHome(env), BESIDE_JOBS_DB.daemon), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
 }
 function isAlive(pid) {
     try {
@@ -265,7 +266,7 @@ export function planInstallUpdate(shell, root, ref) {
     const upToDate = SEMVER.test(current) && SEMVER.test(ref) && compareTags(current, ref) >= 0;
     return { kind: "npm", tag: ref, root, from: current, to: ref, ref, commits: [], files: [], upToDate, schemaChanged: false, pluginOnly: false };
 }
-const checkFile = (env) => path.join(orchidHome(env), "update-check.json");
+const checkFile = (env) => path.join(orchidHome(env), BESIDE_JOBS_DB.updateCheck);
 export function readUpdateCheck(env = process.env) {
     try {
         return JSON.parse(readFileSync(checkFile(env), "utf8"));

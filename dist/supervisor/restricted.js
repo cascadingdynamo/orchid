@@ -4,6 +4,7 @@ import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
 import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
@@ -15,7 +16,7 @@ import { GIT_LINE } from "../text/lines.js";
  * none of them is ever allowed ahead of time: each run asks, and agentSandbox.restricted.allow may
  * not name one.
  */
-const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace|find)$/;
+const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|cargo|go|rustc|gcc|cc|clang|g\+\+|javac|java|dotnet|pytest|py\.test|tox|nox|hatch|poetry|pipenv|uv|uvx|gradle|gradlew|mvn|mvnw|ant|rake|bundle|rails|rspec|composer|phpunit|deno|turbo|nx|lerna|vitest|jest|mocha|ava|tap|playwright|cypress|eslint|prettier|biome|tsc|tsx|ts-node|esbuild|vite|webpack|rollup|parcel|babel|ruff|mypy|pyright|flake8|pylint|black|isort|cmake|ninja|meson|bazel|bazelisk|scons|node|nodejs|python|python2|python3|ruby|perl|php|lua|Rscript|julia|bash|sh|zsh|dash|fish|ksh|pwsh|powershell|xargs|env|nohup|watch|time|timeout|nice|strace|ltrace)$/;
 /**
  * A program named by a path, not found on PATH: `/` or `\` in it, or a drive (`C:\x`, `C:x`).
  * commandName() folds such a word to its basename, so `sub\cat.exe` or `C:\x\git.exe` would
@@ -23,13 +24,17 @@ const RUNNERS = /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|corepack|make|gmake|just|carg
  */
 const namesPath = (prog) => /[\\/]|^[A-Za-z]:/.test(prog);
 /** Whether the command's program executes project code (see RUNNERS); `words` are one simple command. */
-export function runsProjectCode(words) {
+export function runsProjectCode(words, sources) {
     const prog = words[0] ?? "";
     if (namesPath(prog))
         return true;
     const name = commandName(prog).replace(/\.ps1$/, "");
     if (/^python[0-9.]*$/.test(name))
         return true;
+    // find runs a program only through the primaries its read-only check refuses (-exec, -execdir,
+    // -ok, -okdir): a find that check passes runs nothing (#226 round 6); any other find is a runner.
+    if (name === "find")
+        return readOnlyProblem(["find", ...words.slice(1)], sources) !== undefined;
     return RUNNERS.test(name);
 }
 /** Why an agentSandbox.restricted.allow entry may not be listed, or undefined. */
@@ -151,7 +156,7 @@ function risk(words, place) {
     if (INSTALLS.test(text))
         return { what: "installs or runs packages from the registry", risk: "downloads code and may run its install scripts, outside any sandbox", recommend: "Deny", why: "Package install scripts run as you with no sandbox." };
     if (INLINE.test(text))
-        return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid cannot read what it does", recommend: "Deny", why: "Inline code can do anything as you; Orchid cannot tell what it does." };
+        return { what: "runs a program written inline in the command", risk: "can do anything your user can, and Orchid can't read what it does", recommend: "Deny", why: "Code written into the command runs as you, and nothing reviews it first." };
     if (NETWORK.test(text))
         return { what: "reaches the network", risk: "can send or fetch data, outside any sandbox", recommend: "Deny", why: "Without the sandbox nothing limits where it connects or what it sends." };
     if (runsProjectCode(words))
@@ -159,13 +164,32 @@ function risk(words, place) {
     if (/^git /.test(text)) {
         const programs = gitRunsPrograms(place);
         if (programs.length)
-            return { what: "runs git in a repository that names programs for git to run", risk: `git here runs ${programs.slice(0, 3).join(", ")}${programs.length > 3 ? ", ..." : ""}, which the agent can write, as you`, recommend: "Deny", why: "The repository's own config or hooks would run a program as you with no sandbox." };
+            return { what: "runs git in a repository that names programs for git to run", risk: `makes git run ${programs.slice(0, 3).join(", ")}${programs.length > 3 ? ", ..." : ""}, which the agent can change, as you and with no sandbox`, recommend: "Deny", why: "The repository's own config or hooks would run a program as you with no sandbox." };
         if (/^git (add|commit|switch|checkout -b|branch [^-]|stash( push)?$|merge|rebase --continue|restore --staged)\b/.test(text))
             return { what: "runs git with an effect beyond reading", risk: "changes the agent's own repository, outside any sandbox", recommend: "Allow", why: "Ordinary git work in the agent's own place, with no hooks or programs configured; destructive git asks separately." };
         return { what: "runs git with an effect beyond reading", risk: "changes the repository, outside any sandbox", recommend: "Deny", why: "Not an everyday git step; check what it changes first." };
     }
-    return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: "Without the sandbox it runs with everything your user can reach." };
+    const name = commandName(words[0] ?? "");
+    const does = Object.hasOwn(PROGRAM_DOES, name) ? `\`${name}\` ${PROGRAM_DOES[name]}` : `Orchid doesn't know what \`${name}\` does`;
+    return { what: "runs a program that is not on the read-only list", risk: "runs outside any sandbox, with everything your user can reach", recommend: "Deny", why: `${does}, and without the sandbox nothing keeps it inside ${place}.` };
 }
+/** What a common program does, for the owner's question about one restricted mode asks for (round 12): the reason, not the risk again. */
+const PROGRAM_DOES = {
+    cp: "copies files and folders, and can overwrite any file your user can write",
+    mv: "moves and renames files, and can overwrite any file your user can write",
+    rsync: "copies folders, and can delete files where it copies to",
+    ln: "makes links, which can point anywhere on this computer",
+    mkdir: "makes folders",
+    touch: "makes empty files or changes their dates",
+    tar: "packs and unpacks archives, and can read or write any file your user can",
+    zip: "packs files into an archive, and can read any file your user can",
+    unzip: "unpacks an archive, and can write any file your user can",
+    tree: "lists folders",
+    chmod: "changes who may read, write or run files",
+    tee: "writes what it is given to files",
+    curl: "fetches and sends data over the network",
+    make: "runs the commands in a Makefile, which the agent can change",
+};
 /** Whether `p` is in `dir`, links followed (`link/..` as the OS walks it); unresolvable is in nothing. */
 const within = (dir, p) => {
     const top = tryReal(dir);
@@ -218,8 +242,14 @@ export function restrictedTier(command, scope) {
     let never;
     let asks;
     const setsEnv = lineSetsEnv(command, scope.cwd);
-    walkCommands(command, scope.cwd, (words, at) => {
+    walkCommands(command, scope.cwd, (words, at, _depth, _dynamic, _patterns, sources) => {
         const name = commandName(words[0] ?? "");
+        // A word bash may still rewrite (round 11): the checks below read words as written, so a git
+        // read or a writer's target is judged only when bash leaves every word as it is.
+        const rewritten = words.findIndex((w, k) => k > 0 && mayExpand(sources[k] ?? w));
+        if (WRITERS.has(name) && rewritten > 0 && mayStartWith(sources[rewritten] ?? words[rewritten], "-")) {
+            never ??= `\`${words[rewritten]}\` may become an option once bash expands it, so Orchid cannot tell where ${name} writes. Write ./${words[rewritten]} instead of ${words[rewritten]}`;
+        }
         if (WRITERS.has(name)) {
             const ops = words.slice(1).filter((w) => !w.startsWith("-"));
             const t = words.findIndex((w) => w === "-t" || w.startsWith("--target-directory"));
@@ -235,14 +265,14 @@ export function restrictedTier(command, scope) {
         if (words[0] === "cd")
             return undefined;
         // Git reads too run what the repository's config names (fsmonitor, textconv, a pager).
-        if (gitReads(words) && !gitRunsPrograms(scope.place).length)
+        if (rewritten < 0 && gitReads(words) && !gitRunsPrograms(scope.place).length)
             return undefined;
-        if (name !== "git" && !runsProjectCode(words) && readOnlyProblem(words) === undefined)
+        if (name !== "git" && !runsProjectCode(words, sources) && readOnlyProblem(words, sources) === undefined)
             return undefined;
         asks ??= risk(words, scope.place);
         return undefined;
     }, () => {
-        asks ??= { what: "is shell Orchid cannot read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid cannot tell what it does." };
+        asks ??= { what: "uses shell syntax Orchid can't read", risk: "may do anything, and runs outside any sandbox", recommend: "Deny", why: "Orchid can't tell what it does." };
         return true;
     }, 0, (r, at) => {
         const fd = /^\d+$|^-$/.test(r.target.text) && r.op.includes("&");

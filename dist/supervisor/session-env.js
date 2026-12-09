@@ -15,6 +15,14 @@ export function sessionEnv(input) {
         // Agents' own package caches (src/authority/sandbox.ts).
         ...input.planEnv,
         ...input.extra,
+        // CDPATH would send a bare `cd src` to any folder it lists, where Orchid's checks cannot follow
+        // (#226 rounds 9 and 10, src/shell/walk.ts Where.cdpath). POSIXLY_CORRECT makes GNU programs stop
+        // reading options at the first operand, so `grep foo a.md -e ~/.netrc` reads ~/.netrc as a file
+        // (round 11), where the read-only checks read GNU's own order. Every session, the orchestrator's
+        // and each worker's, restricted ones too, starts without both, after the supervisor's extra
+        // environment so nothing puts them back: test/supervisor/session-env-cdpath.test.ts checks it.
+        CDPATH: undefined,
+        POSIXLY_CORRECT: undefined,
         // Only the daemon names a session's socket, and only its own (src/daemon/rpc.ts).
         [SOCKET_VAR]: id.socket,
         ORCHID_ROLE: id.role,

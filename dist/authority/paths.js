@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath } from "./real-path.js";
 import { toLf } from "../text/lines.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
@@ -10,8 +11,19 @@ export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
  */
 /** Files no agent edits in the main checkout. */
 export const PROTECTED_FILES = ["orchid.config.json", ".claude/settings.json", ".claude/settings.local.json"];
-/** Settings files match by name anywhere (`.claude/settings*.json`), in any checkout. */
-const SETTINGS = /(^|\/)\.claude\/settings[^/]*\.json$/;
+/** The settings files' name, a pattern: `.claude/settings*.json` matches by name anywhere, in any checkout. */
+export const SETTINGS_NAME = "settings*.json";
+/** The settings rule, made from SETTINGS_NAME (round 13): a written glob is judged against the same pattern (PROTECTED_NAMES). */
+const SETTINGS = new RegExp(`(^|/)\\.claude/${SETTINGS_NAME.replace(".", "\\.").replace("*", "[^/]*")}$`);
+/** The ledger's name, a pattern: `orchid.db`, `orchid.db-wal` and the like. */
+const LEDGER_NAME = "orchid.db*";
+/**
+ * Every name a protected path below is made of (round 13), as a name pattern (`*` is any text): the
+ * folders the rules name, the settings and ledger patterns the rules are made from, and the files
+ * matched by name. A shell word bash may still rewrite is judged as each of these its pattern may
+ * meet (src/authority/bash.ts writtenProblem). A rule that names a new name adds it here.
+ */
+export const PROTECTED_NAMES = [".git", ".gitconfig", ".config", "git", ".claude", SETTINGS_NAME, ".orchid", LEDGER_NAME, "supervisor.json", "orchid.config.json", "ROADMAP.md"];
 /** The config keys only the owner changes, in any checkout (a worktree's config lands on main). */
 export const OWNER_CONFIG_KEYS = [
     "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
@@ -193,10 +205,15 @@ const segments = (rel) => rel.split("/");
  */
 export const foldName = (name) => pathKey(name);
 const foldPath = (rel) => pathKey(rel);
-/** The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the file system compares them. */
-function protectedHit(rel, kind, mainCheckout) {
+/**
+ * The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the
+ * file system compares them. `outside`: the path is in no checkout and no place of the project, so the
+ * project's own files matched by name (ROADMAP.md, orchid.config.json: the `partial` rules) are not
+ * it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
+ */
+function protectedHit(rel, kind, mainCheckout, outside = false) {
     const folded = foldPath(rel);
-    return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+    return PROTECTED.find((p) => !(outside && p.partial) && p.match(folded, kind, mainCheckout));
 }
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
 const isTop = (rel, name) => foldPath(rel) === foldName(name);
@@ -233,7 +250,11 @@ function deviceProblem(file) {
         ? `${name} is a Windows device name (CON, NUL, COM1 ...), which reaches a device rather than a file; write to /dev/null or name the file otherwise.`
         : undefined;
 }
-/** A path relative to the main checkout or the worktree, or as written when it is in neither. */
+/**
+ * A path relative to the main checkout or the worktree; else relative to another place of the project
+ * (a stream's worktree or clone, src/authority/places.ts); else as written, `outside` all of them.
+ * The places are asked only for a path in neither tree.
+ */
 function relativeTo(file, root, worktree) {
     const inTree = worktree ? inside(worktree, file) : undefined;
     if (inTree !== undefined)
@@ -241,7 +262,12 @@ function relativeTo(file, root, worktree) {
     const inRoot = inside(root, file);
     if (inRoot !== undefined)
         return { rel: inRoot, mainCheckout: true };
-    return { rel: file.split(path.sep).join("/"), mainCheckout: false };
+    for (const place of projectPlaces(root)) {
+        const rel = inside(place, file);
+        if (rel !== undefined)
+            return { rel, mainCheckout: false };
+    }
+    return { rel: file.split(path.sep).join("/"), mainCheckout: false, outside: true };
 }
 /**
  * Why an agent's shell may not write `file`, or undefined. A shell write's result cannot be read
@@ -267,8 +293,8 @@ function shellWriteProblemIn(file, scope) {
     const device = deviceProblem(file);
     if (device)
         return device;
-    const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-    const hit = protectedHit(rel, scope.kind, mainCheckout);
+    const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
+    const hit = protectedHit(rel, scope.kind, mainCheckout, outside);
     return hit ? hit.why(rel) : undefined;
 }
 /**
