@@ -82,9 +82,13 @@ function redirectProblem(r, scope, cwd, disk) {
     if (!WRITES.has(r.op) || DEVICES.has(target))
         return undefined;
     const file = resolveTarget(target, cwd);
-    // Where a command of the line may change the links on the way, they are no proof: inside as written too (round 15).
-    if (scope.worktree && file && writesInside(scope.worktree, file) && (!disk.relinked(file) || namedInside(scope.worktree, file)))
+    // Where a command of the line may change the links on the way, they are no proof: inside as every spelling is written too
+    // (round 15, round 19); at or under a link the line makes, nowhere Orchid can tell (as the hook refuses it).
+    const line = file ? disk.at(file) : undefined;
+    if (scope.worktree && file && line && !line.linked && writesInside(scope.worktree, file) && (!line.relinked || line.spellings.every((s) => namedInside(scope.worktree, s))))
         return undefined;
+    if (scope.worktree && line?.linked)
+        return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
         ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
@@ -499,15 +503,16 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             // A glob another command of the line may change the matches of is judged by its pattern (round 15).
             if ("paths" in expanded && hasGlob(w)) {
                 const pattern = expandWord(dir, w, { match: false });
-                if ("paths" in pattern && pattern.paths.some((p) => view.disturbed(globBase(p))))
+                if ("paths" in pattern && pattern.paths.some((p) => view.at(globBase(p)).disturbed))
                     expanded = pattern;
             }
             // A link another command of the line may make there leads where Orchid can't see before it is made.
             // A link ln makes with its target written out is judged where it leads, as well as as written (round 16:
             // `ln -s dist d && ls d`); one Orchid can't follow, or one that leads through another such link, is refused.
             if ("paths" in expanded) {
-                const ways = expanded.paths.map((p) => view.through(globBase(p), hasGlob(p)));
-                const lost = expanded.paths.some((p, i) => ways[i].length > 0 && (hasGlob(p) || ways[i].some((w) => w === undefined || view.through(w.path, w.whole).length > 0)));
+                // Asked of every spelling of the path (round 19): `rr/x` with `rr -> r` on disk goes through a link the line makes at r.
+                const ways = expanded.paths.map((p) => view.at(globBase(p), hasGlob(p)).through);
+                const lost = expanded.paths.some((p, i) => ways[i].length > 0 && (hasGlob(p) || ways[i].some((w) => w === undefined || view.at(w.path, w.whole).linked)));
                 if (lost) {
                     found(`${shown} (another command on this line may make a link there, which may lead anywhere)`, "reach", `\`${shown}\` may go through a link another command on this line makes, which Orchid can't follow before it is there, so it may reach the owner's credentials. Run the command that makes the link on a line of its own first.`);
                     continue;

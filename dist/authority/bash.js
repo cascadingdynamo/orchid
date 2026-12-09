@@ -97,8 +97,9 @@ function holdsProtected(word, dir, scope) {
     const at = tryReal(p);
     if (at === undefined)
         return true;
-    // Where another command of the line may change the links on it, also as written (line-disk.ts).
-    const places = disk(scope).relinked(p) ? [at, path.resolve(p)] : [at];
+    // Where another command of the line may change the links on it, also as each spelling is written (line-disk.ts).
+    const line = disk(scope).at(p);
+    const places = line.relinked ? [at, ...line.spellings.map((s) => path.resolve(s))] : [at];
     return [scope.root, scope.worktree].some((top) => {
         const tops = top ? [tryReal(top), path.resolve(top)] : [];
         return tops.some((t) => t !== undefined && places.some((a) => HELD.some((h) => {
@@ -135,13 +136,16 @@ function writeProblem(word, dir, scope, asTree = false) {
         // /proc/self/cwd and its kin: an irregular form, refused outright, never modelled (round 16).
         if (processPath(named, "write"))
             return processRefusal(word);
-        if (disk(scope).linkedAt(named, asTree))
+        const line = disk(scope).at(named, asTree);
+        if (line.linked)
             return `\`${word}\` may be a link another command on this line makes (or a path through one), which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
-        // Links are no proof of safety where another command may change them: judged as written too.
-        if (disk(scope).relinked(named)) {
-            const problem = writtenAsNamed(named, scope, asTree);
-            if (problem)
-                return problem;
+        // Links are no proof of safety where another command may change them: each spelling judged as written too.
+        if (line.relinked) {
+            for (const s of line.spellings) {
+                const problem = writtenAsNamed(s, scope, asTree);
+                if (problem)
+                    return problem;
+            }
         }
     }
     let file;
@@ -158,7 +162,7 @@ function writeProblem(word, dir, scope, asTree = false) {
         return direct;
     const settings = shellWriteProblem(path.join(file, SETTINGS_FILE), scope);
     // What a folder holds now is no proof where another command of the line may change it.
-    const steady = named === UNKNOWN || !disk(scope).relinked(named);
+    const steady = named === UNKNOWN || !disk(scope).at(named).relinked;
     if (settings || !path.isAbsolute(file) || (steady && !existsSync(file)))
         return settings;
     // A directory (`git checkout -- .`) restores everything under it, the protected files too.
@@ -789,7 +793,7 @@ function folderNow(word, dir, scope) {
     if (p === UNKNOWN)
         return undefined;
     // Another command on the line may make it a folder, or take one away, before this runs (round 15).
-    if (disk(scope).disturbed(p))
+    if (disk(scope).at(p).disturbed)
         return undefined;
     try {
         return statSync(p).isDirectory();
@@ -853,7 +857,7 @@ function globChanges(source, dir, scope) {
     const k = parts.findIndex((p) => mayExpand(p));
     const prefix = globUnescape(parts.slice(0, Math.max(k, 0)).join("/"));
     const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);
-    return base === UNKNOWN || disk(scope).disturbed(base);
+    return base === UNKNOWN || disk(scope).at(base).disturbed;
 }
 /**
  * The first argument of such a program that bash may turn into an option, or undefined. Up to a
