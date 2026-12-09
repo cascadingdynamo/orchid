@@ -5,6 +5,7 @@ import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
 import { landReady } from "./streams/land.js";
+import { LAND_PASS_MS } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
@@ -707,7 +708,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       landing = false;
     }
   };
-  timers.push(everyTick("daemon landing", () => land(), 5 * 60_000, { live, onError: onError("daemon landing") }));
+  timers.push(everyTick("daemon landing", () => land(), LAND_PASS_MS, { live, onError: onError("daemon landing") }));
 
   // Branch upkeep, once a day where branches.cleanup is on.
   const tidy = async (now = Date.now()) => {
