@@ -101,6 +101,8 @@ export interface GateResult {
   patch?: Partial<Pick<Task, "plan_path" | "risk">>;
   /** Which gate refused: promote, plan, approval, order, deps, evidence or regression. Each can have its own enforcement mode. */
   gate?: GateName;
+  /** The fix for a warning raised from this result, where the gate's usual one (GATE_FIX) would mislead. */
+  fix?: string;
 }
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
@@ -213,7 +215,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
       }
       if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
-        return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps" };
+        return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps", fix: `set depends_on again (orchid task update ${task.id} --depends <ids>), then move it.` };
       }
       const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
       if (waiting.length) return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.`, gate: "deps" };
@@ -334,7 +336,7 @@ export function enforce(
   options: { force?: boolean; actor?: string; reason?: string; requireReason?: boolean; hookCommand?: string } = {},
 ): GateOutcome {
   const rule = result.gate ?? "gate";
-  const input: WarningInput | undefined = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
+  const input: WarningInput | undefined = result.ok ? undefined : { rule, task: task.id, message: result.reason ?? "", fix: result.fix ?? GATE_FIX[rule] ?? "see the message.", spot: stableSpot(result.reason ?? ""), move: to };
   settleWarnings(ledger, task.id, (w) => w.move === to, input && mode === "warn" ? [warningId(input)] : [], options.actor ?? "agent");
   if (result.ok || mode === "off" || !input) return { ...result, applied: true };
   const payload = { gate: result.gate ?? null, task: task.id, from: task.status, to, reason: result.reason };

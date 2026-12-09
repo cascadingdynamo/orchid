@@ -105,13 +105,20 @@ describe("status and list commands are linear in history (#248)", () => {
  * What the plan check allows: the context selection walks tasks_updated newest first and stops at
  * its LIMIT (src/ledger/context.ts), so that SCAN reads a bounded number of rows.
  */
-const BOUNDED_SCANS: { sql: string; detail: RegExp }[] = [{ sql: SELECTION_SQL, detail: /^SCAN tasks USING INDEX tasks_updated$/ }];
+const BOUNDED_SCANS: { sql: string; detail: RegExp }[] = [{ sql: SELECTION_SQL, detail: /^SCAN tasks USING INDEX tasks_updated$/ },
+  // `p` is the picked-ids CTE, whose parts are each bounded or indexed above.
+  { sql: SELECTION_SQL, detail: /^SCAN p$/ },
+];
 
-/** The plan lines of `sql` that read a whole table of history (tasks, events or agents). */
+/** The plan lines of `sql` that read a whole table, whatever its name or alias, unless the allowlist bounds them. */
 function fullScans(db: Database, sql: string): string[] {
-  if (!/^\s*(WITH|SELECT)\b/i.test(sql)) return [];
+  if (!/^\s*(WITH|SELECT|UPDATE|DELETE|INSERT|REPLACE)\b/i.test(sql)) return [];
   const details = (db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
-  return details.filter((d) => /^SCAN (tasks|events|agents)\b/.test(d) && !BOUNDED_SCANS.some((b) => b.sql === sql && b.detail.test(d)));
+  // A scan of something the query itself built (a named CTE, a subquery, a json_each) reads only what an
+  // inner, checked line already bounded. The streams table is one row per stream, not history.
+  const ctes = new Set([...sql.matchAll(/\b(\w+)\s+AS\s+(?:NOT\s+)?(?:MATERIALIZED\s+)?\(/gi)].map((m) => m[1]!.toLowerCase()));
+  const derived = (d: string) => /^SCAN (CONSTANT ROW|\(subquery-\d+\))/.test(d) || /^SCAN \w+ VIRTUAL TABLE/.test(d) || ctes.has(/^SCAN (\w+)/.exec(d)?.[1]?.toLowerCase() ?? "");
+  return details.filter((d) => /^SCAN\b/.test(d) && !derived(d) && !/^SCAN streams$/.test(d) && !BOUNDED_SCANS.some((b) => b.sql === sql && b.detail.test(d)));
 }
 
 describe("status, stream list and the dashboard read no table of history in full (#248)", () => {
@@ -149,6 +156,13 @@ describe("status, stream list and the dashboard read no table of history in full
     db.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, stream_id TEXT)");
     expect(fullScans(db, "SELECT * FROM tasks WHERE stream_id = ?")).toEqual(["SCAN tasks"]);
     expect(fullScans(db, "SELECT * FROM tasks WHERE id = ?")).toEqual([]);
+    // An alias, an UPDATE or DELETE, and any other table are covered.
+    expect(fullScans(db, "SELECT * FROM tasks AS t WHERE t.stream_id = ?")).toEqual(["SCAN t"]);
+    expect(fullScans(db, "UPDATE tasks SET stream_id = ? WHERE stream_id = ?")).toEqual(["SCAN tasks"]);
+    expect(fullScans(db, "DELETE FROM tasks WHERE stream_id = ?")).toEqual(["SCAN tasks"]);
+    db.exec("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)");
+    expect(fullScans(db, "SELECT * FROM kv WHERE key LIKE 'x%'")).toEqual(["SCAN kv"]);
+    expect(fullScans(db, "SELECT * FROM kv WHERE key >= ? AND key < ?")).toEqual([]);
     db.close();
   });
 });

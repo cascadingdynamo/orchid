@@ -83,7 +83,7 @@ export const goalPieceId = (name: string) => `goal/${goalKey(name)}`;
 export const taskPieceId = (task: string) => `task/${task}`;
 
 export function listPieces(ledger: Ledger): Piece[] {
-  const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'piece:%'").all() as { value: string }[];
+  const rows = ledger.settingsWithPrefix("piece:");
   return rows.map((r) => JSON.parse(r.value) as Piece).sort((a, b) => a.n - b.n);
 }
 

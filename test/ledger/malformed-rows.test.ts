@@ -18,9 +18,12 @@ describe("malformed JSON lists in a row (#299)", () => {
       expect(l.getTask("T2")!.depends_on).toEqual([UNREADABLE_DEPENDENCY]);
       expect(l.listTasks().find((t) => t.id === "T2")!.depends_on).toEqual([UNREADABLE_DEPENDENCY]);
       expect(contextTasks(l).tasks.map((t) => t.id)).toContain("T2");
-      // Read many times, logged once, naming the task and what was there.
+      // Reads write nothing; a flush logs once, naming the task and what was there.
+      expect(l.listEvents({ kind: "task.malformed" })).toHaveLength(0);
       l.getTask("T2");
       l.listTasks();
+      l.flushMalformed();
+      l.flushMalformed();
       const events = l.listEvents({ kind: "task.malformed" });
       expect(events).toHaveLength(1);
       expect(events[0]!.payload).toMatchObject({ task: "T2", field: "depends_on", value: "[T1" });
@@ -49,7 +52,43 @@ describe("malformed JSON lists in a row (#299)", () => {
       l.db.prepare("UPDATE streams SET owned_paths = 'src/a', depends_on = '[' WHERE id = 's1'").run();
       expect(l.getStream("s1")).toMatchObject({ owned_paths: [], depends_on: [UNREADABLE_DEPENDENCY] });
       expect(l.listStreams().map((s) => s.id)).toEqual(["s1"]);
+      l.flushMalformed();
       expect(l.listEvents({ kind: "stream.malformed" }).map((e) => e.payload.field).sort()).toEqual(["depends_on", "owned_paths"]);
+    } finally {
+      l.close();
+    }
+  });
+
+  it("a read inside a transaction that rolls back is not marked seen: the next flush still logs it", () => {
+    const l = new Ledger(":memory:");
+    try {
+      l.addTask({ id: "T1", title: "x" });
+      l.db.prepare("UPDATE tasks SET depends_on = '[' WHERE id = 'T1'").run();
+      expect(() =>
+        l.transaction(() => {
+          l.getTask("T1");
+          l.flushMalformed(); // inside a transaction: skipped, not marked
+          throw new Error("rolled back");
+        }),
+      ).toThrow("rolled back");
+      expect(l.listEvents({ kind: "task.malformed" })).toHaveLength(0);
+      l.getTask("T1");
+      l.flushMalformed();
+      expect(l.listEvents({ kind: "task.malformed" })).toHaveLength(1);
+    } finally {
+      l.close();
+    }
+  });
+
+  it("a stream's unreadable depends_on note names the commands that work", () => {
+    const l = new Ledger(":memory:");
+    try {
+      l.addStream({ id: "s1", lane: "fix" });
+      l.db.prepare("UPDATE streams SET depends_on = '[' WHERE id = 's1'").run();
+      l.getStream("s1");
+      const [note] = l.takeMalformedNotes();
+      expect(note).toContain("orchid stream update s1 --depends <streams>");
+      expect(note).toContain("orchid stream update s1 --status open");
     } finally {
       l.close();
     }
@@ -69,6 +108,8 @@ describe("malformed JSON lists in a row (#299)", () => {
     // The deps gate fires as for any unfinished dependency (its mode decides warn or refuse), naming the row.
     expect(err.join("\n")).toMatch(/\[deps\] T2's depends_on in the ledger can't be read/);
     expect(err.join("\n")).toMatch(/orchid task update T2 --depends/);
+    expect(err.join("\n")).not.toMatch(/finish the tasks it depends on first/);
+    expect(err.join("\n")).toMatch(/set depends_on again/);
   });
 
   it("orchid status tells the owner about each unreadable row once", async () => {

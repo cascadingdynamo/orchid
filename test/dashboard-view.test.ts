@@ -54,6 +54,15 @@ describe("dashboard project view", () => {
     ]);
   });
 
+  it("reading a row with an unreadable list writes nothing, so the dashboard stays read-only", () => {
+    const ledger = ledgerFor();
+    ledger.addTask({ id: "T1", title: "bad deps" });
+    ledger.db.prepare("UPDATE tasks SET depends_on = '[' WHERE id = 'T1'").run();
+    const before = ledger.db.prepare("SELECT COUNT(*) AS n FROM events").get();
+    projectView({ name: "orchid", ledger, config: DEFAULT_CONFIG, supervisor: sup() }, NOW);
+    expect(ledger.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual(before);
+  });
+
   it("puts a halted orchestrator in Waiting on you with its reason", () => {
     const halted: SupervisorLike = { state: "halted", haltReason: "Claude Code has no sandbox here.\nFix it.", status: () => ({ context: null, limit: null }) };
     const v = projectView({ name: "app", ledger: ledgerFor(), config: DEFAULT_CONFIG, supervisor: halted }, NOW);
