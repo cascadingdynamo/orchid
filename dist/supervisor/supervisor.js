@@ -1,5 +1,6 @@
 import { questionTaskId, reminderPings } from "../ledger/questions.js";
 import { everyTick, isClosedDbError } from "../db/ticks.js";
+import { sessionModel } from "../models/session.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
 import { credentialPaths, hiddenRead } from "../authority/sandbox.js";
@@ -599,6 +600,8 @@ export class Supervisor {
             claudeExecutable: this.options.claudeExecutable,
             // The orchestrator's plan is refreshed before its commands (refreshSandbox): judged against the current one.
             hooks: this.sessionHooks({ role: "orchestrator" }, () => this.sandboxPlan),
+            // The model for the orchestrator's role, recorded with why (src/models/, #256); unset, config.model as before.
+            model: sessionModel(project, config, { session: id, role: "orchestrator" }),
         }));
         this.session = session;
         this.sessionId = id;

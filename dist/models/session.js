@@ -1,6 +1,7 @@
 import { isBoundReviewer } from "../streams/blind-review.js";
 import { MODEL_ROLES } from "./config.js";
 import { criticalWork } from "./critical.js";
+import { lastVerified } from "../authority/real-base.js";
 import { BELOW_TOP, pickModel } from "./pick.js";
 import { recordDecline, recordRunning, recordSelection, topDeclined } from "./record.js";
 export function sessionModel(project, config, input) {
@@ -14,7 +15,7 @@ export function sessionModel(project, config, input) {
     // What makes work critical is read only when models are configured: unset changes nothing.
     const sel = pickModel(config, {
         role,
-        critical: config.models ? criticalWork({ root: project.paths.root, orchidDir: project.paths.dir, config, role, task, stream }) : undefined,
+        critical: config.models ? criticalWork({ root: project.paths.root, orchidDir: project.paths.dir, config, role, base: lastVerified(ledger), task, stream }) : undefined,
         declinedTop: config.models?.allowTop ? topDeclined(ledger, work) : undefined,
     });
     recordSelection(ledger, work, sel);

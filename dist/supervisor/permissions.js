@@ -20,6 +20,7 @@ import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
+import { spawnModelRefusal } from "../models/pick.js";
 /** Tools that read or plan and never need asking. */
 const ALWAYS = new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebSearch", "WebFetch"]);
 /**
@@ -1024,7 +1025,12 @@ export function decidePermission(tool, input, context, config) {
     }
     // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
     if (tool === "Agent" || tool === "Task") {
-        return worker ? { allow: false, reason: "Workers do not spawn their own subagents." } : { allow: true };
+        if (worker)
+            return { allow: false, reason: "Workers do not spawn their own subagents." };
+        // Project settings come from the session's folder and the project root (src/models/subagent.ts).
+        const dirs = [context.cwd, context.root].filter((d) => Boolean(d));
+        const refusal = spawnModelRefusal(config, tool, input, { dirs, env: context.env ?? process.env });
+        return refusal ? { allow: false, reason: refusal } : { allow: true };
     }
     if (tool === "Bash")
         return bashDecision(String(input.command ?? ""), context, config);

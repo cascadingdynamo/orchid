@@ -1,4 +1,6 @@
 import { apiStatusLines } from "../streams/spend.js";
+import { modelsLine } from "../models/label.js";
+import { modelsInUse } from "../models/record.js";
 import { isGateName, GATE_NAMES } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
@@ -397,7 +399,7 @@ export async function runCli(argv, deps) {
         const p = open();
         const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
         if (opts.json) {
-            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, reconcile: result ?? null });
+            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
             return;
         }
         const badge = modeBadge(p.ledger);
@@ -413,7 +415,8 @@ export async function runCli(argv, deps) {
         }) : [];
         // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
         const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
-        const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        const models = modelsLine(modelsInUse(p.ledger));
+        const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));

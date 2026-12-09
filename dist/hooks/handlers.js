@@ -33,6 +33,8 @@ import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
+import { settingsRefusal, spawnModelRefusal } from "../models/pick.js";
+import { envModelOverride } from "../models/subagent.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { hookAgent, hookCaller } from "./hook-agent.js";
 export { HOOK_EVENTS };
@@ -670,6 +672,16 @@ export function preToolUse(payload, ctx) {
             ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
             return deny(`Orchid: ${problem}`);
         }
+    }
+    // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
+    // Settings that would move a subagent off the orchestrator's model are read from the files, and,
+    // in a session Orchid started, from the environment Claude Code gives its hooks (settings applied).
+    const spawnInput = input;
+    const envOverride = ctx.config.models && (tool === "Agent" || tool === "Task") && ctx.env.ORCHID_SUPERVISED === "1" ? envModelOverride(ctx.env) : undefined;
+    const modelRefusal = spawnModelRefusal(ctx.config, tool, spawnInput, { dirs: [payload.cwd, ctx.project.paths.root].filter((d) => Boolean(d)), env: ctx.env }) ?? (envOverride ? settingsRefusal(envOverride) : undefined);
+    if (modelRefusal) {
+        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", ...(spawnInput.model !== undefined ? { model: String(spawnInput.model) } : {}), ...(envOverride ? { variable: envOverride } : {}) }, "hook");
+        return deny(modelRefusal);
     }
     // Under the supervisor, workers run in sessions of their own (#106): the orchestrator starts only
     // read-only subagents, and a worker's session none. canUseTool refuses the same; this holds it
