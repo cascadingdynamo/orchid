@@ -46,12 +46,19 @@ describe("every agent session starts without CDPATH or POSIXLY_CORRECT (#226 rou
     for (const { text } of files) {
       for (const m of text.matchAll(/export function (\w*[Ee]nv\w*)\s*\(/g)) builders.set(m[1]!, balanced(text, text.indexOf("{", m.index! + m[0].length)));
     }
+    // The env builder sessionStartOptions calls, when there is one.
+    const startFile = files.find((f) => /export function sessionStartOptions\s*\(/.test(f.text));
+    const startBody = startFile ? balanced(startFile.text, startFile.text.indexOf("{", startFile.text.search(/export function sessionStartOptions\s*\(/))) : "";
+    const starts_ = /\benv:\s*(\w+)\(/;
     let starts = 0;
     for (const { file, text } of files) {
       for (const m of text.matchAll(/\brunner\.start\(/g)) {
         starts++;
         const call = balanced(text, m.index! + m[0].length - 1);
-        const env = /\benv:\s*(\w+)\(/.exec(call);
+        // Since #317's one session builder (src/supervisor/session-start.ts), a start may hand its options
+        // to sessionStartOptions, whose env is built by the builder it names.
+        const viaStart = /\bsessionStartOptions\(/.test(call) ? starts_.exec(startBody) : null;
+        const env = /\benv:\s*(\w+)\(/.exec(call) ?? viaStart;
         const builder = env ? builders.get(env[1]!) : undefined;
         expect(REMOVES.test(call) || (builder !== undefined && REMOVES.test(builder)), `${file}: a session started without removing ${REMOVED.join(" and ")}`).toBe(true);
       }
