@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Task } from "./ledger.js";
 import { HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
@@ -56,7 +57,7 @@ export function namesRef(text: string, ref: string): boolean {
 
 /** The text under the roadmap heading that names `ref`, up to the next heading of the same or a higher level. */
 export function roadmapSection(roadmap: string, ref: string): string | undefined {
-  const lines = roadmap.split(/\r?\n/);
+  const lines = roadmap.split(LINE_BREAK);
   const want = plainHeading(ref);
   if (!want) return undefined;
   const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && namesRef(plainHeading(l), want));
@@ -75,7 +76,7 @@ export function roadmapSection(roadmap: string, ref: string): string | undefined
 /** Lines of the section that read like a done criterion or a test, for the test plan. */
 function testHints(section: string): string[] {
   return section
-    .split("\n")
+    .split(LINE_BREAK)
     .map((l) => l.replace(/^\s*[-*]\s*/, "").trim())
     .filter((l) => /\b(done when|done criterion|done:|tests?\b|verified|passes)\b/i.test(l))
     .slice(0, 5);
@@ -94,7 +95,7 @@ export function planFiles(plan: string): string[] {
   const end = rest.search(/^#{1,3}\s/m);
   const section = end < 0 ? rest : rest.slice(0, end);
   const out = new Set<string>();
-  for (const line of section.split("\n")) {
+  for (const line of section.split(LINE_BREAK)) {
     const ticked = [...line.matchAll(/`([^`\s]+)`/g)].map((t) => t[1]!);
     const bare = /^\s*[-*]\s+([\w.@*/-]+)/.exec(line)?.[1];
     for (const t of ticked.length ? ticked : bare ? [bare] : []) if (t.includes("/") || /\.\w{1,5}$/.test(t)) out.add(t);
@@ -105,7 +106,7 @@ export function planFiles(plan: string): string[] {
 /** What a task touches: its stream's paths and the files its plan names. */
 export function taskFiles(orchidDir: string, root: string, task: Task, owned: string[] = []): string[] {
   const plan = path.resolve(root, task.plan_path ?? planPath(orchidDir, task.id));
-  return [...owned, ...(existsSync(plan) ? planFiles(readFileSync(plan, "utf8")) : [])];
+  return [...owned, ...(existsSync(plan) ? planFiles(readText(plan)) : [])];
 }
 
 export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "normal"): string {
@@ -140,7 +141,7 @@ export function draftPlan(orchidDir: string, root: string, roadmapFile: string, 
   if (existsSync(file)) return { path: file, created: false };
   let roadmap: string | undefined;
   try {
-    roadmap = readFileSync(path.resolve(root, roadmapFile), "utf8");
+    roadmap = readText(path.resolve(root, roadmapFile));
   } catch {
     roadmap = undefined;
   }
@@ -155,7 +156,7 @@ export function draftPlan(orchidDir: string, root: string, roadmapFile: string, 
 
 /** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
 export function roadmapLeaves(roadmap: string): { heading: string; body: string }[] {
-  const lines = roadmap.split(/\r?\n/);
+  const lines = roadmap.split(LINE_BREAK);
   const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m);
   const out: { heading: string; body: string }[] = [];
   heads.forEach((h, k) => {
@@ -181,7 +182,7 @@ export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "
   const norm = plainHeading;
   return roadmapLeaves(roadmap)
     .filter((s) => !only || only.test(s.heading))
-    .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split("\n")[0] ?? ""))
+    .filter((s) => !DONE_MARK.test(s.heading) && !DONE_MARK.test(s.body.split(LINE_BREAK)[0] ?? ""))
     .filter((s) => {
       const h = norm(s.heading);
       return !refs.some((r) => namesRef(h, r) || namesRef(r, h));
@@ -193,7 +194,7 @@ export function roadmapGaps(roadmap: string, tasks: Pick<Task, "roadmap_ref" | "
 export function roadmapPhase(roadmap: string, ref: string): string | undefined {
   const want = plainHeading(ref);
   if (!want) return undefined;
-  const lines = roadmap.split(/\r?\n/);
+  const lines = roadmap.split(LINE_BREAK);
   let phase: string | undefined;
   for (const l of lines) {
     const h = /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l);

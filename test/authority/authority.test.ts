@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { actor, askerTag, editProblem, isReservedTag, OWNER, OWNER_ONLY, RESERVED_TAG_PREFIXES, requireOwner } from "../../src/authority/index.js";
+import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
 import { servesOf } from "../../src/direction/record.js";
 import { admitAgentTask } from "../../src/direction/serves.js";
@@ -227,6 +228,72 @@ describe("finding 6: one protected-paths list", () => {
     writeFileSync(path.join(wt, "ROADMAP.md"), "# R\n<!-- orchid:purpose (x) -->\n**Purpose:** A\n<!-- /orchid:purpose -->\n## M1\n");
     expect(w(path.join(wt, "ROADMAP.md"), { old_string: "**Purpose:** A", new_string: "**Purpose:** B" }, "Edit")).toMatch(/purpose section/);
     expect(w(path.join(wt, "ROADMAP.md"), { old_string: "## M1", new_string: "## M1\n### Parser" }, "Edit")).toBeUndefined();
+  });
+
+  // Claude Code's Edit matches an LF old_string in a CRLF file, so the check must read the edit
+  // that way too, and refuse an edit whose old_string it finds in neither form (#165 review).
+  it("checks an Edit of a CRLF orchid.config.json the way the Edit tool applies it", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-a");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (old_string: string, new_string: string) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: file, old_string, new_string }, root: repo, worktree: wt });
+    const multi = (edits: { old_string: string; new_string: string }[]) => editProblem({ kind: "worker", tool: "MultiEdit", input: { file_path: file, edits }, root: repo, worktree: wt });
+    writeFileSync(file, '{\r\n  "gates": {\r\n    "tests": true\r\n  },\r\n  "docs": []\r\n}\r\n');
+    expect(edit('"gates": {\n    "tests": true', '"gates": {\n    "tests": false')).toMatch(/owner's/);
+    expect(edit('"tests": true', '"tests": false')).toMatch(/owner's/);
+    expect(multi([{ old_string: '"docs": []', new_string: '"docs": ["a"]' }, { old_string: '"gates": {\n    "tests": true', new_string: '"gates": {\n    "tests": false' }])).toMatch(/owner's/);
+    expect(edit('  },\n  "docs": []', '  },\n  "docs": ["a"]')).toBeUndefined();
+    expect(edit('"docs": []', '"docs": ["a"]')).toBeUndefined();
+    expect(edit('"nothing": 1', '"nothing": 2')).toMatch(/can't find/);
+    writeFileSync(path.join(wt, "ROADMAP.md"), "# R\r\n<!-- orchid:purpose (x) -->\r\n**Purpose:** A\r\n<!-- /orchid:purpose -->\r\n## M1\r\n");
+    const road = (old_string: string, new_string: string) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: path.join(wt, "ROADMAP.md"), old_string, new_string }, root: repo, worktree: wt });
+    expect(road("-->\n**Purpose:** A", "-->\n**Purpose:** B")).toMatch(/purpose section/);
+    expect(road("## M1", "## M1\n### Parser")).toBeUndefined();
+  });
+
+  // Claude Code's Edit turns only CRLF into LF and keeps a lone CR (2.1.339), so an LF old_string can
+  // match one place in Claude's view and another with every ending in LF (#288 review, round 2).
+  it("checks an Edit where a lone CR moves the match: the purpose stays the owner's", () => {
+    const repo = tempRepo();
+    const file = path.join(repo, "ROADMAP.md");
+    const raw = `# Roadmap\r\nnotes: A\rB\r\n${PURPOSE_START} -->\r\nA\r\nB\r\n${PURPOSE_END}\r\n`;
+    writeFileSync(file, raw);
+    const input = { file_path: file, old_string: "A\nB", new_string: "A\nEVIL" };
+    for (const kind of ["orchestrator", "worker"] as const) expect(editProblem({ kind, tool: "Edit", input, root: repo }), kind).toMatch(/purpose|more than once/);
+    // What Claude's Edit would do: one match in its view, in the purpose.
+    const view = raw.replace(/\r\n/g, "\n");
+    expect(view.split(input.old_string).length - 1).toBe(1);
+    // Only a lone CR's own line: the purpose's lines are not in it, so the edit goes through.
+    expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "notes: A\rB", new_string: "notes: AB" }, root: repo })).toBeUndefined();
+    // Adding the lone CR in the first place is outside the purpose.
+    writeFileSync(file, `# Roadmap\r\nnotes: AB\r\n${PURPOSE_START} -->\r\nA\r\nB\r\n${PURPOSE_END}\r\n`);
+    expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: file, old_string: "notes: AB", new_string: "notes: A\rB" }, root: repo })).toBeUndefined();
+  });
+
+  it("checks an Edit where a lone CR moves the match: the config's owner keys stay the owner's", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-cr");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (input: Record<string, unknown>, tool = "Edit") => editProblem({ kind: "worker", tool, input: { file_path: file, ...input }, root: repo, worktree: wt });
+    // A lone CR is JSON white space: the nested maxStreams sits behind one.
+    writeFileSync(file, `{\r\n  "notes": {"x": 1,\r"maxStreams": 1},\r\n  "x": 1,\r\n"maxStreams": 1\r\n}\r\n`);
+    expect(edit({ old_string: `"x": 1,\n"maxStreams": 1`, new_string: `"x": 1,\n"maxStreams": 99` })).toMatch(/owner's|more than once/);
+    expect(edit({ old_string: `"x": 1,\n"maxStreams": 1`, new_string: `"x": 1,\n"maxStreams": 99`, replace_all: true })).toMatch(/owner's|different text/);
+    expect(edit({ edits: [{ old_string: `"notes"`, new_string: `"memo"` }, { old_string: `"x": 1,\n"maxStreams": 1`, new_string: `"x": 1,\n"maxStreams": 99` }] }, "MultiEdit")).toMatch(/owner's|more than once/);
+  });
+
+  it("refuses an Edit whose old_string is in a protected file more than once, and reads a config with a BOM", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "wt-twice");
+    const file = path.join(wt, "orchid.config.json");
+    const edit = (input: Record<string, unknown>) => editProblem({ kind: "worker", tool: "Edit", input: { file_path: file, ...input }, root: repo, worktree: wt });
+    writeFileSync(file, '{\n  "docs": [1],\n  "extra": [1]\n}\n');
+    expect(edit({ old_string: "[1]", new_string: "[2]" })).toMatch(/more than once/);
+    expect(edit({ old_string: "[1]", new_string: "[2]", replace_all: true })).toBeUndefined();
+    expect(edit({ old_string: '"docs": [1]', new_string: '"docs": [2]' })).toBeUndefined();
+    writeFileSync(file, '﻿{\n  "docs": [1],\n  "maxStreams": 2\n}\n');
+    expect(edit({ old_string: '"docs": [1]', new_string: '"docs": [2]' })).toBeUndefined();
+    expect(edit({ old_string: '"maxStreams": 2', new_string: '"maxStreams": 9' })).toMatch(/owner's/);
   });
 
   it("keeps the orchestrator out of the main checkout's config and settings", () => {

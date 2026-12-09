@@ -3,11 +3,12 @@ import { execGit } from "../git/daemon-git.js";
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { TEST_FILE } from "../maintenance/diff.js";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { templateComments } from "./plans.js";
 import { effectiveMode } from "./modes.js";
+import { GIT_LINE, LINE_BREAK, readText, toLf } from "../text/lines.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
 /**
  * A new task's kind: the one asked for, else a foundation when its roadmap section is drafted as
@@ -208,8 +209,8 @@ export function isConfiguredTestLine(line, checks) {
 export function planDigest(text, checks) {
     const sections = [{ heading: "", lines: [] }];
     const tests = [];
-    const own = templateComments().reduce((t, c) => t.split(c).join(""), text.replace(/\r\n/g, "\n"));
-    for (const raw of own.split("\n")) {
+    const own = templateComments().reduce((t, c) => t.split(c).join(""), toLf(text));
+    for (const raw of own.split(LINE_BREAK)) {
         const line = raw.replace(/\s+/g, " ").trim();
         if (!line)
             continue;
@@ -273,7 +274,7 @@ export function planDeparture(ledger, checks, task) {
     if (!q)
         return `${task.id}'s plan has no approval from you`;
     const asked = askedRecord(ledger, task.id);
-    const text = task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined;
+    const text = task.plan_path && existsSync(task.plan_path) ? readText(task.plan_path) : undefined;
     if (!asked || asked.question !== q.id || text === undefined)
         return `${task.id}'s plan as approved (#${q.id}) is not on record`;
     if (departsFrom(asked, text, checks))
@@ -287,7 +288,7 @@ export function planDeparture(ledger, checks, task) {
 export function planSections(text) {
     const out = new Map();
     let current;
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const h = /^#{1,3}\s+(.+?)\s*$/.exec(line);
         if (h) {
             current = h[1].toLowerCase();
@@ -306,7 +307,7 @@ export function acceptanceIds(text) {
 function planFiles(text) {
     const body = planSections(text).get("files") ?? "";
     return body
-        .split("\n")
+        .split(LINE_BREAK)
         .map((l) => l.replace(/^\s*[-*]\s*/, "").replace(/`/g, "").trim())
         .filter(Boolean);
 }
@@ -370,21 +371,21 @@ export function changedTests(cwd, base) {
     if (!mergeBase)
         return undefined;
     return git("diff", "--name-only", "--diff-filter=AM", mergeBase)
-        .split("\n")
+        .split(GIT_LINE)
         .filter((f) => f && TEST_FILE.test(f) && existsSync(path.join(cwd, f)));
 }
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
 export function acceptanceGate(ledger, task, planFile, cwd, extraTests = []) {
     if (!planFile || !existsSync(planFile))
         return undefined;
-    const ids = acceptanceIds(readFileSync(planFile, "utf8"));
+    const ids = acceptanceIds(readText(planFile));
     if (!ids.length)
         return undefined;
     const tests = changedTests(cwd);
     if (!tests)
         return undefined;
     const files = [...new Set([...tests, ...extraTests.filter((f) => !ownsPath(tests, f))])];
-    const text = files.map((f) => readFileSync(path.join(cwd, f), "utf8")).join("\n");
+    const text = files.map((f) => readText(path.join(cwd, f))).join("\n");
     const missing = ids.filter((id) => !new RegExp(`\\b${id}\\b`).test(text));
     if (!missing.length)
         return undefined;

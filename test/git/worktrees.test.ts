@@ -25,7 +25,7 @@ describe("parseWorktreePorcelain", () => {
       "branch refs/heads/gone",
       "prunable gitdir file points to non-existent location",
       "",
-    ].join("\n");
+    ].join("\0"); // `-z`: every field ends with NUL, every worktree with one more
     const wts = parseWorktreePorcelain(out);
     expect(wts.map((w) => [w.path, w.branch, w.main, w.detached, w.prunable])).toEqual([
       ["/r/main", "main", true, false, false],

@@ -14,6 +14,7 @@ import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStream
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Orchid lands its own work (first self-run: the owner had to merge every PR by hand). A
@@ -236,7 +237,7 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
           : { stream: s.id, action: "waiting", pr: r.pr?.number, lines: r.problems };
       }
     } catch (err) {
-      report = { stream: s.id, action: "waiting", lines: [(err as Error).message.split("\n")[0]!] };
+      report = { stream: s.id, action: "waiting", lines: [(err as Error).message.split(LINE_BREAK)[0]!] };
     }
     // A stream waiting on the same things is reported once, not every pass.
     const key = `land.last:${s.id}`;

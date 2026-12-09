@@ -3,6 +3,7 @@ import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSyn
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
+import { GIT_LINE } from "../text/lines.js";
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
  * repository: each stream, check and the orchestrator works in its own clone, which Orchid makes
@@ -132,7 +133,7 @@ function copyInto(root, dir) {
     // Read only a plain file of the place's own: never a link's or a hard link's target.
     const st = lstatSync(exclude, { throwIfNoEntry: false });
     const have = st?.isFile() && st.nlink === 1 ? readFileSync(exclude, "utf8") : "";
-    const lines = new Set(have.split(/\r?\n/));
+    const lines = new Set(have.split(GIT_LINE));
     const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
     if (!add.length && st?.isFile() && st.nlink === 1)
         return {};

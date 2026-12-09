@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 const zero = () => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
 function add(into, t) {
     into.input += t.input;
@@ -54,7 +55,7 @@ export function summarizeTranscripts(files) {
         }
         s.files++;
         const fileIsSub = isSubagentFile(file);
-        for (const raw of text.split("\n")) {
+        for (const raw of text.split(LINE_BREAK)) {
             if (!raw.trim())
                 continue;
             s.lines++;

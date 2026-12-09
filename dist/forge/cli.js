@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR, orchidEnvFile, readEnvFile } from "../setup/env.js";
+import { LINE_BREAK } from "../text/lines.js";
 // The supervisor removes every GitHub login variable from agent sessions (SECRET_VARS); a gh given
 // Orchid's token drops the others too, so it cannot fall back on a wider login.
 export { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR };
@@ -81,4 +82,4 @@ export function gitCredentialEnv(args, env, remoteUrl) {
     };
 }
 /** The first line of an error, for notes. */
-export const firstLine = (err) => String(err?.message ?? err).split("\n")[0];
+export const firstLine = (err) => String(err?.message ?? err).split(LINE_BREAK)[0];

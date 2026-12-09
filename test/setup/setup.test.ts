@@ -10,7 +10,7 @@ import { formatChecks, runDoctor } from "../../src/setup/doctor.js";
 import { parseEnv, readEnvFile, withOrchidEnv, writeEnvFile } from "../../src/setup/env.js";
 import { detectTemplate } from "../../src/setup/wizard.js";
 import type { Shell } from "../../src/update/update.js";
-import { tempDir, tempRepo, testProject } from "../helpers.js";
+import { expectMode, tempDir, tempRepo, testProject } from "../helpers.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh. */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell & { calls: string[] } {
@@ -44,7 +44,7 @@ describe("Orchid's secrets file", () => {
     writeEnvFile(file, { DISCORD_TOKEN: "secret", DISCORD_GUILD_ID: "1" });
     writeEnvFile(file, { DISCORD_GUILD_ID: "2" });
     expect(readEnvFile(file)).toEqual({ DISCORD_TOKEN: "secret", DISCORD_GUILD_ID: "2" });
-    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     expect(withOrchidEnv({ ORCHID_ENV_FILE: file, DISCORD_GUILD_ID: "9" })).toMatchObject({ DISCORD_TOKEN: "secret", DISCORD_GUILD_ID: "9" });
   });
 });
