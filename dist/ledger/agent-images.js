@@ -138,7 +138,7 @@ const POST_PREFIX = "image.post:";
 export const IMAGE_MEMORY_MS = 30 * 86_400_000;
 /** Forget pictures seen and posts made more than `IMAGE_MEMORY_MS` ago, so the settings do not grow for ever. */
 export function pruneAgentImages(ledger, now = Date.now()) {
-    const rows = ledger.db.prepare("SELECT key, value FROM kv WHERE key LIKE ? OR key LIKE ?").all(`${SEEN_PREFIX}%`, `${POST_PREFIX}%`);
+    const rows = [...ledger.settingsWithPrefix(SEEN_PREFIX), ...ledger.settingsWithPrefix(POST_PREFIX)];
     let gone = 0;
     for (const { key, value } of rows) {
         let at = Number(value);

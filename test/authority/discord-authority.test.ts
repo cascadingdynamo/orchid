@@ -24,7 +24,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
 const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
 /** A write straight to the database file, as a program an agent runs could make. */
 function rawWrite(repo: string, sql: string, ...args: (string | number | null)[]) {
-  const db = new Database(path.join(repo, ".orchid", "orchid.db"));
+  const db = new Database(path.join(repo, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 });
   db.prepare(sql).run(...args);
   db.close();
 }

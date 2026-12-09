@@ -1,4 +1,3 @@
-import { taskFromRow } from "./ledger.js";
 import { TASK_STATUSES } from "./schema.js";
 const STOP = new Set(["the", "a", "an", "to", "of", "and", "for", "in", "on", "with", "is", "it", "fix", "add"]);
 function words(title) {
@@ -24,7 +23,7 @@ function bestMatch(ledger, title, statuses) {
         .prepare(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => "?").join(", ")}) AND (${list.map(() => "title LIKE ?").join(" OR ")}) ORDER BY created_at, id`)
         .all(...statuses, ...list.map((w) => `%${w}%`));
     let best;
-    for (const t of rows.map(taskFromRow)) {
+    for (const t of rows.map((r) => ledger.taskFromRow(r))) {
         const theirs = words(t.title);
         if (!theirs.size)
             continue;

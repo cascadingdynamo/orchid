@@ -34,7 +34,7 @@ export const goalKey = (name: string) =>
     .replace(/\s+/g, " ");
 
 export function listGoals(ledger: Ledger): Goal[] {
-  const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE ? ORDER BY key").all(`${PREFIX}%`) as { value: string }[];
+  const rows = ledger.settingsWithPrefix(PREFIX);
   return rows.map((r) => JSON.parse(r.value) as Goal);
 }
 

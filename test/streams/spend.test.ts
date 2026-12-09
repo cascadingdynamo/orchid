@@ -265,7 +265,7 @@ describe("API spend (#142)", () => {
 
   it("an account database from before the billing column keeps its rows as API spend", () => {
     const file = path.join(tempDir(), "account.db");
-    const old = new Database(file);
+    const old = new Database(file, { busyTimeoutMs: 5000 });
     old.exec("CREATE TABLE spend (root TEXT NOT NULL, month TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month)); INSERT INTO spend VALUES ('/p/a', '2026-12', 4);");
     old.close();
     const a = new Account(file);

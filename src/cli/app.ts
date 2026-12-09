@@ -1,4 +1,5 @@
 import { apiStatusLines } from "../streams/spend.js";
+import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, placeTaken, streamPlaceName } from "../git/admin.js";
 import { baseNames, haveCommit, realBase, verifiedBase } from "../authority/real-base.js";
@@ -96,7 +97,7 @@ import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
-import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type StreamLevel } from "../ledger/modes.js";
+import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type GateOrAll, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
@@ -390,9 +391,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       const badge = modeBadge(p.ledger);
       // Rework is owner context, once a stream has landed (#103 rule 6): agents never see it.
-      const reworkOf = (id: string) => reworkLine(reworkRatio(p.ledger, id), landedOutcomes(p.ledger, id));
-      const rework = whoHere().kind === "owner" ? p.ledger.listStreams().filter((s) => reworkOf(s.id)).map((s) => `${s.display_name || s.id}: ${reworkOf(s.id)}`) : [];
-      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      // Once per stream, each lookup indexed (#248); outcomes only where a rework was measured.
+      const reworkOf = (id: string) => {
+        const r = reworkRatio(p.ledger, id);
+        return r?.total ? reworkLine(r, landedOutcomes(p.ledger, id)) : "";
+      };
+      const rework = whoHere().kind === "owner" ? p.ledger.listStreams().flatMap((s) => {
+        const line = reworkOf(s.id);
+        return line ? [`${s.display_name || s.id}: ${line}`] : [];
+      }) : [];
+      // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
+      const malformed = opts.reconcile && whoHere().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -1036,7 +1046,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!t) throw new Error(`No task with id ${id}`);
       const mode = effectiveMode(p.ledger, config, undefined, t);
       const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
-      const reviews = p.ledger.listEvents({ kind: "task.reviewed", limit: 100_000 }).filter((e) => e.payload.task === id).slice(-3);
+      const reviews = p.ledger.listEvents({ kind: "task.reviewed", task: id, limit: 3 });
       const check = selfCheck(p.ledger, id);
       if (opts.json) return json({ ...t, state: statusLabel(p.ledger, t), mode, runs, reviews: reviews.map((e) => e.payload), selfcheck: check ?? null });
       deps.out(
@@ -1316,12 +1326,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const mixed = kindMix(p.ledger, name, tasks.map((t) => ({ task: t, spike: isSpikeTask(p.ledger, t) })));
       if (mixed) throw new Error(`Refused: ${mixed}`);
       const critical = tasks.some((t) => p.ledger.getTask(t)?.severity === "critical");
+      // Refuse bad dependencies before anything is made (addStream checks again, the same function).
+      p.ledger.assertStreamDependencies(name, opts.depends ?? []);
       const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
       if (!waitingOn.length) {
         const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root });
         if (!check.ok) {
           if (opts.force) requireOwner(me(), "force");
-          const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason };
+          const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason } satisfies GateEventPayload;
           const mode = gateMode(config, "slots");
           if (opts.force) p.ledger.logEvent("gate.forced", event);
           else if (mode === "block") {
@@ -1420,6 +1432,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.")
     .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
     .option("--owns <paths>", "comma-separated path globs", list)
+    .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)
     .option("--branch <branch>")
     .option("--worktree <path>", "the stream's worktree")
     .option("--force", "mark it merged although its PR does not link every task's issue")
@@ -1497,6 +1510,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const updated = p.ledger.updateStream(name, {
         status: opts.status as StreamStatus | undefined,
         owned_paths: opts.owns,
+        depends_on: opts.depends,
         branch: opts.branch,
         worktree,
       });
@@ -1649,7 +1663,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const line of usageLines(budget, config.usage, config.hookCommand)) deps.out(line);
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
-        const tasks = p.ledger.listTasks().filter((t) => t.stream_id === x.id);
+        const tasks = p.ledger.streamTasks(x.id);
         deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
@@ -2134,10 +2148,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     )
     .option("--stream <id>", "the stream")
     .option("--task <id>", "the task")
-    .action((gate: string, mode: string, opts: { stream?: string; task?: string }) => {
+    .action((name: string, mode: string, opts: { stream?: string; task?: string }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
       if (Boolean(opts.stream) === Boolean(opts.task)) throw new Error("Give --stream or --task (one of them).");
+      // A misspelt gate would be stored and never read (#191).
+      if (name !== ALL && !isGateName(name)) throw new Error(`There is no gate named "${name}". Gates: ${GATE_NAMES.join(", ")}; or all.`);
+      const gate: GateOrAll = name;
       const actor = me().id;
       const r = opts.stream
         ? setStreamMode(p.ledger, config, opts.stream, gate, mode as StreamLevel, { owner: me().kind === "owner", actor })
@@ -2154,7 +2171,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`Project: ${config.enforcement}${Object.keys(config.gates).length ? ` (${Object.entries(config.gates).map(([g, m]) => `${g} ${m}`).join(", ")})` : ""}`);
       for (const s of p.ledger.listStreams().filter((x) => x.status !== "dropped" && x.status !== "merged")) {
         deps.out(`Stream ${s.id}: ${describeStreamModes(p.ledger, config, s.id)}`);
-        for (const t of p.ledger.listTasks().filter((x) => x.stream_id === s.id && x.status !== "done" && x.status !== "dropped")) {
+        for (const t of p.ledger.streamTasks(s.id).filter((x) => x.status !== "done" && x.status !== "dropped")) {
           deps.out(`  ${t.id}${t.risk ? ` (${t.risk} risk)` : ""}: ${effectiveMode(p.ledger, config, undefined, t)}`);
         }
       }

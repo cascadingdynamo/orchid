@@ -151,7 +151,7 @@ export function whyLine(ledger, streamId) {
     const purpose = getPurpose(ledger);
     const toPurpose = purpose ? ` → purpose: ${shortPurpose(purpose)}` : "";
     const chains = new Map();
-    for (const t of ledger.listTasks().filter((x) => x.stream_id === streamId && x.status !== "dropped")) {
+    for (const t of ledger.streamTasks(streamId).filter((x) => x.status !== "dropped")) {
         const rec = taskServes(ledger, t);
         if (!rec)
             continue;
