@@ -13,6 +13,9 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { healAfterFailure } from "../../src/streams/heal.js";
 import { addWorktree, git, tempRepo, testLedger } from "../helpers.js";
 
+/** The caller as actor() names it from an environment alone (no socket binding). */
+const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, where);
+
 const AGENT = { ORCHID_ROLE: "orchestrator" };
 const WORKER = { ORCHID_ROLE: "worker" };
 
@@ -26,30 +29,30 @@ const ledgerOf = (repo: string) => testLedger(path.join(repo, ".orchid", "orchid
 
 describe("who is calling", () => {
   it("is the owner only with no agent marker in the environment", () => {
-    expect(actor({}).kind).toBe("owner");
-    expect(actor({ ORCHID_ACTOR: "owner (Discord)" })).toMatchObject({ kind: "owner", id: "owner (Discord)" });
-    expect(actor({ ORCHID_ROLE: "orchestrator" }).kind).toBe("orchestrator");
+    expect(actorEnv({}).kind).toBe("owner");
+    expect(actorEnv({ ORCHID_ACTOR: "owner (Discord)" })).toMatchObject({ kind: "owner", id: "owner (Discord)" });
+    expect(actorEnv({ ORCHID_ROLE: "orchestrator" }).kind).toBe("orchestrator");
     // An agent's markers without the orchestrator's role are a worker's, never more (#105).
-    expect(actor({ ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
-    expect(actor({ ORCHID_SUPERVISED: "1" }).kind).toBe("worker");
+    expect(actorEnv({ ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
+    expect(actorEnv({ ORCHID_SUPERVISED: "1" }).kind).toBe("worker");
     // An agent the OS found with none of its variables (src/cli/app.ts) is a worker too.
-    expect(actor({ ORCHID_SUPERVISED: "os" }).kind).toBe("worker");
-    expect(actor({ ORCHID_ROLE: "x", ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
-    expect(actor({ ORCHID_ROLE: "worker" }).kind).toBe("worker");
+    expect(actorEnv({ ORCHID_SUPERVISED: "os" }).kind).toBe("worker");
+    expect(actorEnv({ ORCHID_ROLE: "x", ORCHID_SESSION_ID: "s1" }).kind).toBe("worker");
+    expect(actorEnv({ ORCHID_ROLE: "worker" }).kind).toBe("worker");
   });
 
   it("tells a worker that inherited the orchestrator's role by its session or its worktree", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "wt-a");
     const agents = () => [{ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt }];
-    expect(actor({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "sub-1" }, { agents })).toMatchObject({ kind: "worker", agent: "w1" });
-    expect(actor({ ORCHID_ROLE: "orchestrator" }, { agents, root: repo, cwd: wt })).toMatchObject({ kind: "worker", agent: "w1" });
-    expect(actor({ ORCHID_ROLE: "orchestrator" }, { agents, root: repo, cwd: repo }).kind).toBe("orchestrator");
+    expect(actorEnv({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "sub-1" }, { agents })).toMatchObject({ kind: "worker", agent: "w1" });
+    expect(actorEnv({ ORCHID_ROLE: "orchestrator" }, { agents, root: repo, cwd: wt })).toMatchObject({ kind: "worker", agent: "w1" });
+    expect(actorEnv({ ORCHID_ROLE: "orchestrator" }, { agents, root: repo, cwd: repo }).kind).toBe("orchestrator");
   });
 
   it("refuses every owner-only action for agents, from one registry", () => {
     for (const action of Object.keys(OWNER_ONLY) as (keyof typeof OWNER_ONLY)[]) {
-      expect(() => requireOwner(actor(AGENT), action)).toThrow(OWNER_ONLY[action]);
+      expect(() => requireOwner(actorEnv(AGENT), action)).toThrow(OWNER_ONLY[action]);
       expect(() => requireOwner(OWNER, action)).not.toThrow();
     }
   });
@@ -57,9 +60,9 @@ describe("who is calling", () => {
   it("keeps Orchid's question tags for Orchid", () => {
     for (const tag of ["selfcheck:t1", "close_verify:T1", "plan:T1", "landing:web", "spec:T1", "regression:T1", "maintenance-poll:3", "goal:M3", "purpose:x", "followups:T1", "intent:purpose", "intent:release", "piece:goal/m3", "piece:task/T1:change", "supervisor", "owner"]) {
       expect(isReservedTag(tag)).toBe(true);
-      expect(() => askerTag(actor(AGENT), tag)).toThrow(/Orchid's own question tags/);
+      expect(() => askerTag(actorEnv(AGENT), tag)).toThrow(/Orchid's own question tags/);
     }
-    expect(askerTag(actor(AGENT), undefined)).toBe("orchestrator");
+    expect(askerTag(actorEnv(AGENT), undefined)).toBe("orchestrator");
     expect(askerTag(OWNER, "selfcheck:t1")).toBe("selfcheck:t1");
     // #97: the owner's intent and the plan pieces are Orchid's questions too.
     expect(RESERVED_TAG_PREFIXES).toEqual(expect.arrayContaining(["intent:", "piece:"]));
@@ -92,7 +95,7 @@ describe("finding 1: only the owner answers questions", () => {
   it("the ledger refuses an answer that is not the owner's, and an override needs the owner's answer", () => {
     const ledger = new Ledger(":memory:");
     const q = ledger.askQuestion({ agent_id: "selfcheck:T1", kind: "confirm", text: "Past it? [abc1234567]", recommend: "reject", why: "no" });
-    expect(() => ledger.answerQuestion(q.id, "approve", actor(AGENT))).toThrow(/Only the owner answers/);
+    expect(() => ledger.answerQuestion(q.id, "approve", actorEnv(AGENT))).toThrow(/Only the owner answers/);
     // An answer from before answered_by was recorded (or written around the ledger) does not count.
     ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'approve' WHERE id = ?").run(q.id);
     expect(ownerOverride(ledger, "selfcheck:T1", "abc1234567")).toBe(false);
@@ -125,19 +128,19 @@ describe("finding 1: only the owner answers questions", () => {
       { ...AGENT, ORCHID_ACTOR: "supervisor" },
     ]) {
       const r = await orchid(repo, ask, env);
-      // actor() gives each of them its role's plain id, which is not bound to T7, so the card refuses it.
+      // actorEnv() gives each of them its role's plain id, which is not bound to T7, so the card refuses it.
       expect(r.code, JSON.stringify(env)).toBe(1);
       expect(r.err).toMatch(/Orchid's escalation card/);
     }
     const after = ledgerOf(repo);
     expect(after.getQuestion(card.questionId)).toMatchObject({ text: before.text, options: before.options, agent_id: "heal:T7" });
     expect(after.listQuestions()).toHaveLength(1);
-    // The owner may still name an asker, and an agent's plain label still carries through.
+    // The owner may still name an asker; an agent's ORCHID_ACTOR is ignored (#318).
     expect(askerTag(OWNER, "heal:T7")).toBe("heal:T7");
-    expect(askerTag(actor({ ...AGENT, ORCHID_ACTOR: "planner" }))).toBe("planner");
-    // askerTag still refuses a reserved identity, as a second layer behind actor() and the ledger.
+    expect(askerTag(actorEnv({ ...AGENT, ORCHID_ACTOR: "planner" }))).toBe("orchestrator");
+    // askerTag still refuses a reserved identity, as a second layer behind actorEnv() and the ledger.
     expect(() => askerTag({ kind: "worker", id: "heal:T7" })).toThrow(/one of Orchid's own question tags/);
-    expect(() => askerTag(actor(WORKER), "approval:3")).toThrow(/one of Orchid's own question tags/);
+    expect(() => askerTag(actorEnv(WORKER), "approval:3")).toThrow(/one of Orchid's own question tags/);
   });
 
   it("an agent's question never rewrites one of Orchid's by subject or by restating it", () => {

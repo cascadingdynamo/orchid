@@ -1,5 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { asAgentCall } from "../authority/applied.js";
+import { OWNER_LABEL_VAR, SESSION_KEY_VAR, UNCONFIRMED_VAR } from "../authority/actor.js";
 import { insidePlaces, projectPlaces } from "../authority/index.js";
 import type { CliDeps } from "../cli/app.js";
 import { withProjectExec } from "../jobs/exec.js";
@@ -19,7 +20,7 @@ import { GITHUB_LOGIN_VARS } from "../setup/env.js";
 export const OWNER_TERMINAL_COMMANDS = ["supervise", "update", "init", "setup", "adopt", "discord", "hook", "dashboard"] as const;
 
 /** Variables that say who calls or where: taken from the call (as labels), never from the daemon's own environment. */
-const CALLER_VARS = ["ORCHID_ROLE", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", "ORCHID_TASK_ID", "ORCHID_SUPERVISED", "ORCHID_ACTOR", "ORCHID_JOB_HELD", "ORCHID_UNCONFIRMED", "ORCHID_ROOT", "ORCHID_PLUGIN_DIR", SOCKET_VAR];
+const CALLER_VARS = ["ORCHID_ROLE", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", "ORCHID_TASK_ID", "ORCHID_SUPERVISED", OWNER_LABEL_VAR, SESSION_KEY_VAR, "ORCHID_JOB_HELD", UNCONFIRMED_VAR, "ORCHID_ROOT", "ORCHID_PLUGIN_DIR", SOCKET_VAR];
 
 /** The first word of the command, skipping options (`orchid --json status` is `status`). */
 export function commandOf(argv: string[]): string | undefined {
@@ -29,9 +30,10 @@ export function commandOf(argv: string[]): string | undefined {
 /**
  * The environment an agent's command runs with in the daemon: the daemon's own (PATH) less any
  * GitHub login, the project's root, and the agent's identity. It always carries an agent's markers, so
- * the authority check (src/authority/actor.ts) can never take it for the owner, whatever the call
- * claims: the role is a worker's or the orchestrator's, nothing else. Only a call that names the
- * orchestrator is run as it; no role or any other role gets a worker's rights (#105).
+ * the authority check (src/authority/actor.ts) can never take it for the owner. Who the agent is
+ * comes from `call.identity`, the session the daemon bound the socket to; actor() reads that
+ * binding (CliDeps.bound), not these variables, which only carry it for code that runs project
+ * commands.
  */
 export function agentEnv(root: string, call: Pick<AgentCall, "identity">, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
@@ -70,7 +72,7 @@ function syncStreams(root: string): void {
  * the CLI (src/cli/app.ts) with an agent's environment, project code sent back to the agent's
  * shell, and nothing it writes counted as the daemon's own (src/authority/applied.ts).
  */
-export function agentCliHandler(root: string, extra: Partial<Omit<CliDeps, "cwd" | "env" | "out" | "err" | "stdin" | "ownerGrant" | "processCheck" | "supervision">> = {}): AgentHandler {
+export function agentCliHandler(root: string, extra: Partial<Omit<CliDeps, "cwd" | "env" | "out" | "err" | "stdin" | "ownerGrant" | "processCheck" | "supervision" | "bound" | "caller">> = {}): AgentHandler {
   return async (call) => {
     const name = commandOf(call.argv);
     if (name && (OWNER_TERMINAL_COMMANDS as readonly string[]).includes(name)) {
@@ -89,7 +91,8 @@ export function agentCliHandler(root: string, extra: Partial<Omit<CliDeps, "cwd"
     // The main repository learns of agents' commits from their clones before any command reads it.
     syncStreams(root);
     const { runCli } = await import("../cli/app.js");
-    const deps: CliDeps = { ...extra, cwd: call.cwd, env: agentEnv(root, call), out: call.out, err: call.err, stdin: call.stdin };
+    // The binding goes in-process: no variable the command or its project code sets can change it.
+    const deps: CliDeps = { ...extra, cwd: call.cwd, env: agentEnv(root, call), bound: call.identity, out: call.out, err: call.err, stdin: call.stdin };
     return asAgentCall(() => withProjectExec(call.exec, () => runCli(call.argv, deps)));
   };
 }

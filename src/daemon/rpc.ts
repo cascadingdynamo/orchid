@@ -15,11 +15,12 @@ import { localExec, type ProjectExec } from "../jobs/exec.js";
  * client for its stdin (`stdin`) or to run project code in the agent's own shell (`exec`, answered
  * by `exec.data` chunks and `exec.exit`): tests, builds and setup never run in the daemon.
  *
- * Whoever connects gets an agent's authority, never the owner's. Who the agent is depends on the
- * socket (#106, ServeOptions): a bound socket belongs to one session and every call on it is that
- * session's, whatever the call names; the shared agent.sock (`sharedClaims`, until every session
- * has its own) takes the identity a call names as a label, like the variables it replaces; any other
- * socket runs a call as a nameless worker.
+ * Whoever connects gets an agent's authority, never the owner's. Who the agent is depends only on
+ * the socket (#106, ServeOptions): every socket is bound to one session, a worker's own socket to
+ * that worker and the shared agent.sock to the orchestrator session the supervisor runs now, and
+ * every call on it is that session's, whatever the call names
+ * (docs/decisions/2026-12-09-identity-from-orchids-records.md). A socket with no session behind
+ * it runs a call as a nameless worker.
  */
 
 export const RPC_VERSION = 1;
@@ -50,7 +51,7 @@ export function workerSocketPath(root: string, agent: string): string {
   return path.join(root, ".orchid", "run", `w-${name}.sock`);
 }
 
-/** Who the call says it is, from the agent's variables: a label, never a grant. */
+/** Who a call is: on the daemon's side, the session its socket is bound to (callIdentity), never what the call says. */
 export interface CallIdentity {
   role?: string;
   session?: string;
@@ -70,15 +71,15 @@ export type BoundIdentity = CallIdentity | (() => CallIdentity | undefined);
 const NAMELESS_WORKER: CallIdentity = { role: "worker" };
 
 /**
- * The identity a call runs as. On a bound socket, the bound one: what the client sent is ignored,
- * except `jobHeld`, which says the client already holds a queue slot (not who it is). With shared
- * claims, the client's labels as before. Otherwise a nameless worker, never the orchestrator.
+ * The identity a call runs as: the socket's bound one. What the client sent is ignored, except
+ * `jobHeld`, which says the client already holds a queue slot (not who it is). A socket with no
+ * binding, or a binding with no session now, runs the call as a nameless worker, never the orchestrator.
  *
  * Known gap, for #106 step 7: `jobHeld` is the client's claim even on a bound socket, so a worker
  * that sets ORCHID_JOB_HELD=1 skips the job queue and its memory admission. The daemon should know
  * which calls hold a slot instead.
  */
-export function callIdentity(claimed: CallIdentity, socket: Pick<ServeOptions, "bound" | "sharedClaims">): CallIdentity {
+export function callIdentity(claimed: Pick<CallIdentity, "jobHeld">, socket: Pick<ServeOptions, "bound">): CallIdentity {
   const held = claimed.jobHeld ? { jobHeld: true } : {};
   if (socket.bound !== undefined) {
     let bound: CallIdentity | undefined;
@@ -90,7 +91,6 @@ export function callIdentity(claimed: CallIdentity, socket: Pick<ServeOptions, "
     }
     return { ...(bound ? { role: bound.role, session: bound.session, agent: bound.agent, task: bound.task } : NAMELESS_WORKER), ...held };
   }
-  if (socket.sharedClaims) return claimed;
   return { ...NAMELESS_WORKER, ...held };
 }
 
@@ -110,15 +110,13 @@ type ServerMessage =
 
 type ClientMessage = { type: "stdin"; text: string } | { type: "exec.data"; id: number; stream: "out" | "err"; data: string } | { type: "exec.exit"; id: number; code: number };
 
-/** The agent's variables, as a call names them. */
-export function identityFromEnv(env: NodeJS.ProcessEnv): CallIdentity {
-  return {
-    role: env.ORCHID_ROLE || undefined,
-    session: env.ORCHID_SESSION_ID || undefined,
-    agent: env.ORCHID_AGENT_ID || undefined,
-    task: env.ORCHID_TASK_ID || undefined,
-    jobHeld: env.ORCHID_JOB_HELD === "1" || undefined,
-  };
+/**
+ * What a call sends about itself: only whether it already holds a queue slot. Who it is, the daemon
+ * knows from the socket; the protocol's other identity fields are accepted and ignored, so an older
+ * client still connects.
+ */
+export function callClaims(env: NodeJS.ProcessEnv): Pick<CallIdentity, "jobHeld"> {
+  return env.ORCHID_JOB_HELD === "1" ? { jobHeld: true } : {};
 }
 
 /** Split a stream into lines, refusing one longer than `max` bytes. */
@@ -181,13 +179,11 @@ export interface ServeOptions {
   requestTimeoutMs?: number;
   /** The longest one command may take, project code included (an `orchid run` waiting for a slot, then a build). */
   callTimeoutMs?: number;
-  /** One session's socket (#106): every call on it is this session's, whatever the call names. */
-  bound?: BoundIdentity;
   /**
-   * The shared agent.sock every session reaches today: a call's identity is the label it names, as
-   * the variables were. Retired when every session has its own bound socket (#106).
+   * The session behind this socket (#106): every call on it is this session's, whatever the call
+   * names. Without one, every call is a nameless worker's.
    */
-  sharedClaims?: boolean;
+  bound?: BoundIdentity;
 }
 
 export interface AgentServer {
@@ -198,7 +194,7 @@ export interface AgentServer {
 /** Exit code of project code whose agent hung up before it finished. */
 const HUNG_UP = 129;
 
-type ConnectionOptions = Required<Omit<ServeOptions, "bound" | "sharedClaims">> & Pick<ServeOptions, "bound" | "sharedClaims">;
+type ConnectionOptions = Required<Omit<ServeOptions, "bound">> & Pick<ServeOptions, "bound">;
 
 function serveConnection(socket: net.Socket, handler: AgentHandler, o: ConnectionOptions): void {
   let call: CallRequest | undefined;
@@ -295,17 +291,14 @@ function serveConnection(socket: net.Socket, handler: AgentHandler, o: Connectio
 /**
  * Listen for agents' commands at `socketPath`. The folder is made private to the owner (0700) and
  * the socket 0600; a stale socket from a daemon that died is replaced, a live one is an error.
- * Who calls is `options.bound`, else the call's own labels with `sharedClaims`, else a nameless
- * worker (callIdentity).
+ * Who calls is `options.bound`, else a nameless worker (callIdentity).
  */
 export async function serveAgents(socketPath: string, handler: AgentHandler, options: ServeOptions = {}): Promise<AgentServer> {
-  if (options.bound !== undefined && options.sharedClaims) throw new Error("A socket is either bound to one session or shared, not both.");
   const o: ConnectionOptions = {
     log: options.log ?? (() => {}),
     requestTimeoutMs: options.requestTimeoutMs ?? 10_000,
     callTimeoutMs: options.callTimeoutMs ?? 6 * 3_600_000,
     bound: options.bound,
-    sharedClaims: options.sharedClaims,
   };
   const unix = process.platform !== "win32";
   if (unix) {

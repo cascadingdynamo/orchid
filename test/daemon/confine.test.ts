@@ -19,7 +19,7 @@ afterEach(async () => {
 
 async function project() {
   const repo = tempRepo();
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { sharedClaims: true });
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { bound: { role: "orchestrator", session: "s-1" } });
   servers.push(server);
   const agent = async (argv: string[], cwd = repo) => {
     const out: string[] = [];

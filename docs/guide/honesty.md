@@ -197,16 +197,16 @@ other role types (`orchid:implementer`, `orchid:reviewer`, `orchid:verifier`) cl
 kind, so a reviewer and a worker spawned together each get their own row. The reviewer's session
 is written once, in one locked transaction, so two starts at the same moment can't both take it.
 
-Known limit: the reviewer's session is whatever the SubagentStart hook is told, and `orchid hook
-subagent-start` reads its payload from stdin. Orchid takes a reviewer's session only from a hook
-run with `ORCHID_ROLE=orchestrator` (what Claude Code passes the hook under the supervisor) or, when
-no supervisor runs, from a shell with no agent's variables (your own session). It refuses the cases
-where the environment is intact: a worker's command carries `ORCHID_ROLE=worker`, and a shell that
-dropped every variable while the supervisor runs counts as unconfirmed. The caller is placed as
-every CLI command places it: one that names the orchestrator but keeps a worker's session, or runs
-from a worker's worktree, is that worker. A worker that can run node or python can still run the hook
-from anywhere but a worker's worktree with `ORCHID_ROLE=orchestrator` and a session the ledger
-doesn't know, and claim a queued reviewer for a session it chose, just as it can already write the ledger directly; and the orchestrator's own shell can't
-be told apart from Claude Code running the hook, since nothing Claude Code passes a hook is secret
-from the session it runs for. Closing this needs a signed spawn record from the supervisor, which
-is a larger change ([#309](https://github.com/cascadingdynamo/orchid/issues/309)).
+The reviewer's session is whatever the SubagentStart hook is told, and `orchid hook
+subagent-start` reads its payload from stdin, so who runs the hook decides. Orchid takes a
+reviewer's session only from the orchestrator or, when no supervisor runs, from a shell with no
+agent's variables (your own session). Who that is comes from the one authority check
+([Who is calling](authority.md#who-is-calling)). While a supervisor runs, the hook must show the
+key of the orchestrator session the supervisor recorded, which only that session's environment
+holds. A made-up session, or the orchestrator's session id read from the ledger, names no one
+([#309](https://github.com/cascadingdynamo/orchid/issues/309)). With no supervisor, a hook that
+names the orchestrator but keeps a worker's session, or runs anywhere but the main checkout or the
+orchestrator's place, is a worker. Workers in sessions of their own reach the daemon only through
+their own socket, and the daemon refuses `orchid hook` there. Known limit: in restricted mode
+(no OS sandbox) a worker can read the orchestrator's environment, key included, just as it can
+write the ledger directly ([sandbox.md](sandbox.md)).

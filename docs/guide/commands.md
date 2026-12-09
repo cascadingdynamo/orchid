@@ -208,6 +208,7 @@ orchid run test --task T1 -- npm test    # through the machine-wide queue, recor
 orchid run --queue
 orchid next                # what to work on: continue a stream, open one, or wait
 orchid stream open parser --lane feature --task T1 --owns "src/parser/**" --branch feat/parser --worktree ../wt-parser
+                           # with --task, the lane is the tasks' own; a different --lane is refused (#315)
 orchid stream list|update|note ...
 orchid issues sync         # GitHub both ways: issues in, tasks, phases and progress out (also: orchid github sync)
 orchid github doctor       # what the gh login may do, and which parts of the sync will run

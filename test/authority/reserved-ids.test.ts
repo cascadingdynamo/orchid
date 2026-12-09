@@ -7,6 +7,9 @@ import { Ledger } from "../../src/ledger/ledger.js";
 import { healAfterFailure } from "../../src/streams/heal.js";
 import { tempRepo, testLedger } from "../helpers.js";
 
+/** The caller as actor() names it from an environment alone (no socket binding). */
+const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, where);
+
 /**
  * Identities that carry authority (Orchid's own askers: "heal:T7", "approval:3", "supervisor")
  * come only from Orchid's own call sites (#317 class 5). No caller input reaches one: not
@@ -29,21 +32,25 @@ describe("reserved identities come only from Orchid's call sites (#317)", () => 
     for (const id of ["w1", "worker-3", "orch-1", "planner", "orchestrator", "worker"]) expect(isReservedTag(id), id).toBe(false);
   });
 
-  it("actor() never gives a non-owner a reserved id: it falls back to the role's plain default", () => {
+  it("actorEnv() never gives a non-owner a reserved id: it falls back to the role's plain default", () => {
     for (const id of RESERVED) {
-      expect(actor({ ORCHID_ROLE: "orchestrator", ORCHID_ACTOR: id }), id).toMatchObject({ kind: "orchestrator", id: "orchestrator" });
-      expect(actor({ ORCHID_ROLE: "worker", ORCHID_ACTOR: id }), id).toMatchObject({ kind: "worker", id: "worker" });
+      expect(actorEnv({ ORCHID_ROLE: "orchestrator", ORCHID_ACTOR: id }), id).toMatchObject({ kind: "orchestrator", id: "orchestrator" });
+      expect(actorEnv({ ORCHID_ROLE: "worker", ORCHID_ACTOR: id }), id).toMatchObject({ kind: "worker", id: "worker" });
       // A ledger agent under a reserved id (written before the ledger refused one) names no one.
       const agents = (): AgentRow[] => [{ id, role: "worker", session_id: "s-tag", worktree_path: null }];
-      const bySession = actor({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s-tag" }, { agents });
+      const bySession = actorEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s-tag" }, { agents });
       expect(bySession, id).toMatchObject({ kind: "worker", id: "worker" });
       expect(bySession.agent, id).toBeUndefined();
-      const inherited = actor({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-tag", ORCHID_ACTOR: id }, { agents });
-      expect(inherited.id, id).toBe("orchestrator");
+      expect(bySession.declined, id).toBe(id);
+      // A legacy reserved row still matches its session (#318 item 1): the caller is that worker,
+      // under the plain id, never the orchestrator its inherited role names.
+      const inherited = actorEnv({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-tag", ORCHID_ACTOR: id }, { agents });
+      expect(inherited, id).toMatchObject({ kind: "worker", id: "worker", declined: id });
     }
-    // A plain label still carries through, and the owner may still name anyone.
-    expect(actor({ ORCHID_ROLE: "orchestrator", ORCHID_ACTOR: "planner" }).id).toBe("planner");
-    expect(actor({ ORCHID_ACTOR: "owner (Discord)" })).toMatchObject({ kind: "owner", id: "owner (Discord)" });
+    // An agent's ORCHID_ACTOR is ignored, plain or not (#318 item 3); the owner's own label stands.
+    expect(actorEnv({ ORCHID_ROLE: "orchestrator", ORCHID_ACTOR: "planner" }).id).toBe("orchestrator");
+    expect(actorEnv({ ORCHID_ROLE: "worker", ORCHID_ACTOR: "w2" }).id).toBe("worker");
+    expect(actorEnv({ ORCHID_ACTOR: "owner (Discord)" })).toMatchObject({ kind: "owner", id: "owner (Discord)" });
   });
 
   it("the ledger refuses to register an agent under a reserved id, for every caller", () => {

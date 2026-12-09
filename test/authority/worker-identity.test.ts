@@ -7,6 +7,9 @@ import { Ledger } from "../../src/ledger/ledger.js";
 import { independenceProblem } from "../../src/streams/verify.js";
 import { addWorktree, tempRepo } from "../helpers.js";
 
+/** The caller as actor() names it from an environment alone (no socket binding). */
+const actorEnv = (env: NodeJS.ProcessEnv, where?: Parameters<typeof actor>[1]) => actor({ env }, where);
+
 async function hook(cwd: string, payload: Record<string, unknown>, env: NodeJS.ProcessEnv) {
   const out: string[] = [];
   await runCli(["hook", "pre-tool-use"], { cwd, env, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s1", ...payload }) });
@@ -49,7 +52,7 @@ describe("a worker's commands carry its own identity", () => {
     const wt = addWorktree(repo, "wt-a");
     const agents = () => [{ id: "w1", role: "worker", session_id: "sub-1", worktree_path: wt }];
     const env = { ...ORCH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "sub-1", ORCHID_AGENT_ID: "w1" };
-    expect(actor(env, { agents, root: repo, cwd: repo })).toMatchObject({ kind: "worker", agent: "w1" });
+    expect(actorEnv(env, { agents, root: repo, cwd: repo })).toMatchObject({ kind: "worker", agent: "w1" });
   });
 
   it("independence refuses a worker Orchid cannot name, and the worker that did the task", () => {
@@ -59,7 +62,7 @@ describe("a worker's commands carry its own identity", () => {
     l.addTask({ id: "T1", title: "x", owner_agent: "w1" });
     const task = l.getTask("T1")!;
     expect(independenceProblem(l, task, { kind: "worker", id: "worker", session: "sub-9" })).toMatch(/cannot tell which agent/);
-    expect(independenceProblem(l, task, actor({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "sub-1" }, { agents: () => l.listAgents() }))).toMatch(/worked on T1/);
+    expect(independenceProblem(l, task, actorEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "sub-1" }, { agents: () => l.listAgents() }))).toMatch(/worked on T1/);
     l.close();
   });
 });

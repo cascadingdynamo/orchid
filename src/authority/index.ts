@@ -3,7 +3,8 @@
  * Discord path, hook and ledger write asks the same question the same way
  * (docs/decisions/2026-12-05-one-authority-check.md).
  */
-export { actor, isReservedTag, RESERVED_NAMES, RESERVED_TAG_PREFIXES, runsIn, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, tagWorkerCommand, UNCONFIRMED_VAR, untagWorkerCommand, workerTag, type Actor, type ActorKind, type AgentRow, type Where, type WorkerIds } from "./actor.js";
+export { actor, callerOf, isAgentLabel, isReservedTag, AGENT_LABEL, ORCHID_SUPERVISOR_ASKER, OWNER_LABEL_VAR, ROLE_IDS, SESSION_KEY_VAR, RESERVED_NAMES, RESERVED_TAG_PREFIXES, runsIn, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, tagWorkerCommand, UNCONFIRMED_VAR, untagWorkerCommand, workerTag, type Actor, type ActorKind, type AgentRow, type BoundCaller, type CallerSource, type SessionRecord, type Where, type WorkerIds } from "./actor.js";
+export { forgetSession, recordSession, sessionRecord, type RecordStore } from "./session-record.js";
 export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, requireOwner, withOwnerActionLog, type OwnerOnlyAction } from "./owner-only.js";
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
 export { askerTag, ownerAnswered } from "./tags.js";

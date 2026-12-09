@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { OWNER } from "../../src/authority/index.js";
+import { OWNER, recordSession } from "../../src/authority/index.js";
 import { protectedUnder, shellWriteProblem } from "../../src/authority/paths.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -1267,8 +1267,13 @@ describe("review before merge for critical areas (#110)", () => {
     expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
     expect(env.ledger.listEvents({ kind: "subagent.claim_refused" })).toHaveLength(4);
     expect(await rev.done("forged")).toMatchObject({ code: 1 });
-    // Claude Code runs the hook with the orchestrator's environment.
-    await subagentStart(w, ORCH, { agent_id: "sub-1", agent_type: BLIND }, { supervision: () => RUNNING });
+    // While a supervisor runs, the orchestrator's role and session alone are not enough: without the
+    // session's key from the supervisor's record, it names no one (#309).
+    await subagentStart(w, ORCH, forged, { supervision: () => RUNNING });
+    expect(env.ledger.getAgent(rev.id)!.session_id).toBeNull();
+    // Claude Code runs the hook with the orchestrator's environment, which holds its session's key.
+    const key = recordSession(env.ledger, { session: "orch-s", role: "orchestrator" });
+    await subagentStart(w, { ...ORCH, ORCHID_SESSION_KEY: key }, { agent_id: "sub-1", agent_type: BLIND }, { supervision: () => RUNNING });
     expect((await rev.done("sub-1")).code).toBe(0);
   });
 
@@ -1542,9 +1547,11 @@ describe("landing rules at their edges", () => {
   it("refuses a caller whose session id is a worker's agent id", async () => {
     const w = await world();
     const { mergeCallerProblem } = await import("../../src/streams/merge.js");
+    const { actor } = await import("../../src/authority/actor.js");
     w.ledger().registerAgent({ id: "w7", role: "worker" });
-    expect(mergeCallerProblem(w.ledger(), w.repo, { ORCHID_SESSION_ID: "w7" }, w.repo)).toBe("workers do not merge streams");
-    expect(mergeCallerProblem(w.ledger(), w.repo, {}, w.repo)).toBeUndefined();
+    const where = { agents: () => w.ledger().listAgents() };
+    expect(mergeCallerProblem(w.repo, actor({ env: { ORCHID_SESSION_ID: "w7" } }, where), false, w.repo)).toBe("workers do not merge streams");
+    expect(mergeCallerProblem(w.repo, actor({ env: {} }, where), false, w.repo)).toBeUndefined();
   });
 
   it("leaves a dirty main checkout alone after a merge", async () => {
