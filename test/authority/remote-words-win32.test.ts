@@ -94,4 +94,21 @@ describe("an rsync word naming another host gets the remote reason on Windows (#
       }
     }
   });
+
+  // #317 review: a credential path a line NAMES outranks the policy's reason; one a word only holds or may reach
+  // (a path Orchid can't resolve: `:o.tgz` here, the unmapped drive W:) does not, so the more specific reason stays.
+  it("keeps the policy's reason where a word only may reach a credential: tar's archive", () => {
+    const tarConfig = { ...config, orchestratorBash: [...config.orchestratorBash, "tar"], workerBash: [...config.workerBash, "tar"] };
+    const tar = decidePermission("Bash", { command: "tar -czfh:o.tgz src" }, { root, cwd: root }, tarConfig);
+    expect(tar.allow).toBe(false);
+    expect((tar as { reason: string }).reason).toMatch(/rsh|drive-relative/);
+  });
+
+  it("keeps the policy's reason where a word only may reach a credential: an unmapped drive", () => {
+    const wt = "C:\\proj-worktrees\\w1";
+    // On the real runner `cd /w` is W:\ (permissions.test.ts); here the drive is written out.
+    const d = decidePermission("Bash", { command: "mkdir C:/x && ls W:/" }, { root, cwd: wt, agentId: "w1", worktree: wt }, DEFAULT_CONFIG);
+    expect(d.allow).toBe(false);
+    expect((d as { reason: string }).reason).toContain("Write and Edit tools");
+  });
 });

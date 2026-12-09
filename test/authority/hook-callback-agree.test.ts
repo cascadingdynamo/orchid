@@ -173,8 +173,8 @@ const PROBES: [Kind, string][] = [
   ["A", "rg --type=* foo ."],
   ["C:read", "grep -f ~/.netrc ./a.md"],
   ["C:read", "grep -f ~+/../../.netrc ./a.md"],
-  // The callback refuses the unquoted $k first (its reason, which the C mark is held to).
-  ["C:form", "jq --rawfile k ~/.netrc -n $k"],
+  // The line names ~/.netrc itself: that credential is the reason shown, ahead of the unquoted $k (#317 review).
+  ["C:read", "jq --rawfile k ~/.netrc -n $k"],
   ["C:read", "jq --rawfile k ~+/../../.netrc -n '$k'"],
   ["C:read", "jq --rawfile k ~-/x -n '$k'"],
   ["C:read", "jq --rawfile k ~/../.. -n '$k'"],
