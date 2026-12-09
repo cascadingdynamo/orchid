@@ -120,6 +120,8 @@ describe("intake inbox", () => {
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("F")!.status).toBe("blocked");
     expect(l.getTask("F3")).toMatchObject({ status: "inbox", parent: "F" });
+    // A re-plan is recommended, not "I'll look" (#285 F4).
+    expect(l.getQuestion(1)).toMatchObject({ recommended: "Re-plan with the follow-ups", options: ["Re-plan with the follow-ups", "Carry on", "Drop the follow-ups", "I'll look"] });
     l.close();
   });
 });

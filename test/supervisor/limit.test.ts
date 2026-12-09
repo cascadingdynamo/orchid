@@ -347,7 +347,10 @@ describe("open question reminder", () => {
   it("reminds once when the orchestrator has been idle on a question for 30 minutes", async () => {
     const t = setup();
     t.clock.now = Date.now();
-    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?", recommend: "approve", why: "Test reason." });
+    const q = t.ledger.askQuestion({ text: "Remove worktrees wt-t1 to wt-t7?", unblocks: "the disk space the next streams need", recommend: "approve", why: "Test reason." });
+    // Non-urgent: a poll, and an update offer that holds no work (#285 F5). They stay in Waiting on you, unpinged.
+    t.ledger.askQuestion({ text: "Which weekday suits the weekly review?", kind: "poll", options: ["Monday", "Friday"], recommend: "Friday", why: "Test reason." });
+    t.ledger.askQuestion({ text: "Orchid 9.9.9 is out. Update now?", agent_id: "orchid-update:v9.9.9", recommend: "approve", why: "Test reason." });
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");
     await new Promise((r) => setTimeout(r, 20));
@@ -359,6 +362,24 @@ describe("open question reminder", () => {
     // One event, once; Discord turns it into an edit of Waiting on you and one ping. No alert.
     expect(reminders().map((e) => e.payload)).toEqual([{ id: q.id, minutes: 30 }]);
     expect(t.alerts.filter((a) => a.startsWith("Question"))).toEqual([]);
+    await t.supervisor.stop();
+  });
+
+  it("a quiet question that later holds urgent work still pings once (#295 review)", async () => {
+    const t = setup();
+    t.clock.now = Date.now();
+    t.ledger.addTask({ id: "T1", title: "Tidy", status: "blocked", severity: "minor" });
+    const q = t.ledger.askQuestion({ text: "T1 failed 3 times. What next?", agent_id: "heal:T1", options: ["Re-plan the task", "Drop it"], recommend: "Re-plan the task", why: "Test reason." });
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "idle");
+    const reminders = () => t.ledger.listEvents({ kind: "question.reminded" });
+    t.clock.now += 31 * 60_000;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(reminders()).toEqual([]);
+    t.ledger.updateTask("T1", { severity: "critical" });
+    await waitFor(() => reminders().length > 0, "reminder");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(reminders().map((e) => e.payload)).toEqual([{ id: q.id, minutes: 30 }]);
     await t.supervisor.stop();
   });
 });

@@ -1,3 +1,4 @@
+import { questionTaskId, reminderPings } from "../ledger/questions.js";
 import { everyTick, isClosedDbError } from "../db/ticks.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
@@ -24,7 +25,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, idleHolds, idleState, isFixWork, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace } from "../actors/index.js";
+import { actorRuns, idleState, isIdle, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { approve, backupTick, before, prepareSandbox, sandboxInput, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
@@ -626,7 +627,7 @@ export class Supervisor {
                     this.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? ""), agent: who }, "supervisor");
                     return { allow: false, message: problem };
                 }
-                // Idle holds at `orchid agent start` (spawnProblem): the subagents left here only read and plan.
+                // Idle holds at `orchid agent start` (spawnProblem, through workerStartRefusal): the subagents left here only read and plan.
             }
             // Which skill a session is using comes from its Skill PreToolUse hook (onSkill): Claude Code does
             // not ask canUseTool about the Skill tool today. Kept here too, in case a release starts asking.
@@ -1633,7 +1634,8 @@ export class Supervisor {
     }
     /**
      * An orchestrator waiting on an answer goes quiet. Once a question has been open for
-     * `questionReminderMinutes` while the orchestrator is idle, remind the owner, once per question.
+     * `questionReminderMinutes` while the orchestrator is idle, remind the owner, once per question,
+     * when the work it holds warrants a ping (reminderPings); the rest wait in Waiting on you.
      */
     remindOpenQuestions() {
         const minutes = this.options.config.questionReminderMinutes;
@@ -1642,6 +1644,10 @@ export class Supervisor {
         const cutoff = this.now() - minutes * 60_000;
         for (const q of this.ledger.listQuestions("open")) {
             if (this.reminded.has(q.id) || q.agent_id === "supervisor" || Date.parse(q.created_at) > cutoff)
+                continue;
+            // Weighed on every look, not once: a question whose work becomes urgent later still pings.
+            const taskId = questionTaskId(q, (a) => this.ledger.getAgent(a)?.task_id);
+            if (!reminderPings(q, taskId ? this.ledger.getTask(taskId) : undefined))
                 continue;
             this.reminded.add(q.id);
             // Once per question across restarts. Discord turns it into an edit of "Waiting on you" and one ping, not an alert.
@@ -1688,8 +1694,7 @@ export class Supervisor {
                     continue;
                 // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
                 // When the roadmap is done, a fix task still gets one.
-                const failedTask = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-                if (idleHolds(ledger, !!failedTask && isFixWork(failedTask))) {
+                if (workerStartHeld(ledger, agent.task_id)) {
                     trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
                     continue;
                 }
@@ -1704,8 +1709,8 @@ export class Supervisor {
                     this.emit("alert", `Worker ${agent.id} ${to.status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
                 }
                 else if (outcome.action === "escalate") {
+                    // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
                     messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
-                    this.emit("alert", `${outcome.taskId} failed ${outcome.attempts} times and is paused. Question #${outcome.questionId} asks what next.`);
                 }
             }
             else if (e.kind === "question.answered") {
@@ -1739,9 +1744,6 @@ export class Supervisor {
             else if (e.kind === "handoff.requested") {
                 messages.push(`Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
                     "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.");
-            }
-            else if (e.kind === "task.escalated" && e.actor === "orchid-run") {
-                this.emit("alert", `${String(e.payload.task)} failed the same way several runs in a row and is paused. Question #${String(e.payload.question)} asks what next.`);
             }
         }
         if (events.length)

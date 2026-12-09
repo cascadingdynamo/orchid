@@ -13,7 +13,10 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
 
 - **In.** Issues labelled `orchid` join the inbox; `orchid:queued` promotes them. Edits on
   GitHub win: a new title, a new milestone, a `priority:<n>` label, `lane:`/`severity:`
-  labels. Closing an issue finishes (completed) or drops (not planned) its task. Issues
+  labels. With no `lane:` label, an issue labelled `bug` (or `type: bug`, `type/bug`, `type::bug`, `kind/bug`, `kind:bug`,
+  `kind::bug`, `bugfix`, `hotfix`, `defect`, `crash`, `regression`, `security`), or titled as a bug report ("Bug: ...",
+  "Fix the crash when ..."), joins the fix lane, which runs even when usage pacing holds features
+  back ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)). Closing an issue finishes (completed) or drops (not planned) its task. Issues
   labelled `adr`, `epic` or `orchid:epic` are records, not work: they never become tasks
   (one imported before this rule is dropped, and its issue left open).
 - **Out.** Every roadmap task and inbox item gets an issue, labelled `lane:<lane>`,
