@@ -1234,7 +1234,12 @@ export function spawnGit(args: string[], options: SpawnSyncOptions & { cwd: stri
   } catch (err) {
     return { pid: 0, output: [], stdout: "", stderr: (err as Error).message, status: 1, signal: null, error: err as Error };
   }
-  return gitProcess(inv.args, { ...options, env: inv.env });
+  try {
+    return gitProcess(inv.args, { ...options, env: inv.env });
+  } catch (err) {
+    // Refused before it started (src/git/process.ts: under the ledger's write lock).
+    return { pid: 0, output: [], stdout: "", stderr: (err as Error).message, status: 1, signal: null, error: err as Error };
+  }
 }
 
 /**

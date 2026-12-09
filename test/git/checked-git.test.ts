@@ -6,6 +6,8 @@ import { setGitBudgets } from "../../src/git/process.js";
 import { releaseConfig } from "../../src/release/config.js";
 import { checkVersioning } from "../../src/release/release.js";
 import { planUpdate, realShell, shellGit, type Shell, type ShellResult } from "../../src/update/update.js";
+import Database from "../../src/db/sqlite.js";
+import { spawnGit } from "../../src/git/daemon-git.js";
 import { git, tempRepo } from "../helpers.js";
 
 /**
@@ -51,6 +53,23 @@ describe("runGit", () => {
       expect(!slow.ok && slow.why).toMatch(/took longer than 300 ms/);
     } finally {
       restore();
+    }
+  });
+});
+
+describe("no git under the ledger's write lock (#372, #375)", () => {
+  it("refuses every git started while this process holds a write transaction, and runs it after", () => {
+    const r = tempRepo();
+    const db = new Database(":memory:", { busyTimeoutMs: 1000 });
+    try {
+      const inside = db.transaction(() => ({ run: runGit(["rev-parse", "HEAD"], { cwd: r }), spawned: spawnGit(["rev-parse", "HEAD"], { cwd: r, encoding: "utf8" }) }))();
+      expect(inside.run).toMatchObject({ ok: false, kind: "refused" });
+      expect(!inside.run.ok && inside.run.why).toMatch(/write lock/);
+      expect(inside.spawned.status).not.toBe(0);
+      expect(inside.spawned.stderr).toMatch(/write lock/);
+      expect(runGit(["rev-parse", "HEAD"], { cwd: r })).toMatchObject({ ok: true });
+    } finally {
+      db.close();
     }
   });
 });

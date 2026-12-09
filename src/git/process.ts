@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
+import { inWriteTransaction } from "../db/sqlite.js";
 import { programPath } from "../fs/program.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 
@@ -13,6 +14,8 @@ import { GIT_OUTPUT } from "../text/lines.js";
  *   other git gets GIT_BUDGET_MS. A git that hangs (a FIFO where git expects HEAD or a config
  *   file, a lock that never clears, a hung disk) is stopped at its budget, never waited on forever.
  * - **Killed.** The stop is SIGKILL, which a git blocked in `open()` can't ignore.
+ * - **Never under the ledger's write lock.** A git that hangs there would hold every other
+ *   writer (#372): a git started while this process holds a write transaction is refused.
  * - **Typed.** How a run failed is one of FailureKind, with its own advice (failureOf): a timeout
  *   or a signal is never empty output.
  *
@@ -55,8 +58,9 @@ export function budgetOf(timeout: number | undefined): number {
 /** git's absolute path (src/fs/program.ts, #237). */
 export const gitProgram = (): string => programPath("git");
 
-/** A git process's options: node's, with the budget always set and SIGKILL as the stop. */
+/** A git process's options: node's, with the budget always set and SIGKILL as the stop. Refused under a ledger write transaction. */
 function timed<T extends { timeout?: number; killSignal?: NodeJS.Signals | number }>(options: T): T & { timeout: number; killSignal: "SIGKILL" } {
+  if (inWriteTransaction()) throw new GitRefusal("Orchid starts no git while it holds the ledger's write lock: a git that hangs would hold every other writer (#372). Read git before the transaction.");
   return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL" };
 }
 

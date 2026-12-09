@@ -26,7 +26,9 @@ areas: src/git, src/update, src/release, src/cli, src/setup, src/daemon.ts, src/
    process (`gitProcess`, `gitProcessOut`), and only `src/git/daemon-git.ts` calls it, after
    hardening the invocation. Each process gets a budget: the caller's own (`timeout`), else the
    default (5 minutes; 1 minute for a helper read Orchid makes before the git it was asked for). A
-   budget of 0 is never passed to node, which reads it as "wait forever". The stop is SIGKILL.
+   budget of 0 is never passed to node, which reads it as "wait forever". The stop is SIGKILL. A
+   git started while this process holds a ledger write transaction is refused (#372's
+   `inWriteTransaction`), so no git can hold the write lock while it hangs.
 2. **Failures are typed.** `failureOf` names how a run failed (missing, timeout, signal, too-big,
    refused, no-repo, lock, error) with its own advice. `runGit` in daemon-git.ts is the checked
    form for any caller: `{ ok: true, out, status }`, or `{ ok: false, why, fix, kind }`, with

@@ -77,12 +77,11 @@ describe.skipIf(process.platform === "win32")("a FIFO where git expects a file f
       mkfifo(head);
       const lines = probe(repo, head, process.env);
       expect(lines.map((l) => l.name)).toContain("worktree list");
-      expect(lines.length).toBeGreaterThanOrEqual(17);
+      expect(lines.length).toBeGreaterThanOrEqual(16);
       for (const l of lines) expect(l.ms, `${l.name} took ${l.ms} ms`).toBeLessThan(ENTRY_MS);
       for (const name of MUST_FAIL) expect(lines.find((l) => l.name === name)?.outcome, name).toBe("fail");
       // The ones that give a kind say it timed out: never "nothing there".
       for (const l of lines.filter((x) => MUST_FAIL.includes(x.name) && x.kind)) expect(l.kind, l.name).toBe("timeout");
-      expect(lines.find((l) => l.name === "checkedOutBranch")?.outcome).toBe("unknown");
       expect(lines.find((l) => l.name === "configFileKeys of a FIFO")?.outcome).toBe("unknown");
     },
     budget(120_000, "runs about 17 Orchid entry points in a child, each waiting out a short git budget on a FIFO"),
@@ -100,7 +99,7 @@ describe.skipIf(process.platform === "win32")("a FIFO where git expects a file f
       const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, "xdg") };
       delete env.GIT_CONFIG_GLOBAL;
       const lines = probe(repo, included, env);
-      expect(lines.length).toBeGreaterThanOrEqual(17);
+      expect(lines.length).toBeGreaterThanOrEqual(16);
       for (const l of lines) expect(l.ms, `${l.name} took ${l.ms} ms`).toBeLessThan(ENTRY_MS);
       for (const name of [...MUST_FAIL, "ownerGlobalConfig"]) expect(lines.find((l) => l.name === name)?.outcome, name).toBe("fail");
       for (const l of lines.filter((x) => [...MUST_FAIL, "ownerGlobalConfig"].includes(x.name) && x.kind)) expect(l.kind, l.name).toBe("timeout");

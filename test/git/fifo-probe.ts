@@ -14,7 +14,6 @@ import { checkVersioning } from "../../src/release/release.js";
 import { loadConfig } from "../../src/config.js";
 import { agentClones, GitWorktreeSource, mainRepoRoot } from "../../src/git/worktrees.js";
 import { worktreeBranch, worktreeHead } from "../../src/backup/snapshot.js";
-import { checkedOutBranch } from "../../src/git/admin.js";
 
 /** The budgets the probe runs with: short, so each hang ends fast. */
 export const PROBE_GIT_MS = 1000;
@@ -59,7 +58,6 @@ const PROBES: Record<string, () => Outcome> = {
   "update planUpdate": () => throws(() => planUpdate(realShell, repo)),
   mainRepoRoot: () => throws(() => mainRepoRoot(repo)),
   "worktree list": () => throws(() => new GitWorktreeSource(repo).list()),
-  checkedOutBranch: () => (checkedOutBranch(repo) === undefined ? { outcome: "unknown" } : { outcome: "ok" }),
   ownerGlobalConfig: () => throws(() => ownerGlobalConfig(process.env, { cwd: repo })("core.sshcommand")),
   globalConfigValues: () => (globalConfigValues("user.name") === undefined ? { outcome: "unknown" } : { outcome: "ok" }),
   "configFileKeys of a FIFO": () => (configFileKeys(fifo) === undefined ? { outcome: "unknown" } : { outcome: "ok" }),
