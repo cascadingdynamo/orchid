@@ -58,6 +58,8 @@ describe("test environment isolation", () => {
     expect(() => new Database(path.join(realState, "orchid", "account.db"), { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
     expect(() => new Database(path.join(realState, "orchid", "jobs.db"), { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
     const project = mainCheckout(process.cwd());
+    // From any worktree of the repository, a release tree in Orchid's scratch folder included (#317 class 4).
+    if (project) expect(guarded).toContain(canonical(path.join(project, ".orchid")));
     if (project) expect(() => new Database(path.join(project, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 })).toThrow(/Test isolation/);
   });
 
