@@ -64,8 +64,8 @@ describe("orchid CLI", () => {
     expect(out).toContain("Models: orchestrator Opus 5.5, Parser Sonnet 5.");
     const json = JSON.parse((await orchid(repo, "status", "--json", "--no-reconcile")).out);
     expect(json.models).toEqual({
-      orchestrator: { model: "claude-opus-5-5", reason: "role default (orchestrator: strong)" },
-      streams: [{ id: "parser", name: "Parser", model: { model: "claude-sonnet-5", reason: "role default (implementer: standard)" } }],
+      orchestrator: { model: "claude-opus-5-5", reason: "role default (orchestrator: strong)", why: "the orchestrator default" },
+      streams: [{ id: "parser", name: "Parser", model: { model: "claude-sonnet-5", reason: "role default (implementer: standard)", why: "the implementer default" } }],
     });
   });
 
