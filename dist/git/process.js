@@ -1,0 +1,79 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { programPath } from "../fs/program.js";
+import { GIT_OUTPUT } from "../text/lines.js";
+/** The default budget of one git process. */
+export const GIT_BUDGET_MS = 5 * 60_000;
+/** The budget of a helper read Orchid makes before the git it was asked for: a config value, a remote's URL, a repository's top folder. */
+export const HELPER_BUDGET_MS = 60_000;
+let budgets = { git: GIT_BUDGET_MS, helper: HELPER_BUDGET_MS };
+/** For tests: shorter default budgets, until the returned function puts them back. */
+export function setGitBudgets(next) {
+    const was = budgets;
+    budgets = { ...budgets, ...next };
+    return () => {
+        budgets = was;
+    };
+}
+/** The budget of a helper read, now. */
+export const helperBudget = () => budgets.helper;
+/** A process's budget: the caller's (a positive `timeout`), else the default. node reads 0 as none: never here. */
+export function budgetOf(timeout) {
+    return typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : budgets.git;
+}
+/** git's absolute path (src/fs/program.ts, #237). */
+export const gitProgram = () => programPath("git");
+/** A git process's options: node's, with the budget always set and SIGKILL as the stop. */
+function timed(options) {
+    return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL" };
+}
+/** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
+export function gitProcess(args, options) {
+    return spawnSync(gitProgram(), args, timed(options));
+}
+/** The same, throwing node's error when git fails (execFileSync): its output on success. */
+export function gitProcessOut(args, options) {
+    return execFileSync(gitProgram(), args, timed(options));
+}
+/**
+ * Orchid's own refusal to run git, or a read it makes first that failed (a helper read that timed
+ * out): its kind is kept, so a timeout before the call is a timeout, not a plain refusal.
+ */
+export class GitRefusal extends Error {
+    kind;
+    fix;
+    constructor(message, kind = "refused", fix) {
+        super(message);
+        this.kind = kind;
+        this.fix = fix;
+    }
+}
+/** What to do when git's objects can't be read: a dropped object, or a branch fetched in part. */
+export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
+const inWords = (ms) => (ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`);
+/**
+ * Why a git run failed: by how it ended and what it printed on stderr. `err` is a thrown error
+ * (execFileSync's, or Orchid's own refusal) or spawnSync's answer; `budget` is the budget it ran with.
+ */
+export function failureOf(err, budget = budgets.git) {
+    const r = err;
+    // spawnSync's answer carries node's error beside it; execFileSync's error is the answer.
+    const e = r.error && typeof r.error === "object" ? { ...r, code: r.error.code, message: r.error.message } : r;
+    const stderr = String(e.stderr ?? "").split(GIT_OUTPUT).map((l) => l.trim()).find(Boolean) ?? "";
+    if (err instanceof GitRefusal && err.kind !== "refused")
+        return { kind: err.kind, cause: err.message, fix: err.fix ?? REFETCH };
+    if (e.code === "ENOENT")
+        return { kind: "missing", cause: "git is not installed, or not on PATH", fix: "Install git, or put its folder on PATH for Orchid (then restart the daemon); Orchid tries again on its own." };
+    if (e.code === "ETIMEDOUT")
+        return { kind: "timeout", cause: `git took longer than ${inWords(budget)} and was stopped`, fix: "Check for a git that is stuck or a slow disk (another git holding a lock, a network folder, a FIFO where git expects a file such as HEAD or a config file); Orchid tries again on its own." };
+    if (e.code === "ENOBUFS")
+        return { kind: "too-big", cause: "git printed more than Orchid reads (64 MB)", fix: "Make the branch smaller (split it into PRs), or check it by hand; Orchid tries again on its own." };
+    if (e.signal)
+        return { kind: "signal", cause: `git was stopped (${e.signal})`, fix: "Something stopped git (the system ran low on memory, or a person or program ended it); Orchid tries again on its own." };
+    if (e.status === undefined || e.status === null)
+        return { kind: "refused", cause: `Orchid refused to run git (${String(e.message ?? err).split(GIT_OUTPUT)[0]})`, fix: "Fix what the refusal names; Orchid tries again on its own." };
+    if (/\.lock\b/.test(stderr))
+        return { kind: "lock", cause: `another git holds a lock (${stderr})`, fix: "Wait for the other git to finish; if none is running, remove the .lock file it names. Orchid tries again on its own." };
+    if (/not a git repository/i.test(stderr))
+        return { kind: "no-repo", cause: `there is no git repository there (${stderr})`, fix: "Run Orchid in the project's checkout, or recreate the worktree; Orchid tries again on its own." };
+    return { kind: "error", cause: "", fix: REFETCH };
+}

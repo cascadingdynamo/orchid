@@ -161,10 +161,10 @@ export function reviewedFiles(ledger, stream, root) {
     const r = activeReview(ledger, stream);
     const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
     if (!r?.start || !to)
-        return [];
+        return { ok: true, out: [] };
     // Every changed tree entry, a submodule link included (#341): diff-tree, not Orchid's porcelain diff.
-    const out = changedFiles(root, r.start, to);
-    return out.ok ? out.out : [];
+    // A list git can't give is passed on as it is, never "no files" (#364).
+    return changedFiles(root, r.start, to);
 }
 /**
  * What the blind reviewer is given: the goal and the diff, nothing the author wrote about it.
