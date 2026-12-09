@@ -190,6 +190,11 @@ commands) comes back to the agent's shell: see
 Edits are checked against one list of protected paths, by the supervisor and the PreToolUse
 hook alike: see [Who may do what](authority.md#files-no-agent-edits).
 
+Idle holds new workers the same way in both places: the supervisor's permission callback and the
+PreToolUse hook refuse an Agent spawn while Orchid is idle, except in the roadmap-done Idle, where
+a worker whose `[orchid:<id>]` tag names a fix task starts, and so does a fresh agent for a failed
+fix worker ([When the roadmap is done](actors.md#when-the-roadmap-is-done)).
+
 ## Skills
 
 Agents may write skills for this project's know-how, never general method, and never in
