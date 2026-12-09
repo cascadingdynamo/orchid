@@ -54,6 +54,25 @@ describe("dashboard project view", () => {
     ]);
   });
 
+  it("lists a blocked task once: its own open question stands for it (#285 F6)", () => {
+    const ledger = ledgerFor();
+    ledger.addTask({ id: "T4", title: "Parser", status: "blocked" });
+    ledger.addTask({ id: "T5", title: "Lexer", status: "blocked" });
+    const q = ledger.askQuestion({ text: "T4 failed 3 times. What next?", agent_id: "heal:T4", subject: "heal:T4", options: ["Re-plan the task", "Drop it"], recommend: "Re-plan the task", why: "Test reason." });
+    const v = projectView({ name: "orchid", ledger, config: DEFAULT_CONFIG, supervisor: sup() }, NOW);
+    expect(v.waiting.map((w) => w.key).sort()).toEqual([`q:${q.id}`, "t:T5"]);
+  });
+
+  it("drops Merge X? where Orchid lands the stream itself, and keeps it where the owner merges (#285 F6)", () => {
+    const ledger = ledgerFor();
+    ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
+    ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
+    const merges = (requirePr: boolean) =>
+      projectView({ name: "orchid", root: tempRepo(), ledger, config: { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr } }, supervisor: sup() }, NOW).waiting.filter((w) => w.key.startsWith("merge:"));
+    expect(merges(false).map((w) => w.title)).toEqual(["Merge Web?"]);
+    expect(merges(true)).toEqual([]);
+  });
+
   it("puts a halted orchestrator in Waiting on you with its reason", () => {
     const halted: SupervisorLike = { state: "halted", haltReason: "Claude Code has no sandbox here.\nFix it.", status: () => ({ context: null, limit: null }) };
     const v = projectView({ name: "app", ledger: ledgerFor(), config: DEFAULT_CONFIG, supervisor: halted }, NOW);
