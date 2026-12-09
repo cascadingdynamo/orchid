@@ -1,6 +1,6 @@
 ---
 description: Every git process Orchid starts begins in src/git/process.ts, with a time budget and SIGKILL at its end, and every failure comes back typed (Checked, with a kind); git through a Shell goes through shellGit, so release, update and setup never read a failed run as "no tag" or "no commits" (#364, #375; #317 class 5).
-topic: git timeout budget SIGKILL FIFO hang HEAD config include runner process gitProcess runGit shellGit Shell release describe update setup doctor helper read owner global config Checked FailureKind GitRefusal
+topic: git timeout budget SIGKILL process group process tree taskkill orphan FIFO hang HEAD config include runner process gitProcess runGit shellGit Shell release describe update setup doctor helper read owner global config Checked FailureKind GitRefusal
 status: active
 areas: src/git, src/update, src/release, src/cli, src/setup, src/daemon.ts, src/fs, src/backup
 ---
@@ -46,11 +46,31 @@ areas: src/git, src/update, src/release, src/cli, src/setup, src/daemon.ts, src/
 5. **Files git keeps in an agent's place are read without waiting.** HEAD and `.git` files of a
    place are read with O_NONBLOCK and only as regular files (`src/fs/regular-file.ts`), so a FIFO
    there can't block Orchid's own process either.
+6. **A stopped git takes what it started with it.** node's timeout kills git alone. What git
+   started (a shell for an alias, hook or filter, a remote helper, ssh, Git for Windows' launcher's
+   real git) kept running, so an orphan kept working in a repository Orchid had given up on and
+   held the folder as its cwd, which Windows then refused to remove (found by the Windows CI run
+   of the timeout test). Now, when node stops a git (its budget, or too much output), the runner
+   stops the rest too and answers only once it is gone, waiting at most 5 seconds
+   (`src/shell/process-tree.ts`):
+   - POSIX: git runs in its own process group (`detached`, which spawnSync honours), and the group
+     is sent SIGKILL. Side effects, in a terminal only (the daemon has none): git has no
+     controlling terminal, so ssh can't ask for a key's passphrase there (an ssh agent still
+     works; Orchid's git already runs with `GIT_TERMINAL_PROMPT=0`), and Ctrl-C stops Orchid but
+     not a git it is waiting on, which runs on to its end.
+   - Windows has no process groups, and a dead parent's children keep its id as their parent. The
+     runner lists processes through Windows PowerShell (CIM), takes the killed git's children started
+     while it ran (a reused id never matches) and theirs, and stops them with `taskkill /T /F`. Both
+     programs are run by their absolute paths under the system folder. This costs a PowerShell
+     start (about a second), only on a stop.
+   A git that exits by itself is not touched: a child it leaves on purpose (git's own background
+   `gc`, which starts its own session) keeps running.
 
 ## Guards
 
 - `test/git/git-failure-guard.test.ts`: only process.ts imports a process starter in the git
-  layer, only daemon-git.ts imports process.ts's starters, and each start goes through `timed()`;
+  layer, only daemon-git.ts imports process.ts's starters, and each start goes through `timed()`
+  (own process group on POSIX) and answers through `settled()`, which stops what a stopped git left;
   no package outside a short list and no hidden loader (`process.binding`, `require`,
   `Module._load`) is imported; a Shell runs git only in shellGit, and any other program it runs
   from a variable is listed with why it isn't git; no checked result's failure becomes `""`, `[]`

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
+import { OWN_GROUP, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
@@ -13,7 +14,11 @@ import { GIT_OUTPUT } from "../text/lines.js";
  *   kind. A helper read Orchid makes before the call it was asked for gets HELPER_BUDGET_MS; any
  *   other git gets GIT_BUDGET_MS. A git that hangs (a FIFO where git expects HEAD or a config
  *   file, a lock that never clears, a hung disk) is stopped at its budget, never waited on forever.
- * - **Killed.** The stop is SIGKILL, which a git blocked in `open()` can't ignore.
+ * - **Killed, with all it started.** The stop is SIGKILL, which a git blocked in `open()` can't
+ *   ignore. node kills only git itself, so what git started (a shell for an alias or a hook, a
+ *   remote helper, Git for Windows' launcher's real git) is stopped too, and the run answers only
+ *   once it is gone (src/shell/process-tree.ts): no orphan keeps working in, or holding open, a
+ *   repository Orchid gave up on. On POSIX git runs in its own process group for this.
  * - **Never under the ledger's write lock.** A git that hangs there would hold every other
  *   writer (#372): a git started while this process holds a write transaction is refused.
  * - **Typed.** How a run failed is one of FailureKind, with its own advice (failureOf): a timeout
@@ -58,20 +63,39 @@ export function budgetOf(timeout: number | undefined): number {
 /** git's absolute path (src/fs/program.ts, #237). */
 export const gitProgram = (): string => programPath("git");
 
-/** A git process's options: node's, with the budget always set and SIGKILL as the stop. Refused under a ledger write transaction. */
+/**
+ * A git process's options: node's, with the budget always set, SIGKILL as the stop, and (POSIX) its
+ * own process group, so what it starts can be stopped with it. Refused under a ledger write transaction.
+ */
 function timed<T extends { timeout?: number; killSignal?: NodeJS.Signals | number }>(options: T): T & { timeout: number; killSignal: "SIGKILL" } {
   if (inWriteTransaction()) throw new GitRefusal("Orchid starts no git while it holds the ledger's write lock: a git that hangs would hold every other writer (#372). Read git before the transaction.");
-  return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL" };
+  // node's spawnSync takes `detached` (a new process group) though its options type doesn't name it.
+  return { ...options, timeout: budgetOf(options.timeout), killSignal: "SIGKILL", ...(OWN_GROUP ? { detached: true } : {}) };
+}
+
+/** node stopped this git (its budget, or too much output): what git started is still running. */
+const STOPPED = new Set(["ETIMEDOUT", "ENOBUFS"]);
+
+/** After node stopped a git, stop what it started too and wait for it to be gone; then answer. */
+function settled<T extends { pid?: number; code?: string; error?: { code?: string } }>(r: T, startedAt: number): T {
+  if (STOPPED.has(String(r.error?.code ?? r.code))) stopLeftovers(r.pid, startedAt);
+  return r;
 }
 
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args: string[], options: SpawnSyncOptions & { cwd: string }): SpawnSyncReturns<string> {
-  return spawnSync(gitProgram(), args, timed(options)) as SpawnSyncReturns<string>;
+  const startedAt = Date.now();
+  return settled(spawnSync(gitProgram(), args, timed(options)) as SpawnSyncReturns<string> & { error?: NodeJS.ErrnoException }, startedAt);
 }
 
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args: string[], options: ExecFileSyncOptions & { cwd: string }): string | Buffer {
-  return execFileSync(gitProgram(), args, timed(options));
+  const startedAt = Date.now();
+  try {
+    return execFileSync(gitProgram(), args, timed(options));
+  } catch (err) {
+    throw settled(err as NodeJS.ErrnoException & { pid?: number }, startedAt);
+  }
 }
 
 /** Why one git run failed, by cause, and what to do about it. */

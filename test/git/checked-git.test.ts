@@ -1,5 +1,5 @@
 import path from "node:path";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/git/daemon-git.js";
 import { setGitBudgets } from "../../src/git/process.js";
@@ -51,6 +51,27 @@ describe("runGit", () => {
       const slow = runGit(["-c", "alias.slow=!sleep 2", "slow"], { cwd: r });
       expect(slow).toMatchObject({ ok: false, kind: "timeout" });
       expect(!slow.ok && slow.why).toMatch(/took longer than 300 ms/);
+    } finally {
+      restore();
+    }
+  });
+
+  it("stops the whole process tree of a git past its budget, and returns once it is gone (#382 Windows CI)", () => {
+    const r = tempRepo();
+    // Long enough for git's shell to start on a slow runner; the child outlives it by far.
+    const restore = setGitBudgets({ git: 3000 });
+    try {
+      // A git whose alias starts a long-lived child in the repository and waits on it: the child keeps the folder as its cwd.
+      const slow = runGit(["-c", "alias.slow=!sleep 60 & echo $! > child.pid; wait", "slow"], { cwd: r });
+      expect(slow).toMatchObject({ ok: false, kind: "timeout" });
+      expect(existsSync(path.join(r, "child.pid"))).toBe(true);
+      if (process.platform !== "win32") {
+        // The child is gone by the time the runner answers (on Windows its pid is the shell's own, not the OS's).
+        const pid = Number(readFileSync(path.join(r, "child.pid"), "utf8").trim());
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      }
+      // Nothing holds the folder: it goes at once, with no retries (Windows refuses to remove a process's cwd).
+      expect(() => rmSync(r, { recursive: true, force: true })).not.toThrow();
     } finally {
       restore();
     }

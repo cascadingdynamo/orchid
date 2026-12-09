@@ -193,6 +193,7 @@ const CHILD_OK: Record<string, string> = {
   "src/maintenance/health.ts": "the POSIX shell for a health command",
   "src/measure/grade.ts": "the graded command and taskkill",
   "src/setup/private-file.ts": "the OS's permission tools (icacls, whoami)",
+  "src/shell/process-tree.ts": "Windows PowerShell (the process list) and taskkill, to stop what a killed git started",
   "src/supervisor/auth.ts": "the agent CLI's `auth status`",
   "src/update/update.ts": "the update's shell steps other than git",
   "src/update/versions.ts": "the agent CLI's `--version`",
@@ -541,6 +542,11 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect([...text.matchAll(/\b(?:spawnSync|execFileSync|execFile|spawn|exec|execSync|fork)\(/g)].length).toBe(2);
     expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options\)\)/g)].length).toBe(2);
     expect(text).toMatch(/timeout: budgetOf\(options\.timeout\), killSignal: "SIGKILL"/);
+    // In its own process group (POSIX), and nothing it started outlives a stop: each start answers through settled().
+    expect(text).toMatch(/killSignal: "SIGKILL", \.\.\.\(OWN_GROUP \? \{ detached: true \} : \{\}\)/);
+    expect(text).toMatch(/return settled\(spawnSync\(gitProgram\(\), args, timed\(options\)\)/);
+    expect(text).toMatch(/return execFileSync\(gitProgram\(\), args, timed\(options\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\(/);
+    expect(text).toMatch(/if \(STOPPED\.has\([^)]*\)\)\) stopLeftovers\(r\.pid, startedAt\)/);
     // A budget of 0 or none is never passed on: node reads 0 as "wait forever".
     expect(text).toMatch(/timeout > 0 \? timeout : budgets\.git/);
   });
@@ -610,7 +616,7 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect(shellRuns(`const r = shell.run("git", ["describe"], root);`)).toEqual([{ line: 1, program: '"git"' }]);
     expect(shellRuns(`const r = o.shell.run(cmd, args, root);`)).toEqual([{ line: 1, program: "cmd" }]);
     // A new process start in the git layer, or an untimed one in process.ts, is caught.
-    const untimed = read(PROCESS).replace("return spawnSync(gitProgram(), args, timed(options))", "return spawnSync(gitProgram(), args, options)");
+    const untimed = read(PROCESS).replace("spawnSync(gitProgram(), args, timed(options))", "spawnSync(gitProgram(), args, options)");
     expect(untimed).not.toBe(read(PROCESS));
     expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options\)\)/g)].length).toBe(1);
     expect(importsOf("src/git/worktrees.ts", `import { spawnSync } from "node:child_process";`).some((i) => i.from === CHILD)).toBe(true);
