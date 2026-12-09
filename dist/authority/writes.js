@@ -440,7 +440,7 @@ function copyWrites(name, args) {
     return linkMarks(name, args, out);
 }
 /** A name copyWrites marks as one a link may be made at; linkMarks settles how, by the program and its options. */
-const LINK = { link: { how: "copy" } };
+const LINK = { link: { how: "copy", relocates: true } };
 /** Whether some source lands in target `t` as a name of its own (not only a folder's contents, which make `t` a folder). */
 function landsByName(t, sources, parents, rsync, relative) {
     return sources.some((s) => {
@@ -465,7 +465,7 @@ function linkMarks(name, args, out) {
     if (name !== "mv")
         return out.map(({ link: _, ...w }) => w);
     const moved = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
-    return out.map((w) => (w.link && moved.length ? { ...w, link: { how: "copy", ifMoved: moved } } : w));
+    return out.map((w) => (w.link && moved.length ? { ...w, link: { how: "copy", relocates: true, ifMoved: moved } } : w));
 }
 /**
  * ln's names (round 16): a link at each, leading to its source when Orchid can tell which, read from
@@ -476,12 +476,16 @@ function lnMarks(args, out) {
     const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
     const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
     const relative = surelyHas("ln", args, ["-r", "--relative"]);
-    const known = (symbolic || hard) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+    // A hard link follows a symbolic link it is given only with -L (GNU's and BSD's default is -P: the link itself).
+    const follows = surelyHas("ln", args, ["-L", "--logical"]);
+    const known = (symbolic || (hard && (follows || !mayHave("ln", args, ["-L", "--logical"])))) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+    const from = symbolic ? (relative ? "cwd" : "link") : follows ? "cwd" : "relocate";
     const sources = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
     return out.map((w) => {
         const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
         const placed = known && source !== undefined && !source.made && !mayExpand(source.source);
-        return { ...w, link: { how: "link", ...(placed ? { target: { source, from: symbolic && !relative ? "link" : "cwd" } } : {}) } };
+        const relocates = !symbolic && !follows ? { relocates: true } : {};
+        return { ...w, link: { how: "link", ...relocates, ...(placed ? { target: { source, from } } : {}) } };
     });
 }
 /**
