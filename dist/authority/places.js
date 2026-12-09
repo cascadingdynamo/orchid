@@ -16,7 +16,7 @@ export function projectPlaces(root) {
         return hit.places;
     const places = [root];
     try {
-        const out = execGit(["-C", root, ...WORKTREE_LIST], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        const out = execGit(["-C", root, ...WORKTREE_LIST], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
         places.push(...parseWorktreePorcelain(out).map((w) => w.path));
     }
     catch {

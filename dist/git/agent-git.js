@@ -1,5 +1,6 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
+import { GIT_LINE } from "../text/lines.js";
 /** Variables that change which config or repository git reads beyond GIT_DIR and GIT_WORK_TREE: Orchid cannot follow them. */
 const UNFOLLOWED = /^GIT_(COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_PARAMETERS|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)$/;
 /**
@@ -129,6 +130,6 @@ export function agentConfig(w, key, all = false) {
     const global = globalConfigValues(key, gitDirOf(w));
     if (!all)
         return stored ?? global.at(-1);
-    const values = [...global, ...(stored ? stored.split("\n") : []), ...set];
+    const values = [...global, ...(stored ? stored.split(GIT_LINE) : []), ...set];
     return values.length ? values.join("\n") : stored;
 }

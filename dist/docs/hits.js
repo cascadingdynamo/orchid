@@ -87,7 +87,7 @@ export function checkHits(root, config, names) {
     const known = names ?? new Set(mapped.flatMap((m) => cleanArea(m.area)?.name ?? []));
     let tracked = [];
     try {
-        tracked = execGit(["-C", root, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
+        tracked = execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
     }
     catch {
         tracked = [];

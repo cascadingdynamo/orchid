@@ -1,16 +1,17 @@
-import { existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, readdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
+import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } from "../git/scratch.js";
 import { localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
 import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 /**
- * The release tree: a detached worktree in a temp folder at the commit being released, with the
+ * The release tree: a detached worktree in Orchid's scratch folder (src/git/scratch.ts, #239) at the commit being released, with the
  * release's version files and changelog written in. release.checks run there and the release PR's
  * commit is made there, so the owner's checkout (which a running Orchid reads its own version
  * from) never holds an unreleased version, whatever happens to the run. A killed run leaves only
- * its temp folder, named for its process (orchid-release-<pid>-XXXXXX), which the next run removes
- * once that process is gone.
+ * its scratch folder, named for its process (orchid-release-<pid>-XXXXXX), which the next run removes
+ * once that process is gone. Git Orchid runs in the tree is pinned to the checkout's repository, so
+ * an agent cannot point the tree's `.git` at a git folder whose config runs a program.
  */
 const PREFIX = "orchid-release-";
 /** A release tree's folder: the pid of the run that made it, then mkdtemp's six characters. */
@@ -52,25 +53,28 @@ export function removeReleaseTree(parent) {
  * one: a live run's tree, or anything else in the temp folder, is never touched.
  */
 export function sweepReleaseTrees(shell, root) {
-    for (const name of readdirSync(tmpdir())) {
+    const scratch = scratchRoot();
+    for (const name of readdirSync(scratch)) {
         const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
         if (pid > 0 && !alive(pid))
-            removeReleaseTree(path.join(tmpdir(), name));
+            removeReleaseTree(path.join(scratch, name));
     }
     shell.run("git", ["worktree", "prune"], root);
 }
 /** Run `use` in a release tree at `from`, `write` having put the release in; the tree is removed afterwards whatever happens. */
 export function inReleaseTree(o, use) {
     sweepReleaseTrees(o.shell, o.root);
-    const parent = mkdtempSync(path.join(tmpdir(), `${PREFIX}${process.pid}-`));
+    const parent = scratchDir(`${PREFIX}${process.pid}-`);
     const dir = path.join(parent, "wt");
     try {
         const added = o.shell.run("git", ["worktree", "add", "-q", "--detach", dir, o.from], o.root);
         if (added.code !== 0)
             throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split(GIT_LINE)[0]}`);
+        pinScratchWorktree(o.root, dir);
         return use(dir, o.write(dir));
     }
     finally {
+        unpinScratchWorktree(dir);
         removeReleaseTree(parent);
         o.shell.run("git", ["worktree", "prune"], o.root);
     }

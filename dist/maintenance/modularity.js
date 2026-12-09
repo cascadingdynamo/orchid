@@ -18,7 +18,7 @@ function meaningful(text, file) {
 }
 function trackedCode(cwd) {
     try {
-        return execGit(["-C", cwd, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+        return execGit(["-C", cwd, "ls-files"], { cwd: cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
             .split(GIT_LINE)
             .filter((f) => CODE_FILE.test(f) && !TEST_FILE.test(f) && !generated(f))
             .slice(0, 5000);

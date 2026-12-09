@@ -149,7 +149,7 @@ export function applyProposals(ledger, root, now = new Date(), by) {
 const KNOWN_OUTPUT = { superpowers: ["docs/superpowers", "docs/plans"] };
 function tracked(root) {
     try {
-        return execGit(["-C", root, "ls-files"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
+        return execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
     }
     catch {
         return [];
