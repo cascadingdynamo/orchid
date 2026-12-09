@@ -36,8 +36,6 @@ export function controllingTerminal(tryOpen = (f) => closeSync(openSync(f, "r"))
         return false;
     }
 }
-/** Whether this process has a controlling terminal: worked out once (a process doesn't gain or lose one in Orchid's use). */
-let terminal;
 /** For tests: the terminal answer to use instead of the real one. */
 let terminalForTests;
 /**
@@ -45,11 +43,16 @@ let terminalForTests;
  * POSIX only (Windows has none to give), and only with no controlling terminal. In a terminal git
  * stays in Orchid's group (Ctrl-C, a closed terminal and ssh's prompts reach it), at the cost that
  * a git stopped at its budget there may leave what it started running.
+ *
+ * Asked again at every git start (one open and close of /dev/tty), never remembered: a process
+ * loses its controlling terminal when that terminal closes (`orchid daemon & disown`, `nohup`), and
+ * a remembered "in a terminal" would leave every git's children unstopped for the daemon's life.
+ * `terminalNow` is the check itself, for tests.
  */
-export function ownGroup(platform = process.platform) {
+export function ownGroup(platform = process.platform, terminalNow = controllingTerminal) {
     if (platform === "win32")
         return false;
-    return !(terminalForTests ?? (terminal ??= controllingTerminal()));
+    return !(terminalForTests ?? terminalNow());
 }
 /** For tests: answer as if this process had a controlling terminal (`true`) or none (`false`), until the returned function puts it back. */
 export function setTerminalForTests(next) {
