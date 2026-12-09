@@ -37,7 +37,8 @@ jobs:
       probes: ${{ steps.plan.outputs.probes }}
       readme: ${{ steps.plan.outputs.readme }}
     steps:
-      # A pull request's merge commit: its first parent is the base, so the diff is the PR's change.
+      # A pull request's merge commit: its first parent is the base, so the diff is the PR's change, and
+      # the planner reads each changed file's whole text from this checkout for platform markers.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
@@ -51,7 +52,7 @@ jobs:
         run: |
           # A diff git can't make leaves both files out, and the planner then treats every platform as relevant.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            if git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt" && git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/diff.txt"; then
+            if git diff --name-status -M HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt" && git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/diff.txt"; then
               grep -E '^[+-]' "$RUNNER_TEMP/diff.txt" | grep -vE '^(\+\+\+|---) ' > "$RUNNER_TEMP/lines.txt" || true
             else
               rm -f "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/lines.txt"

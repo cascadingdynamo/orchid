@@ -214,8 +214,17 @@ export class GlabCiSource implements CiSource {
     return done;
   }
 
-  async rerunRuns(ids: number[]): Promise<void> {
-    for (const id of ids) await this.gl.api("POST", `${this.gl.project}/pipelines/${id}/retry`);
+  async rerunRuns(ids: number[]): Promise<number[]> {
+    const started: number[] = [];
+    for (const id of ids) {
+      try {
+        await this.gl.api("POST", `${this.gl.project}/pipelines/${id}/retry`);
+        started.push(id);
+      } catch {
+        // Not retryable or not allowed: the caller logs which did not start, and never asks again.
+      }
+    }
+    return started;
   }
 }
 

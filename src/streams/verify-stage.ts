@@ -51,7 +51,7 @@ export function verifyStage(ledger: Ledger, stream: Stream, now = Date.now()): {
 interface StageRecord {
   pr: number;
   stage: VerifyStage;
-  /** The head whose runs Orchid cancelled, and those runs. */
+  /** For a candidate, the head it was seen at; for a head sent back, the head whose runs Orchid cancelled. */
   sha?: string;
   cancelled?: number[];
 }
@@ -70,6 +70,7 @@ function readStage(ledger: Ledger, stream: string): StageRecord | undefined {
 /** A merged or closed stream's PR has no stage. */
 export function clearStage(ledger: Ledger, stream: string): void {
   ledger.setSetting(stageKey(stream), undefined);
+  ledger.setSetting(`land.stage_failed:${stream}`, undefined);
 }
 
 export interface StageEnv {
@@ -96,31 +97,55 @@ export async function syncVerifyStage(env: StageEnv, stream: Stream): Promise<st
     return undefined;
   }
   const labelled = (pr.labels ?? []).includes(NOT_READY_LABEL);
-  const rec: StageRecord = { pr: pr.number, stage: want.stage };
+  const rec: StageRecord = { pr: pr.number, stage: want.stage, ...(want.stage === "candidate" && pr.headSha ? { sha: pr.headSha } : {}) };
   const did: string[] = [];
-  if (want.stage === "working") {
-    if (!labelled && pulls.setReadyToLand) {
-      await pulls.setReadyToLand(pr.number, false);
-      did.push(`labelled "${NOT_READY_LABEL}"`);
+  const failKey = `land.stage_failed:${stream.id}`;
+  try {
+    if (want.stage === "working") {
+      if (!labelled && pulls.setReadyToLand) {
+        await pulls.setReadyToLand(pr.number, false);
+        did.push(`labelled "${NOT_READY_LABEL}"`);
+      }
+      // P5: only the head that was sent back. Findings name their head; unfinished work sends back
+      // the head this PR was a candidate at. A newer head (a fix pushed before its task was marked
+      // done) is the next candidate, and its runs are left alone.
+      const sentBack = want.head ? want.head === pr.headSha : last?.pr === pr.number && last.stage === "candidate" && last.sha === pr.headSha;
+      if (ci.cancelRuns && pr.headSha && sentBack) {
+        const cancelled = await ci.cancelRuns({ sha: pr.headSha, branch: stream.branch, pr: pr.number });
+        rec.sha = pr.headSha;
+        rec.cancelled = cancelled.map((r) => r.id);
+        if (cancelled.length) did.push(`cancelled ${cancelled.map((r) => `${r.name} (${r.id})`).join(", ")} on ${pr.headSha.slice(0, 7)}`);
+      }
+    } else {
+      const unlabelled = labelled && !!pulls.setReadyToLand;
+      if (unlabelled) {
+        await pulls.setReadyToLand!(pr.number, true);
+        did.push(`took "${NOT_READY_LABEL}" off`);
+      }
+      // A head Orchid cancelled that lands after all (a finding withdrawn, no new push). Taking the
+      // label off starts its run (the unlabeled event; GitLab's merge request pipeline), so the
+      // cancelled runs start again only where no label came off, and each is tried once: the
+      // stage is recorded whatever the forge says, so no pass asks again.
+      const cancelled = last?.pr === pr.number && last.stage === "working" && last.sha === pr.headSha ? (last.cancelled ?? []) : [];
+      if (cancelled.length && !unlabelled && ci.rerunRuns) {
+        const started = await ci.rerunRuns(cancelled);
+        const refused = cancelled.filter((id) => !started.includes(id));
+        if (started.length) did.push(`started again ${started.join(", ")} on ${pr.headSha!.slice(0, 7)}`);
+        if (refused.length) did.push(`could not start again ${refused.join(", ")}: rerun them on the forge`);
+      }
     }
-    // P5: the runs of exactly this head, and only when it is the head that was sent back.
-    if (ci.cancelRuns && pr.headSha && (!want.head || want.head === pr.headSha)) {
-      const cancelled = await ci.cancelRuns({ sha: pr.headSha, branch: stream.branch, pr: pr.number });
-      rec.sha = pr.headSha;
-      rec.cancelled = cancelled.map((r) => r.id);
-      if (cancelled.length) did.push(`cancelled ${cancelled.map((r) => `${r.name} (${r.id})`).join(", ")} on ${pr.headSha.slice(0, 7)}`);
+  } catch (err) {
+    // The forge refused: nothing is recorded, so the next pass tries again. Logged once per PR
+    // head and error, not every pass.
+    const error = (err as Error).message.split(LINE_BREAK)[0]!;
+    const sig = JSON.stringify([pr.number, pr.headSha ?? null, error]);
+    if (ledger.getSetting(failKey) !== sig) {
+      ledger.setSetting(failKey, sig);
+      ledger.logEvent("stream.verify_stage_failed", { stream: stream.id, pr: pr.number, sha: pr.headSha ?? null, error }, "supervisor");
     }
-  } else {
-    if (labelled && pulls.setReadyToLand) {
-      await pulls.setReadyToLand(pr.number, true);
-      did.push(`took "${NOT_READY_LABEL}" off`);
-    }
-    // A head Orchid cancelled that lands after all: its runs start again, so no check is left unrun.
-    if (last?.pr === pr.number && last.cancelled?.length && last.sha && last.sha === pr.headSha && ci.rerunRuns) {
-      await ci.rerunRuns(last.cancelled);
-      did.push(`started again ${last.cancelled.join(", ")} on ${last.sha.slice(0, 7)}`);
-    }
+    return undefined;
   }
+  ledger.setSetting(failKey, undefined);
   ledger.setSetting(stageKey(stream.id), JSON.stringify(rec));
   const line = `PR #${pr.number} for ${stream.id} is ${want.stage === "candidate" ? "a landing candidate" : "not ready to land"}: ${want.why}${did.length ? `; ${did.join("; ")}` : ""}.`;
   ledger.logEvent("stream.verify_stage", { stream: stream.id, pr: pr.number, stage: want.stage, why: want.why, sha: pr.headSha ?? null, did }, "supervisor");
@@ -138,8 +163,14 @@ export async function syncVerifyStages(env: StageEnv): Promise<string[]> {
       const line = await syncVerifyStage(env, s);
       if (line) out.push(line);
     } catch (err) {
-      // The forge refused: the next pass tries again, since nothing was recorded.
-      env.ledger.logEvent("stream.verify_stage_failed", { stream: s.id, error: (err as Error).message.split(LINE_BREAK)[0] }, "supervisor");
+      // Reading the PR failed: the next pass tries again. Logged once per error, not every pass.
+      const error = (err as Error).message.split(LINE_BREAK)[0]!;
+      const key = `land.stage_failed:${s.id}`;
+      const sig = JSON.stringify([savedPr(env.ledger, s.id)?.number ?? null, null, error]);
+      if (env.ledger.getSetting(key) !== sig) {
+        env.ledger.setSetting(key, sig);
+        env.ledger.logEvent("stream.verify_stage_failed", { stream: s.id, error }, "supervisor");
+      }
     }
   }
   return out;

@@ -42,8 +42,11 @@ export interface CiSource {
    * for it lets superseded runs finish.
    */
   cancelRuns?(o: { sha: string; branch: string; pr: number }): Promise<CiRun[]>;
-  /** Start again runs that cancelRuns cancelled, when their commit turns out to land after all. */
-  rerunRuns?(ids: number[]): Promise<void>;
+  /**
+   * Start again runs that cancelRuns cancelled, when their commit turns out to land after all.
+   * Each id is tried once; one that fails does not stop the rest. Returns the ids started.
+   */
+  rerunRuns?(ids: number[]): Promise<number[]>;
 }
 
 /** GitHub run statuses that have not finished. */
@@ -84,8 +87,17 @@ export class GhCiSource implements CiSource {
     return done;
   }
 
-  async rerunRuns(ids: number[]): Promise<void> {
-    for (const id of ids) await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+  async rerunRuns(ids: number[]): Promise<number[]> {
+    const started: number[] = [];
+    for (const id of ids) {
+      try {
+        await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+        started.push(id);
+      } catch {
+        // Too old to rerun, or not allowed: the caller logs which did not start, and never asks again.
+      }
+    }
+    return started;
   }
 
   async failures(sha: string): Promise<CiFailure[]> {
