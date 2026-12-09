@@ -9,6 +9,7 @@ import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
 import { configFileKeys } from "../git/daemon-git.js";
+import { localPathWords } from "../authority/remote.js";
 /**
  * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
@@ -245,8 +246,11 @@ export function restrictedTier(command, scope) {
             const ops = words.slice(1).filter((w) => !w.startsWith("-"));
             const t = words.findIndex((w) => w === "-t" || w.startsWith("--target-directory"));
             const targets = name === "touch" || name === "mkdir" || name === "tee" || name === "truncate" ? ops : name === "dd" ? words.filter((w) => w.startsWith("of=")).map((w) => w.slice(3)) : t > 0 ? [words[t].includes("=") ? words[t].split("=")[1] : (words[t + 1] ?? "")] : ops.slice(-1);
+            // A target on another host (`rsync src/ host::mod/`) is written there: asked as remote by the callback (#317).
+            const local = localPathWords(words, sources);
             for (const target of targets)
-                never ??= outside(at.dir, target);
+                if (local(target))
+                    never ??= outside(at.dir, target);
         }
         // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
         // The owner's hook command too, as long as nothing on the line changes the shell it runs in (lineSetsEnv).

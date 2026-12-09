@@ -12,7 +12,7 @@ import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE }
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { LineDisk, STEADY } from "./line-disk.js";
 import { pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
-import { remoteWords } from "./remote.js";
+import { localPathWords } from "./remote.js";
 import { programHardLinks, programWrites, WRITER_NAMES } from "./writes.js";
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
@@ -985,10 +985,10 @@ function commandProblem(words, at, scope, dynamic, sources) {
     if (typeof writes === "string")
         return writes;
     // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
-    const remote = remoteWords(name, argWords);
+    // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
+    const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
     for (const written of writes) {
-        // A source on another host (`rsync host:.netrc .`) lands under a name the remote side picks: refused or asked as remote by the callback.
-        if (remote.has(written.text) || (written.lands && (remote.has(written.lands.target.text) || remote.has(written.lands.source.text))))
+        if (!local(written.text) || (written.lands && !local(written.lands.target.text)))
             continue;
         // A move is written whole where what it moves may be a folder (writes.ts treeIf).
         const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;

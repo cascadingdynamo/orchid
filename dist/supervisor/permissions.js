@@ -16,7 +16,8 @@ import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { expandAdvice, optionFiles, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses } from "./readonly.js";
 import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
-import { remoteWords, rsyncRemote, tarRemote } from "../authority/remote.js";
+import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
+import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 /** Tools that read or plan and never need asking. */
@@ -225,11 +226,11 @@ export function unplacedInCommand(command, cwd) {
         if (named !== undefined && driveRelativeWord(named))
             hit ??= named;
     };
-    walkCommands(command, cwd, (words) => {
+    walkCommands(command, cwd, (words, _at, _depth, _dynamic, _patterns, sources) => {
         // A word that names another host is no path here, drive letter or not (remote.ts remoteWords, #317).
-        const remote = remoteWords(words[0] ?? "", words.slice(1));
+        const local = localPathWords(words, sources);
         for (const word of words.slice(1))
-            if (!remote.has(word))
+            if (local(word))
                 check(word.includes("=") && !/^[A-Za-z]:/.test(word) ? word.slice(word.indexOf("=") + 1) : word);
         return undefined;
     }, () => undefined, 0, (r) => {
@@ -259,6 +260,27 @@ export function rsyncRuleProblem(rule) {
     if (kind === "merge")
         return `the rsync filter rule "${rule}" (it reads rules from a file, which may merge others Orchid does not see: use --exclude/--include, or --exclude-from with a file of patterns)`;
     return undefined;
+}
+/**
+ * The files rsync's merge and dir-merge rules name (`-f'. FILE'`, `--filter=merge,- FILE`, `: NAME`), in
+ * every reading of its options: the text after the rule's kind and modifiers and the one space or `_`
+ * rsync takes there. rsyncRuleProblem refuses such a rule anyway (or restricted mode asks); this judges
+ * the file it reads first, so one that holds the owner's credentials is refused, never asked about.
+ */
+function rsyncMergeFiles(args) {
+    const out = [];
+    for (const read of readings("rsync", args)) {
+        for (const o of read.options) {
+            if (!o.could.includes("-f") && !o.could.includes("--filter"))
+                continue;
+            for (const rule of o.value?.startsWith("=") ? [o.value, o.value.slice(1)] : [o.value]) {
+                const file = rule === undefined ? undefined : /^(?:merge|dir-merge|[.:])[^ _]*[ _](.+)$/s.exec(rule)?.[1];
+                if (file)
+                    out.push(file);
+            }
+        }
+    }
+    return out;
 }
 /** Whether any option of `names` may be given, read by the program's own option table (src/shell/options.ts): a maybe counts. */
 const given = (program, names) => (args) => mayHave(program, args, names);
@@ -310,6 +332,7 @@ const RECURSIVE_OTHERS = {
         namesFrom: tableNames("rsync"),
         valueProblem: (could, value) => (could.includes("-f") || could.includes("--filter") ? rsyncRuleProblem(value) : undefined),
         operandProblem: rsyncRemote,
+        reads: rsyncMergeFiles,
         fix: "drop -L, -k, -K and --copy-*links to copy links as links",
     },
     zip: {
@@ -328,7 +351,7 @@ const RECURSIVE_OTHERS = {
  * under it.
  */
 export function recursiveReader(words, sources) {
-    const name = programName(words[0] ?? "");
+    const name = commandName(words[0] ?? "");
     if (Object.hasOwn(READ_ONLY, name))
         return recurses(words.slice(1), READ_ONLY[name].recurses);
     return Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name].recurses(optionWords(words, sources)) : false;
@@ -336,7 +359,8 @@ export function recursiveReader(words, sources) {
 /** A command's arguments for the option reader (src/shell/options.ts): each word's text with its glob source, when the walk gave it. */
 const optionWords = (words, sources) => words.slice(1).map((text, k) => (sources?.[k + 1] === undefined ? text : { text, source: sources[k + 1] }));
 function reachOf(words, sources) {
-    const name = programName(words[0] ?? "");
+    // The name remoteWords and the hook read (commandName: .cmd, .bat, .com and backslashes too), so a program's checks are found by one name.
+    const name = commandName(words[0] ?? "");
     const args = optionWords(words, sources);
     const ro = Object.hasOwn(READ_ONLY, name) ? READ_ONLY[name] : undefined;
     const other = Object.hasOwn(RECURSIVE_OTHERS, name) ? RECURSIVE_OTHERS[name] : undefined;
@@ -345,8 +369,9 @@ function reachOf(words, sources) {
     const follows = ro?.followsLinks?.(words.slice(1)) ?? other?.followsLinks?.(args) ?? false;
     const namesFrom = other?.namesFrom?.(args);
     const unjudged = other ? unjudgedOption(name, args, other) : undefined;
+    const reads = other?.reads?.(args);
     const fix = ro?.followsFix ?? (typeof other?.fix === "function" ? other.fix(args) : other?.fix);
-    return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), ...(unjudged ? { unjudged } : {}), fix };
+    return { program: words[0] ?? "", recursive, whole, follows, ...(namesFrom ? { namesFrom } : {}), ...(unjudged ? { unjudged } : {}), ...(reads?.length ? { reads } : {}), fix };
 }
 /**
  * What in a configured program's options Orchid has not judged (#226 round 8): an option its
@@ -724,9 +749,9 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                 found(`${words[0]} ${option} (it may expand to an option)`, "reach", expandAdvice(words[0], option, "option"));
             let operands = false;
             // A word that names another host (rsync's `host:path`) is read there, not here: refused or asked as remote, never judged as a path (remote.ts, #317).
-            const remote = remoteWords(words[0] ?? "", optionWords(words, srcs));
+            const local = localPathWords(words, srcs);
             for (const [k, word] of words.entries()) {
-                if (k === 0 || skip.has(k) || remote.has(word))
+                if (k === 0 || skip.has(k))
                     continue;
                 const w = expandDirs(sources[k] ?? globEscape(word));
                 if (!operands && word === "--") {
@@ -744,6 +769,9 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                             judgeAll(w.slice(j));
                     continue;
                 }
+                // An operand on another host is read there (an option word is judged above in every reading).
+                if (!local(word))
+                    continue;
                 judgeAll(w, k);
                 // `name=value` (make, dd if=...): the value too.
                 if (w.includes("=") && !/^[/~{]/.test(w))
@@ -758,6 +786,9 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                         found(`${words[0]} ${word} (it may expand to a word that starts with @)`, "reach", atSentence(words[0], word, false, ""));
                 }
             }
+            // Files an option's value names for it to read (an rsync merge rule's, #317 review): judged as paths.
+            for (const file of reach.reads ?? [])
+                judgeAll(globEscape(file));
             // After the words, so a path a list or archive names (`@in/netrclink`) is what a refusal shows.
             if (list?.kind === "list") {
                 found(`${words[0]} ${list.what} (it reads the names of the files it reads from a list Orchid cannot see: name the files on the command line)`, "reach", `\`${words[0]} ${list.what}\` reads the names of the files it reads from a list Orchid cannot see, so it may reach anything, including the owner's credentials: name the files on the command line.`);

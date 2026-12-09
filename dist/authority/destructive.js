@@ -8,6 +8,7 @@ import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { localPathWords } from "./remote.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
 export const destructiveRisk = (kind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
@@ -112,7 +113,11 @@ function commandVerdicts(words, dir, scope, sources = []) {
         const word = args[hidden];
         return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
     }
+    // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
+    const local = localPathWords(words, sources);
     const del = (w, how = name) => {
+        if (!local(w))
+            return;
         const v = deleteVerdict(resolvePath(dir, w), w, scope, how);
         if (v)
             out.push(v);

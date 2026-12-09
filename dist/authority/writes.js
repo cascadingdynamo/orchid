@@ -3,6 +3,7 @@ import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
+import { remotePath, remoteWords } from "./remote.js";
 /** An option's value as a word: its text and its glob source (src/shell/options.ts). */
 const valueArg = (o) => ({ text: o.value ?? "", source: o.valueSource ?? o.value ?? "" });
 /** The options of one reading that may be any of `names`. */
@@ -520,6 +521,9 @@ function patchWrites(args) {
 function copyWrites(name, args) {
     const out = [];
     const rsync = name === "rsync";
+    // A source on another host (`host:.orchid`, `rsync://h/m/.git`) lands here as its remote path's last name (#317 review).
+    const remote = rsync ? remoteWords(name, args) : new Set();
+    const here = (s) => (remote.has(s.text) ? { text: remotePath(s.text), source: globEscape(remotePath(s.text)) } : s);
     for (const read of readings(name, args)) {
         const writes = [];
         // The reader keeps each word as given, so a word Orchid made stays marked.
@@ -536,7 +540,7 @@ function copyWrites(name, args) {
         if (!named.length) {
             if (ops.length >= 2) {
                 targets = [ops.at(-1)];
-                sources = ops.slice(0, -1);
+                sources = ops.slice(0, -1).map(here);
             }
             else if (name === "ln" && ops.length === 1)
                 targets = [{ text: ".", source: "." }];

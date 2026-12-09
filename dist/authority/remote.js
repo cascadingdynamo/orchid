@@ -1,4 +1,5 @@
 import { commandName } from "../shell/command-name.js";
+import { mayExpand } from "../shell/glob.js";
 import { readings } from "../shell/options.js";
 /**
  * Words that may name ANOTHER HOST, not a file here (#226 round 9; one reading for both checkers since
@@ -30,7 +31,8 @@ const HOW = { rsync: "operand" };
  * The words of a command that name another host for sure, in some reading of them (both where options
  * may stand), as written: for the hook, which leaves them to the callback. Only rsync's operands. A word
  * that is an option's value in any reading (`rsync a --backup-dir host:x b`: popt reads it as the
- * folder for backups, here) stays a path the hook judges. A drive-letter word is never one.
+ * folder for backups, here) stays a path the hook judges. A drive-letter word is never one, nor one
+ * bash may still rewrite (`{h:x,~/.ssh/id_rsa}` is two words, one of them here): its source is checked.
  */
 export function remoteWords(name, args) {
     const program = commandName(name);
@@ -39,9 +41,36 @@ export function remoteWords(name, args) {
         return out;
     const all = readings(program, args);
     const values = new Set(all.flatMap((read) => read.options.flatMap((o) => (o.value === undefined ? [] : [o.value, o.value.replace(/^=/, "")]))));
+    const rewritten = new Set(args.flatMap((a) => (typeof a === "string" ? (mayExpand(a) ? [a] : []) : mayExpand(a.source) ? [a.text] : [])));
     for (const read of all)
         for (const operand of read.operands)
-            if (!DRIVE.test(operand) && !values.has(operand) && rsyncRemote(operand))
+            if (!DRIVE.test(operand) && !values.has(operand) && !rewritten.has(operand) && rsyncRemote(operand))
                 out.add(operand);
     return out;
+}
+/**
+ * The path a remote rsync word names on the other host: the text after `rsync://host/`, `host::` or
+ * `host:` (a host may be `[ipv6]`, `user@host`), `.` for none (the home folder or the module's top).
+ * What it copies here lands under the target as this path's last name (#317 review: `rsync host:.orchid .`
+ * writes ./.orchid), so writes.ts lands it as a source with this text.
+ */
+export function remotePath(word) {
+    const url = /^rsync:\/\/[^/]*\/?(.*)$/is.exec(word);
+    const host = url ? undefined : /^[^/:[]*(?:\[[^\]]*\][^/:]*)?::?/.exec(word);
+    const rest = url ? url[1] : host ? word.slice(host[0].length) : word.slice(word.indexOf(":") + 1);
+    return rest === "" ? "." : rest;
+}
+/**
+ * THE filter for a command's words judged as paths here (#317): false for a word some reading of the
+ * command names another host (remoteWords), which rsync reads there, so no local-path rule (a drive,
+ * an alternate data stream, the place a restricted agent writes in, a delete) judges it; the callback
+ * refuses it as remote, or restricted mode asks. What a remote source copies HERE is still judged: it
+ * lands under the target as remotePath's last name (writes.ts). `words` are the whole command, program
+ * first, and `sources` their glob sources where the walk gave them (a word without one is read as its
+ * text, so a brace in it counts as one bash may rewrite). Every check that judges command words as
+ * paths goes through it (test/authority/remote-word-sites.test.ts).
+ */
+export function localPathWords(words, sources = []) {
+    const remote = remoteWords(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? text })));
+    return (word) => !remote.has(word);
 }
