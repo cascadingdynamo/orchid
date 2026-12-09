@@ -1,0 +1,30 @@
+import Database from "../db/sqlite.js";
+import { SCHEMA_VERSION, schemaVersionOf } from "./schema.js";
+/** How long a ledger write or read waits for another process's lock before failing. */
+export const LEDGER_BUSY_MS = 5000;
+/**
+ * Orchid's one way to open a ledger file, for the Ledger and for anything that reads or writes the
+ * file directly (the supervisor lock's copy, src/authority/supervised.ts): the shared options (busy
+ * timeout, WAL), foreign keys on, and a ledger written by a newer Orchid refused. Migrating is the
+ * Ledger's job, not the opener's: a side reader never changes the schema. On a refusal no handle is
+ * left open (#178).
+ */
+export function openLedgerDb(file) {
+    const db = new Database(file, { busyTimeoutMs: LEDGER_BUSY_MS });
+    try {
+        db.pragma("foreign_keys = ON");
+        assertNotNewer(db);
+        return db;
+    }
+    catch (err) {
+        db.close();
+        throw err;
+    }
+}
+/** Refuse a ledger whose schema is newer than this Orchid knows. */
+export function assertNotNewer(db) {
+    const current = schemaVersionOf(db);
+    if (current > SCHEMA_VERSION) {
+        throw new Error(`Ledger schema version ${current} is newer than this Orchid (${SCHEMA_VERSION}). Upgrade Orchid, or run \`orchid update\`; if an update was just rolled back, restore the ledger from .orchid/backups/.`);
+    }
+}

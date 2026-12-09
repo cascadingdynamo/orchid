@@ -12,8 +12,9 @@ write asks it ([the decision](../decisions/2026-12-05-one-authority-check.md)).
 You, when the shell has none of the variables Orchid gives its agents (ORCHID_ROLE,
 ORCHID_SESSION_ID, ORCHID_SUPERVISED) and Orchid is not running agents for the project. While the
 daemon supervises the project (it keeps `.orchid/supervisor.json` with its process id and a copy
-in the ledger, and puts either back within seconds if it is deleted or changed, with an alert), a
-shell without those variables could be an agent that dropped them, so Orchid does not take it for
+in the ledger, and puts either back within seconds if it is deleted or changed, with an alert; a
+copy that cannot be read, because the ledger stayed busy or is from a newer Orchid, counts as a
+running daemon), a shell without those variables could be an agent that dropped them, so Orchid does not take it for
 you: see [While Orchid runs agents](#while-orchid-runs-agents). In Discord only `DISCORD_OWNER_ID`
 is you.
 

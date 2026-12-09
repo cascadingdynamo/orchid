@@ -71,8 +71,8 @@ export function taskTags(ledger: Ledger, task: Task, waiting = tasksWaitingOnOwn
  */
 export function streamState(ledger: Ledger, stream: Stream, waiting = tasksWaitingOnOwner(ledger)): StateTag {
   if (stream.status === "merged" || stream.status === "dropped") return STREAM_TAG[stream.status];
-  const agents = new Set(ledger.listAgents().filter((a) => a.stream_id === stream.id).map((a) => a.id));
-  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream.id);
+  const agents = new Set(ledger.streamAgents(stream.id).map((a) => a.id));
+  const tasks = ledger.streamTasks(stream.id);
   if (ledger.listQuestions("open").some((q) => q.agent_id && agents.has(q.agent_id))) return "needs you";
   if (tasks.some((t) => waiting.has(t.id) || t.status === "paused")) return "needs you";
   if (tasks.some((t) => t.status === "blocked") || stream.status === "waiting") return "blocked";

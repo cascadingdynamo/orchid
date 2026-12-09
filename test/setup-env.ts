@@ -21,7 +21,7 @@ vi.mock("../src/db/sqlite.js", async (importOriginal) => {
   const { trackDatabase, untrackDatabase } = await import("./open-databases.js");
   class GuardedDatabase extends Original {
     readonly file: string;
-    constructor(file: string, shared?: { busyTimeoutMs: number }) {
+    constructor(file: string, shared: { busyTimeoutMs: number }) {
       const guarded = JSON.parse(process.env[PROTECTED_VAR] ?? "[]") as string[];
       if (isProtected(file, guarded)) {
         throw new Error(`Test isolation: a test tried to open real Orchid state at ${file}. Tests must use temporary paths (see test/global-setup.ts).`);

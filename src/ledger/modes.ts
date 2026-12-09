@@ -1,4 +1,5 @@
 import { consumeAnswer, isYes } from "./answers.js";
+import type { GateName } from "./gate-names.js";
 import { gateMode, WARN_BY_DEFAULT, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "./ledger.js";
 
@@ -24,6 +25,9 @@ const tighter = (a: Enforcement, b: Enforcement): Enforcement => (RANK[b] > RANK
 
 /** "all" names the stream's or task's default, for every gate without its own setting. */
 export const ALL = "all";
+
+/** A gate, or "all" for the stream's or task's default. */
+export type GateOrAll = GateName | typeof ALL;
 
 interface StreamModes {
   default?: StreamLevel;
@@ -83,7 +87,7 @@ export function taskModes(ledger: Ledger, taskId: string): TaskModes {
 }
 
 /** The mode a stream applies to `gate` (or its default, for "all"), before any task tightens it. */
-export function streamMode(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, gate: string, streamId?: string | null): Enforcement {
+export function streamMode(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, gate: GateOrAll, streamId?: string | null): Enforcement {
   const base = gateMode(config, gate === ALL ? undefined : gate);
   if (base === "off" || !streamId) return base;
   const m = streamModes(ledger, streamId);
@@ -94,7 +98,7 @@ export function streamMode(ledger: Ledger, config: Pick<OrchidConfig, "enforceme
 export function effectiveMode(
   ledger: Ledger,
   config: Pick<OrchidConfig, "enforcement" | "gates"> & { health?: { blockVanity?: boolean } },
-  gate: string | undefined,
+  gate: GateName | undefined,
   task?: Task | null,
   streamId?: string | null,
 ): Enforcement {
@@ -105,11 +109,11 @@ export function effectiveMode(
   return mode;
 }
 
-function layered(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, g: string, task?: Task | null, streamId?: string | null): Enforcement {
+function layered(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, g: GateOrAll, task?: Task | null, streamId?: string | null): Enforcement {
   let mode = streamMode(ledger, config, g, streamId ?? task?.stream_id);
   if (mode === "off" || !task) return mode;
   // Risk tiers tighten the gates that guard behaviour; the advisory ones (warn by default) stay advisory.
-  if (!WARN_BY_DEFAULT.has(g)) {
+  if (g === ALL || !WARN_BY_DEFAULT.has(g)) {
     if (task.risk === "medium") mode = tighter(mode, "block");
     if (task.risk === "high") mode = tighter(mode, "strict");
   }
@@ -134,7 +138,7 @@ export function setStreamMode(
   ledger: Ledger,
   config: Pick<OrchidConfig, "enforcement" | "gates">,
   streamId: string,
-  gate: string,
+  gate: GateOrAll,
   mode: StreamLevel,
   who: { owner: boolean; actor: string },
 ): SetResult {
@@ -164,7 +168,7 @@ export function setStreamMode(
 }
 
 /** Make one task stricter for one gate or "all". A task can never loosen. */
-export function setTaskMode(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, taskId: string, gate: string, mode: Enforcement, actor: string): SetResult {
+export function setTaskMode(ledger: Ledger, config: Pick<OrchidConfig, "enforcement" | "gates">, taskId: string, gate: GateOrAll, mode: Enforcement, actor: string): SetResult {
   const task = ledger.getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}.`);
   if (mode !== "block" && mode !== "strict") throw new Error("A task can only be made stricter (block or strict). To loosen, set the stream's mode; that needs the owner.");

@@ -1,6 +1,7 @@
 import { workerStartRefusal } from "../actors/index.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { checkMove, enforce } from "../ledger/gates.js";
+import type { GateEventPayload } from "../ledger/gate-names.js";
 import { effectiveMode } from "../ledger/modes.js";
 import type { Project } from "../ledger/project.js";
 import { activeEditor } from "../streams/next.js";
@@ -44,7 +45,7 @@ export function spawnProblem(ctx: { project: Project; config: OrchidConfig }, ag
           ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
           : undefined;
     if (problem) {
-      const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem };
+      const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem } satisfies GateEventPayload;
       if (gateMode(config, "editor") === "block") {
         ledger.logEvent("gate.blocked", event, actor);
         return `not starting ${agent.id}: ${problem}.`;

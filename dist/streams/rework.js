@@ -86,7 +86,7 @@ export function reworkRatio(ledger, stream) {
 }
 export function landedOutcomes(ledger, stream) {
     // Post-merge findings are REV-<stream>-<n> (blind-review.ts); a revert is the stream <stream>-revert (revert.ts).
-    const foundAfterLanding = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length;
+    const foundAfterLanding = ledger.countTasksWithPrefix(`REV-${stream}-`);
     const reverted = !!ledger.getStream(`${stream.slice(0, 25)}-revert`);
     return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
 }
