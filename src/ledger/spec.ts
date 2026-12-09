@@ -9,7 +9,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { DocArea } from "../docs/docs-config.js";
 import { ownsPath } from "../streams/next.js";
-import { templateComments } from "./plans.js";
+import { filesInPlan, templateComments } from "./plans.js";
 import type { Ledger, Question, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
 import { LINE_BREAK, readText, toLf } from "../text/lines.js";
@@ -95,7 +95,7 @@ export const CLASS_SECTION = "Class and foundation";
 /** The class a plan's Class and foundation section names (its `- Class:` answer), if it names one. */
 export function planClass(text: string): string | undefined {
   const m = /^\s*[-*]?\s*\**class\**\s*:\s*(.+?)\s*$/im.exec(planSections(text).get(CLASS_SECTION.toLowerCase()) ?? "");
-  return m?.[1] ? m[1].slice(0, 160) : undefined;
+  return m?.[1] ? [...m[1]].slice(0, 160).join("") : undefined;
 }
 
 export const specTag = (taskId: string) => `spec:${taskId}`;
@@ -366,21 +366,13 @@ export function acceptanceIds(text: string): string[] {
   return [...new Set([...body.matchAll(/^\s*[-*]\s*\**(AC\d+)\b/gm)].map((m) => m[1]!))];
 }
 
-function planFiles(text: string): string[] {
-  const body = planSections(text).get("files") ?? "";
-  return body
-    .split(LINE_BREAK)
-    .map((l) => l.replace(/^\s*[-*]\s*/, "").replace(/`/g, "").trim())
-    .filter(Boolean);
-}
-
 /** A spec is needed for features and foundations, for high-risk work, and for plans that touch many files. */
 export function needsSpec(ledger: Ledger, config: Pick<OrchidConfig, "intake">, task: Task, planText: string, risk?: string): boolean {
   const kind = taskKind(ledger, task.id);
   if (kind === "feature" || kind === "foundation") return true;
   if (kind === "spike") return false;
   if ((risk ?? task.risk) === "high") return true;
-  return planFiles(planText).length >= config.intake.specFiles;
+  return filesInPlan(planText).length >= config.intake.specFiles;
 }
 
 export interface SpecCheck {
@@ -408,20 +400,24 @@ type GateResult = { ok: false; reason: string; gate: GateName } | undefined;
  */
 export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planFile: string, planText: string, risk?: string, areas: DocArea[] = []): GateResult {
   const high = (risk ?? task.risk) === "high";
-  const files = planFiles(planText);
+  const files = filesInPlan(planText);
   const boundary = areas.filter((a) => a.review === "before-merge" && files.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
   const full = needsSpec(ledger, config, task, planText, risk);
   if (!full && !boundary.length) return undefined;
   const kind = taskKind(ledger, task.id);
-  const spec = checkSpec(planText, kind, high || boundary.length > 0);
+  // A high-risk plan's approval approves its spec too, when the owner saw it: the same file, unchanged since they were asked (#286 D3).
+  // A plan approved as written before the class section existed is not asked for it.
+  const owned = high && approvedAsWritten(ledger, config, task.id, planText);
+  const spec = checkSpec(planText, kind, !owned && (high || boundary.length > 0));
   const template = `Add the sections to ${planFile} (template: \`orchid spec template\`).`;
+  const area = `its Files fall in a before-merge area: ${boundary.join(", ")}`;
   if (!full) {
     return spec.missing.includes(CLASS_SECTION) ? { ok: false, gate: "spec", reason: `${task.id}'s plan Files fall in a before-merge area (${boundary.join(", ")}), so its plan needs: ${CLASS_SECTION}. ${template}` } : undefined;
   }
   const why = kind === "feature" || kind === "foundation" ? `is a ${kind}` : high ? "is high risk" : `touches ${config.intake.specFiles} or more files`;
-  if (spec.missing.length) return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${spec.missing.join(", ")}. ${template}` };
-  // A high-risk plan's approval approves its spec too, when the owner saw it: the same file, unchanged since they were asked (#286 D3).
-  if (high && approvedAsWritten(ledger, config, task.id, planText)) return undefined;
+  const missing = spec.missing.map((m) => (m === CLASS_SECTION && !high ? `${m} (${area})` : m));
+  if (missing.length) return { ok: false, gate: "spec", reason: `${task.id} ${why}, so its plan needs a spec: ${missing.join(", ")}. ${template}` };
+  if (owned) return undefined;
   if (effectiveMode(ledger, config, "spec", { ...task, risk: (risk ?? task.risk) as Task["risk"] }) === "strict") {
     const q = latestOwnerDecision(ledger, specTag(task.id));
     if (!q || !isYes(q)) {

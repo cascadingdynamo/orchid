@@ -2,7 +2,7 @@ import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
 import { fixesAllowed, HOURS, idleStatus, maintenanceWork } from "../actors/index.js";
 import { existsSync } from "node:fs";
-import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { filesInPlan, GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { type Budget, usageBudget } from "./usage.js";
@@ -161,18 +161,14 @@ export function canOpen(
   return { ok: true, budget };
 }
 
-/** The paths under a plan's `## Files` heading, as written (backticks and bullets removed). */
+/** The paths a task's plan names under `## Files` (filesInPlan). */
 export function planFiles(task: Task): string[] {
   if (!task.plan_path) return [];
-  let text: string;
   try {
-    text = readText(task.plan_path);
+    return filesInPlan(readText(task.plan_path));
   } catch {
     return [];
   }
-  const m = /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(text);
-  if (!m) return [];
-  return [...m[1]!.matchAll(/[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+\.[a-z]{1,5}\b/g)].map((x) => x[0].replace(/^\.\//, ""));
 }
 
 function depsDone(ledger: Ledger, t: Task): boolean {
