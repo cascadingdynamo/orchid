@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe } from "../jobs/process-probe.js";
@@ -67,7 +67,7 @@ const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const HOLDER = "holder";
 const SWEEP_MS = 60_000;
 
-interface Io {
+export interface Io {
   rename: (from: string, to: string) => void;
   graceMs: number;
   releaseMs: number;
@@ -183,6 +183,26 @@ function exclusiveCreate(lock: string, text: string, token: string, io: Io): boo
       closeSync(fd);
     }
     io.rename(tmp, lock);
+    // What landed must be ours, whole (defence in depth: the sweep moves an old temporary folder
+    // aside before deleting anything, so our rename above fails instead). The folder at the lock's
+    // name is the one we renamed, so only its holder can be missing or another's. If it is, the
+    // lock is not ours: an empty folder is removed (rmdir removes only an empty one), and the
+    // caller tries again. A holder there that cannot be read for a moment (Windows) is ours.
+    let landed: string | undefined;
+    try {
+      lstatSync(path.join(lock, HOLDER));
+      landed = read(lock) ?? text;
+    } catch {
+      landed = undefined;
+    }
+    if (landed !== text) {
+      try {
+        rmdirSync(lock);
+      } catch {
+        // Not empty: someone else's lock, or nothing there.
+      }
+      return false;
+    }
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -267,8 +287,13 @@ function takeOver(lock: string, seen: Seen, held: string | undefined, io: Io, de
   return true;
 }
 
-/** Delete temporary and moved-aside folders of `lock` a crash left, and gone takeover markers. */
-function sweep(lock: string, io: Io): void {
+/**
+ * Delete temporary and moved-aside folders of `lock` a crash left, and gone takeover markers. A
+ * temporary folder is moved aside under a name of its own before anything in it is deleted: if
+ * its builder is still alive (paused, or the clock stepped), its rename into place then fails and
+ * it tries again, instead of renaming an emptied folder into place.
+ */
+export function sweep(lock: string, io: Io = { rename: renameSync, graceMs: 10_000, releaseMs: 2_000 }): void {
   const dir = path.dirname(lock);
   const base = `${path.basename(lock)}.`;
   let names: string[];
@@ -282,7 +307,17 @@ function sweep(lock: string, io: Io): void {
     const seen = see(p);
     if (!seen) continue;
     if (/\.(tmp|gone)$/.test(n)) {
-      if (Date.now() - seen.mtimeMs > SWEEP_MS) rmSync(p, { recursive: true, force: true });
+      if (Date.now() - seen.mtimeMs <= SWEEP_MS) continue;
+      if (n.endsWith(".gone")) rmSync(p, { recursive: true, force: true });
+      else {
+        const aside = `${lock}.${randomBytes(12).toString("hex")}.gone`;
+        try {
+          io.rename(p, aside);
+        } catch {
+          continue;
+        }
+        rmSync(aside, { recursive: true, force: true });
+      }
     } else if (n.slice(base.length).startsWith("takeover-")) {
       const text = read(p, seen.kind);
       if (judge(seen, text, io)) takeOver(p, seen, text, io, 1);

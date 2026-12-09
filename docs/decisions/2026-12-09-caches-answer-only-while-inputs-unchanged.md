@@ -107,7 +107,14 @@ again until its branch moved. Both now run whole under one lock file in backup.g
   seconds, then throws; when the work itself failed, its error is thrown and the lock's is raised
   as a process warning. Waiters read the holder a few times a second, not on every sleep.
 - Temporary and moved-aside folders a crash left are swept once they are a minute old, and
-  takeover markers whose taker is gone are taken over, when the lock is next taken.
+  takeover markers whose taker is gone are taken over, when the lock is next taken. A minute-old
+  temporary folder may still have a live builder (it paused, or the clock stepped), so the sweep
+  first moves it aside under a name of its own and only then deletes it: the builder's rename into
+  place fails and it tries again, and an emptied folder never reaches the lock's name (on POSIX a
+  rename replaces an empty folder, which would let two holders in). As a second wall, a builder
+  that has renamed its folder into place reads the holder back and holds the lock only if it is
+  its own; otherwise it removes the folder if empty and tries again (#369 review 4). Tests race a
+  sweep against an old temporary folder, and land an empty folder that another builder replaces.
 - Who removes a gone holder's lock is decided by an exclusive create of a marker named for that
   lock's token. The winner checks the lock is still that one, moves it aside under its own name and
   deletes it, then removes its marker; the lock can change meanwhile only through the same marker.

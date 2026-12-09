@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { holderGone, processStart, PS_ENV, withFileLock } from "../../src/fs/file-lock.js";
+import { holderGone, processStart, PS_ENV, sweep, withFileLock } from "../../src/fs/file-lock.js";
 import { NO_SUCH_PID, tempDir } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
@@ -234,6 +234,74 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
     aged(path.join(dir, "x.lock.bb.gone"));
     withFileLock(lock, () => 1);
     expect(readdirSync(dir)).toEqual(["x.lock.cc.tmp"]);
+  });
+
+  /** What is at the lock's name: nothing, an empty folder, or the holder text inside it. */
+  const at = (lock: string): string => (!existsSync(lock) ? "none" : statSync(lock).isDirectory() && readdirSync(lock).length === 0 ? "empty" : readFileSync(path.join(lock, "holder"), "utf8"));
+
+  it("never lets a sweep empty a builder's old temporary folder into the lock's place", () => {
+    const lock = path.join(tempDir(), "x.lock");
+    const seen: string[] = [];
+    let raced = false;
+    // The builder's temporary folder is over a minute old (it paused, or the clock stepped) when
+    // another process sweeps, just before the builder renames it into place.
+    const rename = (from: string, to: string): void => {
+      if (to === lock && !raced) {
+        raced = true;
+        aged(from);
+        sweep(lock);
+      }
+      try {
+        renameSync(from, to);
+      } finally {
+        seen.push(at(lock));
+      }
+    };
+    let inside = "";
+    withFileLock(lock, () => (inside = at(lock)), { rename });
+    expect(raced).toBe(true);
+    // The first rename failed (the folder had been moved aside), and the retry held a whole lock.
+    expect(seen[0]).toBe("none");
+    expect(seen).not.toContain("empty");
+    expect(JSON.parse(inside).pid).toBe(process.pid);
+    expect(readdirSync(path.dirname(lock))).toEqual([]);
+  });
+
+  it("treats a lock it renamed into place as not its own unless its holder is there, and never shares one", () => {
+    const lock = path.join(tempDir(), "x.lock");
+    const other = holder(process.ppid, { token: "cd34" });
+    let step = 0;
+    // As an older sweep would: the holder is taken out of the temporary folder before the rename,
+    // so an empty folder lands; on POSIX another builder's rename then replaces it.
+    const rename = (from: string, to: string): void => {
+      if (to === lock && step === 0) {
+        step = 1;
+        rmSync(path.join(from, "holder"));
+        renameSync(from, to);
+        plant(lock, other);
+        return;
+      }
+      renameSync(from, to);
+    };
+    let ran = false;
+    expect(() => withFileLock(lock, () => (ran = true), { rename, waitMs: 300 })).toThrow(/waited/);
+    // It found the other holder's lock, not its own, so it waited instead of running alongside it.
+    expect(ran).toBe(false);
+    expect(at(lock)).toBe(other);
+    // An empty folder that lands with no one to replace it is removed, and the lock taken whole.
+    rmSync(lock, { recursive: true });
+    step = 0;
+    const lone = (from: string, to: string): void => {
+      if (to === lock && step === 0) {
+        step = 1;
+        rmSync(path.join(from, "holder"));
+      }
+      renameSync(from, to);
+    };
+    let inside = "";
+    withFileLock(lock, () => (inside = at(lock)), { rename: lone });
+    expect(JSON.parse(inside).pid).toBe(process.pid);
+    expect(existsSync(lock)).toBe(false);
   });
 
   /**
