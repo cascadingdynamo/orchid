@@ -41,6 +41,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "supervisor/permissions.ts", holds: 'rel.startsWith("..")', why: "a resolved relative path" },
   { file: "supervisor/permissions.ts", holds: 'const home = (p: string) => p === "~"', why: "a Read/Glob tool's path, which no shell expands" },
   { file: "supervisor/permissions.ts", holds: 'pattern.startsWith("~")', why: "a Glob tool's pattern, which no shell expands" },
+  { file: "supervisor/workers.ts", holds: "const m = /^---\\r?\\n", why: "a worker type file's front matter, not a shell word" },
   ...["if (/^(-t|--list)$/.test(option))", "if (/^(-r|-u|--append|--update)$/.test(option))", "what: /^(-u|--update)$/.test(option)"].map((holds) => ({
     file: "supervisor/permissions.ts",
     holds,

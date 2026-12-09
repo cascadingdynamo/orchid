@@ -51,7 +51,10 @@ to review. It looks at:
 - the README (name and description);
 - the layout (packages in a monorepo, else folders under src, lib or app), which
   become the likely stream areas, largest first;
-- docs, the test command, CI, release tags and the version your files hold;
+- docs, the test command, CI, release tags and the version your files hold (the same files
+  `orchid release` reads). The test command comes only from the project's own evidence: a
+  package's test script, run with the package manager its lockfile names; pytest for Python
+  files; `cargo test` or `go test ./...`. Otherwise PLAN.md says "none found" rather than guess;
 - open GitHub milestones, when the remote is on GitHub and `gh` is logged in.
 
 It writes `.orchid/adopt/`:

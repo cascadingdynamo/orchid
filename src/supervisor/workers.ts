@@ -1,0 +1,495 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { sessionCacheDir, type SandboxPlan } from "../authority/index.js";
+import { samePlace } from "../authority/real-path.js";
+import type { OrchidConfig } from "../config.js";
+import { isClosedDbError } from "../db/ticks.js";
+import { workerSocketPath, type AgentServer, type BoundIdentity } from "../daemon/rpc.js";
+import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
+import { placesIn } from "../git/daemon-git.js";
+import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
+import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
+import type { Project } from "../ledger/project.js";
+import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { writeHandoff } from "../streams/heal.js";
+import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
+import { workerSandbox } from "./sandboxing.js";
+import { sessionEnv } from "./session-env.js";
+import type { OrchestratorSession, SessionEvent, SessionRunner, StartOptions, UsageLimitInfo } from "./session.js";
+
+/**
+ * One Claude Code session per worker (#106). The orchestrator asks for a worker with
+ * `orchid agent start`; the pool starts it in its own place with a sandbox that writes only that
+ * place, its cache and its temp folder, and a socket of its own that the daemon serves as that
+ * worker whatever a call claims. When the session ends, the agent row ends with it (agentEnded)
+ * and its last message goes to the orchestrator as the worker's result.
+ */
+
+/** Orchid's worker types are its plugin's agents, named `orchid:<file>` (plugin/agents/<file>.md). */
+export const WORKER_TYPE_PREFIX = "orchid:";
+
+export interface WorkerType {
+  /** `orchid:implementer`. */
+  type: string;
+  /** The brief: the agent file's text after its front matter. */
+  brief: string;
+  /** The only built-in tools it has (front matter `tools:`), or every tool. */
+  tools?: string[];
+}
+
+/** The worker types Orchid's plugin at `pluginDir` defines. */
+export function workerTypes(pluginDir: string | undefined): WorkerType[] {
+  const dir = pluginDir ? path.join(pluginDir, "agents") : undefined;
+  if (!dir || !existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((f) => parseWorkerType(`${WORKER_TYPE_PREFIX}${f.slice(0, -3)}`, readFileSync(path.join(dir, f), "utf8")));
+}
+
+export function workerType(pluginDir: string | undefined, type: string): WorkerType | undefined {
+  return workerTypes(pluginDir).find((t) => t.type === type);
+}
+
+function parseWorkerType(type: string, text: string): WorkerType {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  const front = m?.[1] ?? "";
+  const tools = /^tools:\s*(.+)$/m.exec(front)?.[1];
+  return { type, brief: (m?.[2] ?? text).trim(), ...(tools ? { tools: tools.split(",").map((t) => t.trim()).filter(Boolean) } : {}) };
+}
+
+/**
+ * Which ledger rows a worker type may run, for `orchid agent start` and for a subagent the
+ * SubagentStart hook matches to a row by its type (it has no prompt to read). One rule for every
+ * kind: Orchid's role types run only rows of their own kind, and a bound blind reviewer (`--review`)
+ * is its own kind, run only by orchid:blind-reviewer. Any other type (orchid:diagnoser, a subagent
+ * Claude Code named otherwise or not at all) runs an implementer or an unbound reviewer.
+ */
+export type RowKind = "implementer" | "reviewer" | "bound-reviewer";
+const FITS: Record<string, RowKind[]> = {
+  "orchid:blind-reviewer": ["bound-reviewer"],
+  "orchid:implementer": ["implementer"],
+  "orchid:reviewer": ["reviewer"],
+  "orchid:verifier": ["reviewer"],
+};
+const ANY_UNBOUND: RowKind[] = ["implementer", "reviewer"];
+
+export function rowKindsFor(type: string | undefined): RowKind[] {
+  return FITS[type ?? ""] ?? ANY_UNBOUND;
+}
+
+export function rowKind(ledger: Ledger, a: { id: string; kind: string }): RowKind {
+  return isBoundReviewer(ledger, a.id) ? "bound-reviewer" : a.kind === "reviewer" ? "reviewer" : "implementer";
+}
+
+/** Subagents a supervised orchestrator may still start: they read and plan, and never run as a worker (#106). */
+export const READ_ONLY_SUBAGENTS: readonly string[] = ["Explore", "Plan"];
+
+/**
+ * Why a supervised session may not start this subagent (the Agent tool's input), or undefined. Under
+ * `orchid supervise` every worker runs in a session of its own, so the orchestrator starts only
+ * Explore and Plan, never one carrying an `[orchid:<id>]` tag, and a worker's session starts none.
+ * The permission callback and the PreToolUse hook both ask this.
+ */
+export function supervisedSpawnProblem(input: Record<string, unknown>, role: "orchestrator" | "worker", cmd: string): string | undefined {
+  const start = `Start a worker with \`${cmd} agent start <id> --type <type> --prompt -\` and the brief on stdin; its result comes back to the orchestrator as a message.`;
+  if (role === "worker") return `Workers do not start subagents or other workers. Note what needs doing with \`${cmd} stream note\`; the orchestrator starts the next worker.`;
+  const type = String(input.subagent_type ?? "");
+  const tagged = AGENT_TAG_PATTERN.test(`${input.description ?? ""}\n${input.prompt ?? ""}`);
+  if (tagged || !READ_ONLY_SUBAGENTS.includes(type)) {
+    return `Orchid's workers run in sessions of their own, not as subagents${type ? ` (this was ${type})` : ""}. ${start} Only ${READ_ONLY_SUBAGENTS.join(" and ")} subagents, without an [orchid:<id>] tag, run here, for reading and planning.`;
+  }
+  return undefined;
+}
+
+/** Who a worker session is: the ledger agent and the session Orchid started for it. */
+export interface WorkerIdentity {
+  role: "worker";
+  agent: string;
+  session: string;
+}
+
+export interface WorkerStart {
+  agent: string;
+  type: string;
+  /** The task brief: the session's first message. */
+  prompt: string;
+}
+
+export interface WorkerSessionInfo {
+  agent: string;
+  type: string;
+  session: string;
+  place: string;
+  /** The socket the daemon serves it on, when it serves one. */
+  socket?: string;
+  /**
+   * sandboxed, or restricted: no operating system sandbox (agentSandbox.required off where none
+   * runs, as on native Windows), so nothing but Orchid's checks keeps it from other workers.
+   */
+  sandbox: "sandboxed" | "restricted";
+  startedAt: string;
+}
+
+/** A worker session ended by itself: finished (ok) or failed. Not told for one Orchid stopped. */
+export interface WorkerEnd {
+  agent: Agent;
+  type: string;
+  ok: boolean;
+  /** Its last message: the worker's result. */
+  text?: string;
+  error?: string;
+}
+
+export interface WorkerPoolOptions {
+  project: Project;
+  config: OrchidConfig;
+  runner: SessionRunner;
+  /** Orchid's plugin folder, loaded into each session; its agents are the worker types. */
+  pluginDir: () => string | undefined;
+  claudeExecutable?: string;
+  /** The supervisor's extra environment for sessions (the account database). */
+  env?: Record<string, string | undefined>;
+  /** The environment Orchid's own files are resolved from, for the sandbox plan (#221). */
+  ownEnv?: NodeJS.ProcessEnv;
+  /** Serve a socket bound to one worker (src/daemon/rpc.ts). Without it the worker has no socket. */
+  serve?: (socket: string, bound: BoundIdentity) => Promise<AgentServer>;
+  /** How the worker session's permission requests are answered (the supervisor's sessionPermissions). */
+  permissions: (identity: WorkerIdentity) => NonNullable<StartOptions["canUseTool"]>;
+  /** Each turn's end, for spend (the supervisor records it as it does its own). */
+  turnEnded?: (session: string, event: Extract<SessionEvent, { type: "turn_end" }>) => void;
+  /** A usage reading from a worker's session. */
+  rateLimit?: (limit: UsageLimitInfo) => void;
+  /** A worker's turn stopped at the usage limit: the supervisor stops all work until the reset. */
+  limited?: () => void;
+  /** A worker session ended by itself. */
+  ended?: (end: WorkerEnd) => void;
+}
+
+interface Running {
+  info: WorkerSessionInfo;
+  session?: OrchestratorSession;
+  server?: AgentServer;
+  lastText: string;
+  /** Orchid is closing it: its end is not the worker's. */
+  closing: boolean;
+  /** The row as it was before this start wrote it: a start that never got its session puts it back. */
+  before: Agent;
+  /** This start claimed a blind reviewer's session, freed if it never got the session. */
+  claimed: boolean;
+  /** Settles when start() has ended, its socket closed if it failed: a restart serves the same path only after. */
+  started: Promise<void>;
+}
+
+/** A start refused before anything was reserved: its message is the whole reason. */
+export class WorkerRefused extends Error {
+  override name = "WorkerRefused";
+}
+
+/** A start Orchid stopped (a stop, a pause, a limit) before its session began. */
+export class WorkerStartStopped extends Error {
+  override name = "WorkerStartStopped";
+  constructor(agent: string) {
+    super(`Orchid stopped while ${agent} was starting.`);
+  }
+}
+
+/**
+ * Refuse a worker's start: a worker.refused event with the reason, and the error that says it. Every
+ * refusal says it this way, wherever it is made (the pool, the supervisor's state, the CLI's gate).
+ */
+export function refuseWorker(ledger: Ledger, req: { agent: string; type: string }, reason: string, place?: string | null): WorkerRefused {
+  if (ledger.isOpen) ledger.logEvent("worker.refused", { agent: req.agent, type: req.type, ...(place ? { place } : {}), reason }, "supervisor");
+  return new WorkerRefused(reason);
+}
+
+export class WorkerPool {
+  private readonly running = new Map<string, Running>();
+  /** Stopped starts still waiting on their socket, per agent: a restart waits for them before it serves. */
+  private readonly unwinding = new Map<string, Promise<void>>();
+
+  constructor(private readonly o: WorkerPoolOptions) {}
+
+  /** The worker sessions running now. */
+  list(): WorkerSessionInfo[] {
+    return [...this.running.values()].map((r) => r.info);
+  }
+
+  get(agent: string): WorkerSessionInfo | undefined {
+    return this.running.get(agent)?.info;
+  }
+
+  /** Whether a worker type exists, and the types there are, for a refusal. */
+  types(): string[] {
+    return workerTypes(this.o.pluginDir()).map((t) => t.type);
+  }
+
+  /** Start a session for a registered agent, in its own place. Throws with the reason when it can't. */
+  async start(req: WorkerStart): Promise<WorkerSessionInfo> {
+    const { project, config, runner } = this.o;
+    const { ledger } = project;
+    const root = project.paths.root;
+    // Every refusal before the start is reserved is said the same way: the error, and a worker.refused event.
+    const refuse = (reason: string, place?: string | null) => refuseWorker(ledger, req, reason, place);
+    const agent = ledger.getAgent(req.agent);
+    if (!agent) throw refuse(`No agent ${req.agent}.`);
+    // A row from before ids were checked: its id becomes a folder and a socket name, so it must be a name.
+    const badId = agentIdProblem(agent.id);
+    if (badId) throw refuse(`${badId} Register the worker again under a plain id.`);
+    if (this.running.has(agent.id)) throw refuse(`${agent.id} already runs in a session of its own.`);
+    const pluginDir = this.o.pluginDir();
+    const type = workerType(pluginDir, req.type);
+    if (!type) throw refuse(`No worker type ${req.type}. Types: ${this.types().join(", ") || "none (Orchid's plugin is missing)"}.`);
+    const kind = rowKind(ledger, agent);
+    if (!rowKindsFor(type.type).includes(kind)) throw refuse(`${agent.id} is ${kind === "bound-reviewer" ? "a blind reviewer (orchid:blind-reviewer)" : `registered as ${kind === "reviewer" ? "a reviewer" : "an implementer"}`}, which ${type.type} does not run.`);
+    const place = agent.worktree_path;
+    if (!place || !isWorkerPlace(root, place)) throw refuse(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`, place);
+    // One running agent per place: a second would write where the first works (a reviewer pointed at
+    // a running stream's worktree, say), and one editor per stream is the rule.
+    const busy = ledger.listAgents().find((a) => a.id !== agent.id && a.status === "running" && !!a.worktree_path && samePlace(a.worktree_path, place));
+    if (busy) throw refuse(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`, place);
+    // The owner's local Claude Code settings (turned-off skills, local plugins) hold in a worker's place too (#265).
+    let owner: ReturnType<typeof copyOwnerSessionFiles>;
+    try {
+      owner = copyOwnerSessionFiles(root, place);
+    } catch (err) {
+      throw refuse((err as Error).message, place);
+    }
+    if (owner.excludeSkipped) ledger.logEvent("worker.git_exclude_skipped", { agent: agent.id, place, reason: owner.excludeSkipped }, "supervisor");
+    const session = randomUUID();
+    const socket = workerSocketPath(root, agent.id);
+    const cache = sessionCacheDir(root, agent.id);
+    const plan: SandboxPlan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, this.o.ownEnv);
+    if (plan.mode === "refused") throw refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place);
+
+    // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
+    const claimed = kind === "bound-reviewer";
+    if (claimed && !claimReviewerSession(ledger, agent.id, session)) throw refuse(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`, place);
+    let started!: () => void;
+    const r: Running = {
+      info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() },
+      lastText: "",
+      closing: false,
+      before: agent,
+      claimed,
+      started: new Promise<void>((resolve) => (started = resolve)),
+    };
+    // Reserved before the first wait: a second start for this agent, another editor for its stream
+    // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
+    this.running.set(agent.id, r);
+    // The socket is this session's while it runs: a call on it after the session ended is a nameless worker's.
+    const bound: BoundIdentity = () => {
+      const row = this.running.get(agent.id) === r ? ledger.getAgent(agent.id) : undefined;
+      return row && row.session_id === session ? { role: "worker", session, agent: row.id, task: row.task_id ?? undefined } : undefined;
+    };
+    // After every wait: a stop (stop, stopAll) may have closed this start meanwhile, and a later
+    // start of the same agent may hold its place in the pool. Then nothing more may start here.
+    const stillOurs = () => {
+      if (r.closing || this.running.get(agent.id) !== r) throw new WorkerStartStopped(agent.id);
+    };
+    // From the reservation on, every way out settles r.started: a restart waits on it (unwinding).
+    try {
+      ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
+      // A stopped start of this agent may still be serving its socket: its path is free once it has ended.
+      const previous = this.unwinding.get(agent.id);
+      if (previous) await previous;
+      stillOurs();
+      if (this.o.serve) {
+        r.server = await this.o.serve(socket, bound);
+        r.info.socket = r.server.path;
+      }
+      stillOurs();
+      r.session = runner.start({
+        cwd: place,
+        sessionId: session,
+        systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand),
+        firstMessage: req.prompt,
+        sandbox: plan.settings,
+        env: sessionEnv({
+          config,
+          root,
+          orchidDir: project.paths.dir,
+          planEnv: plan.env,
+          extra: this.o.env,
+          identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path },
+          pluginDir,
+        }),
+        claudeExecutable: this.o.claudeExecutable,
+        permissionMode: config.permissionMode,
+        model: config.model,
+        allowedTools: config.allowedTools,
+        tools: type.tools,
+        plugins: pluginDir ? [pluginDir] : undefined,
+        settingSources: ["user", "project", "local"],
+        canUseTool: this.o.permissions({ role: "worker", agent: agent.id, session }),
+      });
+    } catch (err) {
+      try {
+        await this.abandonStart(r);
+      } finally {
+        started();
+      }
+      // A stop is Orchid's own doing, said by the stop; anything else is this start failing.
+      if (!(err instanceof WorkerStartStopped) && ledger.isOpen) ledger.logEvent("worker.start_failed", { agent: agent.id, type: type.type, reason: (err as Error).message }, "supervisor");
+      throw err;
+    }
+    started();
+    ledger.logEvent("worker.started", { agent: agent.id, type: type.type, session, place, sandbox: r.info.sandbox }, "supervisor");
+    void this.consume(r, r.session);
+    return r.info;
+  }
+
+  /** Undo a start that never got its session: its place in the pool (only while it is still this start's), what it wrote, and its socket. */
+  private async abandonStart(r: Running): Promise<void> {
+    r.closing = true;
+    if (this.running.get(r.info.agent) === r) this.running.delete(r.info.agent);
+    // The socket closes even when putting the row back fails, so a restart can serve its path.
+    try {
+      this.unwrite(r);
+    } finally {
+      await r.server?.close();
+    }
+  }
+
+  /**
+   * Put back what a start that never got its session wrote: a blind reviewer's session claim, and the
+   * row's session and status as they were. Only while they are still this start's: a later start's
+   * claim and row are left alone, and a row someone moved on meanwhile (the supervisor marks stopped
+   * work paused) keeps its status. Synchronous, so a stop has undone it before anything else reads the row.
+   */
+  private unwrite(r: Running): void {
+    const { ledger } = this.o.project;
+    if (!ledger.isOpen) return;
+    const { agent, session } = r.info;
+    if (r.claimed) releaseReviewerSession(ledger, agent, session);
+    const now = ledger.getAgent(agent);
+    if (now?.session_id === session) ledger.updateAgent(agent, { session_id: r.before.session_id, ...(now.status === "running" ? { status: r.before.status } : {}) }, "supervisor");
+  }
+
+  /** Close one worker's session for Orchid's own reasons (a stop, a pause, a limit): not the worker's end. */
+  async stop(agent: string): Promise<boolean> {
+    const r = this.running.get(agent);
+    if (!r) return false;
+    r.closing = true;
+    this.running.delete(agent);
+    if (!r.session) {
+      // A start still waiting: the row goes back now, so a restart reads it as it was before this
+      // start, and a restart waits for this start's socket to close before it serves its own.
+      // The wait is set first: if putting the row back fails here, the start's own undo tries again.
+      this.unwinding.set(agent, r.started);
+      void r.started.then(() => {
+        if (this.unwinding.get(agent) === r.started) this.unwinding.delete(agent);
+      });
+      this.unwrite(r);
+    }
+    r.session?.close();
+    await r.server?.close();
+    return true;
+  }
+
+  /** Close every worker session; returns the agents they ran. */
+  async stopAll(): Promise<string[]> {
+    const agents = [...this.running.keys()];
+    await Promise.all(agents.map((a) => this.stop(a)));
+    return agents;
+  }
+
+  private async consume(r: Running, session: OrchestratorSession): Promise<void> {
+    for await (const event of session.events) {
+      if (r.closing || !this.o.project.ledger.isOpen) continue;
+      try {
+        this.handle(r, event);
+      } catch (err) {
+        if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: handling its ${event.type} event failed:`, err);
+      }
+    }
+  }
+
+  private handle(r: Running, event: SessionEvent): void {
+    switch (event.type) {
+      case "text":
+        r.lastText = event.text;
+        break;
+      case "rate_limit":
+        this.o.rateLimit?.(event.limit);
+        break;
+      case "turn_end":
+        this.o.turnEnded?.(r.info.session, event);
+        // At the usage limit the supervisor stops all work, this worker's included, and marks it paused.
+        if (event.rateLimited) {
+          this.o.limited?.();
+          break;
+        }
+        // One brief, one turn: its last message is the worker's result.
+        this.finish(r, event.ok ? undefined : (event.error ?? "its turn failed"));
+        break;
+      case "exit":
+        this.finish(r, event.error ?? "its session ended before its turn did");
+        break;
+    }
+  }
+
+  private finish(r: Running, failed: string | undefined): void {
+    if (r.closing) return;
+    r.closing = true;
+    this.running.delete(r.info.agent);
+    r.session?.close();
+    void r.server?.close();
+    const { project } = this.o;
+    const row = project.ledger.getAgent(r.info.agent);
+    if (!row) return;
+    const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed }, "supervisor");
+    project.ledger.logEvent("worker.ended", { agent: row.id, session: r.info.session, ok: !failed, ...(failed ? { error: failed } : {}) }, "supervisor");
+    this.o.ended?.({ agent: ended, type: r.info.type, ok: !failed, ...(r.lastText ? { text: r.lastText } : {}), ...(failed ? { error: failed } : {}) });
+  }
+}
+
+/** A place a worker may have: a stream's worktree or a checking place Orchid made, never the orchestrator's. */
+function isWorkerPlace(root: string, place: string): boolean {
+  if (samePlace(place, orchestratorPlace(root))) return false;
+  return [...placesIn(root, "worktrees"), ...placesIn(root, "checks")].some((p) => samePlace(p, place));
+}
+
+/** What a worker session is told about itself, after its type's brief. */
+export function workerPrompt(type: WorkerType, agent: Agent, cmd: string): string {
+  const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
+  return [
+    type.brief,
+    "",
+    `## You are Orchid worker ${agent.id}`,
+    "",
+    `Orchid started this Claude Code session for you alone${what ? ` (${what})` : ""}, in ${agent.worktree_path}.`,
+    "Your sandbox writes only this folder, your own cache and your temp folder. Every `" + cmd + "` command you run acts as you.",
+    "Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
+    "matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it.",
+    "Your final message ends your session and goes to the orchestrator as your result. If you started a command in the",
+    "background, wait for it to finish before you write that message.",
+  ].join("\n");
+}
+
+/**
+ * An agent's session ended, a worker's own or a subagent's (the SubagentStop hook): its row ends,
+ * its stream's handoff says where it left off, and a task it was running moves to verifying (done
+ * needs a passing run). A failed session marks it failed instead, and the task stays where it is.
+ */
+export function agentEnded(project: Project, agent: Agent, outcome: { summary?: string; failed?: string }, actor: string): Agent {
+  const { ledger } = project;
+  const summary = outcome.summary?.trim().slice(0, 500);
+  const terminal = TERMINAL_AGENT_STATUSES.includes(agent.status);
+  ledger.updateAgent(
+    agent.id,
+    {
+      status: terminal ? agent.status : outcome.failed ? "failed" : "done",
+      last_summary: (outcome.failed && !terminal ? `Its session failed: ${outcome.failed}.${summary ? ` Its last message: ${summary}` : ""}`.slice(0, 500) : summary) || agent.last_summary || undefined,
+    },
+    actor,
+  );
+  // The per-stream checkpoint: where this agent left off, for the next one in the stream.
+  const ended = ledger.getAgent(agent.id)!;
+  writeHandoff(project.paths.dir, ended, summary, new Date().toISOString());
+  const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
+  if (!outcome.failed && task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
+  project.snapshot();
+  return ended;
+}
