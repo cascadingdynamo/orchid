@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { editProblem, real, shellWriteProblem, UnresolvablePath } from "../../src/authority/paths.js";
 
 /**
@@ -10,14 +10,19 @@ import { editProblem, real, shellWriteProblem, UnresolvablePath } from "../../sr
  * yet in another case or with a trailing dot, and with a subst drive. Skipped elsewhere.
  */
 describe.runIf(process.platform === "win32")("the authority layer on a real Windows disk (#180)", () => {
-  const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "orchid-win-")));
-  mkdirSync(path.join(root, ".claude"));
-  mkdirSync(path.join(root, ".orchid"));
-  writeFileSync(path.join(root, ".claude", "settings.json"), "{}");
+  // Made in beforeAll, not in the describe body: vitest runs a skipped describe's body too (to list
+  // its tests), but never its hooks, so a folder made there was left behind on every other OS (#196).
+  let root = "";
+  beforeAll(() => {
+    root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "orchid-win-")));
+    mkdirSync(path.join(root, ".claude"));
+    mkdirSync(path.join(root, ".orchid"));
+    writeFileSync(path.join(root, ".claude", "settings.json"), "{}");
+  });
   let drive: string | undefined;
   afterAll(() => {
     if (drive) execFileSync("subst", [drive, "/d"]);
-    rmSync(root, { recursive: true, force: true });
+    if (root) rmSync(root, { recursive: true, force: true });
   });
   const write = (file: string) => editProblem({ kind: "orchestrator", tool: "Write", input: { file_path: file, content: "x" }, root });
 
