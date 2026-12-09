@@ -7,6 +7,7 @@ import { JobQueue } from "../src/jobs/queue.js";
 import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
+import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
@@ -142,3 +143,11 @@ export function bashPath(p: string): string {
 export function orchidSourceArgs(...argv: string[]): [string, string[]] {
   return [process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("src/cli/main.ts"), ...argv]];
 }
+
+/**
+ * Whether the OS sandbox can run on this host at all, by the product's own rule (sandboxSupport), with
+ * every program it needs assumed installed. What happens inside the sandbox (hidden reads, its POSIX
+ * paths) is tested only where this holds: on native Windows no session is ever sandboxed, and faking
+ * one there tests a state that cannot happen (#317, class 4).
+ */
+export const SANDBOX_HOST = sandboxSupport(process.platform, () => true).supported;

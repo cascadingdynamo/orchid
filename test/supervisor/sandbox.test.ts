@@ -8,7 +8,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { MODE_SETTING } from "../../src/supervisor/sandboxing.js";
 
 import { applyUndo } from "../../src/authority/index.js";
-import { addWorktree, git, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, git, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 function setup(config: Partial<OrchidConfig> = {}, supported = true) {
@@ -36,7 +36,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("tells the agent when the sandbox hid a path in ~/.claude, and records it without an alert (#264)", async () => {
+  it.runIf(SANDBOX_HOST)("tells the agent when the sandbox hid a path in ~/.claude, and records it without an alert (#264)", async () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;
@@ -55,7 +55,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("alerts a read of a credential path once per folder, kept in the ledger across restarts, and does not tell the agent it may exist", async () => {
+  it.runIf(SANDBOX_HOST)("alerts a read of a credential path once per folder, kept in the ledger across restarts, and does not tell the agent it may exist", async () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;
@@ -78,7 +78,7 @@ describe("the agent sandbox in the supervisor", () => {
     await again.stop();
   });
 
-  it("records a credential path in text the agent does not control, without an alert, and keeps the alert for a real read (#296)", async () => {
+  it.runIf(SANDBOX_HOST)("records a credential path in text the agent does not control, without an alert, and keeps the alert for a real read (#296)", async () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;
@@ -104,7 +104,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("alerts a quoted ~ too: the scanner errs toward alerting until #321 reads quoting properly", async () => {
+  it.runIf(SANDBOX_HOST)("alerts a quoted ~ too: the scanner errs toward alerting until #321 reads quoting properly", async () => {
     const t = setup();
     await t.supervisor.start();
     const ssh = path.join(homedir(), ".ssh");
@@ -115,7 +115,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("alerts a failed read through a bare ~ (#296)", async () => {
+  it.runIf(SANDBOX_HOST)("alerts a failed read through a bare ~ (#296)", async () => {
     const t = setup();
     await t.supervisor.start();
     const ssh = path.join(homedir(), ".ssh");
@@ -124,7 +124,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("words a credential alert as a write when the command wrote there", async () => {
+  it.runIf(SANDBOX_HOST)("words a credential alert as a write when the command wrote there", async () => {
     const t = setup();
     await t.supervisor.start();
     const target = path.join(homedir(), ".ssh", "authorized_keys");
@@ -136,7 +136,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("gives the ~/.claude note only when the command itself names the path", async () => {
+  it.runIf(SANDBOX_HOST)("gives the ~/.claude note only when the command itself names the path", async () => {
     const t = setup();
     await t.supervisor.start();
     const hidden = path.join(homedir(), ".claude", "plugins", "data", "probe", "p.py");
@@ -145,7 +145,7 @@ describe("the agent sandbox in the supervisor", () => {
     await t.supervisor.stop();
   });
 
-  it("records a hidden read outside ~/.claude and the credential paths, with no note and no alert", async () => {
+  it.runIf(SANDBOX_HOST)("records a hidden read outside ~/.claude and the credential paths, with no note and no alert", async () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;

@@ -8,7 +8,7 @@ import { saveLoaded } from "../../src/skills/skills.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { monthOf } from "../../src/streams/spend.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
-import { bashPath, tempRepo, testProject } from "../helpers.js";
+import { bashPath, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
@@ -128,6 +128,8 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     // The orchestrator is not under the worker's skill.
     expect((await t.orchestrator.options.canUseTool!("Bash", { command: "python3 x.py" }, {})).allow).toBe(false);
     // A worker's command that the sandbox hid is noted as the orchestrator's are, with the worker named.
+    // Only where the sandbox can run: its paths are POSIX, and native Windows never has one (SANDBOX_HOST).
+    if (!SANDBOX_HOST) return;
     const hidden = path.join(homedir(), ".claude", "plugins", "data", "pdf", "p.py");
     expect(w.bashResult(`cat ${hidden}`, `cat: ${hidden}: No such file or directory`)).toContain("may exist");
     expect(t.ledger.eventsSince(0, "sandbox.hidden_read").at(-1)!.payload).toMatchObject({ path: hidden, agent: "w1" });
