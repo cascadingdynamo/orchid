@@ -67,6 +67,14 @@ function onBase(ctx, sha) {
     return !base || isAncestor(ctx, ctx.root, sha, base) !== false;
 }
 /**
+ * The one hint for a red commit whose run another stream holds (#317): it names that stream and the
+ * owner's way to count the failure for `stream`. A run's stream is never moved by an agent; the
+ * owner promotes the task instead, which needs no proof.
+ */
+export function recordedUnder(r, stream) {
+    return `this commit's failure is recorded under ${r.stream_id ? `stream ${r.stream_id}'s` : "no stream's"} run #${r.id}, not stream ${stream}'s; only the owner can count it for stream ${stream}, by promoting the task (orchid task promote <task>)`;
+}
+/**
  * Why run `r` does not prove a failure in stream `stream`'s work, or undefined when it does. This
  * is the one rule: see the comment at the top of this file.
  */
@@ -78,8 +86,10 @@ export function whyNotEvidence(ledger, ctx, r, stream) {
         return `run ${r.id} ran in an agent's shell, so the agent could have made it fail; only CI Orchid read from the forge (orchid ci sync) proves a failure`;
     if (!r.commit_sha || mark.sha !== r.commit_sha || !FULL_SHA.test(r.commit_sha))
         return `run ${r.id} names no commit the forge reported`;
-    if (!stream || r.stream_id !== stream || mark.stream !== stream)
-        return `run ${r.id} is not from ${stream ? `stream ${stream}` : "a stream"}`;
+    if (!stream)
+        return `run ${r.id} is not from a stream`;
+    if (r.stream_id !== stream || mark.stream !== stream)
+        return recordedUnder(r, stream);
     if (!onStreamBranch(ctx, ledger, stream, r.commit_sha))
         return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is not in stream ${stream}'s branch`;
     if (onBase(ctx, r.commit_sha))

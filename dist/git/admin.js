@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
-import { makePlace, PLACE_NAME } from "./daemon-git.js";
+import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
  * repository: each stream, check and the orchestrator works in its own clone, which Orchid makes
@@ -195,4 +195,19 @@ export function streamPlaceName(root, dir, others = []) {
 /** Make a stream's clone `<project>-worktrees/<name>` on `branch` (new, from `from`). */
 export function addStreamWorktree(root, name, branch, from) {
     return makePlace(root, "worktrees", name, { branch, from });
+}
+/**
+ * Take back a stream clone this same call just made with addStreamWorktree, when what it was made
+ * for was then refused: nothing has worked in it yet. Never for a place that existed before.
+ */
+export function removeFreshStreamWorktree(root, name) {
+    const dest = path.join(worktreesRoot(root), name);
+    rmSync(dest, { recursive: true, force: true });
+    rmSync(mirrorDir({ root, place: dest, area: "worktrees" }), { recursive: true, force: true });
+}
+/** The branch checked out in `dir` (git's own answer, through the hardened entry), or undefined when none is or git can't tell. */
+export function checkedOutBranch(dir) {
+    const r = spawnGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: dir, encoding: "utf8" });
+    const b = r.status === 0 ? String(r.stdout).trim() : "";
+    return b || undefined;
 }
