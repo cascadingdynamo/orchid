@@ -1,6 +1,6 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
+import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas } from "../shell/options.js";
 import { sedOnlyPrints } from "../supervisor/readonly.js";
 /** An option's value as a word: its text and its glob source (src/shell/options.ts). */
@@ -81,7 +81,9 @@ export const WRITERS = {
     ex: (a) => readSimple(a, { valued: "cSTuwWi", long: [] }).operands.filter((o) => !o.text.startsWith("+")),
     sort: (a) => sortWrites(a),
     uniq: (a) => uniqWrites(a),
-    find: (a) => findWrites(a),
+    find: (a) => runnerWrites("find", a),
+    fd: (a) => runnerWrites("fd", a),
+    fdfind: (a) => runnerWrites("fdfind", a),
     tree: (a) => readings("tree", a).flatMap((r) => given(r.options, ["-o"]).map(valueArg)),
     tar: (a) => tarWrites("tar", a),
     gtar: (a) => tarWrites("gtar", a),
@@ -199,8 +201,8 @@ const RUNNERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su", "env"
  * relative writes are from a folder Orchid can't place. A shell or wrapper there is refused: what it
  * runs is not in the words.
  */
-function findWrites(args) {
-    const read = findRead(args);
+function runnerWrites(program, args) {
+    const read = RUN_READERS[program](args);
     if (typeof read === "string")
         return read;
     const out = [...read.prints];
@@ -209,13 +211,113 @@ function findWrites(args) {
         if (typeof writes === "string")
             return writes;
         for (const w of writes) {
-            if (w.text.includes("{}") || w.lands?.source.text.includes("{}"))
-                return `\`find ${run.primary} ${run.words}\` writes {}, each file find finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
+            if (holdsEach(w) || (w.lands !== undefined && holdsEach(w.lands.source)))
+                return `\`${program} ${run.primary} ${run.words}\` writes {}, each file ${program} finds, which Orchid can't name before it runs, and one may be protected. Name the files to change, or change them with the Edit tool.`;
             // The inner command's own marks (a link, round 20) come with its names.
             out.push(run.unplaced ? { ...w, unplaced: true } : w);
         }
     }
     return out;
+}
+/**
+ * A word a runner may put each entry it finds in (`{}`, `{}/x`, `a{}b`): THE test of one, for writes and
+ * reads alike. A word bash may rewrite (`$X`, `{\{,\}}`) or Orchid made may become `{}`, so it counts too.
+ */
+export const holdsEach = (word) => word.made === true || mayExpand(word.source) || word.text.includes("{}");
+/**
+ * The runners that substitute an operand, by program (round 22). xargs is not here: its words come from
+ * input Orchid doesn't see, which the callback refuses as such (a word Orchid made).
+ * test/authority/runner-operands.test.ts runs each on disk.
+ */
+export const HANDS = {
+    find: findHands,
+    fd: fdHands,
+    fdfind: fdHands,
+};
+/** The runners' commands, read once (findRead, fdRead): for what they write, hard-link and hand on. */
+const RUN_READERS = { find: findRead, fd: fdRead, fdfind: fdRead };
+/** find's: when a command it runs holds `{}`, its start folders (the words before its expression; `.` when none). */
+function findHands(args) {
+    const read = findRead(args);
+    if (typeof read === "string")
+        return read;
+    if (!read.runs.some((run) => run.args.some((a) => holdsEach(a))))
+        return undefined;
+    let i = 0;
+    // find's leading options (-H, -L, -P, -D x, -Ox; bfs's too), then the start folders up to the first word of the expression.
+    while (i < args.length) {
+        const t = args[i].text;
+        if (/^-([HLPEXsxd]+|O\d*|j\d+)$/.test(t))
+            i++;
+        else if (t === "-D" || t === "-S")
+            i += 2;
+        else
+            break;
+    }
+    const roots = [];
+    for (; i < args.length; i++) {
+        const a = args[i];
+        if (a.made || mayExpand(a.source) || mayStartWith(a.source, "-") || mayStartWith(a.source, "(") || mayStartWith(a.source, "!"))
+            break;
+        roots.push(a);
+    }
+    // A word that may be a start folder or the expression's first (`find * -exec`, a word from xargs): Orchid can't tell the folders.
+    const next = args[i];
+    if (next !== undefined && (next.made || mayExpand(next.source)))
+        return `find's start folder \`${next.text}\` may be any folder`;
+    return { roots: roots.length ? roots : [{ text: ".", source: "." }] };
+}
+/** Where fd's command list starts: -x/--exec or -X/--exec-batch, alone or last in a bundle (`-HIx`); a word bash may rewrite counts. */
+const fdExecAt = (args) => args.findIndex((a) => a.made || mayExpand(a.source) || /^--exec(-batch)?(=|$)/.test(a.text) || /^-[A-Za-z]*[xX]$/.test(a.text));
+/**
+ * fd's command (round 22): the words after -x/-X up to `;`, run from where fd runs. fd puts each entry
+ * it finds at `{}`, or after the words when none holds one. Its other placeholders ({/}, {//}, {.},
+ * {/.}: a name without its folder, a parent) name places Orchid can't tell, and are refused.
+ */
+function fdRead(args) {
+    const at = fdExecAt(args);
+    if (at < 0)
+        return { prints: [], runs: [] };
+    const word = args[at];
+    if (word.made || mayExpand(word.source) || word.text.includes("="))
+        return `\`fd ${word.text}\` may run a command Orchid can't read from fd's words, and it may write any file. Run the command on the files by name.`;
+    let end = at + 1;
+    while (end < args.length && args[end].text !== ";")
+        end++;
+    const inner = args.slice(at + 1, end);
+    if (!inner.length)
+        return { prints: [], runs: [] };
+    const program = commandName(inner[0].text);
+    if (RUNNERS.has(program) || mayExpand(inner[0].source))
+        return `\`fd ${word.text} ${inner[0].text}\` runs a command Orchid can't read from fd's words, and it may write any file. Run the command on the files by name.`;
+    if (inner.some((a) => /\{(\/|\/\/|\.|\/\.)\}/.test(a.text)))
+        return `\`fd ${word.text} ${inner.map((a) => a.text).join(" ")}\` names each file by a part of its path, which Orchid can't place. Use {} or name the files.`;
+    const rest = inner.slice(1);
+    const each = rest.some((a) => holdsEach(a)) ? rest : [...rest, { text: "{}", source: "{}" }];
+    return { prints: [], runs: [{ primary: word.text, program, args: each, words: [inner[0].text, ...each.map((a) => a.text)].join(" "), unplaced: false }] };
+}
+/**
+ * fd's: with a command (fdRead), every word before it but options, and where it searches when it is
+ * given no folder. fd's options are not read by a table here, so a value an option takes counts as a
+ * folder too, which only over-refuses; --base-directory and --search-path, which move where it searches,
+ * Orchid doesn't read.
+ */
+function fdHands(args) {
+    const read = fdRead(args);
+    if (typeof read === "string")
+        return read;
+    if (!read.runs.length)
+        return undefined;
+    const before = args.slice(0, fdExecAt(args));
+    if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))
+        return "fd's --base-directory or --search-path, which Orchid doesn't read";
+    const words = before.filter((a) => !a.text.startsWith("-"));
+    return { roots: [...words, ...(words.length < 2 ? [{ text: ".", source: "." }] : [])] };
+}
+/** THE reading of what a command's runner hands on (HANDS), for the callback. */
+export function handed(program, args) {
+    const name = commandName(program);
+    return Object.hasOwn(HANDS, name) ? HANDS[name](args) : undefined;
 }
 /**
  * find's expression read once (round 20): the files its print primaries write, and the commands it runs
@@ -497,8 +599,8 @@ function lnMarks(args, out) {
  */
 export function programHardLinks(name, args) {
     const program = commandName(name);
-    if (program === "find") {
-        const read = findRead(args);
+    if (Object.hasOwn(RUN_READERS, program)) {
+        const read = RUN_READERS[program](args);
         if (typeof read === "string")
             return read;
         const out = [];

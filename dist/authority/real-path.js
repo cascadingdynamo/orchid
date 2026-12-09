@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { unmarked } from "../shell/glob.js";
 /** A path Orchid cannot resolve (a symlink loop, too many links, or on Windows a UNC path or data stream): every caller refuses it. */
@@ -247,6 +247,44 @@ export function linkText(p) {
     catch {
         return undefined;
     }
+}
+/**
+ * Every symbolic link at or under `root`, walked without following any (round 22): a runner hands each
+ * entry under its start folder to a program that follows it (`find out -exec cat {} +`). Where each
+ * leads is the caller's to judge: real() and the link's own text (linkText). An empty list for a root
+ * that is not there; undefined past `cap` entries or a folder that can't be listed, which the caller
+ * reads as "may reach anything".
+ */
+export function linksUnder(root, cap) {
+    const links = [];
+    let seen = 0;
+    const stack = [root];
+    while (stack.length) {
+        const p = stack.pop();
+        if (++seen > cap)
+            return undefined;
+        let st;
+        try {
+            st = lstatSync(p);
+        }
+        catch (e) {
+            if (e.code === "ENOENT" || e.code === "ENOTDIR")
+                continue;
+            return undefined;
+        }
+        if (st.isSymbolicLink())
+            links.push(p);
+        else if (st.isDirectory()) {
+            try {
+                for (const name of readdirSync(p))
+                    stack.push(path.join(p, name));
+            }
+            catch {
+                return undefined;
+            }
+        }
+    }
+    return links;
 }
 export function spellings(p) {
     const out = [p];
