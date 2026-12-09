@@ -558,7 +558,9 @@ describe("every git process is timed and checked (#364, #375)", () => {
     const tree = code(read("src/shell/process-tree.ts"));
     expect(tree).toMatch(/if \(platform === "win32"\) return false;\n\s*return !\(terminalForTests \?\? \(terminal \?\?= controllingTerminal\(\)\)\);/);
     expect(tree).toMatch(/tryOpen\("\/dev\/tty"\)/);
-    expect(tree).toMatch(/if \(!group\) return GONE;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    expect(tree).toMatch(/if \(!group\) return SHARED_GROUP;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    // ...and says what it started may still be running, never "gone".
+    expect(tree).toMatch(/const SHARED_GROUP: Leftovers = \{ gone: false, note: "what it started may still be running[^"]*" \};/);
     // taskkill walks no tree by parent id (/T): a reused id's children would go too.
     expect(tree).not.toMatch(/"\/T"/);
     // A budget of 0 or none is never passed on: node reads 0 as "wait forever".
@@ -639,9 +641,13 @@ describe("every git process is timed and checked (#364, #375)", () => {
     const onlyTimeout = code(read(PROCESS).replace('new Set(["ETIMEDOUT", "ENOBUFS"])', 'new Set(["ETIMEDOUT"])'));
     expect(onlyTimeout).not.toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
     const tree = read("src/shell/process-tree.ts");
-    const anyGroup = code(tree.replace("    if (!group) return GONE;\n", ""));
+    const anyGroup = code(tree.replace("    if (!group) return SHARED_GROUP;\n", ""));
     expect(anyGroup).not.toBe(code(tree));
-    expect(anyGroup).not.toMatch(/if \(!group\) return GONE;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    expect(anyGroup).not.toMatch(/if \(!group\) return SHARED_GROUP;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    // A git in Orchid's group reported as "gone" is caught.
+    const silent = code(tree.replace("    if (!group) return SHARED_GROUP;\n", "    if (!group) return GONE;\n"));
+    expect(silent).not.toBe(code(tree));
+    expect(silent).not.toMatch(/if \(!group\) return SHARED_GROUP;/);
     expect(importsOf("src/git/worktrees.ts", `import { spawnSync } from "node:child_process";`).some((i) => i.from === CHILD)).toBe(true);
     expect(importsOf("src/streams/x.ts", `import { gitProcess } from "../git/process.js";`)).toEqual([{ from: PROCESS, names: [["gitProcess", "gitProcess"]], reexport: false }]);
   });

@@ -65,7 +65,8 @@ areas: src/git, src/update, src/release, src/cli, src/setup, src/daemon.ts, src/
      would not reach git. spawnSync blocks Orchid's JavaScript, so its own signal handlers can't
      pass them on, and a git left hanging after Orchid died would have no budget at all. The trade
      is explicit: in a terminal, a git stopped at its budget may leave what it started running
-     (the owner is there to see it and press Ctrl-C), and it is never sent a group kill, since
+     (the owner is there to see it and press Ctrl-C; the failure says "what it started may still be
+     running (Orchid runs in a terminal, so it stops only git)"), and it is never sent a group kill, since
      there is no group of its own and `-pid` could name another's. Rejected: a plain setpgid (node
      doesn't offer it, and a background group can't read the terminal: SIGTTIN); walking /proc or
      `pgrep -P` after the kill (spawnSync has already reaped git, and its children are reparented);

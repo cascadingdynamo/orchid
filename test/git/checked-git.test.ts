@@ -98,6 +98,31 @@ describe("runGit", () => {
 });
 
 describe("what a stop may have left is said (#382 review)", () => {
+  it.skipIf(process.platform === "win32")("in a terminal, a git stopped at its budget says what it started may still be running", () => {
+    const r = tempRepo();
+    const restore = setGitBudgets({ git: 3000 });
+    const inTerminal = setTerminalForTests(true);
+    let pid = 0;
+    try {
+      const slow = runGit(["-c", "alias.slow=!sleep 60 & echo $! > child.pid; wait", "slow"], { cwd: r });
+      expect(slow).toMatchObject({ ok: false, kind: "timeout" });
+      expect(!slow.ok && slow.why).toMatch(/and was stopped; what it started may still be running \(Orchid runs in a terminal, so it stops only git\)/);
+      // It is: in Orchid's own group, git's child is not stopped.
+      pid = Number(readFileSync(path.join(r, "child.pid"), "utf8").trim());
+      expect(() => process.kill(pid, 0)).not.toThrow();
+    } finally {
+      if (pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      inTerminal();
+      restore();
+    }
+  });
+
   it("adds the stop's note to a timeout's and a too-big run's cause", () => {
     const note = "2 processes it started may still be running";
     expect(failureOf({ error: { code: "ETIMEDOUT" }, leftover: note }, 1000).cause).toBe(`git took longer than 1 s and was stopped; ${note}`);
