@@ -55,7 +55,8 @@ interface Import {
 
 /** Every value import of `text` (in `file`): static, re-exports and dynamic, type-only ones left out. */
 export function importsOf(file: string, text: string): Import[] {
-  const resolve = (s: string) => (s.startsWith(".") ? path.posix.normalize(path.posix.join(path.posix.dirname(file), s)).replace(/\.js$/, ".ts") : s);
+  // "child_process" and "node:child_process" are one module.
+  const resolve = (s: string) => (s === "child_process" ? CHILD : s.startsWith(".") ? path.posix.normalize(path.posix.join(path.posix.dirname(file), s)).replace(/\.js$/, ".ts") : s);
   const out: Import[] = [];
   for (const m of text.matchAll(/^\s*(import|export)\s+(?!type\s)([\s\S]*?)\s+from\s+["']([^"']+)["']/gm)) {
     const clause = m[2]!;
@@ -408,7 +409,7 @@ describe("a failed git read is a failure, never 'nothing changed' (#322, #307)",
       code(read(f))
         .split("\n")
         .map((l, i) => ({ l, i }))
-        .filter(({ l }) => /["'`](?:node:)?child_process["'`]/.test(l) && !/^\s*import\s.*\sfrom\s+["']node:child_process["'];?\s*$/.test(l) && !/\bimport\(["']node:child_process["']\)/.test(l))
+        .filter(({ l }) => /["'`](?:node:)?child_process["'`]/.test(l) && !/^\s*import\s.*\sfrom\s+["'](?:node:)?child_process["'];?\s*$/.test(l) && !/\bimport\(["'](?:node:)?child_process["']\)/.test(l))
         .map(({ l, i }) => `${f}:${i + 1}: ${l.trim()}`),
     );
     expect(named).toEqual([]);
@@ -419,6 +420,15 @@ describe("a failed git read is a failure, never 'nothing changed' (#322, #307)",
     expect(hiddenImports("const m = await import(`../git/${name}.js`);")).toEqual([1]);
     expect(hiddenImports(`import { createRequire } from "node:module";\nconst cp = createRequire(import.meta.url)("node:child_process");`)).not.toEqual([]);
     expect(hiddenImports(`const m = await import("../git/gate-read.js");`)).toEqual([]);
+    // Both spellings of node:child_process are one module: in the import graph, the runner search and the child-process rule.
+    for (const spelling of ["child_process", "node:child_process"]) {
+      expect(importsOf("src/text/x.ts", `import { execFileSync } from "${spelling}";`)).toEqual([{ from: CHILD, names: [["execFileSync", "execFileSync"]], reexport: false }]);
+      expect(importsOf("src/text/x.ts", `const cp = await import("${spelling}");`)).toEqual([{ from: CHILD, names: [["*", "*"]] }]);
+      expect([...gitRunners({ "src/git/a.ts": `import { spawnSync } from "${spelling}";\nexport function run(args) {\n  return spawnSync("git", args);\n}` }).get("src/git/a.ts")!]).toEqual(["run"]);
+    }
+    const unlisted = (f: string, text: string) => importsOf(f, text).some((i) => i.from === CHILD) && !(f in CHILD_OK);
+    expect(unlisted("src/maintenance/diff.ts", `import { execFileSync } from "child_process";\n${read("src/maintenance/diff.ts")}`)).toBe(true);
+    expect(unlisted("src/maintenance/diff.ts", `const cp = await import("child_process");\n${read("src/maintenance/diff.ts")}`)).toBe(true);
     // A re-export through a module outside the git layer is an import there, and a runner to whoever imports it.
     const runners = gitRunners(
       {
