@@ -1,7 +1,8 @@
 import { apiStatusLines } from "../streams/spend.js";
 import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
-import { addStreamWorktree, baseStart, checkedOutBranch, placeTaken, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
+import { addStreamWorktree, baseStart, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
+import { readPlace } from "../ledger/stream-place.js";
 import { baseNames, haveCommit, realBase, verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { samePlace, tryReal } from "../authority/real-path.js";
@@ -269,18 +270,6 @@ function placeTarget(root: string, cwd: string, v: string): string {
 }
 const PATH_ARGUMENTS = ["file", "files", "paths"];
 
-/**
- * A stream's worktree is never the main checkout, the orchestrator's place, or another live
- * stream's place, nor inside one (placeTaken); a place Orchid makes is also checked by name
- * (streamPlaceName). The stream's own place stays its own.
- */
-function streamPlaceCheck(ledger: Ledger, root: string, stream: string, worktree: string, make: boolean): { name?: string } | { problem: string } {
-  const live = ledger.listStreams().filter((s) => s.id !== stream && s.status !== "merged" && s.status !== "dropped");
-  if (make) return streamPlaceName(root, worktree, live);
-  const taken = placeTaken(root, worktree, live);
-  return taken ? { problem: taken } : {};
-}
-
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // While a supervisor runs here, a shell without an agent's variables may be an agent that
   // dropped them: it gets no owner power, and owner-only commands ask in Discord (src/cli/owner-confirm.ts).
@@ -459,6 +448,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--all", "include finished agents")
     .option("--no-reconcile", "only read the ledger; change nothing")
     .action((opts: { json?: boolean; all?: boolean; reconcile: boolean }) => {
+      // --no-reconcile only reads the ledger (#332): it opens it read-only, so not even a migration
+      // runs. A project with no ledger yet gets one made, as every other command would.
+      if (!opts.reconcile && !project && existsSync(projectPaths(deps.cwd, deps.env).db)) project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
       const p = open();
       const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
       if (opts.json) {
@@ -737,7 +729,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return false;
     }
     if (outcome.warning) deps.err(outcome.warning);
-    p.ledger.updateTask(id, { status: to, ...(result.patch ?? {}) });
+    // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
+    p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
     // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
     if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
     if (to === "done") {
@@ -814,13 +807,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
 
   /** Moving a task out of the stream it was admitted to is the owner's (record.ts streamLock): asked with the reason it is fixed. */
-  const ownerMovesStream = (taskId: string) => (frozen: string) => {
-    try {
-      requireOwner(who(), "task.admitted");
-    } catch (err) {
-      if (err instanceof ConfirmInDiscord) throw err;
-      throw new Error(`Refused: ${taskId}'s stream is fixed, since ${frozen}. ${(err as Error).message}`);
-    }
+  const ownerMovesStream = (taskId: string) => {
+    // The caller is resolved here, before assignStream's write transaction: it may ask git.
+    const me = who();
+    return (frozen: string) => {
+      try {
+        requireOwner(me, "task.admitted");
+      } catch (err) {
+        if (err instanceof ConfirmInDiscord) throw err;
+        throw new Error(`Refused: ${taskId}'s stream is fixed, since ${frozen}. ${(err as Error).message}`);
+      }
+    };
   };
   /** Refuse early, before anything is made, what assignStream would refuse. */
   const requireStreamKept = (ledger: Ledger, taskId: string, to: string) => {
@@ -1474,26 +1471,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // <project>-worktrees/ (src/git/admin.ts).
       const worktree: string | undefined = opts.worktree ? normalizePath(placeTarget(p.paths.root, deps.cwd, opts.worktree), deps.cwd) : undefined;
       const make = !!(worktree && opts.branch && !existsSync(worktree));
-      let madePlace: string | undefined;
+      // The branch and place are judged by the one rule (src/ledger/stream-place.ts) and reserved in
+      // the same write (#332 item 1): until this open records the stream or gives up, no other open
+      // can claim them, so a place this open makes is never another stream's when it is removed.
+      let held: { release: () => void } | undefined;
       if (worktree) {
-        // A place Orchid makes: agents choose only its name, and Orchid computes the path.
-        const at = streamPlaceCheck(p.ledger, p.paths.root, name, worktree, make);
-        if ("problem" in at) {
-          deps.err(`Refused: ${at.problem}.`);
+        try {
+          held = p.ledger.reservePlace({ id: name, branch: opts.branch, worktree }, { make });
+        } catch (err) {
+          deps.err(`Refused: ${(err as Error).message.replace(/\.$/, "")}.`);
           taskExit = 1;
           return;
         }
-        if (!make && opts.branch && existsSync(worktree)) {
-          // A place that is already there is reused only on the branch asked for: a stream that
-          // records one branch while its place has another checked out works on the wrong one.
-          const there = checkedOutBranch(worktree);
-          if (there !== String(opts.branch).replace(/^refs\/heads\//, "")) {
-            deps.err(`Refused: ${worktree} already exists with ${there ? `branch ${there}` : "no branch"} checked out, not ${opts.branch}. Pick another place name, or open the stream on ${there ?? "that place's branch"}.`);
-            taskExit = 1;
-            return;
-          }
-        }
-        if (make && at.name) {
+      }
+      let madePlace: string | undefined;
+      let created: ReturnType<Ledger["addStream"]>;
+      try {
+        if (make && worktree) {
           // A stream starts from main as the forge has it (#89), never from refs here an agent could
           // have moved. Without a forge there is no remote truth: it starts from main here, as before.
           const pulls = deps.pulls ?? projectForge(p.paths.root, config)?.pulls();
@@ -1513,14 +1507,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             }
             from = real.sha;
           }
-          addStreamWorktree(p.paths.root, at.name, opts.branch, from);
-          madePlace = at.name;
+          addStreamWorktree(p.paths.root, path.basename(worktree), opts.branch, from);
+          madePlace = path.basename(worktree);
         }
-      }
-      // The stream and its tasks in one write transaction, each task's stream checked again with
-      // the write (an admission may have landed meanwhile, #317): a refusal leaves no stream behind.
-      let created: ReturnType<Ledger["addStream"]>;
-      try {
+        // The place as git has it now, read before the write transaction: git never runs under the
+        // ledger's write lock (#332). The rule judges it again inside addStream's write.
+        const place = worktree && opts.branch ? readPlace(worktree) : undefined;
+        // Who is calling, resolved now: working it out asks git (src/authority/actor.ts), which must
+        // not run under the write lock either (an owner-only stream move asks it inside).
+        who();
+        // The stream and its tasks in one write transaction, each task's stream checked again with
+        // the write (an admission may have landed meanwhile, #317): a refusal leaves no stream behind.
         created = p.ledger.transaction(() => {
           const s = p.ledger.addStream({
             id: name,
@@ -1532,14 +1529,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             owned_paths: opts.owns,
             depends_on: opts.depends,
             milestone: opts.milestone,
-          });
+          }, { place });
           for (const t of tasks) assignStream(p.ledger, t, name, ownerMovesStream(t));
           return s;
         });
       } catch (err) {
-        // Refused after all (another write landed in between): the place made for it goes too.
-        if (madePlace) removeFreshStreamWorktree(p.paths.root, madePlace);
+        // Refused after all: the place this open made goes too, but only while no other stream or
+        // open holds it (the reservation should make that impossible; this is checked, not assumed).
+        if (madePlace && worktree && !p.ledger.placeHolder(name, worktree)) removeFreshStreamWorktree(p.paths.root, madePlace);
         throw err;
+      } finally {
+        held?.release();
       }
       const notes = streamNotesPath(p.paths.dir, name);
       mkdirSync(path.dirname(notes), { recursive: true });
@@ -1576,7 +1576,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("update <name>")
-    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.")
+    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused, and so is a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
     .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
     .option("--owns <paths>", "comma-separated path globs", list)
     .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)
@@ -1600,9 +1600,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return;
       }
       const worktree: string | undefined = opts.worktree ? normalizePath(opts.worktree, deps.cwd) : undefined;
-      const at = worktree ? streamPlaceCheck(p.ledger, p.paths.root, name, worktree, false) : undefined;
-      if (at && "problem" in at) {
-        deps.err(`Refused: ${at.problem}.`);
+      // The branch and place as they will stand, judged by the one rule open uses (#332); updateStream
+      // asks it again inside its own write.
+      const claim = opts.branch !== undefined || worktree !== undefined ? p.ledger.streamPlaceProblem({ id: name, branch: opts.branch ?? current.branch, worktree: worktree ?? current.worktree }) : undefined;
+      if (claim) {
+        deps.err(`Refused: ${claim.replace(/\.$/, "")}.`);
         taskExit = 1;
         return;
       }

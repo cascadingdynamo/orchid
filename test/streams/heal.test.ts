@@ -9,7 +9,7 @@ import { withFinding } from "../../src/ledger/questions.js";
 import { questionButtons, questionText } from "../../src/discord/question-view.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
-import { git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
+import { addWorktree, git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -52,7 +52,7 @@ function supervised() {
 describe("stream self-healing", () => {
   it("hands a stalled worker's task to a fresh agent, then escalates once the retry budget is spent", async () => {
     const t = supervised();
-    t.ledger.addStream({ id: "parser", worktree: t.repo });
+    t.ledger.addStream({ id: "parser", worktree: addWorktree(t.repo, "wt-parser") });
     t.ledger.addTask({ id: "T1", title: "Parse", status: "running", stream_id: "parser" });
     await t.supervisor.start();
     await waitFor(() => !t.supervisor.status().turnActive, "idle");

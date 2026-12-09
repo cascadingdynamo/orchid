@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } f
 import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
-import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
+import { makePlace, mirrorDir, PLACE_NAME } from "./daemon-git.js";
 import { GIT_LINE } from "../text/lines.js";
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
@@ -186,10 +186,4 @@ export function removeFreshStreamWorktree(root, name) {
     const dest = path.join(worktreesRoot(root), name);
     rmSync(dest, { recursive: true, force: true });
     rmSync(mirrorDir({ root, place: dest, area: "worktrees" }), { recursive: true, force: true });
-}
-/** The branch checked out in `dir` (git's own answer, through the hardened entry), or undefined when none is or git can't tell. */
-export function checkedOutBranch(dir) {
-    const r = spawnGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: dir, encoding: "utf8" });
-    const b = r.status === 0 ? String(r.stdout).trim() : "";
-    return b || undefined;
 }

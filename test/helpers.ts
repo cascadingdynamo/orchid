@@ -9,11 +9,24 @@ import { Project, projectPaths } from "../src/ledger/project.js";
 import { recordSelfCheck } from "../src/ledger/selfcheck.js";
 import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
+import { hookBudget, withinBudget } from "./time-budget.js";
 import { closeDatabasesUnder } from "./open-databases.js";
 import type { Liveness, SessionProbe } from "../src/ledger/reconcile.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(() => runCleanups(cleanups));
+// Timed against the test's own budget (hookBudget), not vitest's per-hook timeout, which cannot
+// follow a test's stated budget: a test that builds a large tree may take as long to remove it.
+afterEach((ctx) => runOwnCleanups(cleanups, hookBudget(ctx.task.timeout)), 0);
+
+/**
+ * Run this test's cleanups within `limit` ms. The list is taken and emptied first, so each hook owns
+ * only its own cleanups: a timeout does not cancel a slow cleanup, and one that finishes late must
+ * never pop the shared list and remove the next test's folders while that test runs.
+ */
+export function runOwnCleanups(list: (() => void | Promise<void>)[], limit: number): Promise<void> {
+  const mine = list.splice(0);
+  return withinBudget(() => runCleanups(mine), limit, "The cleanup after this test");
+}
 
 /**
  * Run and empty `list`, last registered first. Every cleanup runs even when one throws, so one
@@ -133,6 +146,17 @@ export function dropObject(repo: string, rev: string): void {
 }
 
 /** Add a linked worktree on a new branch next to the repo. Returns its path. */
+/**
+ * A stream row as a ledger from before the place-and-branch rule (#317, #332) may hold one: written
+ * straight into the table, past the rule, for tests of what Orchid does with such a record.
+ */
+export function legacyStream(ledger: Ledger, row: { id: string; branch?: string; worktree?: string; status?: string }): void {
+  const ts = new Date().toISOString();
+  ledger.db
+    .prepare("INSERT INTO streams (id, display_name, lane, status, branch, worktree, milestone, owned_paths, depends_on, created_at, updated_at) VALUES (?, ?, 'feature', ?, ?, ?, NULL, '[]', '[]', ?, ?)")
+    .run(row.id, row.id, row.status ?? "open", row.branch ?? null, row.worktree ?? null, ts, ts);
+}
+
 export function addWorktree(repo: string, name: string): string {
   const wt = path.join(path.dirname(repo), name);
   git(repo, "worktree", "add", "-q", "-b", `feat/${name}`, wt);

@@ -7,7 +7,7 @@ import { JobQueue, osProcessProbe, type ProcessProbe } from "../../src/jobs/queu
 import { Ledger } from "../../src/ledger/ledger.js";
 import { EXIT_SETUP_FAILED, prepareWorktree, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
 import { loadConfig } from "../../src/config.js";
-import { addWorktree, git, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
+import { addWorktree, git, legacyStream, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
 
 /**
  * A stand-in for `npm ci`: counts its runs in node_modules/count, takes a moment (so two runs can
@@ -224,7 +224,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     expect(refused.code).toBe(1);
     expect(refused.err).toMatch(/main checkout/);
     const before = t.ledger();
-    before.addStream({ id: "here", worktree: t.repo });
+    legacyStream(before, { id: "here", worktree: t.repo });
     before.close();
     expect(installs(t.repo)).toBe(0);
     expect((await orchid(t.repo, t.jobs, "run", "test", "--stream", "here", "--", "true")).code).toBe(0);

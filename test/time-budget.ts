@@ -46,6 +46,40 @@ export function budget(ms: number, reason: string, platform: NodeJS.Platform = p
 }
 
 /**
+ * How long a hook may take around a test whose budget is `testBudget` (#317 class 4): never less
+ * than the default budget, and as long as the test's own when it states a larger one. Vitest's own
+ * hook timeout is a fixed 10 s, which the cleanup after a large test can pass on Windows (removing
+ * the temp folders of a 5,000-task ledger took longer than that there). vitest.config.ts sets
+ * every hook's timeout to defaultBudget(); test/helpers.ts's cleanup hook times itself against this,
+ * since vitest has no per-test hook timeout.
+ */
+export function hookBudget(testBudget: number | undefined, platform: NodeJS.Platform = process.platform): number {
+  return Math.max(defaultBudget(platform), testBudget ?? 0);
+}
+
+/**
+ * Run `fn` and fail if it takes longer than `limit` ms: when it is still pending then, or, for work
+ * that never yields (a large synchronous folder removal), once it returns past `limit`.
+ */
+export async function withinBudget<T>(fn: () => T | Promise<T>, limit: number, what: string): Promise<T> {
+  const over = () => new Error(`${what} took longer than ${(limit / 1000).toFixed(1)} s, the budget of its test (test/time-budget.ts hookBudget).`);
+  const t0 = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(over()), Math.max(0, limit - (performance.now() - t0)));
+      }),
+    ]);
+    if (performance.now() - t0 > limit) throw over();
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * What the guard does with a test past 75%: fail it on a developer's machine, where the change that
  * slowed it is made; on CI, print a warning annotation and let it pass. Windows runners have a long
  * tail: over 39 Windows jobs (main and PRs, 2026-12-09) single tests took 2.6 to 3.6 times their
@@ -54,7 +88,15 @@ export function budget(ms: number, reason: string, platform: NodeJS.Platform = p
  * and the timeout itself still fail there.
  */
 export function guardAction(env: NodeJS.ProcessEnv = process.env): "fail" | "warn" {
-  return env.CI ? "warn" : "fail";
+  return onCI(env) ? "warn" : "fail";
+}
+
+/**
+ * Whether this is a CI run: `CI` is `true` or `1`, or GitHub Actions is running it. A leftover
+ * `CI=false` or `CI=0` in a developer's shell is not CI (#363).
+ */
+export function onCI(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(true|1)$/i.test(env.CI ?? "") || Boolean(env.GITHUB_ACTIONS);
 }
 
 /** Why a test that took `ms` of its `limit` fails the guard, or undefined. */

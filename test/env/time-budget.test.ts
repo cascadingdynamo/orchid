@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, suiteWorkers } from "../time-budget.js";
+import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, hookBudget, suiteWorkers, withinBudget } from "../time-budget.js";
 
 const testDir = path.join(import.meta.dirname, "..");
 
@@ -55,6 +55,34 @@ describe("the suite's time budget (#218, #336)", () => {
   it("fails a slow test on a developer's machine and warns on CI", () => {
     expect(guardAction({})).toBe("fail");
     expect(guardAction({ CI: "true" })).toBe("warn");
+    expect(guardAction({ CI: "1" })).toBe("warn");
+    expect(guardAction({ GITHUB_ACTIONS: "true" })).toBe("warn");
+    // A leftover CI=false or CI=0 in a developer's shell is not CI (#363).
+    expect(guardAction({ CI: "false" })).toBe("fail");
+    expect(guardAction({ CI: "0" })).toBe("fail");
+  });
+
+  it("never gives a hook less time than the default test budget on this platform (#317 class 4)", () => {
+    for (const p of ["linux", "darwin", "win32"] as const) {
+      expect(hookBudget(undefined, p)).toBe(defaultBudget(p));
+      expect(hookBudget(1000, p)).toBe(defaultBudget(p));
+      expect(hookBudget(budget(300_000, "a test that states a large budget", p), p)).toBe(budget(300_000, "a test that states a large budget", p));
+    }
+    // The live setting: every hook's timeout is at least this platform's default budget, not vitest's 10 s.
+    const config = (globalThis as { __vitest_worker__?: { config?: { hookTimeout?: number } } }).__vitest_worker__?.config;
+    expect(config?.hookTimeout).toBeGreaterThanOrEqual(defaultBudget());
+  });
+
+  it("times the cleanup hook against the test's budget, also when the work never yields", async () => {
+    await expect(withinBudget(() => 7, 1000, "Quick work")).resolves.toBe(7);
+    await expect(withinBudget(() => new Promise(() => {}), 20, "A hang")).rejects.toThrow(/^A hang took longer than 0\.0 s/);
+    const busy = () => {
+      const end = performance.now() + 30;
+      while (performance.now() < end);
+    };
+    await expect(withinBudget(busy, 10, "Synchronous work")).rejects.toThrow(/Synchronous work took longer/);
+    // test/helpers.ts's cleanup hook is the one timed this way, with no fixed vitest hook timeout.
+    expect(readFileSync(path.join(testDir, "helpers.ts"), "utf8")).toMatch(/afterEach\(\(ctx\) => runOwnCleanups\(cleanups, hookBudget\(ctx\.task\.timeout\)\), 0\)/);
   });
 
   // The guard itself, live, where it fails a test: this test states a budget and uses 80% of it.

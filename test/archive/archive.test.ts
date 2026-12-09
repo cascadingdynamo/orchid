@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../../src/config.js
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { streamSandbox, wrapCommand } from "../../src/sandbox/sandbox.js";
-import { bashPath, FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { bashPath, FakeSessionProbe, git, legacyStream, tempRepo } from "../helpers.js";
 
 function repoWith(files: Record<string, string>) {
   const repo = tempRepo();
@@ -79,7 +79,7 @@ describe("sandboxed streams", () => {
     const config: OrchidConfig = { ...DEFAULT_CONFIG, sandboxes, sandbox: "box" };
     const p = new Project(projectPaths(repo, {}), new FakeSessionProbe());
     p.ledger.addTask({ id: "T1", title: "x" });
-    p.ledger.addStream({ id: "s1", worktree: repo });
+    legacyStream(p.ledger, { id: "s1", worktree: repo }); // the main checkout as its place: past the rule (#332)
     p.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "s1", session_id: "ag1", worktree_path: repo });
     expect(streamSandbox(p.ledger, config, "s1")?.name).toBe("box");
     const run = (command: string) => preToolUse({ tool_name: "Bash", agent_id: "ag1", cwd: repo, tool_input: { command, description: "d" } } as never, { project: p, config, env: { ORCHID_ROLE: "worker" } }).stdout ?? "";
