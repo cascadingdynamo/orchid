@@ -1,4 +1,5 @@
 import { execGit } from "./daemon-git.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 const ok = (out) => ({ ok: true, out });
 const failed = (why, fix) => ({ ok: false, why, fix });
 /** What to do when git's objects can't be read: a dropped object, or a branch fetched in part. */
@@ -28,6 +29,19 @@ export function changedFiles(root, from, to) {
     if (out === undefined)
         return failed(`git could not list the files ${short(to)} changes since ${short(from)}`, REFETCH);
     return ok(out.split("\0").filter(Boolean));
+}
+/**
+ * Whether `a` and `b` hold the same tree, by the tree objects' ids: every entry, a submodule link
+ * included. The one way a decision asks "same files?" (a release takeover, a hold): Orchid's
+ * `git diff` runs with `--ignore-submodules=all`, so `git diff --quiet` calls a tree plus a
+ * gitlink at `.claude` equal (#317; guard in test/git/gate-read-guard.test.ts).
+ */
+export function sameTree(root, a, b) {
+    const tree = (rev) => run(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}^{tree}`])?.split(GIT_OUTPUT)[0];
+    const [ta, tb] = [tree(a), tree(b)];
+    if (!ta || !tb)
+        return failed(`git could not read the trees of ${short(a)} and ${short(b)}`, REFETCH);
+    return ok(ta === tb);
 }
 const KINDS = { "160000": "a submodule link", "040000": "a folder", "120000": "a symlink" };
 /**

@@ -117,7 +117,9 @@ export function protectedFilesChanged(root, config, headSha, baseSha) {
     const paths = files.map((f) => f.path);
     // diff-tree, as changedFiles reads: `git diff` here skips submodule links (--ignore-submodules=all),
     // so a gitlink's new commit would digest as nothing and one yes would cover any later target.
-    const diff = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", from, headSha, "--", ...paths]);
+    // --full-index --binary: a binary file's change binds its full blob ids and contents, not
+    // "Binary files differ" between abbreviated ids.
+    const diff = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "-p", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", from, headSha, "--", ...paths]);
     const stat = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "--stat", "--no-renames", from, headSha, "--", ...paths]);
     if (diff === undefined || stat === undefined)
         return cantShow(paths);
