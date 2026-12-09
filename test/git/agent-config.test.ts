@@ -9,27 +9,32 @@ import { measureRework } from "../../src/streams/rework.js";
 import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
- * The owner-config reads (`git config --global --get-regexp`), counted, and made to fail on demand:
+ * The owner-config reads (`git config --global --show-origin --list`), counted, and made to fail on demand:
  * proof that a good read is kept and a failed one is not (#369 review F1). Every other git passes
  * through. The setup files load the git modules before a test file's vi.mock could reach them, so
- * ownerGlobalConfig comes from a fresh copy of the modules, with process.js wrapped.
+ * the git modules come from a fresh copy, with process.js wrapped; `starts` counts every git started.
  */
-const ownerReads = { count: 0, fail: false };
-async function countedOwnerGlobalConfig(): Promise<typeof ownerGlobalConfig> {
+const ownerReads = { count: 0, fail: false, starts: 0 };
+async function countedGit(): Promise<typeof import("../../src/git/daemon-git.js")> {
   vi.resetModules();
   vi.doMock("../../src/git/process.js", async (actual) => {
     const real = await actual<typeof import("../../src/git/process.js")>();
     const gitProcess = ((args: string[], options: Parameters<typeof real.gitProcess>[1]) => {
-      if (args.includes("--global") && args.includes("--get-regexp")) {
+      ownerReads.starts++;
+      if (args.includes("--global") && args.includes("--list")) {
         ownerReads.count++;
         if (ownerReads.fail) return { pid: 1, output: [], stdout: "", stderr: "fatal: bad config line 1 in file gitconfig", status: 128, signal: null };
       }
       return real.gitProcess(args, options);
     }) as typeof real.gitProcess;
-    return { ...real, gitProcess };
+    const gitProcessOut = ((args: string[], options: Parameters<typeof real.gitProcessOut>[1]) => {
+      ownerReads.starts++;
+      return real.gitProcessOut(args, options);
+    }) as typeof real.gitProcessOut;
+    return { ...real, gitProcess, gitProcessOut };
   });
   try {
-    return (await import("../../src/git/daemon-git.js")).ownerGlobalConfig;
+    return await import("../../src/git/daemon-git.js");
   } finally {
     vi.doUnmock("../../src/git/process.js");
   }
@@ -367,7 +372,7 @@ describe("the owner's global config is read with its includes, where git works (
   });
 
   it("reads the owner's config once while its files are unchanged, and once more after one changes (#369 review)", async () => {
-    const ownerGlobalConfig = await countedOwnerGlobalConfig();
+    const { ownerGlobalConfig } = await countedGit();
     const repo = tempRepo();
     const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i aaa\n", "");
     const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
@@ -377,23 +382,64 @@ describe("the owner's global config is read with its includes, where git works (
     try {
       const before = ownerReads.count;
       expect(ssh()).toBe("ssh -i aaa");
-      expect(ownerReads.count).toBe(before + 1);
+      // With no location: once, then once more with the includes it found stamped (#437). It has an
+      // includeIf, so where git works matters: once there, its includes already known.
+      expect(ownerReads.count).toBe(before + 3);
       expect(ssh()).toBe("ssh -i aaa");
       expect(ssh()).toBe("ssh -i aaa");
-      expect(ownerReads.count).toBe(before + 1);
-      // The global config itself rewritten (its size too): read once more, then kept again.
+      expect(ownerReads.count).toBe(before + 3);
+      // The global config itself rewritten (its size too): read once more in each place, then kept again.
       writeFileSync(global, `${readFileSync(global, "utf8")}[core]\n\tsshCommand = ssh -i bbbb\n`);
       vi.setSystemTime(Date.now() + 60_000);
       expect(ssh()).toBe("ssh -i bbbb");
       expect(ssh()).toBe("ssh -i bbbb");
-      expect(ownerReads.count).toBe(before + 2);
+      expect(ownerReads.count).toBe(before + 5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts one git per git Orchid runs in a new place, the owner's config read once for all of them when no includeIf makes the place matter (#437)", async () => {
+    const { execGit, ownerGlobalConfig } = await countedGit();
+    const home = tempDir();
+    const global = path.join(home, "gitconfig");
+    writeFileSync(global, "[core]\n\tsshCommand = ssh -i aaa\n");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const repos = [tempRepo(), tempRepo(), tempRepo()];
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      // What this copy of the modules reads once per process (Windows' carried system settings), read before counting.
+      const other = path.join(home, "other");
+      writeFileSync(other, "");
+      execGit(["rev-parse", "--git-dir"], { cwd: tempRepo(), env: { ...env, GIT_CONFIG_GLOBAL: other }, encoding: "utf8" });
+      const reads = ownerReads.count;
+      const starts = ownerReads.starts;
+      for (const repo of repos) {
+        expect(execGit(["rev-parse", "--git-dir"], { cwd: repo, env, encoding: "utf8" })).toBeTruthy();
+        expect(new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo, gitDir: path.join(repo, ".git") }))).get("core.sshCommand")).toBe("ssh -i aaa");
+      }
+      // Each git Orchid ran is one process, and the owner's config was read once for every place:
+      // never one or two more processes per git start (on Windows each costs tens of ms).
+      expect(ownerReads.count - reads).toBe(1);
+      expect(ownerReads.starts - starts).toBe(repos.length + 1);
+      // With an includeIf, the place matters: read once per place, its includes already known.
+      writeFileSync(global, `[core]\n\tsshCommand = ssh -i aaa\n[includeIf "gitdir:${bashPath(repos[0]!)}/"]\n\tpath = ${bashPath(path.join(home, "work"))}\n`);
+      writeFileSync(path.join(home, "work"), "[core]\n\tsshCommand = ssh -i work\n");
+      vi.setSystemTime(Date.now() + 60_000);
+      const again = ownerReads.count;
+      const ssh = (repo: string) => new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo }))).get("core.sshCommand");
+      expect(repos.map(ssh)).toEqual(["ssh -i work", "ssh -i aaa", "ssh -i aaa"]);
+      expect(repos.map(ssh)).toEqual(["ssh -i work", "ssh -i aaa", "ssh -i aaa"]);
+      // With no location twice (the include it found, then stamped), then once per place.
+      expect(ownerReads.count - again).toBe(2 + repos.length);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("never keeps a failed read of the owner's values, though their files were found (#369 review)", async () => {
-    const ownerGlobalConfig = await countedOwnerGlobalConfig();
+    const { ownerGlobalConfig } = await countedGit();
     const repo = tempRepo();
     const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i aaa\n", "");
     const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
@@ -405,10 +451,10 @@ describe("the owner's global config is read with its includes, where git works (
       const before = ownerReads.count;
       expect(read).toThrow(/runs no git with it/);
       expect(read).toThrow(/runs no git with it/);
-      // Both places were tried on each call (where git works, then anywhere): nothing was kept.
-      expect(ownerReads.count).toBe(before + 4);
+      // Read on each call (with no location, which every place starts from): nothing was kept.
+      expect(ownerReads.count).toBe(before + 2);
       ownerReads.fail = false;
-      // The read works again: read once (where git works), and kept from then on.
+      // The read works again: with no location twice (its includes found, then stamped), once where git works; kept from then on.
       expect(new Map(safeGitConfig(env, read())).get("core.sshCommand")).toBe("ssh -i aaa");
       expect(new Map(safeGitConfig(env, read())).get("core.sshCommand")).toBe("ssh -i aaa");
       expect(ownerReads.count).toBe(before + 5);
