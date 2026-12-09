@@ -17,6 +17,11 @@ export interface DocArea {
   hits?: DocHit[];
   /** Nearby areas a change here leaves alone; briefs keep workers and reviewers out of them (#100). */
   doesNotHit?: string[];
+  /**
+   * A shared foundation: code most of the project builds on (#339 P7). When a change to it goes
+   * ready, the open streams its `hits` reach get a note (src/streams/foundations.ts).
+   */
+  foundation?: boolean;
 }
 
 export interface DocsConfig {

@@ -108,6 +108,7 @@ export function checkHits(root: string, config: DocsConfig, names?: Set<string>)
     for (const key of ["code", "docs"] as const) if (!Array.isArray(area[key]) || area[key].some((x) => typeof x !== "string")) add(`area "${area.name}": ${key} is a list of paths or globs.`);
     const hits = area.hits;
     const not = area.doesNotHit;
+    if (area.foundation === true && !(Array.isArray(hits) && hits.length)) add(`area "${area.name}" is a shared foundation, so it lists hits: what a change to it reaches.`);
     if (hits === undefined && not === undefined) {
       silent.set(file, [...(silent.get(file) ?? []), area.name]);
       continue;
@@ -145,7 +146,7 @@ const isGlob = (p: string) => /[*?]/.test(p);
 const holds = (p: string, q: string) => p !== "" && (q === p || q.startsWith(p.endsWith("/") ? p : `${p}/`));
 
 /** One path or glob reaches into another: a glob matches the path, one holds the other, or two globs share a folder. */
-function overlaps(a: string, b: string): boolean {
+export function overlaps(a: string, b: string): boolean {
   if (ownsPath([a], b) || ownsPath([b], a)) return true;
   if (isGlob(a) && isGlob(b)) return holds(fixedPart(a), fixedPart(b)) || holds(fixedPart(b), fixedPart(a));
   if (isGlob(a)) return holds(b, fixedPart(a));
