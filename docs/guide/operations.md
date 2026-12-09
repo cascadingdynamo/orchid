@@ -129,7 +129,7 @@ streams can worsen a backlog too.
 - **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
 
 `orchid status`, `orchid next` and the Discord board say it in one sentence, for example:
-`Finishing first: 3 of Orchid's PRs need fixes or a long wait to end (usually 1.7 wait at a time
+`Finishing first: 3 of Orchid's PRs are stuck on fixes or a long wait (usually 1.7 wait at a time
 here), so new work in their files waits and 2 slots are kept for their fix rounds; other work
 still starts.` A refused open names the PR and the file:
 `O1 waits for PR #11 (parser) to land: both change src/parser/lexer.ts`. `orchid stream list` and

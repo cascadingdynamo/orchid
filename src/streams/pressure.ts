@@ -237,9 +237,9 @@ export function pressureLines(p: Pressure): string[] {
   const out: string[] = [];
   const n = p.stuck.length;
   if (p.on) {
-    out.push(`Finishing first: ${plural(n, "of Orchid's PRs needs", "of Orchid's PRs need")} fixes or a long wait to end (usually ${fmt(p.history.baseline)} ${p.history.baseline === 1 ? "waits" : "wait"} at a time here), so new work in their files waits${p.finishingNeeded ? ` and ${plural(p.finishingNeeded, "slot is", "slots are")} kept for their fix rounds` : ""}; other work still starts.`);
+    out.push(`Finishing first: ${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes or a long wait (usually ${fmt(p.history.baseline)} ${p.history.baseline === 1 ? "waits" : "wait"} at a time here), so new work in their files waits${p.finishingNeeded ? ` and ${plural(p.finishingNeeded, "slot is", "slots are")} kept for their fix rounds` : ""}; other work still starts.`);
   } else if (n) {
-    out.push(`${plural(n, "of Orchid's PRs needs", "of Orchid's PRs need")} fixes or a long wait to end, so new work in their files waits until ${n === 1 ? "it lands" : "they land"}; other work still starts.`);
+    out.push(`${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes or a long wait, so new work in ${n === 1 ? "its files waits until it lands" : "their files waits until they land"}; other work still starts.`);
   }
   const ci = p.external.filter((w) => w.kinds.includes("ci-queued")).length;
   if (p.external.length) {

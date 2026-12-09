@@ -143,7 +143,7 @@ describe("scenario tests (owner, #319)", () => {
     expect(next).toMatchObject({ action: "continue", stream: { id: "d" }, task: { id: "d-fix" } });
     // The status names the reason in one sentence.
     const lines = pressureLines(pr);
-    expect(lines[0]).toMatch(/^Finishing first: 3 of Orchid's PRs need fixes .* \(usually 1\.7 wait at a time here\), so new work in their files waits and 2 slots are kept for their fix rounds; other work still starts\.$/);
+    expect(lines[0]).toMatch(/^Finishing first: 3 of Orchid's PRs are stuck on fixes or a long wait \(usually 1\.7 wait at a time here\), so new work in their files waits and 2 slots are kept for their fix rounds; other work still starts\.$/);
     // Two slots held (d, e), two kept for a and b: nothing new opens, and the reason says why.
     const t = p.ready("N1", ["src/new/n.ts"]);
     const r = canOpen(p.ledger, p.config, "feature", { task: [t] });
