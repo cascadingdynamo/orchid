@@ -181,8 +181,8 @@ go unheld (#340).
   evidence in `orchid task show`), not an inbox task or an issue. The stream works again, its new
   head goes up with `orchid stream pr`, and that head gets a fresh review.
 - A fix task is done only when a test its branch adds or changes names it (`PRE-parser-2` in the
-  test's name or a comment), a test that fails on the head the finding was made on (gate
-  `regression`, #339). One guard or table row for the whole class is better than a pile of
+  test's name or a comment; gate `regression`, #339). That the test fails on the head the
+  finding was made on is asked of the fixer and checked by review; the gate checks the name. One guard or table row for the whole class is better than a pile of
   narrow tests. A finding that can't be tested deterministically, such as a race, passes only
   on your yes for that exact commit: the worker's `--reason` asks you, and never passes the
   gate itself.
@@ -209,7 +209,8 @@ go unheld (#340).
   patching, change the structure so the rule is made in one place). It asks for an analysis, not
   a rewrite: a point fix can still be right, with the reason in the stream's notes.
 - After three review rounds on one stream, the owner is told once in the stream's landing line,
-  with the class the stream's plan names (or that it names none yet); the reviews go on.
+  with the class the stream's plan names, quoted as the plan's words (or that it names none yet);
+  the reviews go on.
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.
 
