@@ -82,4 +82,6 @@ catches a real hang, and the budget the 75% guard measures drift against. They a
   ci.yml), so a hang fails as a named test. Nine stated budgets were already past that share on
   Windows before any room (4 times 120 s or more); they are pinned in the guard, so the list only
   shrinks. Giving them smaller budgets or making them cheaper is #421; making the heaviest Windows
-  tests cheaper is a separate task.
+  tests cheaper is a separate task. A test skipped on Windows (its own or its describe's
+  `skipIf`/`runIf` on `process.platform === "win32"`) never starts there, so its budget is not
+  counted; test/timeout-check.ts reads that from the test file, with a self-test of each form.

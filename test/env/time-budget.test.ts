@@ -76,6 +76,39 @@ const FIXTURES: Record<string, string> = {
     'test("a helper named test", () => {}, 30_000); // ok: a local function named test, not vitest\'s',
     "",
   ].join("\n"),
+  // #412: whether a budget's test runs on Windows, read from its own and its describe's modifiers.
+  "test/env/timeout-forms-3.test.ts": [
+    'import { beforeAll, describe, it } from "vitest";',
+    'import { budget } from "../time-budget.js";',
+    "const fn = () => {};",
+    'const WIN = process.platform === "win32";',
+    'const POSIX = process.platform !== "win32";',
+    'const SHARED = budget(1_001, "a stated budget with its reason"); // windows: yes, one of its tests runs there',
+    'const SKIPPED_ONLY = budget(1_002, "a stated budget with its reason"); // windows: no, its only test is skipped there',
+    'it("plain", fn, budget(1_003, "a stated budget with its reason")); // windows: yes',
+    'it.skipIf(process.platform === "win32")("skipIf", fn, budget(1_004, "a stated budget with its reason")); // windows: no',
+    'it.skipIf("win32" == process.platform)("skipIf reversed", fn, budget(1_005, "a stated budget with its reason")); // windows: no',
+    'it.runIf(process.platform !== "win32")("runIf", fn, budget(1_006, "a stated budget with its reason")); // windows: no',
+    'it.runIf(!WIN)("runIf a negated constant", fn, budget(1_007, "a stated budget with its reason")); // windows: no',
+    'it.skipIf(POSIX)("skipped off Windows", fn, budget(1_008, "a stated budget with its reason")); // windows: yes',
+    'it.runIf(WIN)("runs only on Windows", fn, budget(1_009, "a stated budget with its reason")); // windows: yes',
+    'it.skipIf(process.platform === "darwin")("skipped on macOS", fn, budget(1_010, "a stated budget with its reason")); // windows: yes',
+    'it.skipIf((process.platform as string) === "win32").each([1])("each %s", fn, budget(1_011, "a stated budget with its reason")); // windows: no',
+    'it("shared, runs", fn, SHARED);',
+    'it.skipIf(WIN)("shared, skipped", fn, SHARED);',
+    'it.skipIf(WIN)("skipped only", fn, SKIPPED_ONLY);',
+    'describe.skipIf(WIN)("a suite skipped on Windows", () => {',
+    '  beforeAll(fn, budget(1_012, "a stated budget with its reason")); // windows: no',
+    '  it("inner", fn, budget(1_013, "a stated budget with its reason")); // windows: no',
+    '  describe("nested", () => {',
+    '    it("deeper", fn, budget(1_014, "a stated budget with its reason")); // windows: no',
+    "  });",
+    '}, budget(1_015, "a stated budget with its reason")); // windows: no',
+    'describe("a suite that runs", () => {',
+    '  it("inner", fn, budget(1_016, "a stated budget with its reason")); // windows: yes',
+    "});",
+    "",
+  ].join("\n"),
 };
 
 let found: { bare: BareTimeout[]; stated: StatedBudget[] } | undefined;
@@ -183,6 +216,16 @@ describe("the suite's time budget (#218, #336)", () => {
     }
   });
 
+  it("knows which budgets belong to a test that runs on Windows: skipIf, runIf and a skipped describe (#412)", () => {
+    const file = "test/env/timeout-forms-3.test.ts";
+    const lines = FIXTURES[file]!.split("\n");
+    const marked = lines.flatMap((l, i) => (/\/\/ windows: (yes|no)/.test(l) ? [`${i + 1} ${/\/\/ windows: yes/.test(l)}`] : []));
+    const found = checkedAll().stated.filter((b) => b.file === file).map((b) => `${b.line} ${b.windows}`);
+    expect(found.sort()).toEqual([...marked].sort());
+    expect(marked.filter((m) => m.endsWith(" false")).length).toBeGreaterThanOrEqual(8);
+    expect(marked.filter((m) => m.endsWith(" true")).length).toBeGreaterThanOrEqual(5);
+  }, CHECK_BUDGET);
+
   /** The share of the Windows test job's timeout-minutes any one test's hard timeout may take. */
   const JOB_SHARE = 0.25;
   /**
@@ -208,10 +251,10 @@ describe("the suite's time budget (#218, #336)", () => {
   it("counts every over-share budget() call: a second one in a pinned file fails the list (#412)", () => {
     const listed = OVER_BEFORE_ROOM.map((k) => {
       const at = k.lastIndexOf(" ");
-      return { file: k.slice(0, at), line: 1, ms: Number(k.slice(at + 1)) };
+      return { file: k.slice(0, at), line: 1, ms: Number(k.slice(at + 1)), windows: true };
     });
     expect(pinnedKeys(listed)).toEqual(OVER_BEFORE_ROOM);
-    expect(pinnedKeys([...listed, { file: "test/env/isolation.test.ts", line: 999, ms: 120_000 }])).not.toEqual(OVER_BEFORE_ROOM);
+    expect(pinnedKeys([...listed, { file: "test/env/isolation.test.ts", line: 999, ms: 120_000, windows: true }])).not.toEqual(OVER_BEFORE_ROOM);
   });
 
   it("keeps every hard timeout on Windows CI within a quarter of the Windows job's timeout, so a hang fails as a named test (#412)", () => {
@@ -223,7 +266,9 @@ describe("the suite's time budget (#218, #336)", () => {
     const stated = checkedAll().stated.filter((b) => !b.file.startsWith(FIXTURE_PREFIX));
     expect(stated.length).toBeGreaterThan(20);
     expect(stated.filter((b) => !Number.isFinite(b.ms))).toEqual([]);
-    const over = stated.filter((b) => budget(b.ms, "a stated budget, checked here", "win32", WIN_CI) > limit);
+    // A test skipped on Windows never starts there: its hard timeout takes nothing from that job.
+    const over = stated.filter((b) => b.windows && budget(b.ms, "a stated budget, checked here", "win32", WIN_CI) > limit);
+    expect(stated.filter((b) => !b.windows).length, "tests skipped on Windows, read by test/timeout-check.ts").toBeGreaterThan(0);
     expect(pinnedKeys(over)).toEqual(OVER_BEFORE_ROOM);
     for (const b of over) expect(b.ms * WINDOWS_FACTOR, `${b.file}:${b.line}`).toBeGreaterThan(limit);
   }, CHECK_BUDGET);
