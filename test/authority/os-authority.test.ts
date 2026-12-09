@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -115,7 +116,7 @@ describe("1: the review's repros", () => {
     } finally {
       await daemon.stop();
     }
-  }, 30_000);
+  }, budget(30_000, "runs real orchid CLI processes against a sandboxed agent's actions"));
 
   it("forge, act, revert: an answer acted on that the daemon never applied is caught", async () => {
     const repo = tempRepo();

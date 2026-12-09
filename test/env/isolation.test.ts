@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,8 @@ import { mainRepoRoot } from "../../src/git/worktrees.js";
 import { orchidScratchDir } from "../../src/setup/user-paths.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+/** The nested run's budget: a second vitest, with its own startup, global setup and two test files (91 s once on Windows CI). */
+const NESTED_RUN = budget(120_000, "starts a nested vitest run of two test files under a poisoned environment");
 const temps: string[] = [];
 afterEach(() => {
   for (const t of temps.splice(0)) rmSync(t, { recursive: true, force: true });
@@ -254,7 +257,8 @@ describe("a run started from a supervised session", () => {
       cwd: repoRoot,
       env,
       encoding: "utf8",
-      timeout: 110_000,
+      // Killed before the test's own budget ends, so a stuck nested run reports its output.
+      timeout: NESTED_RUN - 10_000,
     });
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(existsSync(marker)).toBe(true);
@@ -270,7 +274,7 @@ describe("a run started from a supervised session", () => {
     // Vitest itself keeps a token in ~/.local/share/vitest before any setup runs; only Orchid's folders matter.
     const written = readdirSync(realHome, { recursive: true }).map(String);
     expect(written.filter((p) => p.split(path.sep).includes("orchid"))).toEqual([]);
-  }, 120_000);
+  }, NESTED_RUN);
 });
 
 describe("user-level config in tests", () => {

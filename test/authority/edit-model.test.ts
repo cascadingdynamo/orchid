@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { budget } from "../time-budget.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { contentAfter, editProblem } from "../../src/authority/index.js";
@@ -91,7 +92,7 @@ describe("the Edit model: an empty new_string takes the line break after it", ()
   // One test per seed (all six), 300 iterations each; ORCHID_FUZZ=full runs the long 1500-iteration version.
   const FULL = process.env.ORCHID_FUZZ === "full";
   const ran = { iterations: 0, allowed: 0 };
-  it.each([12345, 1, 2, 3, 4, 5])("lets no edit change the purpose, fuzzed against Claude Code's Edit (fuzz-edit, seed %i)", { timeout: 60000 }, (start) => {
+  it.each([12345, 1, 2, 3, 4, 5])("lets no edit change the purpose, fuzzed against Claude Code's Edit (fuzz-edit, seed %i)", { timeout: budget(60000, "fuzzes thousands of edits against Claude Code's Edit model") }, (start) => {
     const root = tempDir();
     const file = path.join(root, "ROADMAP.md");
     const alpha = ["a", "b", "\r", "\n", "\r\n", " ", "\u0085", "﻿", "\0", "<!-- orchid:purp", "ose -->", "<!-- orchid:purpZ", "Z", "\nose -->"];

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { budget } from "../time-budget.js";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -55,5 +56,5 @@ describe("several processes writing one ledger at once (#317)", () => {
     const l = new Ledger(db);
     expect(l.listTasks()).toHaveLength(100);
     l.close();
-  }, 120_000);
+  }, budget(120_000, "starts many orchid processes writing one ledger at once"));
 });

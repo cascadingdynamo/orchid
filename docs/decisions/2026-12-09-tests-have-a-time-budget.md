@@ -15,11 +15,15 @@ one cancelled at the old 20-minute limit with every test passing.
 
 - **One budget per test, in one place.** `test/time-budget.ts` holds the default (15 s; 60 s on
   Windows, where starting a process is several times slower) and is what vitest.config.ts uses. A
-  test that needs more states it beside the test (`it(name, fn, ms)`), with its reason.
-- **A guard at 75%.** test/setup-env.ts fails any test that took more than 75% of its budget, with
-  its numbers and what to do. A test creeping toward its limit fails on the machine of the change
-  that slowed it, not later as an intermittent timeout on CI. Measured on CI before this change,
-  the slowest test with the default budget took 6.7 s on Linux (45%) and 26.5 s on Windows (44%).
+  test whose cost is inherent states its budget with `budget(ms, reason)`, in Linux milliseconds and
+  scaled on Windows as the default is; a guard refuses a bare number as a test's timeout.
+- **A guard at 75%.** test/setup-env.ts fails any test that took more than 75% of its budget on a
+  developer's machine, with its numbers and what to do, so a test creeping toward its limit fails
+  where the change that slowed it is made. On CI it prints a warning annotation instead. Windows
+  runners have a long tail: over 39 Windows jobs on 2026-12-09, single tests took 2.6 to 3.6 times
+  their 95th-percentile time once each, in different runs (gates.test.ts's walk: p95 20.8 s, once
+  54.4 s; a merge test: p95 13.0 s, once 47.1 s). Failing there would fail on host variance, not on
+  drift. No test with the default budget has a Windows p95 past 75% of it (the highest is 27.8 s of 60 s).
 - **Workers by free cores.** The tests that time out spend their time in serial git and node
   processes, so their time grows with every runnable process on the machine (a 3 s merge test took
   16 s at about 3× oversubscription). Locally, the suite starts one worker per idle core, sampled

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { budget } from "./time-budget.js";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -53,5 +54,5 @@ describe("module load order", () => {
     });
     const failed = JSON.parse(stdout.trim().split("\n").at(-1)!) as { file: string; error: string }[];
     expect(failed.map((f) => `${path.relative(SRC, f.file)}: ${f.error}`)).toEqual([]);
-  }, 120_000);
+  }, budget(120_000, "imports every src module in a fresh module graph, one after another"));
 });

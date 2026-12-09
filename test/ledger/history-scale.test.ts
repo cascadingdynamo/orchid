@@ -1,4 +1,5 @@
 import path from "node:path";
+import { budget } from "../time-budget.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
@@ -108,7 +109,7 @@ describe("status and list commands are linear in history (#248)", () => {
     const large = await rowsPerCommand(2500);
     const ratios = Object.fromEntries(Object.keys(small).map((k) => [k, Math.round((large[k]! / Math.max(1, small[k]!)) * 100) / 100]));
     for (const [k, r] of Object.entries(ratios)) expect(r, `${k}: ${small[k]} -> ${large[k]} rows`).toBeLessThan(2.5);
-  }, 600_000);
+  }, budget(600_000, "builds histories of 1,250 and 2,500 tasks and runs every command on each"));
 });
 
 /**
@@ -152,7 +153,7 @@ describe("status, stream list and the dashboard read no table of history in full
     expect([...bad]).toEqual([]);
     // Each query listed here ran and was checked, in every run: none depends on what else ran (#354).
     for (const q of ALWAYS_PLANNED) expect([...planned].some((p) => q.test(p)), String(q)).toBe(true);
-  }, 120_000);
+  }, budget(120_000, "builds a history and runs every status and list command on it"));
 
   it("one stream's agents and the open questions are read through an index (the history-lookup-indexes migration)", () => {
     const ledger = new Ledger(path.join(tempRepo(), ".orchid", "orchid.db"));

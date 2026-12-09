@@ -1,5 +1,9 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { budgetProblem, defaultBudget, GUARD_SHARE, suiteWorkers } from "../time-budget.js";
+import { budget, budgetProblem, defaultBudget, guardAction, GUARD_SHARE, suiteWorkers } from "../time-budget.js";
+
+const testDir = path.join(import.meta.dirname, "..");
 
 describe("the suite's time budget (#218, #336)", () => {
   it("gives a test that states none 15 s, or 60 s on Windows", () => {
@@ -27,8 +31,35 @@ describe("the suite's time budget (#218, #336)", () => {
     expect(suiteWorkers(4, 0.1, true)).toBe(3);
   });
 
-  // The guard itself, live: this test states a 2 s budget and uses 1.6 s of it.
-  it.fails("is enforced on every test: one past 75% of the budget it states fails", async () => {
-    await new Promise((r) => setTimeout(r, 1600));
-  }, 2000);
+  it("scales a stated budget on Windows as the default is, and wants its reason", () => {
+    expect(budget(30_000, "starts a real sandbox", "linux")).toBe(30_000);
+    expect(budget(30_000, "starts a real sandbox", "win32")).toBe(120_000);
+    expect(() => budget(30_000, "slow")).toThrow(/needs its reason/);
+  });
+
+  it("is stated only through budget(ms, reason): no test's timeout is a bare number", () => {
+    const files = readdirSync(testDir, { recursive: true }).map(String).filter((f) => f.endsWith(".test.ts"));
+    const bare: string[] = [];
+    for (const f of files) {
+      readFileSync(path.join(testDir, f), "utf8")
+        .split("\n")
+        .forEach((l, i) => {
+          // `}, 30_000);` closing a test, or `{ timeout: 30_000 }` given to it/test/describe.
+          if (/^\s*\}, [0-9][0-9_]*\);\s*$/.test(l) || (/\b(it|test|describe)(\.\w+)*\(/.test(l) && /\btimeout: [0-9]/.test(l))) bare.push(`test/${f.split(path.sep).join("/")}:${i + 1}: ${l.trim()}`);
+        });
+    }
+    // test/db/ticks.test.ts's `}, 10);` closes a setInterval, not a test.
+    expect(bare.filter((b) => !b.startsWith("test/db/ticks.test.ts:"))).toEqual([]);
+  });
+
+  it("fails a slow test on a developer's machine and warns on CI", () => {
+    expect(guardAction({})).toBe("fail");
+    expect(guardAction({ CI: "true" })).toBe("warn");
+  });
+
+  // The guard itself, live, where it fails a test: this test states a budget and uses 80% of it.
+  const LIVE = budget(2000, "the live check of the guard sleeps 80% of this on purpose");
+  (guardAction() === "fail" ? it.fails : it.skip)("is enforced on every test: one past 75% of the budget it states fails", async () => {
+    await new Promise((r) => setTimeout(r, LIVE * 0.8));
+  }, LIVE);
 });

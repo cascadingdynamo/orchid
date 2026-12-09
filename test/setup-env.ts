@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { runningTicks } from "../src/db/ticks.js";
 import { takeForceClosed } from "./open-databases.js";
 import { isProtected, prepare, PROTECTED_VAR } from "./global-setup.js";
-import { budgetProblem } from "./time-budget.js";
+import { budgetProblem, guardAction } from "./time-budget.js";
 
 /**
  * Runs before every test file (vitest `setupFiles`). See test/global-setup.ts: it clears the
@@ -60,7 +60,7 @@ afterEach(() => {
 
 /**
  * The time-budget guard (test/time-budget.ts, #336): a test that used more than 75% of its budget
- * fails here with its numbers, so it is made cheaper before it times out on a slower machine. The
+ * fails here with its numbers (warns on CI), so it is made cheaper before it times out on a slower machine. The
  * time runs from the first beforeEach to after the test's own afterEach hooks: they count too.
  */
 let started = 0;
@@ -70,7 +70,10 @@ beforeEach(() => {
 afterEach((ctx) => {
   if (ctx.task.result?.errors?.length) return;
   const problem = budgetProblem(performance.now() - started, ctx.task.timeout);
-  if (problem) throw new Error(problem);
+  if (!problem) return;
+  if (guardAction() === "fail") throw new Error(problem);
+  // On CI, an annotation on the run: seen, without failing on a runner's slow moment.
+  process.stdout.write(`::warning title=Test time budget::${ctx.task.file?.name ?? ""} > ${ctx.task.name}: ${problem}\n`);
 });
 
 // A database opened in beforeAll and left open past the file's end.

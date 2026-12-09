@@ -21,9 +21,10 @@ for a few seconds. Each worker also has a machine of its own (`h1`, `h2`, ...: t
 job queue, the account database and the user config), emptied before each test file, so no file
 sees what another left there.
 
-Every test has a time budget: the one it states, or 15 s (60 s on Windows), all set in
-`test/time-budget.ts`. A test that uses more than 75% of its budget fails with its numbers and
-what to do, so a slow test is made cheaper before it times out on a busier machine. Tests that run
+Every test has a time budget: 15 s (60 s on Windows), or the one it states with
+`budget(ms, reason)`, all in `test/time-budget.ts`. A test that uses more than 75% of its budget
+fails with its numbers and what to do (on CI it is a warning), so a slow test is made cheaper
+before it times out on a busier machine. Tests that run
 many git and node processes slow down when the machine is busy, so the suite starts one worker per
 core free when it starts (at least a quarter of the cores; `--maxWorkers` overrides it). On CI each
 job also fails when it uses more than 75% of its `timeout-minutes`, and Windows runs the suite in

@@ -3,8 +3,8 @@ import os from "node:os";
 /**
  * The test suite's time budget, in one place (#218, #336, #317 class 4).
  *
- * Every test has a budget: the one it states (`it(name, fn, ms)` or `{ timeout }`) or, when it
- * states none, the suite's default below. Vitest stops a test at its budget. The guard in
+ * Every test has a budget: the one it states with budget(ms, reason) below, or, when it states
+ * none, the suite's default. Vitest stops a test at its budget. The guard in
  * test/setup-env.ts fails it earlier, once it has used GUARD_SHARE of the budget, and says so: a
  * test that creeps toward its limit fails on the machine of whoever made it slower, with its numbers,
  * rather than as an intermittent timeout on CI later.
@@ -33,11 +33,35 @@ export function defaultBudget(platform: NodeJS.Platform = process.platform): num
   return platform === "win32" ? DEFAULT_BUDGET_MS * WINDOWS_FACTOR : DEFAULT_BUDGET_MS;
 }
 
-/** Why a test that took `ms` of its `budget` fails the guard, or undefined. */
-export function budgetProblem(ms: number, budget: number): string | undefined {
-  if (!(budget > 0) || ms <= budget * GUARD_SHARE) return undefined;
+/**
+ * A budget a test states, in milliseconds on Linux, with the reason it needs one: `it(name, fn,
+ * budget(60_000, "starts a nested run of the suite"))`. On Windows it is WINDOWS_FACTOR times
+ * larger, as the default is, so a stated budget never ends up below the default there. A guard
+ * (test/env/time-budget.test.ts) refuses a bare number as a test's timeout: a budget above the
+ * default must say why the cost is inherent, or the test should be made cheaper.
+ */
+export function budget(ms: number, reason: string, platform: NodeJS.Platform = process.platform): number {
+  if (reason.trim().length < 10) throw new Error(`A stated test budget needs its reason, not "${reason}" (test/time-budget.ts).`);
+  return platform === "win32" ? ms * WINDOWS_FACTOR : ms;
+}
+
+/**
+ * What the guard does with a test past 75%: fail it on a developer's machine, where the change that
+ * slowed it is made; on CI, print a warning annotation and let it pass. Windows runners have a long
+ * tail: over 39 Windows jobs (main and PRs, 2026-12-09) single tests took 2.6 to 3.6 times their
+ * 95th-percentile time once each, in different runs (gates.test.ts's walk: p95 20.8 s, once 54.4 s).
+ * Failing on CI would fail on that host variance, not on drift; the job guard (75% of timeout-minutes)
+ * and the timeout itself still fail there.
+ */
+export function guardAction(env: NodeJS.ProcessEnv = process.env): "fail" | "warn" {
+  return env.CI ? "warn" : "fail";
+}
+
+/** Why a test that took `ms` of its `limit` fails the guard, or undefined. */
+export function budgetProblem(ms: number, limit: number): string | undefined {
+  if (!(limit > 0) || ms <= limit * GUARD_SHARE) return undefined;
   const s = (n: number) => `${(n / 1000).toFixed(1)} s`;
-  return `This test took ${s(ms)} of its ${s(budget)} budget, past the ${GUARD_SHARE * 100}% guard (test/time-budget.ts): it would soon time out on a slower or busier machine. Make it cheaper (fewer git or node processes, a shared fixture, an in-process call), or, if it really needs the time, state a budget for it with the reason (it(name, fn, ms)).`;
+  return `This test took ${s(ms)} of its ${s(limit)} budget, past the ${GUARD_SHARE * 100}% guard (test/time-budget.ts): it would soon time out on a slower or busier machine. Make it cheaper (fewer git or node processes, a shared fixture, an in-process call), or, if the cost is inherent, state its budget with the reason: it(name, fn, budget(ms, "why")).`;
 }
 
 /**
