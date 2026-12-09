@@ -1,7 +1,7 @@
 import { tryReal } from "../authority/real-path.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem } from "../authority/index.js";
+import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
@@ -41,7 +41,8 @@ const PARSE_PROBLEM = {
     subshell: (d) => `\`${d}\` starts a subshell or process substitution. Run the commands one after another with &&.`,
     group: () => "`{ ...; }` groups are not allowed. Run the commands one after another with &&.",
     background: () => "A lone & runs it in the background: use the Bash tool's run_in_background option instead.",
-    syntax: (d) => `Orchid could not read it (${d}). Write it as plain commands joined by &&.`,
+    // The same refusal the hook gives (round 13): one sentence, one place.
+    syntax: unreadableLine,
 };
 const startsWith = (words, prefix) => {
     const p = prefix.trim().split(/\s+/);

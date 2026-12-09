@@ -8,7 +8,7 @@ export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, req
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
 export { askerTag, ownerAnswered } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, protectedChange, real, shellWriteProblem, tryReal, UnresolvablePath } from "./paths.js";
-export { shellAuthorityProblem } from "./bash.js";
+export { shellAuthorityProblem, unreadableLine } from "./bash.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock } from "./supervised.js";
 export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";
 export { osProcessView, processVerdict } from "./os.js";

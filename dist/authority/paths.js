@@ -9,8 +9,19 @@ export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
  */
 /** Files no agent edits in the main checkout. */
 export const PROTECTED_FILES = ["orchid.config.json", ".claude/settings.json", ".claude/settings.local.json"];
-/** Settings files match by name anywhere (`.claude/settings*.json`), in any checkout. */
-const SETTINGS = /(^|\/)\.claude\/settings[^/]*\.json$/;
+/** The settings files' name, a pattern: `.claude/settings*.json` matches by name anywhere, in any checkout. */
+export const SETTINGS_NAME = "settings*.json";
+/** The settings rule, made from SETTINGS_NAME (round 13): a written glob is judged against the same pattern (PROTECTED_NAMES). */
+const SETTINGS = new RegExp(`(^|/)\\.claude/${SETTINGS_NAME.replace(".", "\\.").replace("*", "[^/]*")}$`);
+/** The ledger's name, a pattern: `orchid.db`, `orchid.db-wal` and the like. */
+const LEDGER_NAME = "orchid.db*";
+/**
+ * Every name a protected path below is made of (round 13), as a name pattern (`*` is any text): the
+ * folders the rules name, the settings and ledger patterns the rules are made from, and the files
+ * matched by name. A shell word bash may still rewrite is judged as each of these its pattern may
+ * meet (src/authority/bash.ts writtenProblem). A rule that names a new name adds it here.
+ */
+export const PROTECTED_NAMES = [".git", ".gitconfig", ".config", "git", ".claude", SETTINGS_NAME, ".orchid", LEDGER_NAME, "supervisor.json", "orchid.config.json", "ROADMAP.md"];
 /** The config keys only the owner changes, in any checkout (a worktree's config lands on main). */
 export const OWNER_CONFIG_KEYS = [
     "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",

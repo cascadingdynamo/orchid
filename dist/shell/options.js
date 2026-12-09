@@ -1,5 +1,5 @@
 import path from "node:path";
-import { globUnescape, mayExpand, mayStartWith, unmarked } from "./glob.js";
+import { globUnescape, LIT, mayExpand, mayStartWith, unmarked } from "./glob.js";
 /** A word's text as the program gets it when bash leaves it as written. */
 export const optionText = (w) => (typeof w === "string" ? w : w.text);
 const item = (w) => (typeof w === "string" ? { text: w, source: w } : w);
@@ -195,6 +195,57 @@ const CP = {
     ],
 };
 /**
+ * GNU mv, ln and install 9 (round 13): read so the write check (src/authority/bash.ts) finds the
+ * folder they write into (`-t dir`, `-tdir`, `--target=dir`) and the files that land there. No
+ * allowlist: which of their options Orchid allows is the permission lists' business.
+ */
+const MV = {
+    valued: ["S", "t"],
+    longValued: ["--suffix", "--target-directory"],
+    longOptional: ["--backup", "--update", "--context"],
+    long: ["--debug", "--exchange", "--force", "--interactive", "--no-clobber", "--no-copy", "--no-target-directory", "--strip-trailing-slashes", "--verbose", "--help", "--version"],
+    abbreviate: true,
+    positions: "both",
+};
+const LN = {
+    valued: ["S", "t"],
+    longValued: ["--suffix", "--target-directory"],
+    longOptional: ["--backup"],
+    long: ["--directory", "--force", "--interactive", "--logical", "--no-dereference", "--no-target-directory", "--physical", "--relative", "--symbolic", "--verbose", "--help", "--version"],
+    abbreviate: true,
+    positions: "both",
+};
+const INSTALL = {
+    valued: ["g", "m", "o", "S", "t"],
+    longValued: ["--group", "--mode", "--owner", "--suffix", "--target-directory", "--strip-program"],
+    longOptional: ["--backup", "--context"],
+    long: ["--compare", "--directory", "--debug", "--preserve-timestamps", "--preserve-context", "--strip", "--no-target-directory", "--verbose", "--help", "--version"],
+    abbreviate: true,
+    positions: "both",
+};
+/**
+ * sed (round 13), for the files it writes (src/authority/bash.ts sedWrites): GNU sed 4.9, whose -i
+ * takes its suffix only attached (`-i.bak`; `-in` is -i with suffix `n`), and BSD sed (macOS,
+ * FreeBSD), whose -i and -I take the next word when none is attached (`-i ''`) and which stops at the
+ * first operand. Orchid cannot see which one runs, so `sed` is read both ways (SED_READINGS).
+ */
+const GNU_SED = {
+    valued: ["e", "f", "l"],
+    optional: ["i"],
+    flags: ["n", "E", "r", "s", "u", "z", "b"],
+    longValued: ["--expression", "--file", "--line-length"],
+    longOptional: ["--in-place"],
+    long: ["--quiet", "--silent", "--debug", "--follow-symlinks", "--posix", "--regexp-extended", "--separate", "--sandbox", "--unbuffered", "--null-data", "--zero-terminated", "--binary", "--help", "--version"],
+    abbreviate: true,
+};
+const BSD_SED = {
+    valued: ["e", "f", "i", "I"],
+    flags: ["E", "a", "l", "n", "r", "s", "u", "z"],
+    longValued: [],
+    abbreviate: false,
+    positions: "both",
+};
+/**
  * The rsync flags (no value) Orchid has judged; `--no-<name>` of each is judged too. Not: -e/--rsh,
  * --rsync-path (run a command); -F, -C/--cvs-exclude (read a named file in every folder);
  * --files-from (names from a list); --remove-source-files (deletes); --compare-dest, --copy-dest,
@@ -277,6 +328,9 @@ const TABLES = {
     make: MAKE,
     gmake: MAKE,
     cp: CP,
+    mv: MV,
+    ln: LN,
+    install: INSTALL,
     rsync: RSYNC,
     tree: TREE,
     npm: NPM,
@@ -290,7 +344,7 @@ export const programName = (word) => path.basename(word).replace(/\.exe$/i, "").
  * The ways a program may read its options, when more than one binary answers to its name (round 9):
  * `tar` is GNU tar or bsdtar, and Orchid cannot see which. Every check reads it both ways.
  */
-const TAR_READINGS = { tar: [GNU_TAR, BSDTAR] };
+const TAR_READINGS = { tar: [GNU_TAR, BSDTAR], sed: [GNU_SED, BSD_SED] };
 /** The option table for a program, by its command word; undefined when Orchid has none. For `tar`, GNU tar's (tables gives both). */
 export function optionTable(program) {
     const name = programName(program);
@@ -378,9 +432,21 @@ function dashMayChange(table, a) {
     }
     return true;
 }
+/** The rest of a glob source from its text's `from`th character on (an attached value's source). */
+function sourceFrom(source, from) {
+    let t = 0;
+    for (let i = 0; i < source.length; i++) {
+        if (t === from)
+            return source.slice(i);
+        if (source[i] === LIT)
+            i++;
+        t++;
+    }
+    return "";
+}
 function readBy(table, rawArgs, stop) {
     const options = [];
-    const operands = [];
+    const operandWords = [];
     // Once an option could not be placed, nothing after it is sure: it may have taken a value.
     let doubt = false;
     /** A word bash may rewrite into any option (round 11): maybe any option, and nothing after it is sure. */
@@ -399,16 +465,19 @@ function readBy(table, rawArgs, stop) {
     const items = irregular ? rawArgs.slice(1) : normalize(table, rawArgs);
     const args = items.map((a) => a.text);
     let i = 0;
+    /** The word valueWord last took, for its source. */
+    let taken;
     /** The next word, taken as a value: one bash may split into more words, some of them options (`-f *`), counts as one too. */
     const valueWord = () => {
         const v = items[++i];
+        taken = v;
         if (v !== undefined && mayExpand(v.source) && mayStartWith(v.source, "-"))
             expanding(v);
         return v?.text;
     };
     const shortKnown = (o) => table.valued.includes(o) || (table.optional ?? []).includes(o) || (table.list ?? []).includes(o) || (table.flags ? table.flags.includes(o) : true);
     /** A long option, `--name` or `--name=value`: its value attached, or the next word when it takes one. */
-    const readLong = (a) => {
+    const readLong = (a, word) => {
         const eq = a.indexOf("=");
         const given = eq < 0 ? a : a.slice(0, eq);
         const could = longCandidates(given, table);
@@ -423,7 +492,9 @@ function readBy(table, rawArgs, stop) {
         const takes = could.some((c) => table.longValued.includes(c));
         const list = could.some((c) => c === "--include" || c === "--exclude") && table === ZIP;
         const value = eq >= 0 ? a.slice(eq + 1) : takes ? valueWord() : undefined;
-        options.push({ could, ...(value !== undefined ? { value } : {}), sure });
+        // An attached value's source is the word's own past the `=`; a bsdtar -W value's is its text.
+        const valueSource = value === undefined ? undefined : eq >= 0 ? (word ? sourceFrom(word.source, eq + 1) : value) : (taken?.source ?? value);
+        options.push({ could, ...(value !== undefined ? { value, valueSource } : {}), sure });
         if (list)
             doubt = true;
     };
@@ -434,15 +505,15 @@ function readBy(table, rawArgs, stop) {
         // one that may become an option is maybe any option (mayStartWith, dashMayChange).
         if (a.startsWith("-") ? dashMayChange(table, word) : mayStartWith(word.source, "-")) {
             expanding(word);
-            operands.push(a);
+            operandWords.push(word);
             continue;
         }
         if (a === "--") {
-            operands.push(...args.slice(i + 1));
+            operandWords.push(...items.slice(i + 1));
             break;
         }
         if (a.startsWith("--") && a.length > 2) {
-            readLong(a);
+            readLong(a, word);
             continue;
         }
         if (a.startsWith("-") && a.length > 1) {
@@ -467,7 +538,9 @@ function readBy(table, rawArgs, stop) {
                             options.push({ could: [`-${c}`], sure: false });
                         break;
                     }
-                    const value = rest !== "" ? (table.twoLetter && rest.startsWith("=") ? rest.slice(1) : rest) : valueWord();
+                    const skip = rest !== "" && table.twoLetter === true && rest.startsWith("=") ? 1 : 0;
+                    const value = rest !== "" ? rest.slice(skip) : valueWord();
+                    const valueSource = value === undefined ? undefined : rest !== "" ? sourceFrom(word.source, j + skip) : (taken?.source ?? value);
                     if (table.wLong && o === "W") {
                         if (value === undefined)
                             options.push({ could: ["-W"], sure: false });
@@ -475,7 +548,7 @@ function readBy(table, rawArgs, stop) {
                             readLong(`--${value}`);
                     }
                     else
-                        options.push({ could: [`-${o}`], ...(value !== undefined ? { value } : {}), sure: !doubt });
+                        options.push({ could: [`-${o}`], ...(value !== undefined ? { value, valueSource } : {}), sure: !doubt });
                     break;
                 }
                 if ((table.optional ?? []).includes(o)) {
@@ -498,12 +571,12 @@ function readBy(table, rawArgs, stop) {
             continue;
         }
         if (stop) {
-            operands.push(...args.slice(i));
+            operandWords.push(...items.slice(i));
             break;
         }
-        operands.push(a);
+        operandWords.push(word);
     }
-    return { options, operands };
+    return { options, operands: operandWords.map((w) => w.text), operandWords };
 }
 /** Whether any of `names` (`-h`, `--dereference`) may be given: a maybe counts (for an option that turns something dangerous on), a word bash may rewrite into any option too. */
 export function mayHave(program, args, names) {
