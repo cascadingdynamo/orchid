@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
+import { socketLimit } from "../src/daemon/socket-path.js";
 import { withoutAgentGitEnv } from "../src/git/safe.js";
 
 /**
@@ -262,9 +263,9 @@ export const TEMP_PREFIX = "t-";
 /** Sandboxes an older layout made; the sweep still removes them. */
 const OLD_SANDBOX_PREFIXES = ["orchid-test-state-"];
 
-/** The most bytes a Unix socket's path may hold: sun_path is 104 bytes on macOS and 108 on Linux, NUL included. */
+/** The most bytes a Unix socket's path may hold: src/daemon/socket-path.ts's limit (103 on macOS, 107 on Linux). */
 export function socketPathMax(platform: NodeJS.Platform = process.platform): number {
-  return platform === "darwin" ? 103 : 107;
+  return socketLimit(platform);
 }
 
 /**

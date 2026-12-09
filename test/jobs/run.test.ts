@@ -94,6 +94,18 @@ describe("orchid run", () => {
     ledger.close();
   });
 
+  it("skips the queue on CI only: CI is true or 1, or GitHub Actions runs it; a leftover CI=false or CI=0 waits (#402)", async () => {
+    const t = setup();
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ jobKinds: { slow: { pool: "heavy", patterns: [], maxWaitMinutes: 0.001 } } }));
+    git(t.repo, "add", ".");
+    git(t.repo, "commit", "-q", "-m", "config");
+    const holder = t.jobs.enqueue({ pool: "heavy", slots: 1, kind: "build", project: "/other", command: "make", cwd: "/other" });
+    expect(t.jobs.tryAcquire(holder)).toBe(true);
+    const exitWith = async (env: NodeJS.ProcessEnv) => (await orchid(t.repo, t.jobs, env, "run", "slow", "--", "true")).code;
+    for (const env of [{ CI: "false" }, { CI: "0" }, { CI: "" }, { CI: "no" }]) expect(await exitWith(env), JSON.stringify(env)).toBe(75);
+    for (const env of [{ CI: "true" }, { CI: "TRUE" }, { CI: "1" }, { GITHUB_ACTIONS: "true" }, { CI: "false", GITHUB_ACTIONS: "true" }]) expect(await exitWith(env), JSON.stringify(env)).toBe(0);
+  });
+
   it("lists holders and waiters with --queue, and refuses an unknown kind", async () => {
     const t = setup();
     t.jobs.tryAcquire(t.jobs.enqueue({ pool: "test", slots: 1, kind: "test", project: "/p", command: "npm test", cwd: "/p", task_id: "T9" }));

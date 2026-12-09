@@ -68,7 +68,8 @@ With no supervisor running there are no agents, and your terminal acts as before
 ## Agents act through the daemon
 
 Agents' `orchid` commands do not run in their own shell. The daemon listens on a socket at
-`<project>/.orchid/run/agent.sock` (a folder only your user can open) and gives each session its
+`<project>/.orchid/run/agent.sock` (a folder only your user can open; for a project whose path is
+too long for a socket there, a private folder of yours in the temp folder) and gives each session its
 path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
 carries it out as that agent, in its own process, with the ledger and your forge login that the
 agent's sandbox keeps out of its reach. Over the socket a command is always an agent's. Which
@@ -456,6 +457,14 @@ runs: a script it calls (`source ./env.sh`, `bash run.sh`, `npm test`) can set a
 any git, and the check does not open it. Keeping what those scripts do in bounds is the OS
 sandbox's job.
 
+In sandboxed mode the command checks are a first filter. They may refuse more than the sandbox
+would, never less, and a form whose grammar is irregular is refused whole rather than modelled.
+Only in restricted mode are they the boundary. Claude Code's file tools (Read, Grep, Glob, Write, Edit)
+are the exception: no OS sandbox covers them in any mode, so their path checks are the boundary
+everywhere.
+[Guarantees by mode](guarantees.md) lists what holds in each mode and what enforces it
+([the decision](../decisions/2026-12-09-os-isolation-is-the-control.md)).
+
 None of the checks above hold against an agent that sets out to get around them: it runs as you,
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system
 sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) closes most of that
@@ -475,4 +484,5 @@ still apply to agents' own tool calls, the reads of your logins and Orchid's fol
 Orchid's private files (the secrets file, the dashboard's link file and setting) get an ACL for your account
 alone, which keeps other accounts out. Agents run as you, so it does not stop them, nor any other
 program running as you: such a program can read the link file. Native Windows is not the
-recommended setup; run Orchid under WSL2, which has the sandbox.
+recommended setup; run Orchid under WSL2, which has the sandbox. What is weaker there, row by row,
+is in [Guarantees by mode](guarantees.md#native-windows-what-is-weaker-and-why).
