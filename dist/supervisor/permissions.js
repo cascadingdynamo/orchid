@@ -1071,7 +1071,12 @@ export const UNSEEN_ASK = (mode, place) => {
  * What the shell policy allowed still passes two more checks: credential paths, destructive
  * commands (any mode) and, in restricted mode, the owner's yes for anything past the read-only list.
  */
-/** What the credential check finds in a command (pathHitInCommand with the credential judge), from where it runs. */
+/**
+ * What the credential check finds in a command (pathHitInCommand with the credential judge), from where
+ * it runs; and `named`, the first path the command names that IS a credential path or lies inside one
+ * (`~/.ssh/id_rsa`), as against one that only holds one (a folder above it, a drive root) or may reach one
+ * (a path Orchid can't resolve, a link it follows). Only a named one outranks the policy's reason (#317 review).
+ */
 function credentialHit(command, worker, context, config) {
     const place = (worker ? context.worktree : undefined) ?? context.root;
     const cwd = context.cwd ?? place ?? ".";
@@ -1081,26 +1086,35 @@ function credentialHit(command, worker, context, config) {
     // test/supervisor/session-env-cdpath.test.ts), and Claude Code's shell snapshot does not export it:
     // a bare `cd src` is the folder src here in every mode (round 10). A command that names CDPATH is
     // still read as maybe setting it (src/shell/walk.ts walkCommands).
-    return pathHitInCommand(command, cwd, credentialJudge(extra, undefined, allowedRead, context.env, reachable(context, config)));
+    const judge = credentialJudge(extra, undefined, allowedRead, context.env, reachable(context, config));
+    let named;
+    const secret = pathHitInCommand(command, cwd, (p) => {
+        const hit = judge(p);
+        const file = globUnescape(p);
+        // A hit that is the word itself is one Orchid could not resolve (judgeAgainst), unless the word is the credential
+        // path exactly, whose own files are judged that path too: only then does it name one.
+        const exact = hit === file && judge(globEscape(file + path.sep + "x")) === file;
+        if (hit !== undefined && named === undefined && (hit !== file || exact) && !hasGlob(p) && path.isAbsolute(file) && path.isAbsolute(hit) && within(file, hit))
+            named = file;
+        return hit;
+    });
+    return { secret, ...(named !== undefined ? { named } : {}) };
 }
-/** The refusal for a credential the command reaches, or undefined: the most serious reason, so it is the one shown wherever several apply (#317 review). */
-function credentialRefusal(secret) {
-    if (secret?.kind !== "reach")
-        return undefined;
-    if (secret.sentence)
-        return { allow: false, reason: `Orchid denied this command: ${readable(secret.sentence)}` };
-    return { allow: false, reason: `Orchid denied this command: it names ${readable(secret.what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
+/** The refusal for a credential the command reaches (`what`: the word or path; `sentence`: a reason of its own). */
+function credentialRefusal(what, sentence) {
+    if (sentence)
+        return { allow: false, reason: `Orchid denied this command: ${readable(sentence)}` };
+    return { allow: false, reason: `Orchid denied this command: it names ${readable(what)}, which holds or may reach the owner's credentials (a folder or pattern is judged by everything under it, and every word as a path from where the command runs). No agent reads them.` };
 }
 function beyondPolicy(command, worker, context, config) {
     const place = (worker ? context.worktree : undefined) ?? context.root;
     const cwd = context.cwd ?? place ?? ".";
     const reach = reachable(context, config);
-    const secret = credentialHit(command, worker, context, config);
+    const { secret } = credentialHit(command, worker, context, config);
     if (secret?.kind === "glob" || secret?.kind === "braces")
         return { allow: false, reason: overReason(secret.what, secret.kind) };
-    const credential = credentialRefusal(secret);
-    if (credential)
-        return credential;
+    if (secret?.kind === "reach")
+        return credentialRefusal(secret.what, secret.sentence);
     const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env, undefined, reach));
     if (denied)
         return { allow: false, reason: WRITE_DENIED_REASON(readable(denied), writeDeniedPath(denied, context.env, undefined, reach) ?? "", context.env) };
@@ -1196,11 +1210,11 @@ function bashDecision(command, context, config) {
     const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
     // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
     const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
-    // A credential the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data stream).
-    // Only a named one: a word that may reach one in some reading (a sentence of its own) keeps the policy's reason.
+    // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data
+    // stream). One a word only holds or may reach (a drive root, a path Orchid can't resolve) keeps the policy's reason.
     if (!verdict.ok) {
-        const secret = credentialHit(command, worker, context, config);
-        return (secret?.kind === "reach" && !secret.sentence ? credentialRefusal(secret) : undefined) ?? {
+        const { named } = credentialHit(command, worker, context, config);
+        return (named !== undefined ? credentialRefusal(named) : undefined) ?? {
             allow: false,
             reason: `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
                 `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs. ` +
