@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "./daemon-git.js";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -71,9 +71,11 @@ const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const unproven = (what) => failed(`${what}, and Orchid can't confirm it is really absent`, "Check the ref with `git for-each-ref` and `git fsck` (a damaged or unreadable ref file, or a broken packed-refs); Orchid tries again on its own.");
 /**
  * Whether the full ref name `ref` is truly absent: git's own "no such ref" (rev-parse exit 1) is
- * taken only when nothing of it is on disk. A loose file at its path (garbage, unreadable, or a
- * folder), a packed-refs line for it, an unreadable packed-refs, or a for-each-ref that warns or
- * fails is not ok: git reads such a ref as missing, and an agent can write the refs folder.
+ * taken only when Orchid knows how this repository stores refs (`rev-parse --show-ref-format`) and
+ * has read that store itself. git reads a ref it can't read as missing, and an agent can write the
+ * refs folder. For "files": no loose file at the ref's path (garbage, unreadable or a folder), no
+ * packed-refs line for it, and packed-refs readable. For "reftable": tables.list and every table it
+ * names readable. Any other format, or for-each-ref listing the ref or failing, is not ok.
  */
 function refAbsent(root, ref) {
     const listed = run(root, ["for-each-ref", "--format=%(refname)", "--end-of-options", ref]);
@@ -81,34 +83,99 @@ function refAbsent(root, ref) {
         return fail(listed, `git could not list ${ref}`);
     if (listed.out.trim())
         return unproven(`${ref} is listed but can't be read`);
-    for (const name of [ref, "packed-refs"]) {
-        const where = run(root, ["rev-parse", "--git-path", name]);
-        if (!where.ok)
-            return fail(where, `git could not find where ${name} is kept`);
-        const file = path.resolve(root, where.out.split(GIT_OUTPUT)[0] ?? "");
-        let exists;
+    const format = run(root, ["rev-parse", "--show-ref-format"]);
+    if (!format.ok)
+        return fail(format, "git could not say how this repository stores its refs");
+    const kind = format.out.trim();
+    if (kind === "files")
+        return filesAbsent(root, ref);
+    if (kind === "reftable")
+        return reftableReadable(root, ref);
+    return unproven(`${ref} is in a ref store Orchid doesn't know ("${kind}")`);
+}
+/** The path git keeps `name` at (rev-parse --git-path), absolute. */
+function gitPath(root, name) {
+    const where = run(root, ["rev-parse", "--git-path", name]);
+    if (!where.ok)
+        return fail(where, `git could not find where ${name} is kept`);
+    return ok(path.resolve(root, where.out.split(GIT_OUTPUT)[0] ?? ""));
+}
+/** lstat's answer: the entry, undefined when nothing is there, or the error that stopped the look. */
+function entryAt(file) {
+    try {
+        const st = lstatSync(file);
+        return { kind: st.isFile() ? "file" : st.isDirectory() ? "folder" : "other" };
+    }
+    catch (err) {
+        const code = err.code;
+        return code === "ENOENT" || code === "ENOTDIR" ? { kind: "none" } : { kind: "error", message: err.message };
+    }
+}
+/** The "files" ref store: nothing of `ref` loose or packed, and both places readable. */
+function filesAbsent(root, ref) {
+    const loose = gitPath(root, ref);
+    if (!loose.ok)
+        return pass(loose);
+    const at = entryAt(loose.out);
+    if (at.kind === "error")
+        return unproven(`${ref} can't be looked for (${at.message})`);
+    if (at.kind === "folder")
+        return unproven(`${ref} is a folder in the refs store, where git expects a ref file`);
+    if (at.kind !== "none")
+        return unproven(`${ref} has a file git can't read`);
+    const packedAt = gitPath(root, "packed-refs");
+    if (!packedAt.ok)
+        return pass(packedAt);
+    const p = entryAt(packedAt.out);
+    if (p.kind === "none")
+        return ok(true);
+    if (p.kind !== "file")
+        return unproven(`packed-refs can't be read (${p.kind === "error" ? p.message : `it is not a file`})`);
+    let packed;
+    try {
+        packed = readFileSync(packedAt.out, "utf8");
+    }
+    catch (err) {
+        return unproven(`packed-refs can't be read (${err.message})`);
+    }
+    if (packed.split(GIT_OUTPUT).some((l) => !l.startsWith("#") && !l.startsWith("^") && l.slice(l.indexOf(" ") + 1).replace(/\r$/, "") === ref))
+        return unproven(`${ref} is in packed-refs but can't be read`);
+    return ok(true);
+}
+/**
+ * The "reftable" ref store: each stack (the repository's, and a linked worktree's own) has a
+ * readable tables.list, and every table it names is readable. Then git's "no such ref" is its read
+ * of every table, not of the ones it could open.
+ */
+function reftableReadable(root, ref) {
+    const dirs = [];
+    for (const which of ["--git-common-dir", "--git-dir"]) {
+        const r = run(root, ["rev-parse", "--path-format=absolute", which]);
+        if (!r.ok)
+            return fail(r, "git could not find this repository's folder");
+        dirs.push(path.join(fromGit(r.out.split(GIT_OUTPUT)[0] ?? ""), "reftable"));
+    }
+    const [common, own] = dirs;
+    const stacks = [common, ...(own !== common && entryAt(own).kind !== "none" ? [own] : [])];
+    for (const stack of stacks) {
+        let list;
         try {
-            lstatSync(file);
-            exists = true;
+            list = readFileSync(path.join(stack, "tables.list"), "utf8");
         }
         catch (err) {
-            if (err.code !== "ENOENT" && err.code !== "ENOTDIR")
-                return unproven(`${ref} can't be looked for (${err.message})`);
-            exists = false;
+            return unproven(`${ref} can't be looked for: the ref table list ${path.join(stack, "tables.list")} can't be read (${err.message})`);
         }
-        if (!exists)
-            continue;
-        if (name === ref)
-            return unproven(`${ref} has a file git can't read`);
-        let packed;
-        try {
-            packed = readFileSync(file, "utf8");
+        for (const table of list.split(GIT_OUTPUT).map((l) => l.trim()).filter(Boolean)) {
+            const file = path.join(stack, table);
+            if (table.includes("/") || table.includes("\\") || entryAt(file).kind !== "file")
+                return unproven(`${ref} can't be looked for: the ref table ${file} is missing or not a file`);
+            try {
+                closeSync(openSync(file, "r"));
+            }
+            catch (err) {
+                return unproven(`${ref} can't be looked for: the ref table ${file} can't be read (${err.message})`);
+            }
         }
-        catch (err) {
-            return unproven(`packed-refs can't be read (${err.message})`);
-        }
-        if (packed.split(GIT_OUTPUT).some((l) => !l.startsWith("#") && !l.startsWith("^") && l.slice(l.indexOf(" ") + 1).replace(/\r$/, "") === ref))
-            return unproven(`${ref} is in packed-refs but can't be read`);
     }
     return ok(true);
 }
