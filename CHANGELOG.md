@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3 - 2026-12-09
+
+### Fixed
+
+- **streams:** One place and branch rule for every stream write; diagnostics only read (#332) (#372) (c431c1e)
+
 ## 0.5.2 - 2026-12-09
 
 ### Fixed
