@@ -1,3 +1,4 @@
+import type { Ledger } from "../ledger/ledger.js";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
@@ -48,9 +49,9 @@ export function baseStart(root: string, base: string, remote: string): string {
 }
 
 /** Snapshot a place (files and tips) just before Orchid makes it again; throws when it cannot. */
-export function snapshotBeforeRemaking(root: string): (place: string) => void {
+export function snapshotBeforeRemaking(ledger: Ledger, root: string): (place: string) => void {
   return (place) => {
-    backupNow(root, place, { label: "before Orchid made it again" });
+    backupNow(ledger, root, place, { label: "before Orchid made it again" });
   };
 }
 
@@ -63,12 +64,12 @@ export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local
  * place's Claude Code files read-only. `verified` is main's head as Orchid last verified it with the
  * forge (#89, src/authority/real-base.ts): the place starts there when given, not from refs here.
  */
-export function ensureOrchestratorPlace(root: string, base: string, remote: string, verified?: string): string {
+export function ensureOrchestratorPlace(ledger: Ledger, root: string, base: string, remote: string, verified?: string): string {
   const dir = orchestratorPlace(root);
   try {
-    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
+    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
   } catch {
-    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
+    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
   }
   // A clone has a .git folder; were it ever a .git file, the reason no exclude lines went in is said.
   const { excludeSkipped } = copyOwnerSessionFiles(root, dir);

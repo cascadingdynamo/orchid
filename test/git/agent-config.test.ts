@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { execGit, historyCopy, ownerGlobalConfig } from "../../src/git/daemon-git.js";
 import { agentConfig, agentGitOut, agentGitWhere } from "../../src/git/agent-git.js";
 import { AGENT_GIT_CONFIG, safeGitConfig } from "../../src/git/safe.js";
@@ -314,6 +314,29 @@ describe("the owner's global config is read with its includes, where git works (
     expect(includedFile("~bob/x", origin, HOME, "win32")).toBeUndefined();
     expect(includedFile("%(prefix)/etc/x", origin, HOME, "win32")).toBeUndefined();
     expect(includedFile("rel", origin, HOME, "linux")).toBe(path.join(path.dirname(origin), "rel"));
+  });
+
+  it("keeps the owner's values only while the files they came from are unchanged, mtime put back or not (#367)", () => {
+    const repo = tempRepo();
+    const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i aaa\n", "");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const ssh = () => new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo }))).get("core.sshCommand");
+    // The clock a minute ahead: what the test wrote is old enough for the cache to keep.
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      expect(ssh()).toBe("ssh -i aaa");
+      expect(ssh()).toBe("ssh -i aaa");
+      const plain = path.join(path.dirname(global), "plain");
+      const { mtime } = statSync(plain);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      // Same size, mtime put back: only the ctime tells.
+      writeFileSync(plain, "[core]\n\tsshCommand = ssh -i bbb\n");
+      utimesSync(plain, mtime, mtime);
+      expect(ssh()).toBe("ssh -i bbb");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the owner's values again once the global config or a file it includes changes (#317, class 3)", () => {

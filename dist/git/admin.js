@@ -41,9 +41,9 @@ export function baseStart(root, base, remote) {
     return existsSync(path.join(root, ".git", "refs", "remotes", remote, base)) ? `refs/remotes/${remote}/${base}` : `refs/heads/${base}`;
 }
 /** Snapshot a place (files and tips) just before Orchid makes it again; throws when it cannot. */
-export function snapshotBeforeRemaking(root) {
+export function snapshotBeforeRemaking(ledger, root) {
     return (place) => {
-        backupNow(root, place, { label: "before Orchid made it again" });
+        backupNow(ledger, root, place, { label: "before Orchid made it again" });
     };
 }
 /** Claude Code's files the session reads from its cwd: agents may not change them there. */
@@ -54,13 +54,13 @@ export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local
  * place's Claude Code files read-only. `verified` is main's head as Orchid last verified it with the
  * forge (#89, src/authority/real-base.ts): the place starts there when given, not from refs here.
  */
-export function ensureOrchestratorPlace(root, base, remote, verified) {
+export function ensureOrchestratorPlace(ledger, root, base, remote, verified) {
     const dir = orchestratorPlace(root);
     try {
-        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
     }
     catch {
-        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
+        makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
     }
     // A clone has a .git folder; were it ever a .git file, the reason no exclude lines went in is said.
     const { excludeSkipped } = copyOwnerSessionFiles(root, dir);
