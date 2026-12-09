@@ -81,5 +81,8 @@ describe("model checks cost nothing on calls they don't judge (#256 review)", ()
     expect(calls.refusal).toBe(1);
     expect(calls.settings).toBe(1);
     expect(calls.env).toBe(1);
+    // The Task tool name is a spawn as well.
+    preToolUse({ tool_name: "Task", tool_input: { subagent_type: "Explore", prompt: "look" }, cwd: t.repo, session_id: "o1" }, t.ctx);
+    expect(calls).toEqual({ refusal: 2, settings: 2, env: 2 });
   });
 });

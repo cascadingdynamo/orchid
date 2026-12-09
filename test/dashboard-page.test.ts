@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PAGE_SCRIPT, renderPage, renderRegions, waitedFor } from "../src/dashboard-page.js";
-import type { DashboardView, ProjectView } from "../src/dashboard-view.js";
+import type { DashboardView, ProjectView, StreamRow } from "../src/dashboard-view.js";
 
 const project = (over: Partial<ProjectView> = {}): ProjectView => ({
   key: "orchid",
@@ -65,24 +65,37 @@ describe("dashboard page", () => {
     expect(renderPage(view(), { access: "act", canStop: true })).toContain(".mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
     const none = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: null }] }))).projects[0]!.streams;
     expect(none).toContain('<span class="mdl"></span>');
-    expect(none).not.toContain('class="mwhy"');
+    expect(none).toContain('<p class="mwhy"></p>');
   });
 
   it("says why a stream runs on its model in plain words, in its opened row, without hover (#256 review)", () => {
     const html = renderRegions(view()).projects[0]!.streams;
     expect(html).toMatch(/<div class="tasks" id="tasks-0-0" hidden><p class="mwhy">Why Sonnet 5: raised for high-risk work\.<\/p>/);
+    // Without a reason the line is still there, empty, so an open panel doesn't move when one arrives.
     const older = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: { text: "Sonnet 5", why: null } }] }))).projects[0]!.streams;
-    expect(older).not.toContain('class="mwhy"');
+    expect(older).toContain('<div class="tasks" id="tasks-0-0" hidden><p class="mwhy"></p>');
+    expect(renderPage(view(), { access: "act", canStop: true })).toContain(".mwhy{grid-column:1/-1;margin:0;min-height:1.4em;");
   });
 
-  it("keeps the model column on desktop and drops an empty model cell's line only in the stacked layout (#256 review)", () => {
+  it("keeps the model's place on every layout, so a badge coming or going moves no row (#256 review)", () => {
     const html = renderPage(view(), { access: "act", canStop: true });
     // Desktop: the 96px column is reserved whether or not a badge is in it.
     expect(html).toContain(".st{display:grid;grid-template-columns:200px minmax(0,1fr) auto 96px 180px;");
-    const css = html.slice(html.indexOf("@media (max-width:900px)"));
-    expect(css.slice(0, css.indexOf("}}") + 2)).toContain(".st .mdl:empty{display:none}");
-    expect(html.indexOf(".mdl:empty")).toBeGreaterThan(html.indexOf("@media (max-width:900px)"));
-    expect(html.match(/\.mdl:empty/g)).toHaveLength(1);
+    // Stacked (900px and below): the model shares the name line, in a reserved 96px column, so a
+    // badge appearing or going (the poll swaps the streams region) adds or removes no line.
+    const start = html.indexOf("@media (max-width:900px)");
+    const stacked = html.slice(start, html.indexOf("}}", start) + 2);
+    expect(stacked).toContain(".st{grid-template-columns:minmax(0,1fr) 96px;");
+    expect(stacked).toContain(".st .sn{grid-row:1;grid-column:1}");
+    expect(stacked).toContain(".st .mdl{grid-row:1;grid-column:2;justify-content:flex-end}");
+    expect(stacked).toMatch(/\.st \.task\{grid-column:1\/-1;/);
+    expect(stacked).toMatch(/\.st \.trk\{grid-column:1\/-1;/);
+    // Nothing hides or collapses the model cell anywhere.
+    expect(html).not.toMatch(/\.mdl:empty|\.mdl\{[^}]*display:none/);
+    // The same markup with and without a badge: one cell, the same elements around it.
+    const rows = (model: StreamRow["model"]) => renderRegions(view(project({ streams: [{ ...project().streams[0]!, model }] }))).projects[0]!.streams;
+    const shape = (h: string) => h.replace(/<span class="mdl">.*?<\/span><\/span><\/span>|<span class="mdl"><\/span>/, "<MDL>").replace(/<p class="mwhy">[^<]*<\/p>/, "<WHY>");
+    expect(shape(rows(null))).toBe(shape(rows({ text: "Sonnet 5", why: "raised for high-risk work" })));
   });
 
   it("makes each stream a button that opens its tasks in place", () => {

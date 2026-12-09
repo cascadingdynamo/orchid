@@ -89,7 +89,8 @@ Stage B (#257: choosing by complexity and risk, escalation, usage routing) is no
   badge: it runs on the orchestrator's model, which `orchid status` names once, and repeating it on
   every row would say the same thing in many places. The dashboard puts it in a fixed-width cell of
   the stream row, present when empty, so a badge coming or going moves nothing (in the stacked
-  phone layout an empty cell takes no line). Why it runs on that model is said in plain words
+  phone layout the cell sits on the name line, in a kept 96px place, so it adds no line). The
+  reason's line in an opened row is always there, empty without a reason. Why it runs on that model is said in plain words
   (`model_why`) when the row is opened, not in a hover-only tooltip with the model id and the
   recorded reason, which the owner can't see on a phone. The Discord board puts the badge after the stream's name. `orchid status` prints one
   line, and `--json` has the reasons. The header says "Fable on" (the top tier's model) only while

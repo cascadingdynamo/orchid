@@ -245,6 +245,11 @@ describe("PreToolUse hook", () => {
     // An Explore spawn the supervisor allows still may not name its own model.
     const explore = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "Explore", model: "haiku", prompt: "look" } }, orch);
     expect(reason(explore)).toBe("Orchid: the model is picked per role; leave `model` out.");
+    // The Task tool name is a spawn too: the same two refusals, in the same order.
+    const task = await hook(repo, "pre-tool-use", { tool_name: "Task", tool_input: { subagent_type: "orchid:implementer", model: "haiku", prompt: "go" } }, orch);
+    expect(reason(task)).toMatch(/^Orchid: Orchid's workers run in sessions of their own/);
+    const taskExplore = await hook(repo, "pre-tool-use", { tool_name: "Task", tool_input: { subagent_type: "Explore", model: "haiku", prompt: "look" } }, orch);
+    expect(reason(taskExplore)).toBe("Orchid: the model is picked per role; leave `model` out.");
   });
 
   it("#256: while models are set, refuses any spawn while a settings file or the session's environment would move subagents off the orchestrator's model", async () => {

@@ -61,7 +61,8 @@ function streamRow(s: StreamRow, id: string): string {
     .map((st) => `<div><div class="h">${escape(st.label)} <span class="b">${st.tasks.length}</span></div>${st.tasks.map((t) => `<span class="c" title="${escape(`${t.id} ${t.title}`)}"><b>${escape(t.id)}</b> ${escape(t.title)}${critBadge(t)}</span>`).join("")}</div>`)
     .join("");
   // Why the stream runs on its model, in plain words, where a tap shows it: no hover needed on a phone.
-  const why = s.model?.why ? `<p class="mwhy">Why ${escape(s.model.text)}: ${escape(s.model.why)}.</p>` : "";
+  // The line is always there (empty without a reason), so an open panel doesn't move when the model changes.
+  const why = `<p class="mwhy">${s.model?.why ? `Why ${escape(s.model.text)}: ${escape(s.model.why)}.` : ""}</p>`;
   return `${row}<div class="tasks" id="${id}" hidden>${why}${cells}</div>`;
 }
 
@@ -188,7 +189,7 @@ h2{font-size:13px;font-weight:650;margin:16px 0 8px;display:flex;align-items:cen
 .sn{display:flex;align-items:center;gap:6px;font-weight:600}.sn>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sn small{font-weight:400;color:var(--mut);font-size:12px;margin-left:6px}
 .chev{width:16px;height:16px;flex:none;color:var(--mut);transition:transform .15s}.st[aria-expanded=true] .chev{transform:rotate(90deg)}
 .task{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.task b{font-weight:600;font-variant-numeric:tabular-nums;margin-right:6px}.none{color:var(--mut)}
-.mdl{display:flex;min-height:24px;min-width:0}.mwhy{grid-column:1/-1;margin:0;color:var(--mut);font-size:13px;line-height:1.4}.mdl .b{width:100%;max-width:100%;min-width:0;justify-content:center}.mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mdl{display:flex;min-height:24px;min-width:0}.mwhy{grid-column:1/-1;margin:0;min-height:1.4em;color:var(--mut);font-size:13px;line-height:1.4}.mdl .b{width:100%;max-width:100%;min-width:0;justify-content:center}.mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trk{display:grid;grid-template-columns:repeat(6,1fr) 84px;gap:3px;align-items:center}
 .trk i{height:6px;border-radius:3px;background:var(--track)}.trk i.on{background:var(--acc)}
 .trk .b{margin-left:8px;justify-content:center}
@@ -209,7 +210,7 @@ dialog::backdrop{background:rgb(0 0 0 / .15)}dialog p{margin:0 0 12px;font-size:
 .ro code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .gone{background:var(--surf);border-radius:12px;padding:14px;margin-top:16px}
 /* A stream row's fixed cells take about 580px, so below 900px it stacks and its task keeps a readable width. */
-@media (max-width:900px){.st{grid-template-columns:minmax(0,1fr);height:auto;min-height:44px;padding:8px 6px;gap:4px}.st .tc{display:none}.st .task{padding-left:22px}.st .mdl{padding-left:22px}.st .mdl:empty{display:none}.st .mdl .b{width:auto}.st .trk{padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}}
+@media (max-width:900px){.st{grid-template-columns:minmax(0,1fr) 96px;height:auto;min-height:44px;padding:8px 6px;gap:4px 8px}.st .sn{grid-row:1;grid-column:1}.st .mdl{grid-row:1;grid-column:2;justify-content:flex-end}.st .tc{display:none}.st .task{grid-column:1/-1;padding-left:22px}.st .trk{grid-column:1/-1;padding-left:22px;grid-template-columns:repeat(6,minmax(0,1fr)) 84px}}
 @media (max-width:700px){.d{padding:14px}.note{white-space:normal;width:max-content;height:auto;min-height:32px;padding:6px 10px;line-height:1.35}
 .it{grid-template-columns:22px minmax(0,1fr)}.t b{white-space:normal}.act{grid-column:2;justify-content:flex-start;max-width:100%}.tasks{grid-template-columns:minmax(0,1fr);padding-left:28px}}
 @media (prefers-reduced-motion:reduce){.chev{transition:none}}`;

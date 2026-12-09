@@ -82,7 +82,7 @@ describe("pickModel (#256)", () => {
 
   it("uses the top tier only when it is on, with the next tier as the fallback", () => {
     const off = load({ models: { roles: { "blind-reviewer": "top" } } });
-    expect(pickModel(off, { role: "blind-reviewer" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (blind-reviewer: top); top tier is off, so strong", why: "the top tier is off" });
+    expect(pickModel(off, { role: "blind-reviewer" })).toEqual({ model: "opus", tier: "strong", reason: "owner override (blind-reviewer: top); top tier is off, so strong", why: "Fable is turned off in orchid.config.json" });
     const on = load({ models: { roles: { "blind-reviewer": "top" }, allowTop: true } });
     expect(pickModel(on, { role: "blind-reviewer" })).toEqual({ model: "fable", fallbackModel: "opus", tier: "top", reason: "owner override (blind-reviewer: top)", why: "your blind-reviewer setting" });
     // Plain strong work does not move up when the top tier is turned on.
