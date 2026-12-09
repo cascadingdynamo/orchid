@@ -13,6 +13,7 @@ import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
+import { clearWait } from "./pressure.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { GIT_OUTPUT, readText } from "../text/lines.js";
 /** Files that mean the repository runs CI on its forge. */
@@ -289,11 +290,20 @@ export function prLinksVerdict(env, stream, pr, force = false) {
  * "every check that ran passed" can be true before slower workflows have even queued.
  */
 export async function ciNotGreen(o, base, sha) {
+    return (await ciWait(o, base, sha))?.text;
+}
+/**
+ * The CI rule in one place: why CI on `sha` does not let it into `base`, with the kind of wait
+ * (#319): failed, running, or waiting for a runner (queued or not reported yet), which only shows.
+ */
+export async function ciWait(o, base, sha) {
     const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
     if (!required?.length)
-        return `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`;
+        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass` };
     const state = checksState(await o.ci.checkRuns(sha), required);
-    return state.green ? undefined : describeChecks(state);
+    if (state.green)
+        return undefined;
+    return { kind: state.failed.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
 }
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
@@ -320,21 +330,28 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
     const s = ledger.getStream(stream);
     if (!s)
         throw new Error(`No stream ${stream}.`);
-    const out = { merged: false, problems: [], warnings: [] };
+    const out = { merged: false, problems: [], waits: [], warnings: [] };
+    // Every reason is written once, with its kind: the text and the structured wait never part (#319).
+    const hold = (kind, text) => {
+        out.waits.push({ kind, text });
+        out.problems.push(text);
+    };
     const spike = spikeNeverLands(ledger, stream);
-    if (spike)
-        return { ...out, problems: [spike] };
+    if (spike) {
+        hold("setup", spike);
+        return out;
+    }
     const pr = await currentPr(ledger, pulls, stream);
     out.pr = pr;
     if (!pr) {
-        out.problems.push(`${stream} has no PR. Open it with orchid stream pr ${stream}.`);
+        hold("setup", `${stream} has no PR. Open it with orchid stream pr ${stream}.`);
         return out;
     }
     // Where main really is, from the forge, and the main repository not past it (#89): nothing is
     // merged or recorded as landed while main here holds work that is not on the forge's main.
     const real = await verifiedBase(root, config, pulls, ledger);
     if ("problem" in real) {
-        out.problems.push(real.problem);
+        hold("setup", real.problem);
         ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
         return out;
     }
@@ -342,47 +359,47 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         const problem = s.branch ? landedProblem(root, config, s.branch, pr, real.sha) : "the stream has no branch";
         if (!problem)
             return { ...out, merged: true };
-        out.problems.push(`${problem}. Open a new PR for it with orchid stream pr ${stream}.`);
+        hold("setup", `${problem}. Open a new PR for it with orchid stream pr ${stream}.`);
         return out;
     }
     if (pr.base !== baseOf(config))
-        out.problems.push(`PR #${pr.number} goes into ${pr.base}, not ${baseOf(config)}. Change its base on the forge.`);
+        hold("setup", `PR #${pr.number} goes into ${pr.base}, not ${baseOf(config)}. Change its base on the forge.`);
     if (pr.state !== "open")
-        out.problems.push(`PR #${pr.number} is closed without being merged. Reopen it, or open a new one with orchid stream pr ${stream}.`);
+        hold("setup", `PR #${pr.number} is closed without being merged. Reopen it, or open a new one with orchid stream pr ${stream}.`);
     const unfinished = streamTasks(ledger, stream).filter((t) => t.status !== "done");
     if (unfinished.length)
-        out.problems.push(`Tasks not done: ${unfinished.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
+        hold("tasks", `Tasks not done: ${unfinished.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
     const localRead = s.branch ? commitAt(root, `refs/heads/${s.branch}`) : undefined;
     // A branch git can't read is a problem, not a branch that matches the PR (#322).
     if (localRead && !localRead.ok)
-        out.problems.push(`${s.branch} can't be read (${localRead.why}). ${localRead.fix}`);
+        hold("setup", `${s.branch} can't be read (${localRead.why}). ${localRead.fix}`);
     const local = localRead?.ok ? localRead.out : undefined;
     if (!pr.headSha)
-        out.problems.push(`The forge did not say which commit PR #${pr.number} is at.`);
+        hold("setup", `The forge did not say which commit PR #${pr.number} is at.`);
     else if (local && local !== pr.headSha)
-        out.problems.push(`${s.branch} is at ${local.slice(0, 7)} but PR #${pr.number} is at ${pr.headSha.slice(0, 7)}. Push it with orchid stream pr ${stream}, and wait for CI on the new commit.`);
+        hold("stale-head", `${s.branch} is at ${local.slice(0, 7)} but PR #${pr.number} is at ${pr.headSha.slice(0, 7)}. Push it with orchid stream pr ${stream}, and wait for CI on the new commit.`);
     const warned = streamTasks(ledger, stream).flatMap((t) => openWarnings(ledger, t.id).map((w) => `${t.id} (${w.rule})`));
     if (warned.length)
-        out.problems.push(`Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
+        hold("findings", `Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
     const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
     const reviewers = changes.filter((c) => c !== OPEN_THREADS);
     if (reviewers.length)
-        out.problems.push(`Changes requested on PR #${pr.number} by ${reviewers.join(", ")}.`);
+        hold("changes", `Changes requested on PR #${pr.number} by ${reviewers.join(", ")}.`);
     if (changes.includes(OPEN_THREADS))
-        out.problems.push(`PR #${pr.number} has open review threads the project requires resolved.`);
+        hold("changes", `PR #${pr.number} has open review threads the project requires resolved.`);
     const links = prLinksVerdict(env, stream, pr);
     if (links.block)
-        out.problems.push(links.block);
+        hold("setup", links.block);
     if (links.warn)
         out.warnings.push(links.warn);
     if (pr.headSha) {
-        const notGreen = await ciNotGreen({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
+        const notGreen = await ciWait({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
         if (notGreen)
-            out.problems.push(`CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen}).`);
+            hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
     }
     const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha, baseSha: real.sha });
     if (held)
-        out.problems.push(held);
+        hold(held.kind, held.text);
     if (out.problems.length) {
         ledger.logEvent("gate.blocked", { gate: "merge_pr", stream, pr: pr.number, problems: out.problems });
         return out;
@@ -461,6 +478,8 @@ export async function syncBase(root, config, pulls, ledger) {
 }
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
 export function afterMerged(ledger, name, root) {
+    // A merged stream waits on nothing: its PR leaves integration pressure (#319).
+    clearWait(ledger, name);
     // A revert that landed undoes its stream's work: those tasks are planned again.
     afterRevertLanded(ledger, name);
     // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,

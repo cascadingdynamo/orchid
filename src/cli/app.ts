@@ -71,6 +71,7 @@ import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
+import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -470,7 +471,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }) : [];
       // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
       const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
-      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -1460,7 +1461,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       p.ledger.assertStreamDependencies(name, opts.depends ?? []);
       const waitingOn = (opts.depends ?? []).filter((d: string) => p.ledger.getStream(d)?.status !== "merged");
       if (!waitingOn.length) {
-        const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root });
+        const check = canOpen(p.ledger, config, opts.lane, { critical, root: p.paths.root, task: tasks.flatMap((t) => p.ledger.getTask(t) ?? []) });
         if (!check.ok) {
           if (opts.force) requireOwner(who(), "force");
           const event = { gate: "slots", stream: name, lane: opts.lane, reason: check.reason } satisfies GateEventPayload;
@@ -1823,7 +1824,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.streamTasks(x.id);
-        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? " (built, waiting to merge; holds no slot)" : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? ` (built, ${waitLabel(p.ledger, x)}; holds no slot)` : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
 

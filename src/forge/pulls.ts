@@ -238,12 +238,17 @@ export function protectedRejection(text: string): boolean {
 }
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
+/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
+const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 
 export interface ChecksState {
   green: boolean;
   passed: string[];
   failed: string[];
+  /** Checks with a run in progress. */
   pending: string[];
+  /** Checks whose every unfinished run waits for a CI runner (none in progress yet). */
+  queued: string[];
   /** Required checks that have not reported on the commit at all. */
   missing: string[];
 }
@@ -257,11 +262,11 @@ export function checksState(runs: CheckRun[], required?: string[]): ChecksState 
   const byName = new Map<string, CheckRun[]>();
   for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
   const names = required?.length ? required : [...byName.keys()];
-  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], missing: [] };
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [] };
   for (const name of names) {
     const mine = byName.get(name);
     if (!mine?.length) s.missing.push(name);
-    else if (mine.some((r) => r.status !== "completed")) s.pending.push(name);
+    else if (mine.some((r) => r.status !== "completed")) (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
     else if (mine.some((r) => PASSING.has(r.conclusion ?? ""))) s.passed.push(name);
     else s.failed.push(name);
   }
@@ -269,11 +274,12 @@ export function checksState(runs: CheckRun[], required?: string[]): ChecksState 
   return s;
 }
 
-/** "failed: a, b; still running: c; not reported: d", for refusals. */
+/** "failed: a, b; still running: c; waiting for a CI runner: d; not reported: e", for refusals. */
 export function describeChecks(s: ChecksState): string {
   const parts = [
     s.failed.length ? `failed: ${s.failed.join(", ")}` : "",
     s.pending.length ? `still running: ${s.pending.join(", ")}` : "",
+    s.queued.length ? `waiting for a CI runner: ${s.queued.join(", ")}` : "",
     s.missing.length ? `not reported: ${s.missing.join(", ")}` : "",
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : "no checks ran";
