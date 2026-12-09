@@ -13,6 +13,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid agent register`: Add an agent to the ledger and print its id.
 - `orchid agent update <id>`: Change an agent's fields. Only the options you pass change.
 - `orchid agent show <id>`: Print one agent as JSON.
+- `orchid agent start <id>`: Start a registered worker in a Claude Code session of its own, with its own sandbox (the orchestrator; needs orchid supervise). Its result comes back to you as a message.
 - `orchid task`: Add and update tasks.
 - `orchid task add <id> <title>`
 - `orchid task kind <id> <kind>`: Set a task's kind: feature or foundation (both need a spec in the plan; a foundation also says what it unblocks and may go over new-code budgets), spike, or normal.

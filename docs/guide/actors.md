@@ -88,8 +88,9 @@ this variant still lets fixes through:
 - Reproduced bug and security fixes (the fix lane, and critical tasks) run: `orchid next` offers
   them, and their streams, workers, task starts and fresh agents are allowed. A stream counts as
   a fix only when every task it names is one (its `--lane` does not decide), and a worker only
-  when its `--task` is one. The same rule holds where the worker starts: Orchid's session and the
-  hook let an Agent spawn through only when the worker its `[orchid:<id>]` tag names has a fix task.
+  when its `--task` is one. The same rule holds where the worker starts: `orchid agent start`
+  starts one only when its task is fix work, and the hook lets an Agent spawn through only when the
+  worker its `[orchid:<id>]` tag names has a fix task.
 - Open PRs still land and finished releases go out (auto-land and releases run).
 - The orchestrator keeps answering you.
 - New features, planning from roadmap gaps and upkeep for its own sake (the health sweep,

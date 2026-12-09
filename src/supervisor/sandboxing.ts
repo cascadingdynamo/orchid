@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type WorkState } from "../authority/index.js";
+import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { latestSnapshots } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
@@ -30,24 +31,51 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
   return sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env });
 }
 
+/**
+ * One worker session's sandbox (#106): it writes only its own place, cache and temp folder, and of
+ * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
+ * ignores a missing allowWrite path).
+ */
+export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
+  const plan = sandboxPlan({ root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, session });
+  if (plan.mode !== "refused") for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
+  if (plan.mode === "restricted") mkdirSync(session.tmp, { recursive: true });
+  return hideOtherCaches(plan, root, session.cache);
+}
+
+/**
+ * Other workers' caches and temp folders stay unread: the agents' cache folder is hidden and only the
+ * session's own is shown again, so one made after this session started is hidden too.
+ * TODO(#106 step 6): fold into sandboxPlan once #226's changes to sandbox.ts have landed.
+ */
+function hideOtherCaches(plan: SandboxPlan, root: string, own: string): SandboxPlan {
+  const fs = plan.settings?.filesystem;
+  if (!fs) return plan;
+  const all = agentCacheDir(root);
+  return { ...plan, settings: { ...plan.settings!, filesystem: { ...fs, denyRead: [...new Set([...fs.denyRead, all])], allowRead: [...new Set([...fs.allowRead, own])] } } };
+}
+
 /** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */
 export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 export function before(root: string, place: string, config: OrchidConfig, onError: (err: Error) => void): { state: WorkState; snapshot?: string } {
   try {
-    const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb });
+    // Read fresh for every command: the destructive-command checks judge against it.
+    const head = worktreeHead(root, place);
+    // One listing of the latest snapshots serves every place in this pass (#193).
+    const latest = latestSnapshots(root);
+    const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest });
     // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
     // can delete another's place; what it held a moment before is kept.
     for (const other of clonePlaces(root).values()) {
       if (path.resolve(other) === path.resolve(place)) continue;
       try {
-        snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb });
+        snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest });
       } catch (err) {
         onError(err as Error);
       }
     }
-    const head = worktreeHead(root, place);
     // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
     const repo = agentPlaceOf(place) ? place : root;
     return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };

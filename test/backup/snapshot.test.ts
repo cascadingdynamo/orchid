@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { backupNow, latestSnapshot, pruneBackups, restoreFiles, restoreRef, savedTips, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
-import { addWorktree, bashPath, git, tempRepo } from "../helpers.js";
+import { backupDir, backupNow, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -88,5 +88,166 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     backupNow(repo, wt, { now: new Date("2026-02-01T00:00:00Z") });
     expect(pruneBackups(repo, 14, new Date("2026-02-02T00:00:00Z"))).toBeGreaterThan(0);
     expect(latestSnapshot(repo, "w6")!.at).toBe(Date.parse("2026-02-01T00:00:00Z"));
+  });
+
+  // The caches that spare git (#284, #193) must never hide a change.
+  it("sees every change through its caches: a moved branch, a new tag, an edited file, a touch-only rewrite", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w7");
+    writeFileSync(path.join(wt, "a.txt"), "one\n");
+    const first = backupNow(repo, wt)!;
+    expect(first.stored).toBe(true);
+    // Unchanged: nothing stored, the same snapshot named.
+    expect(backupNow(repo, wt)!).toMatchObject({ stored: false, ref: first.ref });
+    // A commit moves the branch: its new tip is saved, and the next snapshot has it as parent.
+    git(wt, "add", "a.txt");
+    git(wt, "commit", "-qm", "a");
+    const moved = git(wt, "rev-parse", "HEAD");
+    backupNow(repo, wt, { now: new Date(Date.now() + 2000) });
+    expect(savedTips(repo, "refs/heads/feat/w7").map((t) => t.commit)).toContain(moved);
+    git(repo, "tag", "v1", moved);
+    backupNow(repo, wt, { now: new Date(Date.now() + 4000) });
+    expect(savedTips(repo, "refs/tags/v1").map((t) => t.commit)).toEqual([moved]);
+    // An edit of the same size is a new tree.
+    writeFileSync(path.join(wt, "a.txt"), "two\n");
+    const edited = backupNow(repo, wt, { now: new Date(Date.now() + 6000) })!;
+    expect(edited.stored).toBe(true);
+    // Only a.txt: under core.autocrlf on Windows every converted tracked file also counts as M (#320).
+    expect(snapshotChanges(repo, edited.commit).filter((c) => c.path === "a.txt")).toEqual([{ path: "a.txt", status: "M" }]);
+    // Rewritten with the same bytes: the same tree, nothing stored.
+    writeFileSync(path.join(wt, "a.txt"), "two\n");
+    expect(backupNow(repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
+  });
+
+  it("takes the next name for a second snapshot in the same second, and finds it as the latest", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w8");
+    const now = new Date("2026-03-01T00:00:00Z");
+    const one = snapshotWorktree(repo, wt, { now, force: true })!;
+    const two = snapshotWorktree(repo, wt, { now, force: true })!;
+    expect(one.ref).toBe("refs/snapshots/w8/20260301T000000Z");
+    expect(two.ref).toBe("refs/snapshots/w8/20260301T000000Z-2");
+    expect(latestSnapshot(repo, "w8")!.ref).toBe(two.ref);
+    expect(latestSnapshots(repo).get("w8")!.ref).toBe(two.ref);
+  });
+
+  it("lists what a snapshot holds against its HEAD, and everything as new when it has none", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w9");
+    writeFileSync(path.join(wt, "new.md"), "n\n");
+    rmSync(path.join(wt, "README.md"));
+    const snap = backupNow(repo, wt)!;
+    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: "README.md", status: "D" },
+      { path: "new.md", status: "A" },
+    ]);
+    const orphan = git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "--git-dir", path.join(repo, ".orchid", "backup.git"), "commit-tree", snap.tree, "-m", "no parent");
+    expect(snapshotChanges(repo, orphan)).toEqual([{ path: "new.md", status: "A" }]);
+  });
+
+  it("snapshots again after a prune deleted every object the worktree's snapshot index named", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w10");
+    writeFileSync(path.join(wt, "x"), "x\n");
+    backupNow(repo, wt, { now: new Date("2026-01-01T00:00:00Z") });
+    expect(pruneBackups(repo, 14, new Date("2026-02-01T00:00:00Z"))).toBeGreaterThan(0);
+    const again = backupNow(repo, wt, { now: new Date("2026-02-01T00:00:00Z") })!;
+    expect(again.stored).toBe(true);
+    restoreFiles(repo, again.commit, path.join(path.dirname(repo), "w10-restored"));
+    expect(readFileSync(path.join(path.dirname(repo), "w10-restored", "x"), "utf8")).toBe("x\n");
+  });
+
+  // Racily clean entries (a file's mtime in the index's own second, or later) make `add` rewrite
+  // the index on every run (seen on git 2.56); an unchanged worktree must leave it alone, so the
+  // cached tree holds.
+  it("leaves an unchanged worktree's snapshot index alone, even with racily clean files", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w11");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(path.join(wt, "a.txt"), future, future);
+    snapshotWorktree(repo, wt);
+    snapshotWorktree(repo, wt);
+    const index = path.join(backupDir(repo), "orchid-index", "w11");
+    const before = statSync(index);
+    expect(snapshotWorktree(repo, wt)!.stored).toBe(false);
+    const after = statSync(index);
+    expect([after.ino, after.mtimeMs, after.size]).toEqual([before.ino, before.mtimeMs, before.size]);
+    // A change is still seen.
+    writeFileSync(path.join(wt, "a.txt"), "b\n");
+    utimesSync(path.join(wt, "a.txt"), future, future);
+    expect(snapshotWorktree(repo, wt)!.stored).toBe(true);
+  });
+
+  // Another process's `add` between write-tree and the cache's stamp must not tie the new index to
+  // the old tree (#312 review): the next snapshot would then hide the change.
+  it.skipIf(process.platform === "win32")("stores a change written into the index while write-tree ran", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w12");
+    // Files older than the index, so no racily clean entry makes `add` rewrite it by chance.
+    const backdate = (s: number) => ["README.md", "work.txt"].forEach((f) => utimesSync(path.join(wt, f), new Date(Date.now() - s * 1000), new Date(Date.now() - s * 1000)));
+    writeFileSync(path.join(wt, "work.txt"), "original\n");
+    backdate(120);
+    snapshotWorktree(repo, wt);
+    writeFileSync(path.join(wt, "work.txt"), "edit one\n");
+    backdate(90);
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = tempDir();
+    const trigger = path.join(bin, "trigger");
+    writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh
+case " $* " in *" write-tree"*) if [ -f "${trigger}" ]; then rm -f "${trigger}"; "${realGit}" "$@"; rc=$?; echo "changed by agent" > "$GIT_WORK_TREE/work.txt"; touch -d "@$(( $(date +%s) - 30 ))" "$GIT_WORK_TREE/work.txt"; "${realGit}" add -A -- . ':(exclude).git'; exit $rc; fi;; esac
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(trigger, "");
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      snapshotWorktree(repo, wt);
+    } finally {
+      process.env.PATH = saved;
+    }
+    expect(existsSync(trigger)).toBe(false);
+    snapshotWorktree(repo, wt);
+    const latest = latestSnapshot(repo, "w12")!;
+    expect(git(repo, "--git-dir", backupDir(repo), "show", `${latest.commit}:work.txt`)).toBe("changed by agent");
+  });
+
+  // The tips listing is cached against the ref files; for a repository whose .git is a file (a
+  // separate git dir, a linked worktree) those are found through it, or nothing is cached.
+  it("sees new tips of a repository whose .git is a file: a separate git dir and a linked worktree", () => {
+    const base = tempDir();
+    const sep = path.join(base, "proj");
+    git(base, "init", "-q", "-b", "main", "--separate-git-dir", path.join(base, "sep.git"), sep);
+    const commit = (dir: string, m: string) => git(dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", m);
+    commit(sep, "one");
+    expect(Object.keys(currentTips(sep))).toEqual(["refs/heads/main"]);
+    commit(sep, "two");
+    git(sep, "branch", "newbranch");
+    expect(currentTips(sep)).toEqual({ "refs/heads/main": git(sep, "rev-parse", "HEAD"), "refs/heads/newbranch": git(sep, "rev-parse", "HEAD") });
+    // A linked worktree as the root: its refs live in the main repository's git folder.
+    const repo = tempRepo();
+    const linked = addWorktree(repo, "w13");
+    const first = currentTips(linked);
+    expect(first["refs/heads/feat/w13"]).toBeDefined();
+    git(repo, "branch", "made-in-main");
+    commit(linked, "moved");
+    expect(currentTips(linked)).toMatchObject({ "refs/heads/made-in-main": git(repo, "rev-parse", "main"), "refs/heads/feat/w13": git(linked, "rev-parse", "HEAD") });
+  });
+
+  // orchid-tips.json says which tips backup.git holds; a prune that drops them must drop that too.
+  it("saves a tip again after a prune dropped its old save, so a branch deleted later can be restored", () => {
+    const repo = tempRepo();
+    const tip = git(repo, "rev-parse", "main");
+    expect(saveTips(repo, new Date("2026-11-01T00:00:00Z"))).toBeGreaterThan(0);
+    expect(pruneBackups(repo, 14, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(savedTips(repo, "refs/heads/main")).toEqual([]);
+    expect(saveTips(repo, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(savedTips(repo, "refs/heads/main").map((t) => t.commit)).toEqual([tip]);
+    // Unchanged since: nothing saved again.
+    expect(saveTips(repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
   });
 });

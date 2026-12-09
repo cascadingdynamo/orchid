@@ -252,7 +252,7 @@ describe("Idle when the roadmap is done (#130)", () => {
   });
 });
 
-describe("A worker's start when the roadmap is done, in the supervisor and the hook (#170)", () => {
+describe("A worker's start when the roadmap is done, at orchid agent start and in the hook (#170)", () => {
   /** A roadmap-done project with a ready feature task F1 and fix task BUG-1, each with a queued worker. */
   async function setup() {
     const t = doneProject();
@@ -264,18 +264,35 @@ describe("A worker's start when the roadmap is done, in the supervisor and the h
     return t;
   }
 
-  it("the supervisor refuses a worker for a feature task and allows one for a fix task", async () => {
+  it("orchid agent start refuses a worker for a feature task and starts one for a fix task", async () => {
+    const t = await setup();
+    const started: string[] = [];
+    const workers = { start: async (req: { agent: string; type: string }) => (started.push(req.agent), { agent: req.agent, type: req.type, session: "s", place: t.repo, sandbox: "sandboxed" as const, startedAt: "now" }) };
+    const start = async (id: string) => {
+      const err: string[] = [];
+      const code = await runCli(["agent", "start", id, "--type", "orchid:implementer", "--prompt", "go"], { cwd: t.repo, env: { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "o" }, out: () => {}, err: (x) => err.push(x), workers });
+      return { code, err: err.join("") };
+    };
+    const feature = await start("wf");
+    expect(feature.code).toBe(1);
+    expect(feature.err).toMatch(/Refused: the roadmap is done, so starting a worker waits\./);
+    expect(await start("wb")).toEqual({ code: 0, err: "" });
+    expect(started).toEqual(["wb"]);
+    expect(t.ledger.getTask("BUG-1")!.status).toBe("running");
+    expect(t.ledger.getTask("F1")!.status).toBe("ready");
+    // An id that names no registered worker has no task to judge, so it waits too.
+    expect((await start("nobody")).err).toMatch(/the roadmap is done, so starting a worker waits/);
+  });
+
+  it("the supervisor starts no worker as a subagent: a tagged spawn goes to orchid agent start", async () => {
     const t = await setup();
     const runner = new FakeSessionRunner();
     const supervisor = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10, restartDelayMs: 5 });
     await supervisor.start();
     const ask = runner.current!.options.canUseTool!;
-    const feature = await ask("Agent", { description: "Dark mode", prompt: "[orchid:wf] build dark mode" }, {});
-    expect(feature.allow).toBe(false);
-    expect((feature as { message: string }).message).toMatch(/^Refused: the roadmap is done, so starting a worker waits\./);
-    expect(await ask("Agent", { description: "Crash", prompt: "[orchid:wb] fix the crash" }, {})).toEqual({ allow: true });
-    // A spawn that names no registered worker has no task to judge, so it waits too.
-    expect((await ask("Agent", { prompt: "look around" }, {})).allow).toBe(false);
+    const fix = await ask("Agent", { description: "Crash", prompt: "[orchid:wb] fix the crash" }, {});
+    expect(fix.allow).toBe(false);
+    expect((fix as { message: string }).message).toMatch(/agent start <id>/);
     await supervisor.stop();
   });
 

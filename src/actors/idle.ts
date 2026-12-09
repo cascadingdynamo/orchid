@@ -93,21 +93,31 @@ export function idleHolds(ledger: Ledger, fix = false): boolean {
 
 /**
  * Whether a worker for `taskId` serves fix work: its task is in the fix lane or critical. A worker
- * with no task, or a task the ledger does not have, does not.
+ * with no task, or a task the ledger does not have, does not. Private: workerStartHeld is the rule.
  */
-export function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined): boolean {
+function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined): boolean {
   const task = taskId ? ledger.getTask(taskId) : undefined;
   return !!task && isFixWork(task);
 }
 
 /**
- * Whether Idle holds starting a worker for `taskId` (#170). The one rule for every place a worker
- * starts: `agent register --role worker`, the supervisor's canUseTool and the PreToolUse hook. In
- * the roadmap-done variant a worker starts only for fix work; in the owner's Idle, none starts.
+ * Whether Idle holds starting a worker for `taskId` (#170): the one rule for every place a worker
+ * starts. `orchid agent start` and the PreToolUse hook (spawnProblem), `agent register --role
+ * worker`, and the supervisor's fresh agent for a failed worker all ask it, through
+ * workerStartRefusal or directly; none restates it (a test keeps it so). In the roadmap-done
+ * variant a worker starts only for fix work; in the owner's Idle, none starts.
  */
 export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined): boolean {
   return idleHolds(ledger, workerIsFixWork(ledger, taskId));
 }
+
+/** Why Idle holds starting a worker for `taskId`, or undefined when it may start (workerStartHeld). */
+export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, cmd = "orchid"): string | undefined {
+  return workerStartHeld(ledger, taskId) ? idleRefusal(WORKER_START, cmd, fixesAllowed(ledger)) : undefined;
+}
+
+/** The move a worker-start refusal names. */
+const WORKER_START = "starting a worker";
 
 /** What the orchestrator is told in the roadmap-done variant: its prompt and the live notice say the same. */
 export function roadmapDoneBrief(cmd = "orchid"): string {

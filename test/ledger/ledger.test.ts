@@ -61,6 +61,14 @@ describe("Ledger schema", () => {
 });
 
 describe("agents", () => {
+  it("takes only names as ids: an id becomes a folder and a socket name (#106)", () => {
+    const ledger = memory();
+    for (const id of ["worker-1", "w.1_x", "A9", "x".repeat(64)]) expect(ledger.registerAgent({ role: "worker", id }).id).toBe(id);
+    for (const id of ["../../..", "..", "a/b", "a\\b", ".hidden", "-x", "a..b", "", "x".repeat(65), "w 1", "w\n1"]) {
+      expect(() => ledger.registerAgent({ role: "worker", id })).toThrow(/is not a name/);
+    }
+  });
+
   it("registers with generated ids per role", () => {
     const ledger = memory();
     expect(ledger.registerAgent({ role: "orchestrator" }).id).toBe("orch-1");
