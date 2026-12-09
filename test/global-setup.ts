@@ -119,7 +119,7 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   mkdirSync(env.HOME, { recursive: true });
   // The suite's own temp folder (#196): every temp repo, and the tsx cache of each orchid child
   // process (os.tmpdir()/tsx-<uid>, never cleaned by tsx), lives here and goes at teardown.
-  const tmp = path.join(sandbox, SANDBOX_TEMP);
+  const tmp = suiteTempFolder(sandbox, env);
   mkdirSync(tmp, { recursive: true });
   env.TMPDIR = env.TMP = env.TEMP = tmp;
   // Git runs `git maintenance run --auto --detach` after commit, merge, checkout and more (607 of
@@ -161,7 +161,7 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
 /**
  * The suite's temp layout is kept short for two limits. A Unix socket's path holds at most 103
  * bytes on macOS (107 on Linux), and a test's project socket sits at
- * <temp>/orchid-t-XXXXXX/t/t-XXXXXX/repo/.orchid/run/agent.sock. Windows refuses paths past
+ * <temp>/orchid-t-XXXXXX/t99/t-XXXXXX/repo/.orchid/run/agent.sock. Windows refuses paths past
  * MAX_PATH (259 characters), and fixture paths get long (git packs under
  * .orchid/staging/<stream>-<pid>-<time>/.git/objects/pack/).
  *
@@ -171,8 +171,24 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
  * orchid-test-state-XXXXXX/tmp/orchid-test-XXXXXX, was 21 characters longer (188 and about 223).
  */
 export const SANDBOX_PREFIX = "orchid-t-";
-/** The suite's temp folder inside its sandbox: TMPDIR, TMP and TEMP point here. */
+/** The suite's temp folder inside its sandbox: TMPDIR, TMP and TEMP point here (a worker's: `t<pool id>`, see suiteTempFolder). */
 export const SANDBOX_TEMP = "t";
+/** Room kept in path budgets for a worker's pool id after SANDBOX_TEMP: two digits (up to 99 workers). */
+const POOL_ID_ROOM = "99";
+
+/**
+ * The temp folder for `env`: one per vitest worker slot (`<sandbox>/t3`), `<sandbox>/t` outside a
+ * worker. Orchid sweeps the machine's temp folder by name (a killed release run's tree,
+ * src/release/tree.ts, removed once its pid is gone), and a test makes such leftovers on purpose.
+ * With one temp folder for the whole run, another file's sweep, running at the same moment in
+ * another worker, removed a test's fixture while git was still writing it (#317 class 4). Each
+ * worker now has a temp folder of its own, as each machine does; files in one slot run one after
+ * another, never together.
+ */
+export function suiteTempFolder(sandbox: string, env: NodeJS.ProcessEnv): string {
+  const pool = env.VITEST_POOL_ID;
+  return path.join(sandbox, SANDBOX_TEMP + (pool && /^\d+$/.test(pool) ? pool : ""));
+}
 /** tempDir()'s default prefix (test/helpers.ts). */
 export const TEMP_PREFIX = "t-";
 /** Sandboxes an older layout made; the sweep still removes them. */
@@ -191,10 +207,10 @@ export const SOCKET_TAIL = 30;
 
 /** The longest socket path a test may make when the suite's temp root is `root` (already real). */
 export function deepestSocket(root: string): string {
-  return path.posix.join(root, `${SANDBOX_PREFIX}XXXXXX`, SANDBOX_TEMP, `${TEMP_PREFIX}XXXXXX`) + "/" + "s".repeat(SOCKET_TAIL - 1);
+  return path.posix.join(root, `${SANDBOX_PREFIX}XXXXXX`, SANDBOX_TEMP + POOL_ID_ROOM, `${TEMP_PREFIX}XXXXXX`) + "/" + "s".repeat(SOCKET_TAIL - 1);
 }
 
-/** The longest temp folder whose sockets still fit: 46 bytes on macOS, 50 on Linux. */
+/** The longest temp folder whose sockets still fit: 44 bytes on macOS, 48 on Linux. */
 export function longestTemp(platform: NodeJS.Platform = process.platform): number {
   // deepestSocket("") lacks only the slash after the root.
   return socketPathMax(platform) - Buffer.byteLength(deepestSocket("")) - 1;

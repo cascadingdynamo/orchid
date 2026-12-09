@@ -39,6 +39,17 @@ export function onCleanup(fn: () => void | Promise<void>): void {
 }
 
 /**
+ * A process id no process can have, for a test that needs a "dead" run (a killed release, a stale
+ * lock). Never use the pid of a process the test started and waited for: Windows hands pids out
+ * again within moments (the suite starts thousands of git processes), so that pid can name a live
+ * process when the code under test looks, on another worker's schedule (#317 class 4). 2^30 is past
+ * every system's range: Linux's pids stay below 2^22, macOS's below 100,000, and Windows refuses
+ * one this large outright. It is a multiple of four because Windows ignores a pid's two low bits.
+ * A guard test (test/env/host-neutral.test.ts) refuses the spawn-and-wait pattern.
+ */
+export const NO_SUCH_PID = 2 ** 30;
+
+/**
  * A fresh folder in the suite's temp folder, removed after the test. Its path is the one spelling
  * the OS reports (`realpathSync.native`): on Windows TEMP is often an 8.3 short name (`RUNNER~1`)
  * that git and Orchid report in long form, so a test comparing against `path.join(dir, ...)` needs

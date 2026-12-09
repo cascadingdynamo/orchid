@@ -1,11 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { inReleaseTree, removeReleaseTree, sweepReleaseTrees } from "../../src/release/tree.js";
 import { realShell } from "../../src/update/update.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, NO_SUCH_PID, tempDir, tempRepo } from "../helpers.js";
 
 /**
  * Release trees live in the temp folder and link the checkout's node_modules in (a junction on
@@ -18,8 +17,8 @@ afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A pid that is certainly gone: a process that has already exited. */
-const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
+/** A pid that is certainly gone (test/helpers.ts). */
+const deadPid = () => NO_SUCH_PID;
 
 /** Packages to link to: a folder with one file in it. */
 function packages(): string {

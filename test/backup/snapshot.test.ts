@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writ
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { identityOf } from "../../src/fs/identity.js";
 import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
@@ -169,10 +170,10 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     snapshotWorktree(repo, wt);
     snapshotWorktree(repo, wt);
     const index = path.join(backupDir(repo), "orchid-index", "w11");
-    const before = statSync(index);
+    const before = statSync(index, { bigint: true });
     expect(snapshotWorktree(repo, wt)!.stored).toBe(false);
-    const after = statSync(index);
-    expect([after.ino, after.mtimeMs, after.size]).toEqual([before.ino, before.mtimeMs, before.size]);
+    const after = statSync(index, { bigint: true });
+    expect([identityOf(after), after.mtimeNs, after.size]).toEqual([identityOf(before), before.mtimeNs, before.size]);
     // A change is still seen.
     writeFileSync(path.join(wt, "a.txt"), "b\n");
     utimesSync(path.join(wt, "a.txt"), future, future);
