@@ -42,6 +42,7 @@ const ALLOWED: Record<string, string> = {
   "ledger/artifact-scan.ts waiting": OWN_STATE,
   "dashboard-access.ts fails": `${OWN_STATE}: failed sign-ins, for the rate limit`,
   "fs/daemon-write.ts raceHook": "a hook tests set to make a race happen at a fixed point; empty in Orchid itself",
+  "fs/file-lock.ts own": "this process's own start, read once: a process's start never changes",
   "git/gate-read.ts settings": "the gate-read timeout, a setting tests shorten (setGateReadTimeout), not a remembered answer",
   "supervisor/fake.ts claudeVersion": FAKE,
   "supervisor/fake.ts loaded": FAKE,

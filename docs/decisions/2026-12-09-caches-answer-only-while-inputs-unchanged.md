@@ -50,8 +50,9 @@ use it. What changed in it:
 
 **The guard** (test/fs/cache-guard.test.ts, with test/fs/cache-scan.ts) replaces the line regex
 over src/backup. It reads all of src as syntax trees, with the TypeScript parser the test runner's
-bundler already carries (its parseAst export: a test-only use, nothing in src depends
-on it; TypeScript 7 has no JavaScript API to parse with). It reports:
+bundler already carries (its parseAst export), declared as a dev dependency pinned to the
+version the test runner installs. Nothing in src uses it; TypeScript 7 has no JavaScript API to
+parse with. It reports:
 
 - module level: any `let` or `var`; a `const` container (Map, Set, WeakMap, WeakSet, WeakRef,
   Array, Object.create, an object or array literal) that is empty, a WeakRef, holds a Map, Set or
@@ -77,18 +78,31 @@ interleaved, a pruned tip's record came back naming a ref that was gone, and tha
 again until its branch moved. Both now run whole under one lock file in backup.git
 (`orchid-backup.lock`, src/fs/file-lock.ts), correct by construction rather than by timing:
 
-- It is made whole and linked into place (an exclusive create), so it is never seen half written.
-- It names its holder: process id, host, boot time, the process's start (Linux: boot id and start
-  ticks; macOS and Windows: start time, read back with ps or PowerShell only when a lock is
-  contended) and a random token. A reused process id has another start.
-- It is never taken from a live holder, however long it holds (a long gc), nor from another host
-  or a holder it cannot tell. It is taken over only when its holder is provably gone: not running,
-  from an earlier boot, or its pid now another process.
+- A lock is a folder holding one `holder` file, built complete under a temporary name and renamed
+  into place. Renaming a folder onto a folder with something in it fails on every OS and
+  filesystem, FAT included (no hard links needed), and a lock folder always holds its holder file,
+  so the rename is an exclusive create and a lock is never seen empty or half written. (The first
+  version linked a file into place and, where links are missing, fell back to create-then-write,
+  which could leave an empty lock that blocked for ever.)
+- It names its holder: process id, host, the process's start and a random token. The start is
+  read with the same reader that later checks it, never worked out from the wall clock: Linux the
+  boot id and the start ticks from /proc, macOS the start `ps -o lstart` prints (read once per
+  process). A clock step (a time sync after resume, a VM resume, a manual change) cannot make a live
+  holder look gone. The first version compared a boot time and a start worked out from Date.now
+  against values the kernel keeps, so a step of a few seconds made a live daemon lose the lock
+  (#369 review). Windows has no cheap reader, so there the start is not recorded.
+- It is never taken from a live holder, however long it holds (a long gc), nor from another host,
+  a holder whose start cannot be read, or a lock that cannot be read. It is taken over only when
+  its holder is provably gone: not running, or its process id now names a process with another
+  start. On Windows a lock left by a crashed process whose id was then reused waits for that
+  process to end; each save meanwhile fails after its wait, and deletes ask.
 - Who removes a gone holder's lock is decided by an exclusive create of a marker named for that
-  lock's token. The winner checks the lock is still that one, removes it and its marker; the lock
-  can change meanwhile only through the same marker. Then everyone tries the exclusive create again,
-  and the losers wait. A test runs two and three processes that each "die" holding the lock every
-  fifth round, and proves no two are ever inside at once.
+  lock's token. The winner checks the lock is still that one, moves it aside under its own name and
+  deletes it, then removes its marker; the lock can change meanwhile only through the same marker.
+  Everyone then tries the exclusive create again, and the losers wait. Tests run two and three
+  processes that each "die" holding the lock every fifth round, and prove no two are ever inside
+  at once; another holds a lock in a child while the clock steps an hour either way; a static check
+  keeps the clock out of judging holders.
 - The wait is synchronous, up to 30 s, then the save fails like any failed snapshot (deletes ask).
   The callers are synchronous chains of git spawns (a snapshot pass, a prune) that already block the
   daemon's event loop while they run; making them async is a change to the git runner and the

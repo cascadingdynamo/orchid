@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, linkSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { osProcessProbe } from "../jobs/process-probe.js";
-import { windowsProgram } from "../shell/system-program.js";
 
 /**
  * A lock between Orchid's processes on one file's read-modify-write (#324; #317 class 3). The
@@ -11,22 +11,28 @@ import { windowsProgram } from "../shell/system-program.js";
  * write (orchid-tips.json in backup.git): without a lock, two that interleave lose one's update.
  * Correct by construction, not by timing:
  *
- * - **Exclusive create.** The lock file is made whole and then linked into place (link fails when
- *   the name exists), so it is never seen empty or half written. Where the filesystem has no hard
- *   links it is made with O_CREAT | O_EXCL and written.
- * - **Who holds it** is in the file: process id, host, boot time, the process's start (Linux: boot
- *   id and start ticks; elsewhere its start time) and a random token. A reused process id has
- *   another start, so it never looks like the holder.
- * - **Never taken from a live holder**, however long it holds (a long gc): only when the holder is
- *   provably gone (same host, and its process is not running, or it ran in an earlier boot, or its
- *   process id now names a process that started at another time). A lock from another host, or
- *   one whose holder cannot be told apart, is waited for and never taken.
- * - **Takeover without a race.** Who removes a gone holder's lock is decided by an exclusive create
- *   of a marker named for that lock's token: one process wins it, checks the lock is still that
- *   one, removes it, and removes its marker. The lock can only change meanwhile through that same
- *   marker, so nothing fresh is ever removed. Everyone then tries the exclusive create again; the
- *   losers wait. A marker left by a taker that died is itself taken over the same way.
- * - **Released by its maker only**: the file must still hold its token.
+ * - **Exclusive and whole.** A lock is a folder holding one `holder` file. It is built complete
+ *   under a temporary name and renamed into place. Renaming a folder onto a folder that has
+ *   something in it fails on every OS and filesystem (no hard links needed, FAT included), and a
+ *   lock folder always has its holder file in it, so the rename is an exclusive create and a lock
+ *   is never seen empty or half written.
+ * - **Who holds it** is in the holder file: process id, host, the process's start and a random
+ *   token. The start is read with the same reader that later checks it (Linux: the boot id and
+ *   the start ticks from /proc; macOS: `ps -o lstart`, read once per process), never worked out
+ *   from the wall clock, so a clock step (a time sync after resume, a VM resume, a manual change)
+ *   cannot make a live holder look gone. Where there is no reader (Windows), the start is not
+ *   recorded.
+ * - **Never taken from a live holder**, however long it holds (a long gc): only when it is
+ *   provably gone, on the same host: its process is not running, or its process id now names a
+ *   process with another start. A holder whose start cannot be read, from another host, or a lock
+ *   that cannot be read, is waited for and never taken.
+ * - **Takeover without a race.** Who removes a gone holder's lock is decided by the exclusive
+ *   create of a marker named for that lock's token: one process wins it, checks the lock is still
+ *   that one, moves it aside under its own unique name and deletes it, then removes its marker. The
+ *   lock can change meanwhile only through that same marker, so nothing fresh is ever moved. Every
+ *   process then tries the exclusive create again; the losers wait. A marker left by a taker that
+ *   died is taken over the same way.
+ * - **Released by its maker only**: the holder file must still hold its token.
  *
  * Waiting is synchronous, in short sleeps, up to `waitMs`; past that it throws and the caller fails
  * as a failed write would. The callers are synchronous chains of git spawns (a snapshot pass, a
@@ -38,25 +44,25 @@ export interface FileLockOptions {
   waitMs?: number;
 }
 
-interface Holder {
+export interface Holder {
   pid: number;
   host: string;
-  /** Boot time, ms (os.uptime): a lock from an earlier boot is gone. */
-  boot: number;
-  /** "linux:<boot id>:<start ticks>", or "ms:<start time ms>", or "" when unknown. */
+  /** The process's start as processStart reads it, or "" where there is no reader. */
   start: string;
   token: string;
 }
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const HOLDER = "holder";
 
 function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function read(file: string): string | undefined {
+/** The holder text of the lock folder `lock`, or undefined when there is none to read. */
+function read(lock: string): string | undefined {
   try {
-    return readFileSync(file, "utf8");
+    return readFileSync(path.join(lock, HOLDER), "utf8");
   } catch {
     return undefined;
   }
@@ -65,111 +71,112 @@ function read(file: string): string | undefined {
 function parse(text: string | undefined): Holder | undefined {
   try {
     const h = JSON.parse(text ?? "") as Holder;
-    return typeof h.pid === "number" && typeof h.host === "string" && typeof h.token === "string" && /^[0-9a-f]+$/.test(h.token) ? h : undefined;
+    return typeof h.pid === "number" && typeof h.host === "string" && typeof h.start === "string" && typeof h.token === "string" && /^[0-9a-f]+$/.test(h.token) ? h : undefined;
   } catch {
     return undefined;
   }
 }
 
-const bootTime = () => Date.now() - os.uptime() * 1000;
-
-function linuxBootId(): string | undefined {
-  try {
-    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-  } catch {
-    return undefined;
-  }
-}
-
-/** A process's start, as Holder.start reads, or undefined when it cannot be told. */
+/**
+ * A process's start, read the same way for this process and any other, or undefined where it
+ * cannot be read. Never from the wall clock: Linux gives the boot id and the start in clock ticks
+ * since boot; macOS gives the start ps reports, kept as the text ps prints.
+ */
 export function processStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
   if (platform === "linux") {
     const ticks = osProcessProbe.startToken(pid);
-    const boot = linuxBootId();
+    let boot: string | undefined;
+    try {
+      boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    } catch {
+      boot = undefined;
+    }
     return ticks && boot ? `linux:${boot}:${ticks}` : undefined;
   }
-  if (pid === process.pid) return `ms:${Math.round(Date.now() - process.uptime() * 1000)}`;
-  try {
-    if (platform === "darwin") {
-      const t = Date.parse(execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim());
-      return Number.isFinite(t) ? `ms:${t}` : undefined;
+  if (platform === "darwin") {
+    try {
+      const out = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+      return out ? `darwin:${out}` : undefined;
+    } catch {
+      return undefined;
     }
-    if (platform === "win32") {
-      const out = execFileSync(windowsProgram("System32\\WindowsPowerShell\\v1.0\\powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", `[DateTimeOffset]::new((Get-Process -Id ${pid}).StartTime).ToUnixTimeMilliseconds()`], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-      return /^\d+$/.test(out) ? `ms:${out}` : undefined;
-    }
-  } catch {
-    return undefined;
   }
   return undefined;
 }
 
-/** Whether two starts name different processes (undefined: cannot be told). */
-function differentStart(was: string, now: string | undefined): boolean | undefined {
-  if (!was || !now) return undefined;
-  if (was.startsWith("linux:") || now.startsWith("linux:")) return was !== now;
-  // A start time read back (ps keeps whole seconds) is compared within two seconds.
-  return Math.abs(Number(was.slice(3)) - Number(now.slice(3))) > 2000;
+/** This process's start, read once (a process's start never changes). */
+const own: { start?: string } = {};
+function ownStart(): string {
+  own.start ??= processStart(process.pid) ?? "";
+  return own.start;
 }
 
-/** Whether `h` is provably gone: never true for a live holder, or one that cannot be told. */
-export function holderGone(h: Holder): boolean {
+/**
+ * Whether `h` is provably gone. Never true for a live holder: only when its process is not
+ * running, or its process id names a process whose start, read the same way it was recorded,
+ * differs. Nothing here reads the clock.
+ */
+export function holderGone(h: Holder, startOf: (pid: number) => string | undefined = processStart): boolean {
   if (h.host !== os.hostname()) return false;
   try {
     process.kill(h.pid, 0);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ESRCH") return true;
   }
-  // The same pid in a later boot is another process.
-  if (Math.abs(h.boot - bootTime()) > 10_000) return true;
-  return differentStart(h.start, processStart(h.pid)) === true;
-}
-
-/** Make `file` holding `text`, only if no file has that name. False when one has. */
-function exclusiveCreate(file: string, text: string, token: string): boolean {
-  const tmp = `${file}.${token}.tmp`;
-  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
-  try {
-    writeSync(fd, text);
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    linkSync(tmp, file);
-    return true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") return false;
-    if (code !== "EPERM" && code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EOPNOTSUPP") throw err;
-    // No hard links here (FAT): create and write in place.
-    try {
-      const fd2 = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
-      try {
-        writeSync(fd2, text);
-      } finally {
-        closeSync(fd2);
-      }
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-      throw e;
-    }
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
-
-function me(): Holder {
-  return { pid: process.pid, host: os.hostname(), boot: Math.round(bootTime()), start: processStart(process.pid) ?? "", token: randomBytes(12).toString("hex") };
+  if (!h.start) return false;
+  const now = startOf(h.pid);
+  return now !== undefined && now !== h.start;
 }
 
 /**
- * Remove `file`, which held `held` (text) whose holder is gone, if this process wins the right to:
- * the exclusive create of a marker named for its token. Losing is fine: someone else removes it.
+ * Make the lock folder `lock` holding `text`, only if there is none: built under a temporary name,
+ * renamed into place. False when a lock is there.
  */
-function takeOver(file: string, held: string, holder: Holder, depth = 0): boolean {
+function exclusiveCreate(lock: string, text: string, token: string): boolean {
+  const tmp = `${lock}.${token}.tmp`;
+  mkdirSync(tmp, { mode: 0o700 });
+  try {
+    const fd = openSync(path.join(tmp, HOLDER), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
+    try {
+      writeSync(fd, text);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, lock);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // A lock folder is never empty, so the rename fails onto one: ENOTEMPTY or EEXIST (POSIX), EPERM (Windows).
+    if (code === "ENOTEMPTY" || code === "EEXIST" || (code === "EPERM" && existsSync(lock))) return false;
+    throw err;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Remove the lock folder `lock`, which holds `text`: moved aside under a name of our own, then deleted. */
+function remove(lock: string, text: string, token: string): void {
+  if (read(lock) !== text) return;
+  const aside = `${lock}.${token}.gone`;
+  try {
+    renameSync(lock, aside);
+  } catch {
+    return;
+  }
+  rmSync(aside, { recursive: true, force: true });
+}
+
+function me(): Holder {
+  return { pid: process.pid, host: os.hostname(), start: ownStart(), token: randomBytes(12).toString("hex") };
+}
+
+/**
+ * Remove `lock`, which held `held` (text) whose holder is gone, if this process wins the right to:
+ * the exclusive create of a marker named for its token. False when another process has it.
+ */
+function takeOver(lock: string, held: string, holder: Holder, depth = 0): boolean {
   if (depth > 8) return false;
-  const marker = `${file}.takeover-${holder.token}`;
+  const marker = `${lock}.takeover-${holder.token}`;
   const mine = me();
   const text = JSON.stringify(mine);
   if (!exclusiveCreate(marker, text, mine.token)) {
@@ -180,36 +187,37 @@ function takeOver(file: string, held: string, holder: Holder, depth = 0): boolea
     return false;
   }
   try {
-    if (read(file) === held) rmSync(file, { force: true });
+    remove(lock, held, mine.token);
   } finally {
-    if (read(marker) === text) rmSync(marker, { force: true });
+    remove(marker, text, mine.token);
   }
   return true;
 }
 
-/** Run `fn` holding the lock `file` (made beside what it guards, e.g. `<file>.lock`). */
-export function withFileLock<T>(file: string, fn: () => T, options: FileLockOptions = {}): T {
+/** Run `fn` holding the lock `lock` (a folder made beside what it guards, e.g. `<file>.lock`). */
+export function withFileLock<T>(lock: string, fn: () => T, options: FileLockOptions = {}): T {
   const waitMs = options.waitMs ?? 30_000;
   const self = me();
   const text = JSON.stringify(self);
+  // The wait's own limit; never part of judging a holder.
   const deadline = Date.now() + waitMs;
   // Whether a holder is gone is asked once per lock seen, not on every sleep (it may start a process).
   let judged: { held: string; gone: boolean } | undefined;
-  while (!exclusiveCreate(file, text, self.token)) {
-    const held = read(file);
-    if (held === undefined) continue;
-    if (judged?.held !== held) {
-      const h = parse(held);
-      judged = { held, gone: !!h && holderGone(h) };
+  while (!exclusiveCreate(lock, text, self.token)) {
+    const held = read(lock);
+    if (held !== undefined) {
+      if (judged?.held !== held) {
+        const h = parse(held);
+        judged = { held, gone: !!h && holderGone(h) };
+      }
+      if (judged.gone && takeOver(lock, held, parse(held)!)) continue;
     }
-    // Another process is taking a gone holder's lock over: give it a moment.
-    if (judged.gone && takeOver(file, held, parse(held)!)) continue;
-    if (Date.now() >= deadline) throw new Error(`Orchid waited ${Math.round(waitMs / 1000)} s for ${file}, which another Orchid process holds (${held}).`);
-    sleep(judged.gone ? 2 : 20);
+    if (Date.now() >= deadline) throw new Error(`Orchid waited ${Math.round(waitMs / 1000)} s for ${lock}, which another Orchid process holds (${held ?? "unreadable"}).`);
+    sleep(judged?.gone ? 2 : 20);
   }
   try {
     return fn();
   } finally {
-    if (read(file) === text) rmSync(file, { force: true });
+    remove(lock, text, self.token);
   }
 }

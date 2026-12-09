@@ -287,7 +287,8 @@ exec "${realGit}" "$@"
     saveTips(repo, new Date("2026-11-01T00:00:00Z"));
     const lock = path.join(backupDir(repo), "orchid-backup.lock");
     const holdFor = (ms: number) => {
-      spawn(process.execPath, ["-e", `const fs=require("fs");fs.writeFileSync(${JSON.stringify(lock)},process.pid+" "+require("os").hostname()+" other",{flag:"wx"});setTimeout(()=>fs.rmSync(${JSON.stringify(lock)}),${ms})`], { stdio: "ignore" });
+      // A lock folder whose holder this process cannot read as one (never taken), removed after `ms`.
+      spawn(process.execPath, ["-e", `const fs=require("fs");fs.mkdirSync(${JSON.stringify(lock)});fs.writeFileSync(${JSON.stringify(lock)}+"/holder","other");setTimeout(()=>fs.rmSync(${JSON.stringify(lock)},{recursive:true}),${ms})`], { stdio: "ignore" });
       const until = Date.now() + 10_000;
       while (!existsSync(lock) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       expect(existsSync(lock)).toBe(true);
