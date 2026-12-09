@@ -14,7 +14,7 @@ import { windowsProgram } from "./system-program.js";
  *   until no member is left.
  * - POSIX in a terminal: the process stays in Orchid's own group and session (ownGroup), so Ctrl-C
  *   and a closed terminal reach it and ssh can still ask for a passphrase or a host key. node's
- *   `detached` would setsid() it away from the terminal. What it started is not stopped then: the
+ *   `detached` would setsid() it away from the terminal. What it started is not stopped then, and the failure says so: the
  *   owner is there to see it.
  * - Windows: there are no process groups, and a dead parent's children aren't reparented, so its
  *   descendants are found by parent process id (started after it, and before it died, so a reused
@@ -60,6 +60,8 @@ export function setTerminalForTests(next) {
     };
 }
 const GONE = { gone: true };
+/** A POSIX process in Orchid's own group (a terminal): only it was stopped, so what it started is unknown. */
+const SHARED_GROUP = { gone: false, note: "what it started may still be running (Orchid runs in a terminal, so it stops only git)" };
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 /** Whether `pid` (a negative one: a process group) still has a live process. */
 function alive(pid) {
@@ -146,7 +148,7 @@ export function stopLeftovers(pid, startedAt, group, wait = LEFTOVER_WAIT_MS) {
     const endedAt = Date.now();
     if (process.platform !== "win32") {
         if (!group)
-            return GONE;
+            return SHARED_GROUP;
         try {
             process.kill(-pid, "SIGKILL");
         }
