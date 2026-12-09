@@ -9,12 +9,21 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
 import { idleState, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
-import { getIntent, intentTag } from "../direction/intent.js";
+import { awaitedIntents, getIntent, intentTag, openSections } from "../direction/intent.js";
+import { ownerAnswered } from "../authority/index.js";
+import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
+import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Ledger } from "../ledger/ledger.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
+
+/** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
+export function spawnTaskId(ledger: Ledger, input: Record<string, unknown>): string | undefined {
+  const id = AGENT_TAG_PATTERN.exec(`${String(input.description ?? "")}\n${String(input.prompt ?? "")}`)?.[1];
+  return (id && ledger.getAgent(id)?.task_id) || undefined;
+}
 
 /**
  * Rules 1-3 of #103 (rule 9 inside rule 1) and the owner's principle from #140 (docs/decisions/2026-12-07-mechanisms-earn-their-place.md).
@@ -224,7 +233,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     );
   }
 
-  const firstPlan = firstPlanSection(project.ledger, cmd);
+  const firstPlan = firstPlanSection(project.ledger, cmd, openSections(root, config.roadmap).length);
   if (firstPlan.length) parts.push("", ...firstPlan);
 
   // Roadmap sections with no task, listed by name every time the prompt is built, so seeding does
@@ -254,26 +263,70 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   return parts.join("\n") + "\n";
 }
 
+const BUG_REPORT_LINES = [
+  "- The owner's answer is a bug report. Draft the fix first, and pass `--lane fix` on the task that fixes it: the fix lane starts even when",
+  "  usage pacing opens only the fix lane. Pass it only on the fix: any other task the answer asks for stays in the feature lane. Put nothing before the fix:",
+  "  Orchid's own setup checks (doctor, tests, docs check, health baseline) are no task and no dependency; the fix's checks cover them.",
+];
+
 /**
  * The first plan (#97): while no release goal is set, or pieces are still open, the orchestrator
  * drafts the plan as pieces from the owner's answers, and the owner accepts each on its own.
+ * `openSections` counts the roadmap's (and TODO.md's) open sections; undefined when not known.
+ * Required, so a caller that knows the count cannot leave it out by mistake.
  */
-export function firstPlanSection(ledger: Ledger, cmd: string): string[] {
+export function firstPlanSection(ledger: Ledger, cmd: string, openSections: number | undefined): string[] {
   const goals = listGoals(ledger);
   const pieces = listPieces(ledger);
   const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
   if (goals.length && !open.length) return [];
-  const purpose = getPurpose(ledger);
   const release = getIntent(ledger, "release");
+  const bugReport = !!release && isBugReport(release.text);
+  const purpose = getPurpose(ledger);
   const out = getIntent(ledger, "out-of-scope");
-  const waiting = ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("intent:"));
+  // Open, or answered and not applied yet: both are still coming (#211).
+  const awaited = awaitedIntents(ledger);
   const lines = ["## The first plan", ""];
   lines.push(`- Purpose: ${purpose ? purpose.sentence : "not set yet"}.`);
   lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
   if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
-  if (!release && waiting.some((q) => q.agent_id === intentTag("release"))) {
-    lines.push("", `Wait for the owner's answers (questions ${waiting.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.`);
+  else {
+    const given = awaited.find((q) => q.agent_id === intentTag("out-of-scope") && ownerAnswered(q));
+    if (given) lines.push(`- Out of scope: the owner has answered (question #${given.id}); Orchid applies it within a minute, and it shows here then.`);
+  }
+  // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
+  // The reminder keeps to the first plan, like the guard: once a task piece is accepted, only a first-plan piece still open brings it back.
+  if (bugReport && firstPlanOpen(ledger, pieces)) {
+    lines.push(...BUG_REPORT_LINES);
+    // Which piece of the first plan is the fix, and what to do about it: one decision from piece state and lane (fix-lane.ts).
+    lines.push(...fixLaneAdvice(ledger, pieces));
+  }
+  if (!release && awaited.some((q) => q.agent_id === intentTag("release"))) {
+    const answered = awaited.filter(ownerAnswered);
+    lines.push(
+      "",
+      `Wait for the owner's answers (questions ${awaited.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.` +
+        (answered.length ? ` The owner has answered ${answered.map((q) => `#${q.id}`).join(", ")}: Orchid applies the answers within a minute, and they show here then.` : ""),
+    );
     return lines;
+  }
+  // No answer about the next release, and none awaited (a project setup or adopt never asked, #211):
+  // Orchid does not ask (#285). The open roadmap sections are the owner's intent, and the piece
+  // questions below are where the owner checks the plan. With none open, there is nothing to plan from.
+  if (!release && openSections === 0) {
+    lines.push(
+      "",
+      "There is no answer about the next release, none is coming, and ROADMAP.md (or TODO.md) has no open section. Draft nothing:",
+      "wait for the owner's request, and ask nothing meanwhile.",
+    );
+    return lines;
+  }
+  if (!release) {
+    lines.push(
+      "",
+      "The open sections of ROADMAP.md (or TODO.md) stand for the owner's intent: there is no answer about the next release, and",
+      "none is coming. Draft from those sections, keeping to what they say, and ask nothing first; each piece question is the owner's check.",
+    );
   }
   lines.push(
     "",

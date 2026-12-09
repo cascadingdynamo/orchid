@@ -213,10 +213,117 @@ describe("a release through a PR where main is protected", () => {
     expect(tampered).not.toBe(tip);
     const res = await w.orchid("release");
     expect(res.code).not.toBe(0);
-    expect(res.err).toContain("release/v0.1.0 holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.");
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${tampered.slice(0, 7)}, has different files from the release commit Orchid would make now on main (`);
+    expect(res.err).toContain("Close the PR and delete the branch, then rerun.");
     expect(pendingReleases(w.ledger())).toEqual([]);
     expect(w.pulls.prs).toHaveLength(1);
     expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tampered);
+  });
+
+  it("refuses a takeover when main moved on since the PR was opened, naming the older main (#195)", async () => {
+    const w = world();
+    const old = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ledger().setSetting("release.pending", "[]");
+    // main advances by a commit that changes no file and no changelog line: the release commit
+    // Orchid would make now has the same tree as the PR's, on a different parent.
+    git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
+    git(w.repo, "push", "-q", "origin", "main");
+    const head = git(w.repo, "rev-parse", "HEAD");
+    w.ci.set(head, "success");
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${tip.slice(0, 7)}, is built on an older main (${old.slice(0, 7)}); main has moved on to ${head.slice(0, 7)} since. Close the PR and delete the branch, then rerun.`);
+    expect(res.err).not.toContain("didn't make");
+    expect(pendingReleases(w.ledger())).toEqual([]);
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toBe(tip);
+  });
+
+  it("refuses a takeover of a release commit with two parents, even with the right tree (#195)", async () => {
+    const w = world();
+    const head = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    git(w.repo, "fetch", "-q", "origin", "release/v0.1.0");
+    const side = git(w.repo, "commit-tree", `${head}^{tree}`, "-p", head, "-m", "side");
+    const merged = git(w.repo, "commit-tree", `${tip}^{tree}`, "-p", head, "-p", side, "-m", "release: v0.1.0");
+    git(w.repo, "push", "-q", "-f", "origin", `${merged}:refs/heads/release/v0.1.0`);
+    w.pulls.prs[0]!.headSha = merged;
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`PR #100 from release/v0.1.0 can't be taken over: its head, ${merged.slice(0, 7)}, is a commit with 2 parents; the release commit Orchid makes has one, main at ${head.slice(0, 7)}.`);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+  });
+
+  it("refuses to reuse a PR-less release branch built on an older main, and says to delete it (#195)", async () => {
+    const w = world();
+    const old = git(w.repo, "rev-parse", "HEAD");
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // The run pushed the branch and stopped before opening the PR.
+    w.pulls.prs.length = 0;
+    git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
+    git(w.repo, "push", "-q", "origin", "main");
+    w.ci.set(git(w.repo, "rev-parse", "HEAD"), "success");
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`origin already has a branch release/v0.1.0 with no PR, and Orchid won't reuse it: the branch's head, `);
+    expect(res.err).toContain(`is built on an older main (${old.slice(0, 7)})`);
+    expect(res.err).toContain("Delete the branch on the forge, then rerun.");
+    expect(w.pulls.prs).toHaveLength(0);
+  });
+
+  it("when the release branch can't be fetched, says to rerun once the remote is reachable, not to delete anything (#195)", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // The PR's head can't be fetched: its branch is gone from the remote for now.
+    git(w.remote, "update-ref", "-d", "refs/heads/release/v0.1.0");
+    w.pulls.prs[0]!.headSha = "0123456789abcdef0123456789abcdef01234567";
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("Orchid could not fetch release/v0.1.0 from origin to compare PR #100's head, 0123456, with the release commit it would make. Rerun once origin is reachable.");
+    expect(res.err).not.toMatch(/delete the branch|Close the PR|0 parents/i);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+  });
+
+  it("when the branch was fetched but the PR's head can't be read, says it could not read it and to rerun, not to delete anything (#195)", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    expect(git(w.remote, "rev-parse", "refs/heads/release/v0.1.0")).toMatch(/^[0-9a-f]{40}$/);
+    // The forge reports a head the fetched branch does not hold (the branch moved after the PR was read).
+    const ghost = "fedcba9876543210fedcba9876543210fedcba98";
+    const find = w.pulls.find.bind(w.pulls);
+    w.pulls.find = async (branch) => {
+      const pr = await find(branch);
+      return pr ? { ...pr, headSha: ghost } : pr;
+    };
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("Orchid fetched release/v0.1.0 from origin but could not read PR #100's head, fedcba9, to compare it with the release commit it would make.");
+    expect(res.err).not.toMatch(/could not fetch|delete the branch|Close the PR|0 parents/i);
+    expect(pendingReleases(w.ledger())).toEqual([]);
+  });
+
+  it("when a PR-less release branch was fetched but its head is no commit Orchid can read, says it could not read it and to rerun, not to delete anything (#195)", async () => {
+    const w = world();
+    await w.orchid("release");
+    w.ledger().setSetting("release.pending", "[]");
+    // The run pushed the branch and stopped before opening the PR; the branch now names an object that is no commit.
+    w.pulls.prs.length = 0;
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: w.remote, input: "not a commit\n" }).toString().trim();
+    // git update-ref refuses a non-commit on a branch; a broken push or a forge bug can still leave one.
+    writeFileSync(path.join(w.remote, "refs", "heads", "release", "v0.1.0"), `${blob}\n`);
+    expect(git(w.repo, "ls-remote", "origin", "refs/heads/release/v0.1.0")).toContain(blob);
+    const res = await w.orchid("release");
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain(`Orchid fetched release/v0.1.0 from origin but could not read the branch's head, ${blob.slice(0, 7)}, to compare it with the release commit it would make. The branch may have moved since the head was read: rerun to compare again.`);
+    expect(res.err).not.toMatch(/could not fetch|delete the branch|won't reuse it|0 parents/i);
+    expect(w.pulls.prs).toHaveLength(0);
+    expect(pendingReleases(w.ledger())).toEqual([]);
   });
 
   it("after a green merge, tags the release commit on main and pushes only the tag, reported once", async () => {
