@@ -92,7 +92,6 @@ const ALLOWED: Record<string, string> = {
   "forge/pulls.ts conversation": FAKE,
   "forge/pulls.ts reviews": FAKE,
   // In files open pull requests are changing: a cache to move to StampCache there (follow-ups on #324).
-  "git/daemon-git.ts ownerCache": "the owner's global git config per place; already checked against its own file stamp (fileStamp); moves to StampCache with #361, after #359 (#367)",
   "git/daemon-git.ts carried": "Windows: the system git config settings carried into Orchid's git, read once per process; to stamp the system config file (#367, after #359)",
 };
 
