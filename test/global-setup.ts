@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mainRepoRoot } from "../src/git/worktrees.js";
@@ -38,12 +38,57 @@ export function homeOf(env: NodeJS.ProcessEnv): string {
   return (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
 }
 
-/** The project the suite runs in: its main checkout's root, as projectPaths(cwd, {}) finds it. */
+/**
+ * The project the suite runs in: its main checkout's root, as projectPaths(cwd, {}) finds it, from
+ * any linked worktree. Orchid's own lookup (mainRepoRoot) runs git through Orchid's location rules,
+ * and those depend on where `cwd` is and on the environment: the global setup runs under the real
+ * home, where a release tree (a worktree in Orchid's real scratch folder, src/release/tree.ts) is
+ * not one this process pinned, so git there is refused and the lookup found nothing. The tests run
+ * under the sandbox's home, where the same lookup finds the main checkout, so the guard missed the
+ * very ledger the tests reached (#317 class 4). When that lookup fails, git's own files answer.
+ */
 export function mainCheckout(cwd: string): string | undefined {
   try {
     return mainRepoRoot(cwd);
   } catch {
-    return undefined;
+    return checkoutFromGitFiles(cwd);
+  }
+}
+
+/**
+ * The main checkout of the repository holding `cwd`, read from git's files without running git, so
+ * neither the location nor the environment changes the answer: the nearest `.git` folder's parent,
+ * or for a linked worktree's `.git` file, the parent of its `gitdir`'s `commondir`.
+ */
+export function checkoutFromGitFiles(cwd: string): string | undefined {
+  const real = (p: string) => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  for (let dir = real(cwd); ; dir = path.dirname(dir)) {
+    const dotgit = path.join(dir, ".git");
+    try {
+      const st = statSync(dotgit);
+      if (st.isDirectory()) return dir;
+      if (st.isFile()) {
+        const gitdir = /^gitdir:[ \t]*(.+?)[ \t]*\r?$/m.exec(readFileSync(dotgit, "utf8"))?.[1];
+        if (!gitdir) return undefined;
+        const admin = path.resolve(dir, gitdir);
+        let common = admin;
+        try {
+          common = path.resolve(admin, readFileSync(path.join(admin, "commondir"), "utf8").trim());
+        } catch {
+          // No commondir: the git folder is the repository's own.
+        }
+        return path.dirname(real(common));
+      }
+    } catch {
+      // No .git here: look further up.
+    }
+    if (path.dirname(dir) === dir) return undefined;
   }
 }
 
@@ -155,6 +200,10 @@ export function prepare(env: NodeJS.ProcessEnv, fresh = false): string {
   // nesting would add a whole layout to every path, past both limits SANDBOX_PREFIX describes.
   const sandbox = (!fresh && env[SANDBOX_VAR]) || realpathSync.native(mkdtempSync(path.join(realTemp(env), SANDBOX_PREFIX)));
   isolateEnv(env, sandbox);
+  // The project's ledger as the tests themselves find it, under the sandbox's environment: the
+  // guard holds whatever a test would reach, whatever the real environment found (#317 class 4).
+  const project = mainCheckout(process.cwd());
+  if (project) env[PROTECTED_VAR] = JSON.stringify([...new Set([...(JSON.parse(env[PROTECTED_VAR] ?? "[]") as string[]), canonical(path.join(project, ".orchid"))])]);
   return sandbox;
 }
 
