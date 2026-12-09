@@ -137,7 +137,8 @@ describe("snapshots of agents' clones", () => {
     // A new cause is told at once, in the same window.
     failAt("cannot lock ref 'refs/snapshots/x/1'", t0 + 30_000);
     expect(told).toHaveLength(2);
-    expect(told[1]).toContain("cannot lock ref");
+    expect(told[1]).toContain("a git lock was held");
+    expect(told[1]).not.toContain("refs/snapshots");
     // Another place keeps its own window.
     expect(snapshotFailed(ledger, root, path.join(root, "other"), Object.assign(new Error("x"), { stderr: "fatal: unable to write new index file\n" }), t0 + 31_000)).toBeDefined();
     // Past the window the first cause is told again.

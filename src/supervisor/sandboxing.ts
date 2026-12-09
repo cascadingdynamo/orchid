@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
-import { backupDir, backupNow, clonePlaces, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead, type FailureCategory } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import type { OrchidConfig } from "../config.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
@@ -67,6 +67,18 @@ const toldKey = (place: string) => `backup.told:${path.resolve(place)}`;
  * round 7): a failure that comes and goes (a file locked now and then) would otherwise alert on
  * every second command. A new cause is still told at once.
  */
+/** The most causes kept in one place's told map. */
+const TOLD_PER_PLACE = 20;
+
+const CATEGORY_WORDS: Record<FailureCategory, string> = {
+  "index-write": "git could not write its snapshot index",
+  lock: "a git lock was held",
+  "missing-object": "the snapshot store is missing an object",
+  permission: "git was denied access to a file",
+  "gate-refusal": "Orchid's git checks refused the snapshot",
+  other: "git failed for another reason",
+};
+
 export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
 
 /**
@@ -78,11 +90,10 @@ export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
  * Undefined when there is nothing new to tell.
  */
 export function snapshotFailed(ledger: Ledger, root: string, place: string, err: Error, now = Date.now()): string | undefined {
-  // git's own words when git failed (its last line), else the error's first line: not the command line.
-  const said = String((err as { stderr?: unknown }).stderr ?? "").trim().split("\n").at(-1);
-  const cause = (said || (err.message.split("\n")[0] ?? "")).trim().replace(/\.$/, "");
-  // The same cause, whatever commit, count or time it names.
-  const key = cause.replace(/\b[0-9a-f]{7,}\b|\d+/g, "#").slice(0, 500);
+  // A fixed category is both the dedupe key and the alert's words; git's own text (the raw stderr)
+  // goes to the ledger only, where it can be read when someone looks.
+  const category = failureCategory(err);
+  const key = category;
   if (ledger.getSetting(failingKey(place)) === key) return undefined;
   ledger.setSetting(failingKey(place), key);
   let told: Record<string, number> = {};
@@ -94,8 +105,14 @@ export function snapshotFailed(ledger: Ledger, root: string, place: string, err:
   }
   const last = told[key];
   if (typeof last === "number" && now >= last && now - last < SNAPSHOT_ALERT_COOLDOWN_MS) return undefined;
-  const kept = Object.fromEntries(Object.entries(told).filter(([, at]) => typeof at === "number" && now >= at && now - at < SNAPSHOT_ALERT_COOLDOWN_MS));
-  ledger.setSetting(toldKey(place), JSON.stringify({ ...kept, [key]: now }));
+  // Only entries still inside the cooldown are kept, and never more than TOLD_PER_PLACE (the newest).
+  const kept = Object.entries(told)
+    .filter(([, at]) => typeof at === "number" && now >= at && now - at < SNAPSHOT_ALERT_COOLDOWN_MS)
+    .sort((x, y) => y[1] - x[1])
+    .slice(0, TOLD_PER_PLACE - 1);
+  ledger.setSetting(toldKey(place), JSON.stringify({ ...Object.fromEntries(kept), [key]: now }));
+  ledger.logEvent("backup.failure_detail", { place, category, error: String((err as { stderr?: unknown }).stderr ?? "").trim().slice(0, 2000) || err.message.split("\n")[0] }, "hook");
+  const cause = CATEGORY_WORDS[category];
   return (
     `Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
     `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
@@ -118,19 +135,20 @@ export function before(root: string, place: string, config: OrchidConfig, ledger
     const text = snapshotFailed(ledger, root, at, err as Error);
     if (text) tell(text);
   };
+  const onRebuild = (why: string) => ledger.logEvent("backup.index_rebuilt", { place, why }, "hook");
   try {
     // Read fresh for every command: the destructive-command checks judge against it.
     const head = worktreeHead(root, place);
     // One listing of the latest snapshots serves every place in this pass (#193).
     const latest = latestSnapshots(root);
-    const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest });
+    const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
     snapshotWorked(ledger, place);
     // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
     // can delete another's place; what it held a moment before is kept.
     for (const other of clonePlaces(root).values()) {
       if (path.resolve(other) === path.resolve(place)) continue;
       try {
-        snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest });
+        snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest, onRebuild });
         snapshotWorked(ledger, other);
       } catch (err) {
         failed(other, err);
@@ -171,7 +189,7 @@ export function backupTick(ledger: Ledger, root: string, config: OrchidConfig, n
   let n = 0;
   for (const p of places) {
     if (!existsSync(p)) continue;
-    if (backupNow(root, p, { now, maxFileMb: config.backups.maxFileMb })?.stored) n++;
+    if (backupNow(root, p, { now, maxFileMb: config.backups.maxFileMb, onRebuild: (why) => ledger.logEvent("backup.index_rebuilt", { place: p, why }, "supervisor") })?.stored) n++;
   }
   const day = now.toISOString().slice(0, 10);
   if (ledger.getSetting("backups.pruned") !== day) {

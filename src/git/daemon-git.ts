@@ -488,11 +488,14 @@ export function hardened(args: string[], env: NodeJS.ProcessEnv, cwd: string): s
   return [...args.slice(0, at), ...config, sub, ...after, ...rest.slice(sub === "stash" && rest[0] === "show" ? 1 : 0)];
 }
 
+/** git's messages in English whatever the owner's locale: code that matches stderr text (backup's missing-object check) relies on it. */
+const STABLE_MESSAGES = { LC_ALL: "C", LANGUAGE: "" } as const;
+
 /** `exact`: carry no system settings (git that must keep a file's bytes, see systemConfigEnv). */
 function baseEnv(extra: NodeJS.ProcessEnv = {}, exact = false): NodeJS.ProcessEnv {
   const env = { ...process.env, ...extra };
   const safe = safeGitEnv(env, ownerGlobalConfig(env));
-  return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV };
+  return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV, ...STABLE_MESSAGES };
 }
 
 const LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
