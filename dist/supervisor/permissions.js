@@ -1,4 +1,4 @@
-import { linksUnder, linkText, PROCESS_WHY, processPath, standardStream, tryReal } from "../authority/real-path.js";
+import { linksUnder, linkText, PROCESS_WHY, processPath, standardStream, tryReal, within } from "../authority/real-path.js";
 import { handed } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
@@ -373,6 +373,8 @@ function unjudgedOption(name, args, other) {
 }
 /** The most entries a runner's start folders are walked for (handedProblem): past it, they may reach anything. */
 const HANDED_CAP = 20_000;
+/** A walk past HANDED_CAP or a folder linksUnder can't list. */
+const UNWALKED = "\u0000unwalked";
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
 const everythingUnder = (dir) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
 const isDirectory = (p) => {
@@ -592,8 +594,31 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
                         lost(`another command on this line may change ${top} first`);
                         continue;
                     }
-                    const links = linksUnder(top, HANDED_CAP);
-                    if (links === undefined) {
+                    // Round 23: a start folder that is a link is walked where it leads too (find -H, a trailing /, fd follow it).
+                    const real = tryReal(top);
+                    if (real === undefined) {
+                        lost(`${top} is a link Orchid can't follow`);
+                        continue;
+                    }
+                    // The runner's own commands (round 23): one that writes, links, moves or removes under the folder, or
+                    // somewhere Orchid can't place, makes the walk stale before the entries are handed on.
+                    const stale = hands.writes.find((w) => {
+                        if (w.made || w.unplaced || mayExpand(w.source))
+                            return true;
+                        const at = expandWord(dir, expandDirs(w.source));
+                        if (!("paths" in at))
+                            return true;
+                        return at.paths.some((q) => {
+                            const file = path.resolve(dir, globUnescape(q));
+                            return [top, real].some((t) => within(file, t) || within(t, file));
+                        });
+                    });
+                    if (stale !== undefined) {
+                        lost(`the command it runs writes ${stale.text}, which may change ${top} before its files are handed on`);
+                        continue;
+                    }
+                    const links = [...new Set([...(linksUnder(top, HANDED_CAP) ?? [UNWALKED]), ...(real === top ? [] : (linksUnder(real, HANDED_CAP) ?? [UNWALKED]))])];
+                    if (links.includes(UNWALKED)) {
                         lost(`${top} holds more than ${HANDED_CAP} files or a folder Orchid can't list`);
                         continue;
                     }

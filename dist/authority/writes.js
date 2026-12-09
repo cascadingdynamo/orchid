@@ -265,7 +265,7 @@ function findHands(args) {
     const next = args[i];
     if (next !== undefined && (next.made || mayExpand(next.source)))
         return `find's start folder \`${next.text}\` may be any folder`;
-    return { roots: roots.length ? roots : [{ text: ".", source: "." }] };
+    return { roots: roots.length ? roots : [{ text: ".", source: "." }], writes: [] };
 }
 /** Where fd's command list starts: -x/--exec or -X/--exec-batch, alone or last in a bundle (`-HIx`); a word bash may rewrite counts. */
 const fdExecAt = (args) => args.findIndex((a) => a.made || mayExpand(a.source) || /^--exec(-batch)?(=|$)/.test(a.text) || /^-[A-Za-z]*[xX]$/.test(a.text));
@@ -312,12 +312,18 @@ function fdHands(args) {
     if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))
         return "fd's --base-directory or --search-path, which Orchid doesn't read";
     const words = before.filter((a) => !a.text.startsWith("-"));
-    return { roots: [...words, ...(words.length < 2 ? [{ text: ".", source: "." }] : [])] };
+    return { roots: [...words, ...(words.length < 2 ? [{ text: ".", source: "." }] : [])], writes: [] };
 }
 /** THE reading of what a command's runner hands on (HANDS), for the callback. */
 export function handed(program, args) {
     const name = commandName(program);
-    return Object.hasOwn(HANDS, name) ? HANDS[name](args) : undefined;
+    if (!Object.hasOwn(HANDS, name))
+        return undefined;
+    const hands = HANDS[name](args);
+    if (hands === undefined || typeof hands === "string")
+        return hands;
+    const writes = runnerWrites(name, args);
+    return typeof writes === "string" ? writes : { ...hands, writes };
 }
 /**
  * find's expression read once (round 20): the files its print primaries write, and the commands it runs
