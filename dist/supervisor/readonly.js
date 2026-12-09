@@ -91,10 +91,8 @@ function sedCheck(args) {
         scripts.push(parsed.positional[0]);
     if (!scripts.length)
         return SED_ADVICE;
-    return scripts.every((s) => s.split(SED_COMMAND_END).every((part) => SED_COMMAND.test(part))) ? undefined : SED_ADVICE;
+    return scripts.every((s) => s.split(/[;\n]/).every((part) => SED_COMMAND.test(part))) ? undefined : SED_ADVICE;
 }
-/** Where sed ends one command of a script: `;` or a newline (LF only, as sed reads it). */
-const SED_COMMAND_END = /[;\n]/;
 const SORT_ADVICE = "Run sort with its ordering options only (no -o, -T or --compress-program); write files with the Write tool.";
 // No -o/--output (writes), -T/--temporary-directory (writes there), --compress-program (runs one).
 const SORT_OPTIONS = {

@@ -1,26 +1,30 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { roadmapLeaves } from "../ledger/plans.js";
 import { listGoals } from "./goals.js";
 import { findPurpose, getPurpose, PURPOSE_END, setPurpose, withMarkedSection } from "./purpose.js";
-import { readText, rewriteText } from "../text/lines.js";
 export const INTENT_KINDS = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
 const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
 const NOTHING_YET = "Nothing yet";
-export function foundInRepo(root, input = {}) {
+/** The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. */
+export function openSections(root, roadmap = "ROADMAP.md") {
     const headings = [];
-    for (const file of [input.roadmap ?? "ROADMAP.md", "TODO.md"]) {
+    for (const file of [roadmap, "TODO.md"]) {
         const full = path.join(root, file);
         if (!existsSync(full))
             continue;
-        const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
+        const leaves = roadmapLeaves(readFileSync(full, "utf8")).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
         for (const s of leaves)
             headings.push({ file, heading: s.heading.trim() });
     }
-    return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings };
+    return headings;
+}
+export function foundInRepo(root, input = {}) {
+    return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings: openSections(root, input.roadmap) };
 }
 const quoteList = (xs, max = 4) => xs.slice(0, max).map((x) => `"${x}"`).join(", ") + (xs.length > max ? `, and ${xs.length - max} more` : "");
 const cut = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
@@ -101,6 +105,18 @@ export function askIntent(ledger, name, found) {
     }
     return { asked };
 }
+/**
+ * The intent questions whose answer is still to come into the plan: of a kind not applied yet, and
+ * not cancelled. An open one waits for the owner; one the owner answered waits for the next
+ * approvals pass (every minute) to apply it. An answer counts as applyIntent reads it: one that is
+ * not the owner's leaves the question open, and one the owner left blank is never applied, so it is
+ * not awaited (waiting on it would stall the plan for good).
+ */
+export function awaitedIntents(ledger) {
+    return INTENT_KINDS.filter((kind) => !getIntent(ledger, kind))
+        .map((kind) => latest(ledger, kind))
+        .filter((q) => !!q && (!ownerAnswered(q) || !!q.answer?.trim()));
+}
 /** The owner's answer of a kind, once applied. */
 export function getIntent(ledger, kind) {
     const raw = ledger.getSetting(KEY(kind));
@@ -136,7 +152,8 @@ export function applyIntent(ledger, roadmapFile, by, now = new Date()) {
         if (kind === "purpose")
             setPurpose(ledger, roadmapFile, text, undefined, who);
         if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-            rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+            const before = existsSync(roadmapFile) ? readFileSync(roadmapFile, "utf8") : "# Roadmap\n";
+            writeFileSync(roadmapFile, withOutOfScope(before, text));
         }
         const answer = { text, question: q.id, at: now.toISOString() };
         ledger.setSetting(KEY(kind), JSON.stringify(answer));

@@ -1,7 +1,6 @@
 import { servesOf } from "../direction/record.js";
 import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
-import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
  * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
@@ -91,9 +90,10 @@ export function recordCantReproduce(ledger, task, why, actor, ownerFiled) {
             agent_id: reproTag(task.id),
             kind: "choose",
             text: `The verifier could not reproduce issue #${task.issue} (${task.title}): ${why}`,
-            options: ["Work on it anyway", "Drop it", "I'll add detail to the issue"],
-            recommend: "I'll add detail to the issue",
-            why: "A fresh agent could not see the problem from the issue, so more detail is the likeliest way to a real fix.",
+            // An outcome Orchid carries out is recommended; adding detail stays the owner's option (#285 F4).
+            options: ["Re-plan from the finding", "Work on it anyway", "Drop it", "I'll add detail to the issue"],
+            recommend: "Re-plan from the finding",
+            why: "The verifier's finding says what it saw; a plan built on it either finds the problem or shows it is already fixed, without waiting on you.",
         });
         ledger.updateTask(task.id, { status: "blocked" });
         return { dropped: false, question: q.id };
@@ -156,7 +156,7 @@ export function parseVerification(text) {
     let section = "";
     let proof = "";
     const points = [];
-    for (const line of text.split(LINE_BREAK)) {
+    for (const line of text.split(/\r?\n/)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             section = h[1].toLowerCase();

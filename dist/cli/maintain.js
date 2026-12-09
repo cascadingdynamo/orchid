@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { actor as callerOf, agentPath } from "../authority/index.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
@@ -8,7 +9,6 @@ import { kindMix, requireKindChange } from "../streams/spike.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation } from "./app.js";
-import { readText } from "../text/lines.js";
 /** `orchid health`, `orchid ratchet`, `orchid task spike`, `orchid sweep` and `orchid standards`. */
 export function registerMaintenanceCommands(program, ctx) {
     const { deps } = ctx;
@@ -168,7 +168,7 @@ export function registerMaintenanceCommands(program, ctx) {
         .command("commit-msg <file>")
         .description("Check one commit message file; call it from a commit-msg hook.")
         .action((file) => {
-        const problem = commitMessageProblem(readText(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file)));
+        const problem = commitMessageProblem(readFileSync(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file), "utf8"));
         if (problem) {
             deps.err(problem);
             ctx.setExit(1);

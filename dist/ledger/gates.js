@@ -13,12 +13,11 @@ import { acknowledge, formatWarning, GATE_FIX, getWarning, raiseWarning, settleW
 import { plannedRegressions } from "../maintenance/health.js";
 import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import { gitState } from "../git/worktrees.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Task gates (design doc, "Task states and gates"). A task moves forward only when the
  * ledger holds the evidence for the move, and the model never writes that evidence itself.
@@ -32,7 +31,7 @@ export function planPath(orchidDir, taskId) {
 export function checkPlan(text) {
     const sections = new Map();
     let current;
-    for (const line of text.split(LINE_BREAK)) {
+    for (const line of text.split(/\r?\n/)) {
         const h = /^#{1,3}\s+(.+?)\s*$/.exec(line);
         if (h) {
             current = h[1].toLowerCase();
@@ -140,12 +139,12 @@ export function checkMove(ctx, task, to, options = {}) {
             }
             // A spike is exploration (#136): its plan needs only a Scope that says what it should teach.
             if (isSpikeTask(ctx.ledger, task.id)) {
-                const missing = checkPlan(readText(file)).missing.filter((m) => !/^(Risk|Test plan|Files)\b/.test(m));
+                const missing = checkPlan(readFileSync(file, "utf8")).missing.filter((m) => !/^(Risk|Test plan|Files)\b/.test(m));
                 if (missing.length)
                     return { ok: false, reason: `The plan for ${task.id} (a spike) is missing: ${missing.join(", ")}. A spike's plan needs only ## Scope: the question it answers and what it should teach.`, gate: "plan" };
                 return { ok: true, patch: { plan_path: file } };
             }
-            const plan = checkPlan(readText(file));
+            const plan = checkPlan(readFileSync(file, "utf8"));
             if (!plan.ok)
                 return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
             const patch = { plan_path: file, risk: plan.risk };
@@ -155,7 +154,7 @@ export function checkMove(ctx, task, to, options = {}) {
                     return { ok: false, reason: `${task.id} is high risk and needs the owner's approval of its plan${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
                 }
             }
-            const text = readText(file);
+            const text = readFileSync(file, "utf8");
             // A planned regression (a refactor that gets worse before it gets better) is approved at planning time.
             if (plannedRegressions(text).length) {
                 const q = latestOwnerDecision(ctx.ledger, regressionTag(task.id));

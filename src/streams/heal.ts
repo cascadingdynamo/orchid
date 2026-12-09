@@ -59,6 +59,12 @@ export function failedAttempts(ledger: Ledger, taskId: string): Agent[] {
 }
 
 /**
+ * A heal card recommends an outcome Orchid can carry out, a re-plan, not "I'll look at it": finding
+ * the cause is the diagnoser's job, and its finding replaces the card (#285 F4).
+ */
+const HEAL_CHOICES = { options: ["Re-plan the task", "Try again", "Drop it", "I'll look at it"], recommend: "Re-plan the task" };
+
+/**
  * An agent stalled or failed. Put its task back at the front of the stream for a fresh agent,
  * or, once the retry budget is spent, block the task and ask the owner.
  */
@@ -75,10 +81,11 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   if (attempts > config.retryBudget) {
     const q = ledger.askQuestion({
       agent_id: `heal:${task.id}`,
+      // The diagnoser's report updates this card (the same subject) instead of adding a second one.
+      subject: `heal:${task.id}`,
       text: `${task.id} (${task.title}) has failed ${attempts} times (latest: ${agent.id} ${why}). It is paused. What next?`,
-      options: ["Try again", "Drop it", "I'll look at it"],
-      recommend: "I'll look at it",
-      why: `It failed ${attempts} times; another try without a change usually fails the same way.`,
+      ...HEAL_CHOICES,
+      why: `It failed ${attempts} times; another try without a change usually fails the same way, so re-plan it (the diagnoser's finding replaces this card when it has one).`,
     });
     ledger.transaction(() => {
       ledger.updateTask(task.id, { status: "blocked" });
@@ -129,10 +136,10 @@ export function checkRepeatedFailure(ledger: Ledger, config: OrchidConfig, run: 
   if (!task || task.status === "blocked") return { escalated: false };
   const q = ledger.askQuestion({
     agent_id: `heal:${task.id}`,
+    subject: `heal:${task.id}`,
     text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
-    options: ["Try again", "Drop it", "I'll look at it"],
-    recommend: "I'll look at it",
-    why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it.`,
+    ...HEAL_CHOICES,
+    why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it; re-plan it (the diagnoser's finding replaces this card when it has one).`,
   });
   ledger.transaction(() => {
     ledger.updateTask(task.id, { status: "blocked" });

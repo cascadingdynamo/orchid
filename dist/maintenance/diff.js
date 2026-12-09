@@ -1,8 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { mergeBase } from "../docs/docs.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 export const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|scala|sh)$/;
 export const TEST_FILE = /(^|\/)(test|tests|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/;
 const git = (cwd, ...args) => {
@@ -15,7 +14,7 @@ const git = (cwd, ...args) => {
 };
 /** A file's lines at a commit, or undefined when it did not exist there. */
 export function fileAt(cwd, rev, file) {
-    return git(cwd, "show", `${rev}:${file}`)?.split(LINE_BREAK);
+    return git(cwd, "show", `${rev}:${file}`)?.split("\n");
 }
 /** Code files the branch added or modified (tests included), with their changed lines. */
 export function branchChanges(cwd, base) {
@@ -23,7 +22,7 @@ export function branchChanges(cwd, base) {
     if (!b)
         return undefined;
     const status = new Map();
-    for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split(GIT_LINE)) {
+    for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split("\n")) {
         const [s, f] = line.split("\t");
         if (s && f && CODE_FILE.test(f))
             status.set(f, s);
@@ -40,7 +39,7 @@ export function branchChanges(cwd, base) {
                 lines.add(start + i);
         }
         const before = s === "M" ? fileAt(cwd, b, file) : undefined;
-        out.push({ file, added: s === "A", lines, text: readText(path.join(cwd, file)).split(LINE_BREAK), before });
+        out.push({ file, added: s === "A", lines, text: readFileSync(path.join(cwd, file), "utf8").split("\n"), before });
     }
     return out;
 }

@@ -1,5 +1,4 @@
 import { execFile, execFileSync } from "node:child_process";
-import { LINE_BREAK } from "../text/lines.js";
 /**
  * Orchid runs on your Claude Code login (your Pro or Max subscription), never on
  * API billing unless you opt in. The Agent SDK starts the same Claude Code CLI as
@@ -131,7 +130,7 @@ export function followLogin(initial, read, ttlMs = LOGIN_TTL_MS, now = Date.now)
 export function findClaude() {
     try {
         const cmd = process.platform === "win32" ? "where" : "which";
-        return execFileSync(cmd, ["claude"], { encoding: "utf8" }).split(LINE_BREAK)[0]?.trim() || undefined;
+        return execFileSync(cmd, ["claude"], { encoding: "utf8" }).split(/\r?\n/)[0]?.trim() || undefined;
     }
     catch {
         return undefined;

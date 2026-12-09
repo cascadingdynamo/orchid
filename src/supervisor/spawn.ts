@@ -1,4 +1,4 @@
-import { idleHolds, idleRefusal } from "../actors/index.js";
+import { workerStartRefusal } from "../actors/index.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { checkMove, enforce } from "../ledger/gates.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -10,7 +10,8 @@ import { activeEditor } from "../streams/next.js";
  * the Agent tool's spawn guard (a subagent, without a supervisor): one gate for both. The reason it
  * may not, or undefined once it may, its task moved to running through the task's gate.
  *
- * Idle starts no worker (fix work still does when the roadmap is done). The agent must be queued.
+ * Idle starts no worker; when the roadmap is done, one whose task is fix work still starts
+ * (workerStartRefusal, the one rule; an unknown agent has no task, so it waits too). The agent must be queued.
  * A stream must be open and has one editor at a time. The task must be ready to work on: planned,
  * dependencies done. A reviewer of a task already past running (verifying or done) leaves it
  * there (#37); `--kind` is self-declared, so on any other task a reviewer passes the gate as an
@@ -19,11 +20,12 @@ import { activeEditor } from "../streams/next.js";
 export function spawnProblem(ctx: { project: Project; config: OrchidConfig }, agentId: string, actor: string, tool = "agent start"): string | undefined {
   const { ledger } = ctx.project;
   const config = ctx.config;
-  if (idleHolds(ledger, true)) {
-    ledger.logEvent("idle.refused", { tool, agent: agentId, via: actor }, actor);
-    return idleRefusal("starting a worker", config.hookCommand);
-  }
   const agent = ledger.getAgent(agentId);
+  const idle = workerStartRefusal(ledger, agent?.task_id, config.hookCommand);
+  if (idle) {
+    ledger.logEvent("idle.refused", { tool, agent: agentId, via: actor }, actor);
+    return idle;
+  }
   if (!agent) {
     ledger.logEvent("guard.denied", { tool, reason: "unknown agent" }, actor);
     return `no agent ${agentId}. Register the worker first with \`${config.hookCommand} agent register --role worker --task <id>\`.`;

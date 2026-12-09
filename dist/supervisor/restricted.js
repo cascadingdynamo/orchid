@@ -7,7 +7,6 @@ import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/w
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
-import { GIT_LINE } from "../text/lines.js";
 /**
  * Commands that execute project code: package scripts, test/build/lint runners, make and the like,
  * interpreters given a file, and any program named by a path. Without the OS sandbox each runs, as
@@ -61,22 +60,13 @@ export function gitRunsPrograms(place) {
         return [`${gitdir} is not a folder, so Orchid cannot tell what git there runs`];
     for (const f of ["config", "config.worktree"]) {
         const text = read(path.join(gitdir, f)) ?? "";
-        // Split as git splits its config: at LF only (a CR before it dropped). A lone CR stays inside
-        // the line, so taking it for a break would put the keys after it in a section git never opened.
         let section = "";
-        let continued = false;
-        for (const raw of text.split(GIT_LINE)) {
-            let line = raw.trim();
+        for (const raw of text.split("\n")) {
+            const line = raw.trim();
             const head = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(.*)")?\s*\]/.exec(line);
-            // After a value ending in a backslash, git reads this line as more of that value; a section
-            // header here is one reading too many to be sure of, so the place is refused.
-            if (continued && line.startsWith("["))
-                found.push(`${path.join(gitdir, f)}: a value continues onto a section line, which Orchid cannot read with certainty`);
-            continued = /\\$/.test(line);
             if (head) {
                 section = head[2] !== undefined ? `${head[1]}.${head[2]}` : head[1];
-                // git takes a key on the section line itself: `[core] fsmonitor = x`.
-                line = line.slice(head[0].length).trim();
+                continue;
             }
             const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(=|$)/.exec(line);
             if (kv && PROGRAM_KEYS.test(`${section}.${kv[1]}=`))

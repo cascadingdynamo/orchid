@@ -1,7 +1,6 @@
 import { agentPlaceOf, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, RECEIVE_PACK, syncMirror } from "../git/daemon-git.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { GIT_LINE } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "./stamp-cache.js";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
@@ -145,7 +144,7 @@ export function latestSnapshots(root, before = Infinity, key) {
     if (!existsSync(backupDir(root)))
         return out;
     const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
-    for (const l of lines ? lines.split(GIT_LINE) : []) {
+    for (const l of lines ? lines.split("\n") : []) {
         const [commit, tree, ref] = l.split(" ");
         const parts = ref.split("/");
         const at = fromStamp(parts.at(-1).replace(/-\d+$/, ""));
@@ -256,7 +255,7 @@ export function pruneBackups(root, retentionDays, now = new Date()) {
         return 0;
     const cutoff = now.getTime() - retentionDays * 86_400_000;
     const out = bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/", "refs/tips/", "refs/undo/"]);
-    const old = (out ? out.split(GIT_LINE) : []).filter((ref) => {
+    const old = (out ? out.split("\n") : []).filter((ref) => {
         const part = ref.startsWith("refs/tips/") || ref.startsWith("refs/undo/") ? ref.split("/")[2] : ref.split("/").pop().replace(/-\d+$/, "");
         const at = fromStamp(part.replace(/-\d+$/, ""));
         return Number.isFinite(at) && at < cutoff;
@@ -288,14 +287,14 @@ export function restoreFiles(root, commit, worktree) {
     const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
     bgit(root, ["read-tree", commit], work);
     bgit(root, ["checkout-index", "-a", "-f"], work);
-    return bgit(root, ["ls-files"], work).split(GIT_LINE).filter(Boolean).length;
+    return bgit(root, ["ls-files"], work).split("\n").filter(Boolean).length;
 }
 /** Saved tips of `ref` (refs/heads/x), oldest first, for restoring a rewritten or deleted branch. */
 export function savedTips(root, ref) {
     if (!existsSync(backupDir(root)))
         return [];
     const out = bgit(root, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/tips/"]);
-    return (out ? out.split(GIT_LINE) : [])
+    return (out ? out.split("\n") : [])
         .map((l) => {
         const [commit, saved] = l.split(" ");
         const parts = saved.split("/");
@@ -334,14 +333,14 @@ export function snapshotKeys(root) {
     }
     catch {
         const out = existsSync(backupDir(root)) ? bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/"]) : "";
-        return [...new Set((out ? out.split(GIT_LINE) : []).map((r) => r.split("/")[2]))];
+        return [...new Set((out ? out.split("\n") : []).map((r) => r.split("/")[2]))];
     }
 }
 /** What a snapshot holds that its HEAD does not: modified (M), deleted (D) and new, never committed (A). */
 export function snapshotChanges(root, commit) {
     // One git: against its parent, or (--root) every file added when it has none.
     const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-status", "--root", commit]);
-    return (out ? out.split(GIT_LINE) : []).map((l) => {
+    return (out ? out.split("\n") : []).map((l) => {
         const [s, p] = l.split("\t");
         return { path: p, status: (s === "D" ? "D" : s === "A" ? "A" : "M") };
     });
@@ -394,12 +393,12 @@ function cloneTips(root, key, place) {
         return {};
     }
     const lines = listRefs(resolveGitDirs(mirror, true), mirror, ["refs/heads"], () => execGit(["--git-dir", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"], { encoding: "utf8" }).trim());
-    return Object.fromEntries((lines ? lines.split(GIT_LINE) : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref.slice(5)}`, sha]));
+    return Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [`refs/places/${key}/${ref.slice(5)}`, sha]));
 }
 /** Every branch and tag tip of the main repository now, and every branch of the agents' clones. */
 export function currentTips(root) {
     const lines = listRefs(resolveGitDirs(root), root, ["refs/heads", "refs/tags"], () => execGit(["-C", root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"], { encoding: "utf8" }).trim());
-    const out = Object.fromEntries((lines ? lines.split(GIT_LINE) : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
+    const out = Object.fromEntries((lines ? lines.split("\n") : []).map((l) => l.split(" ")).map(([sha, ref]) => [ref, sha]));
     for (const [key, place] of clonePlaces(root))
         Object.assign(out, cloneTips(root, key, place));
     return out;

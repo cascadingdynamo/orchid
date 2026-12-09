@@ -2,7 +2,6 @@ import { execGit } from "../git/daemon-git.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
 /**
  * What a change in an area reaches, and what it doesn't (#100). An area of docs/doc-map.json (or
  * `docs.map`) may say `hits`: other areas or paths a change here also affects, each with a reason,
@@ -59,8 +58,8 @@ export function cleanArea(raw) {
 /** The line in `file` where the area is named, for the finding. */
 function areaLine(root, file, name) {
     try {
-        const i = readText(path.join(root, file))
-            .split(LINE_BREAK)
+        const i = readFileSync(path.join(root, file), "utf8")
+            .split("\n")
             .findIndex((l) => l.includes(`"name": "${name}"`) || l.includes(`"name":"${name}"`));
         return i < 0 ? undefined : i + 1;
     }
@@ -87,7 +86,7 @@ export function checkHits(root, config, names) {
     const known = names ?? new Set(mapped.flatMap((m) => cleanArea(m.area)?.name ?? []));
     let tracked = [];
     try {
-        tracked = execGit(["-C", root, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
+        tracked = execGit(["-C", root, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
     }
     catch {
         tracked = [];

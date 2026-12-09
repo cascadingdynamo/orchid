@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { latestFailureFlaky } from "../bugs/bugs.js";
-import { LINE_BREAK } from "../text/lines.js";
 /**
  * Self-healing for stream agents (approved by Marc, 2026-12-04). A stream's state lives in
  * Orchid (branch, worktree, tasks, notes, last runs), so its agent is disposable: when one
@@ -44,6 +43,11 @@ export function failedAttempts(ledger, taskId) {
         .filter((a) => (a.status === "stalled" || a.status === "failed" || a.status === "abandoned") && !NOT_A_FAILURE.test(a.last_summary ?? ""));
 }
 /**
+ * A heal card recommends an outcome Orchid can carry out, a re-plan, not "I'll look at it": finding
+ * the cause is the diagnoser's job, and its finding replaces the card (#285 F4).
+ */
+const HEAL_CHOICES = { options: ["Re-plan the task", "Try again", "Drop it", "I'll look at it"], recommend: "Re-plan the task" };
+/**
  * An agent stalled or failed. Put its task back at the front of the stream for a fresh agent,
  * or, once the retry budget is spent, block the task and ask the owner.
  */
@@ -61,10 +65,11 @@ export function healAfterFailure(ledger, config, agent, why) {
     if (attempts > config.retryBudget) {
         const q = ledger.askQuestion({
             agent_id: `heal:${task.id}`,
+            // The diagnoser's report updates this card (the same subject) instead of adding a second one.
+            subject: `heal:${task.id}`,
             text: `${task.id} (${task.title}) has failed ${attempts} times (latest: ${agent.id} ${why}). It is paused. What next?`,
-            options: ["Try again", "Drop it", "I'll look at it"],
-            recommend: "I'll look at it",
-            why: `It failed ${attempts} times; another try without a change usually fails the same way.`,
+            ...HEAL_CHOICES,
+            why: `It failed ${attempts} times; another try without a change usually fails the same way, so re-plan it (the diagnoser's finding replaces this card when it has one).`,
         });
         ledger.transaction(() => {
             ledger.updateTask(task.id, { status: "blocked" });
@@ -86,7 +91,7 @@ export function healAfterFailure(ledger, config, agent, why) {
  */
 export function failureSignature(log) {
     const tail = log
-        .split(LINE_BREAK)
+        .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean)
         .slice(-30)
@@ -117,10 +122,10 @@ export function checkRepeatedFailure(ledger, config, run) {
         return { escalated: false };
     const q = ledger.askQuestion({
         agent_id: `heal:${task.id}`,
+        subject: `heal:${task.id}`,
         text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
-        options: ["Try again", "Drop it", "I'll look at it"],
-        recommend: "I'll look at it",
-        why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it.`,
+        ...HEAL_CHOICES,
+        why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it; re-plan it (the diagnoser's finding replaces this card when it has one).`,
     });
     ledger.transaction(() => {
         ledger.updateTask(task.id, { status: "blocked" });

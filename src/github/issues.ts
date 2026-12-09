@@ -1,4 +1,5 @@
 import { execRunner, type CliRunner } from "../forge/cli.js";
+import { laneFor } from "../streams/lane.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
@@ -436,7 +437,8 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
     if (ledger.getSetting(`github.labels:${issue.number}`) !== labels) ledger.setSetting(`github.labels:${issue.number}`, labels);
     if (!task) {
       if (issue.state === "closed") continue;
-      task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane, severity, milestone: issue.milestone ?? undefined });
+      // A lane:<x> label decides; else an issue labelled bug, or titled as one, is fix work (#241).
+      task = ledger.addTask({ id, title: issue.title, status: "inbox", issue: issue.number, lane: laneFor({ lane, labels: issue.labels, wording: [issue.title] }), severity, milestone: issue.milestone ?? undefined });
       const priority = priorityLabel(issue.labels);
       if (priority !== undefined) task = ledger.updateTask(task.id, { priority });
       result.added.push(id);

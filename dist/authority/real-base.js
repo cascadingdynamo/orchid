@@ -1,7 +1,6 @@
 import { forgeNamingProblem } from "../forge/forge.js";
 import { execGit } from "../git/daemon-git.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 export const baseNames = (config) => ({ base: baseOf(config), remote: remoteOf(config) });
 const VERIFIED = "base.verified";
 const PROBLEM = "base.problem";
@@ -25,7 +24,7 @@ export async function realBase(root, config, pulls) {
         sha = await pulls.branchHead(base);
     }
     catch (err) {
-        return { problem: `Orchid can't read where ${base} really is: asking the forge failed (${String(err.message ?? err).split(LINE_BREAK)[0]}).` };
+        return { problem: `Orchid can't read where ${base} really is: asking the forge failed (${String(err.message ?? err).split("\n")[0]}).` };
     }
     if (!sha || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha))
         return { problem: `Orchid can't read where ${base} really is: the forge has no branch ${base} in ${config.github?.repo ?? "the repository"}.` };
@@ -50,7 +49,7 @@ export function haveCommit(root, names, sha) {
 const refCommit = (root, ref) => git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
 /** One line per commit in `from..to`, newest first, at most `max`. */
 function commitsBetween(root, from, to, max = 5) {
-    const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_LINE).filter(Boolean);
+    const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split("\n").filter(Boolean);
     return lines.length > max ? [...lines.slice(0, max), "..."] : lines;
 }
 /**

@@ -3,7 +3,8 @@ import { loadConfig, type OrchidConfig } from "./config.js";
 import type { RunningProject } from "./daemon.js";
 import type { JobQueue, JobRow } from "./jobs/queue.js";
 import type { Ledger, Question } from "./ledger/ledger.js";
-import { questionTaskId } from "./ledger/questions.js";
+import { questionTaskId, tasksWithOpenQuestion } from "./ledger/questions.js";
+import { prRequired } from "./streams/merge.js";
 import { accountFromEnv } from "./streams/account.js";
 import { BOARD_STAGES, STAGE_LABELS, buildBoard, type BoardCard, type BoardRow } from "./streams/board.js";
 import { awaitingMerge } from "./streams/next.js";
@@ -144,6 +145,8 @@ export interface SupervisorLike {
 
 export interface ViewSource {
   name: string;
+  /** The project's main checkout: whether streams land through PRs Orchid merges itself (prRequired). */
+  root?: string;
   ledger: Ledger;
   config: OrchidConfig;
   supervisor?: SupervisorLike;
@@ -181,12 +184,16 @@ export function waitingRows(src: ViewSource, now: number): WaitingRow[] {
     const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
     rows.push({ key: `q:${q.id}`, kind: "question", critical: task?.severity === "critical", title: oneLine(q.text), from, minutes: minutesSince(q.created_at, now), command: questionCommand(q) });
   }
-  for (const s of ledger.listStreams()) {
+  // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
+  const landsItself = src.root !== undefined && prRequired(src.root, src.config).on;
+  for (const s of landsItself ? [] : ledger.listStreams()) {
     if (!awaitingMerge(ledger, s)) continue;
     rows.push({ key: `merge:${s.id}`, kind: "question", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, minutes: minutesSince(s.updated_at, now), command: `orchid stream merge ${arg(s.id)}` });
   }
+  // A blocked task with its own open question is listed once, as that question.
+  const asked = tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id);
   for (const t of ledger.listTasks()) {
-    if (t.status !== "blocked") continue;
+    if (t.status !== "blocked" || asked.has(t.id)) continue;
     rows.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", minutes: minutesSince(t.updated_at, now), command: `orchid task show ${arg(t.id)}` });
   }
   // Critical first, then the longest wait.
@@ -263,7 +270,7 @@ export function queueLine(jobs: JobRow[]): string {
 /** Everything the page shows, for every project this process runs. */
 export function buildView(projects: RunningProject[], jobs?: Pick<JobQueue, "list">, now = Date.now(), login?: LoginKind): DashboardView {
   const views = projects.map((p) =>
-    projectView({ name: p.entry.name, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now),
+    projectView({ name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now),
   );
   const waitingCount = views.reduce((n, v) => n + v.waiting.length, 0);
   const name = views.length === 1 ? views[0]!.name : "orchid";

@@ -1,7 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { archiveBranch } from "../git/branches.js";
 import { ConfirmInDiscord, requireOwner } from "../authority/owner-only.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Spikes (#136): short exploration tasks whose code is thrown away. A stream holding a spike task
  * never lands: no push, no PR, no merge, and no record of a merge. This is the one predicate
@@ -50,8 +49,8 @@ export function hasFinding(ledger, task, notesFile) {
     const id = task.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const named = new RegExp(`\\bFinding\\s*(?:\\(${id}\\)|${id})\\s*:\\s*\\S`, "i");
     const plain = /\bFinding\s*:\s*\S/i;
-    return readText(file)
-        .split(LINE_BREAK)
+    return readFileSync(file, "utf8")
+        .split(/\r?\n/)
         .some((l) => named.test(l) || (alone && plain.test(l)));
 }
 /**
