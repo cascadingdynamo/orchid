@@ -13,6 +13,7 @@ import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { sdkOptions } from "../../src/supervisor/sdk.js";
 import { REAL_HOME_VAR } from "../global-setup.js";
 import { git, stubHome, tempDir, tempRepo } from "../helpers.js";
+import { budget } from "../time-budget.js";
 import { CLAUDE_CODE_ONLY, noRealRun, realSandboxMissing, runSandboxed, runtimeConfig, startRuntime, startTwoWorkers, type Runtime } from "../real-sandbox.js";
 
 /**
@@ -191,7 +192,7 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
     vi.unstubAllEnvs();
   });
 
-  it("holds every kernel row's guarantee for a worker, and shows each known gap", { timeout: 120_000 }, async (ctx) => {
+  it("holds every kernel row's guarantee for a worker, and shows each known gap", async (ctx) => {
     const missing = realSandboxMissing();
     if (missing) return noRealRun(ctx, missing);
     const mode = currentMode();
@@ -326,7 +327,7 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       await new Promise((r) => bus.close(r));
       await new Promise((r) => stub.close(r));
     }
-  });
+  }, budget(120_000, "starts two workers and a real sandbox, then waits on the probe's handshake and its network timeouts"));
 
   it("has a probe for every kernel row of guarantees.md, and each row's Tested today line names this file", () => {
     const doc = readFileSync(path.resolve("docs", "guide", "guarantees.md"), "utf8");
