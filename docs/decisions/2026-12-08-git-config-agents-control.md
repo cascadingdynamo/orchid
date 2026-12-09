@@ -251,10 +251,10 @@ in its own, so every snapshot's git (backup.git by GIT_DIR, no work tree but the
 - **An include's `~\` is the home folder on Windows** (`includedFile`). Upstream git expands only
   `~/` and fails on `~\`; listing one file more for the owner's cache can only make Orchid read
   the values again sooner.
-- **`core.worktree` of a discovered repository is not read** by the gate. Run outside the areas,
-  git finds only repositories agents cannot write (the project's own, backup.git): the OS sandbox
-  write-denies their config, and in restricted mode Orchid's checks refuse every write outside an
-  agent's own place. Found from inside an area, git is judged as working there.
+- **`core.worktree` is not read** by the gate when git runs outside the areas, for a repository
+  found or named there: those are repositories agents cannot write (the project's own, backup.git,
+  the mirrors). The OS sandbox write-denies their config, and in restricted mode Orchid's checks
+  refuse every write outside an agent's own place. Found from inside an area, git is judged as working there.
 
 ## Not decided here
 
