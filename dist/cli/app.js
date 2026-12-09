@@ -2212,9 +2212,14 @@ export async function runCli(argv, deps) {
             clean: state.clean ?? undefined,
         });
         noteRunBase(p.ledger, run.id, state.commit, p.paths.root, config);
-        p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
+        // A check git couldn't run is a failed run, never a clean one (#307).
+        const failedRead = result.problem;
+        p.ledger.finishRun(run.id, blocked || failedRead ? 1 : 0, Date.now() - started);
         if (opts.json) {
             json({ ...result, blocked, modes, run: run.id });
+        }
+        else if (failedRead) {
+            deps.err(`Orchid can't check what this branch adds: ${failedRead.why}. ${failedRead.fix}`);
         }
         else {
             if (!result.base)
@@ -2232,7 +2237,7 @@ export async function runCli(argv, deps) {
             if (blocked)
                 deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
         }
-        if (blocked)
+        if (blocked || failedRead)
             taskExit = 1;
     });
     program
