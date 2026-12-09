@@ -279,12 +279,23 @@ describe("the owner's global config is read with its includes, where git works (
     writeFileSync(global, `[include]\n\tpath = ~/mine\n`);
     expect(ownerConfigFiles(env)).toContain(path.join(process.env.HOME!, "mine"));
     // `~user/` is that user's home and `%(prefix)/` git's install folder: Orchid reads them again every time.
-    for (const named of [`~${userInfo().username}/work`, "%(prefix)/etc/gitconfig-work"]) {
+    // A file under the user's home that no host has, so git's own read of it never decides the answer.
+    for (const named of [`~${userInfo().username}/orchid-no-such-include-${process.pid}`, "%(prefix)/etc/gitconfig-work"]) {
       writeFileSync(global, `[include]\n\tpath = ${named}\n`);
       expect(ownerConfigFiles(env), named).toBeUndefined();
       writeFileSync(global, `[includeIf "gitdir:/nowhere/"]\n\tpath = ${named}\n`);
       expect(ownerConfigFiles(env), named).toBeUndefined();
     }
+  });
+
+  it("caches nothing when git cannot read the owner's config, such as an include that names a folder", async () => {
+    const { ownerConfigFiles } = await import("../../src/git/daemon-git.js");
+    const home = tempDir();
+    const global = path.join(home, "gitconfig");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    // git fails on an include that is a folder (as `~runner/work` is on CI hosts): its own read gives no answer.
+    writeFileSync(global, `[include]\n\tpath = ${home.split(path.sep).join("/")}\n`);
+    expect(ownerConfigFiles(env)).toBeUndefined();
   });
 
   it("places `~\\` as a home path on Windows only (PR #283 round 7)", async () => {
