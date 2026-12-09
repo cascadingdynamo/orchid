@@ -72,6 +72,12 @@ export interface OptionTable {
   list?: string[];
   /** Long options that take a value (`--name=v` or `--name v`). */
   longValued: string[];
+  /**
+   * The valued options whose value names a file or folder (round 29), as `-f` and `--file`: every table
+   * says, an empty list when none does. Their values are judged as paths (permissions.ts), and under a
+   * runner run from each found file's folder no valued option is allowed (readonly.ts flagOnlyWord).
+   */
+  files: readonly string[];
   /** Long options whose value is optional and only attached (`--backup=x`). */
   longOptional?: string[];
   /** The other long options, for telling an abbreviation apart. Omitted: only a prefix of a `longValued` name is known. */
@@ -174,6 +180,7 @@ const ZIP_FLAGS = [
 
 /** Info-ZIP 3.0, as `zip -so` lists them. */
 const ZIP: OptionTable = {
+  files: ["-b", "--temp-path", "-lf", "--logfile-path", "-O", "--output-file"],
   valued: ["b", "ds", "lf", "n", "O", "P", "s", "t", "tt", "TT", "UN", "Z"],
   list: ["i", "x"],
   flags: ZIP_FLAGS,
@@ -251,6 +258,7 @@ const GNU_TAR_ALLOWED = [
 
 /** GNU tar 1.35, as `tar --help` lists them. */
 const GNU_TAR: OptionTable = {
+  files: ["-C", "-f", "-F", "-g", "-N", "-T", "-X", "--directory", "--file", "--info-script", "--new-volume-script", "--listed-incremental", "--files-from", "--exclude-from", "--index-file", "--newer", "--after-date", "--newer-mtime", "--group-map", "--owner-map", "--add-file", "--exclude-ignore", "--exclude-ignore-recursive", "--volno-file"],
   valued: ["b", "C", "f", "F", "g", "H", "I", "K", "L", "N", "T", "V", "X"],
   longValued: GNU_TAR_LONG_VALUED,
   longOptional: ["--atime-preserve", "--backup", "--checkpoint", "--occurrence", "--one-top-level", "--totals"],
@@ -280,6 +288,7 @@ const GNU_TAR: OptionTable = {
 
 /** libarchive's bsdtar 3.8, as bsdtar(1) lists them (it takes any prefix that fits one long option). */
 const BSDTAR: OptionTable = {
+  files: ["-C", "-f", "-I", "-T", "-X", "--cd", "--directory", "--exclude-from", "--file", "--files-from", "--newer-mtime-than", "--newer-than", "--older-mtime-than", "--older-than"],
   valued: ["b", "C", "f", "I", "s", "T", "W", "X"],
   longValued: [
     "--block-size", "--cd", "--directory", "--exclude", "--exclude-from", "--file", "--files-from", "--format", "--gid", "--gname", "--include",
@@ -325,6 +334,7 @@ const BSDTAR: OptionTable = {
 
 /** GNU make 4.4. */
 const MAKE: OptionTable = {
+  files: ["-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old", "--new-file", "--assume-new", "--what-if"],
   valued: ["C", "E", "f", "I", "o", "W"],
   optional: ["j", "l", "O"],
   flags: ["b", "B", "d", "e", "h", "i", "k", "L", "m", "n", "p", "q", "r", "R", "s", "S", "t", "v", "w"],
@@ -345,6 +355,7 @@ const MAKE: OptionTable = {
  * copy a link as a link in both.
  */
 const CP: OptionTable = {
+  files: ["-t", "--target-directory"],
   valued: ["S", "t"],
   longValued: ["--sparse", "--suffix", "--target-directory", "--no-preserve"],
   longOptional: ["--backup", "--reflink", "--preserve", "--update", "--context"],
@@ -379,6 +390,7 @@ const CP: OptionTable = {
  * allowlist: which of their options Orchid allows is the permission lists' business.
  */
 const MV: OptionTable = {
+  files: ["-t", "--target-directory"],
   valued: ["S", "t"],
   longValued: ["--suffix", "--target-directory"],
   longOptional: ["--backup", "--update", "--context"],
@@ -387,6 +399,7 @@ const MV: OptionTable = {
   positions: "both",
 };
 const LN: OptionTable = {
+  files: ["-t", "--target-directory"],
   valued: ["S", "t"],
   longValued: ["--suffix", "--target-directory"],
   longOptional: ["--backup"],
@@ -397,6 +410,7 @@ const LN: OptionTable = {
   settings: { links: { by: { "-L": "follow", "--logical": "follow", "-P": "physical", "--physical": "physical" }, none: "physical" } },
 };
 const INSTALL: OptionTable = {
+  files: ["-t", "--target-directory", "--strip-program"],
   valued: ["g", "m", "o", "S", "t"],
   longValued: ["--group", "--mode", "--owner", "--suffix", "--target-directory", "--strip-program"],
   longOptional: ["--backup", "--context"],
@@ -412,6 +426,7 @@ const INSTALL: OptionTable = {
  * first operand. Orchid cannot see which one runs, so `sed` is read both ways (SED_READINGS).
  */
 const GNU_SED: OptionTable = {
+  files: ["-f", "--file"],
   valued: ["e", "f", "l"],
   optional: ["i"],
   flags: ["n", "E", "r", "s", "u", "z", "b"],
@@ -421,6 +436,7 @@ const GNU_SED: OptionTable = {
   abbreviate: true,
 };
 const BSD_SED: OptionTable = {
+  files: ["-f"],
   valued: ["e", "f", "i", "I"],
   flags: ["E", "a", "l", "n", "r", "s", "u", "z"],
   longValued: [],
@@ -461,7 +477,10 @@ const RSYNC_VALUED = [
  * them with getopt_long, which takes any prefix that fits one (round 14: `--rel` is --relative). So
  * they are read as getopt reads them: an abbreviation is the option it may be, which only over-reads.
  */
+/** rsync's valued options that name a file or folder (round 29): where it writes, what it reads lists or rules from. */
+const RSYNC_FILES = ["-T", "--temp-dir", "--backup-dir", "--partial-dir", "--compare-dest", "--copy-dest", "--link-dest", "--exclude-from", "--include-from", "--files-from", "--log-file", "--password-file", "--early-input", "--write-batch", "--read-batch", "--only-write-batch"];
 const RSYNC: OptionTable = {
+  files: RSYNC_FILES,
   valued: ["B", "e", "f", "M", "T", "@"],
   longValued: RSYNC_VALUED,
   long: [
@@ -488,6 +507,7 @@ const RSYNC: OptionTable = {
 
 /** tree 2. */
 const TREE: OptionTable = {
+  files: ["-o", "--infofile", "--gitfile"],
   valued: ["L", "P", "I", "o", "H", "T"],
   longValued: ["--filelimit", "--timefmt", "--sort", "--charset", "--infofile", "--hintro", "--houtro", "--gitfile", "--scheme", "--authority", "--compress"],
   long: [
@@ -510,10 +530,10 @@ const TREE: OptionTable = {
 };
 
 /** Programs whose only options that matter here move them to a folder (src/shell/walk.ts workingDirs). */
-const NPM: OptionTable = { valued: ["C"], longValued: ["--prefix"], abbreviate: true };
-const PNPM: OptionTable = { valued: ["C"], longValued: ["--dir"], abbreviate: true };
-const YARN: OptionTable = { valued: [], longValued: ["--cwd"], abbreviate: true };
-const GO: OptionTable = { valued: ["C"], longValued: [], abbreviate: false };
+const NPM: OptionTable = { valued: ["C"], longValued: ["--prefix"], files: ["-C", "--prefix"], abbreviate: true };
+const PNPM: OptionTable = { valued: ["C"], longValued: ["--dir"], files: ["-C", "--dir"], abbreviate: true };
+const YARN: OptionTable = { valued: [], longValued: ["--cwd"], files: ["--cwd"], abbreviate: true };
+const GO: OptionTable = { valued: ["C"], longValued: [], files: ["-C"], abbreviate: false };
 
 const TABLES: Record<string, OptionTable> = {
   zip: ZIP,

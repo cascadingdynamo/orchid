@@ -709,3 +709,21 @@ runnerDecision reads it. Under `found`, every relative word is refused, as is an
 a relative value: Orchid can't name that folder before the command runs. `{}` itself is allowed, which
 -execdir makes `./name`. Absolute paths are judged as ever. The hook already read -execdir writes this
 way (Written.unplaced).
+
+**A file named inside an option value or a script (round 29).** Round 28 let an option word through
+under -execdir when it held no `/` and no `=`. A file name can hide in a value: `-execdir sed "-eR k"`,
+`-e'1r k'` and `grep -Fxvfk` read the key through a link k in the found folder. At the top of a line,
+with sed allowed, `sed -n "1r <key>" a.md` read the key: the files a sed script names were never judged.
+The class: file names carried inside option values and script text weren't paths. Two parts:
+
+- Under -execdir and -okdir, an option passes only when every table Orchid has of the program (options.ts
+  tables, readonly.ts SPECS) says it takes no value, bundles included (readonly.ts flagOnlyWord).
+  A valued option, attached or not, an abbreviation, `--name=` and a word the tables can't classify are
+  refused. A program with no table allows only `{}`. So `-execdir grep -n x {}` is refused too, and the
+  agent is told to use -exec.
+- Everywhere, each option table declares which valued options carry a file (OptionTable.files and the
+  read-only specs' files: grep -f/--file, sed -f/--file, tar -T/-X/-f, rsync --files-from and others).
+  The callback judges their values as paths (readonly.ts optionFiles). A sed script is read for the files
+  it reads and writes (writes.ts sedScriptFiles, sedReads: `r`, `R`, `w`, `W`, `s///w`), and they are
+  judged as paths too. A script Orchid can't read that may read a file, or one from a file it can't see,
+  is refused.

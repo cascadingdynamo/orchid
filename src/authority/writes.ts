@@ -2,7 +2,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
-import { readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
+import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 
 /**
  * THE ONE TABLE of what a program writes (#226 round 14, #317 class 5): for each program, which words
@@ -393,14 +393,15 @@ export function runnerCommands(program: string, args: Arg[]): { program: string;
  * Whether a word of a command run from each found file's folder (round 28: -execdir, -okdir; FindRun.cwd
  * "found") may name a place relative to that folder, which Orchid can't name before it runs: any word but
  * `{}` itself (which -execdir makes `./name`), an absolute path, the program's bare name (k 0), and an
- * option that holds no path (no `/`, and no relative value after `=`).
+ * option every table of the program says takes no value (readonly.ts flagOnlyWord; round 29).
  */
-export function foundFolderWord(word: Arg, k: number): boolean {
+export function foundFolderWord(program: string, word: Arg, k: number): boolean {
   if (word.text === "{}" && !word.made) return false;
-  if (path.isAbsolute(word.text)) return false;
-  if (k === 0) return word.text.includes("/");
-  if (word.text.startsWith("-")) return word.text.includes("/") || (word.text.includes("=") && !path.isAbsolute(word.text.slice(word.text.indexOf("=") + 1)));
-  return true;
+  if (k === 0) return !path.isAbsolute(word.text) && word.text.includes("/");
+  // An option (round 29): only one every table of the program says takes no value. A file may hide in any
+  // value, attached or not (`sed "-eR k"`, `grep -fk`), named from a folder Orchid can't name.
+  if (word.text.startsWith("-")) return !flagOnlyWord(program, word.text);
+  return !path.isAbsolute(word.text);
 }
 
 /**
@@ -867,6 +868,29 @@ function ddWrites(args: Arg[]): Writes {
  * rewrite) or can't read reliably, holding w, W or e, is refused, unless the script only prints
  * (sedOnlyPrints) or --sandbox (GNU), which refuses w, r and e, is given.
  */
+/**
+ * The files a sed command's script reads (round 29: `r`, `R`), in every reading of its options, for the
+ * callback, which judges each as a path; or why Orchid can't tell (a script from a file, one bash may
+ * rewrite, one it can't read that holds r or R). A script that only prints reads none.
+ */
+export function sedReads(args: Arg[]): string[] | string {
+  const out: string[] = [];
+  for (const read of readings("sed", args)) {
+    const scripts = given(read.options, ["-e", "--expression"]).map(valueArg);
+    const files = given(read.options, ["-f", "--file"]);
+    if (!scripts.length && !files.length && read.operandWords.length) scripts.push(read.operandWords[0]!);
+    if (files.length && !given(read.options, ["--sandbox"]).length) return `sed ${files[0]!.could[0]} reads its script from a file Orchid can't see, and a script may read any file (r, R). Write the script out with -e.`;
+    const unseen = scripts.find((x) => mayExpand(x.source) && !sedRefusesStart(x.source));
+    if (unseen) return `bash may rewrite sed's script \`${unseen.text}\`, so Orchid can't tell which files it reads (r, R). Write the script out in quotes.`;
+    const script = scripts.map((x) => x.text).join("\n");
+    if (sedOnlyPrints(script)) continue;
+    const named = sedScriptFiles(script);
+    if (named === undefined && /[rR]/.test(script)) return "Orchid can't read this sed script reliably, and it may read a file (r, R). Write the script plainly, with the file to read after r on its own line.";
+    out.push(...(named?.reads ?? []));
+  }
+  return out;
+}
+
 function sedWrites(args: Arg[]): Writes {
   const out: Written[] = [];
   for (const read of readings("sed", args)) {
@@ -931,7 +955,16 @@ function sedRefusesStart(source: string): boolean {
  * of its line, `;` included, as in sed.
  */
 export function sedScriptWrites(script: string): string[] | undefined {
+  return sedScriptFiles(script)?.writes;
+}
+
+/**
+ * The files a sed script names (round 29): what it reads (`r`, `R`) and writes (`w`, `W`, `s///w`), each
+ * to the end of its line. Undefined when Orchid can't read the script.
+ */
+export function sedScriptFiles(script: string): { reads: string[]; writes: string[] } | undefined {
   const files: string[] = [];
+  const reads: string[] = [];
   let i = 0;
   const s = script;
   const spaces = () => {
@@ -987,7 +1020,7 @@ export function sedScriptWrites(script: string): string[] | undefined {
   };
   for (;;) {
     while (i < s.length && " \t\n;".includes(s[i]!)) i++;
-    if (i >= s.length) return files;
+    if (i >= s.length) return { reads, writes: files };
     if (s[i] === "#") {
       toLineEnd();
       continue;
@@ -1025,7 +1058,8 @@ export function sedScriptWrites(script: string): string[] | undefined {
         i++;
       }
     } else if ("rR".includes(c)) {
-      toLineEnd();
+      spaces();
+      reads.push(toLineEnd());
     } else if ("wW".includes(c)) {
       spaces();
       files.push(toLineEnd());

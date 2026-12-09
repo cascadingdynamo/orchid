@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
-import { foundFolderWord, handed, runnerCommands, type Written } from "../authority/writes.js";
+import { foundFolderWord, handed, programWrites, runnerCommands, sedReads, type Written } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
@@ -14,7 +14,7 @@ import { statSync } from "node:fs";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { expandAdvice, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses, type Recursion } from "./readonly.js";
+import { expandAdvice, optionFiles, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses, type Recursion } from "./readonly.js";
 import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { rsyncRemote, tarRemote } from "../authority/remote.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
@@ -852,6 +852,15 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
         }
         // A runner's `{}` (round 22): every entry under its start folders, which the command it runs follows.
         handedProblem(name, words, srcs, dynamic, dirs);
+        // Files named inside option values and scripts (round 29): a table's file options (`grep -f k`,
+        // `--file=k`, `-fk`) and the files a sed script reads or writes (`1r k`, `w k`), each judged as a path.
+        for (const f of optionFiles(name, words.slice(1).map((text, k) => ({ text, source: srcs[k + 1]! })))) judgeAll(globEscape(f));
+        if (name === "sed") {
+          const sedArgs = words.slice(1).map((text, k) => ({ text, source: srcs[k + 1]! }));
+          const reads = sedReads(sedArgs);
+          if (typeof reads === "string") found(`${current} (${reads})`, "reach", `\`${current}\`: ${reads}`);
+          else for (const f of [...reads, ...(sedScriptWritesOf(sedArgs) ?? [])]) judgeAll(globEscape(f));
+        }
         if (reach.unjudged) unjudged ??= { what: reach.unjudged, kind: "option" };
         // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
         // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.
@@ -1230,6 +1239,12 @@ function shellWord(source: string): string {
   return out === "" ? "''" : out;
 }
 
+/** The files sed writes, by the one table of writes (writes.ts WRITERS sed): for the callback's path judgment (round 29). */
+function sedScriptWritesOf(args: { text: string; source: string }[]): string[] | undefined {
+  const w = programWrites("sed", args);
+  return typeof w === "string" ? undefined : w.map((x) => x.text);
+}
+
 /**
  * Each command a runner on the line runs (find -exec, fd -x; writes.ts runnerCommands), judged by
  * bashDecision as a line of its own (round 27), from the folder the runner runs in. One the owner would
@@ -1251,7 +1266,7 @@ function runnerDecision(command: string, context: PermissionContext, config: Orc
         else
           for (const run of found) {
             // Run from each found file's folder (round 28: -execdir, -okdir): a relative word names a place Orchid can't judge.
-            const unplaced = run.cwd === "found" ? [{ text: run.program, source: globEscape(run.program) }, ...run.args].find((w, k) => foundFolderWord(w, k))?.text : undefined;
+            const unplaced = run.cwd === "found" ? [{ text: run.program, source: globEscape(run.program) }, ...run.args].find((w, k) => foundFolderWord(run.program, w, k))?.text : undefined;
             if (unplaced !== undefined) why ??= `\`${words[0]}\` runs \`${run.program}\` from each found file's folder, which Orchid can't name before it runs, so \`${unplaced}\` may name any file there or above it. Use -exec instead, or write paths in full (absolute).`;
             runs.push({ text: [run.program, ...run.args.map((a) => shellWord(a.source))].map((w, k) => (k === 0 ? shellWord(globEscape(w)) : w)).join(" "), dir: at.dir });
           }

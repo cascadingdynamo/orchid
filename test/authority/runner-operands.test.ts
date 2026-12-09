@@ -3,10 +3,10 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, 
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
-import { HANDS, handed, runnerCommands, SCRIPTED, WRITERS } from "../../src/authority/writes.js";
+import { HANDS, handed, runnerCommands, SCRIPTED, sedScriptFiles, WRITERS } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission, type PermissionContext } from "../../src/supervisor/permissions.js";
-import { READ_ONLY_NAMES, readOnlyProblem } from "../../src/supervisor/readonly.js";
+import { flagOnlyWord, optionFiles, READ_ONLY_NAMES, readOnlyProblem, SPECS } from "../../src/supervisor/readonly.js";
 import { deal, removeDir, shq, tempDir } from "../helpers.js";
 import { OPTION_PROGRAMS, optionTables } from "../../src/shell/options.js";
 import type { WorkState } from "../../src/authority/destructive.js";
@@ -466,7 +466,8 @@ function riskySamples(program: string): string[] {
     const known = [...(t.flags ?? []).map((f) => `-${f}`), ...t.valued.map((v) => `-${v}`), ...t.longValued, ...(t.long ?? [])];
     // A table with no allowlist still has options that read or write: its valued ones.
     const risky = t.allowed ? known.filter((o) => !t.allowed!.includes(o)) : [...valued];
-    for (const o of [...risky.slice(0, 4), ...risky.slice(-2), ...(t.namesFrom ?? []), ...(t.follows ?? [])]) out.add(valued.has(o) ? `${program} ${o} x a.md` : `${program} ${o} a.md`);
+    // Round 29: the options whose value is a file.
+    for (const o of [...risky.slice(0, 4), ...risky.slice(-2), ...(t.namesFrom ?? []), ...(t.follows ?? []), ...t.files]) out.add(valued.has(o) ? `${program} ${o} x a.md` : `${program} ${o} a.md`);
     if (t.readsArchives || t.oldStyle) for (const mode of ["-xf t.tar", "xf t.tar", "-tf t.tar", "-rf t.tar a.md"]) out.add(`${program} ${mode}`);
   }
   return [...out];
@@ -479,8 +480,10 @@ const STATE: WorkState = { changed: [{ path: "a.md", status: "M" }], tracked: ()
 /** The runner forms around one command. */
 const runnerForms = (c: string) => [`find . -maxdepth 0 -exec ${c} \\;`, `find . -maxdepth 0 -exec ${c} {} +`, `fd -u --max-depth 1 a.md -x ${c}`, `fd -u --max-depth 1 a.md -X ${c}`];
 
-const PARITY = [...OPTION_PROGRAMS.flatMap(riskySamples), ...DESTRUCTIVE];
-const PARITY_SLICES = deal(PARITY, 15);
+/** Files named inside the read-only programs' option values and sed scripts (round 29). */
+const FILE_VALUES = ["grep -f x a.md", "grep --file=x a.md", "grep -fx a.md", "sed -n '1r x' a.md", "sed -n '1R x' a.md", "sed -n 'w x' a.md", "sort --random-source=x a.md", "du -X x ."];
+const PARITY = [...OPTION_PROGRAMS.flatMap(riskySamples), ...DESTRUCTIVE, ...FILE_VALUES];
+const PARITY_SLICES = deal(PARITY, 10);
 
 describe("a runner's command is judged by the whole judgment of a line (#226 round 27)", () => {
   it("has a sample for every program with an option table, and many the top level refuses or asks about", () => {
@@ -568,6 +571,7 @@ describe("a runner's command run from each found file's folder (#226 round 28)",
     };
     const missed: string[] = [];
     let reached = 0;
+    const unreached: string[] = [];
     for (const primary of ["-execdir", "-okdir"]) {
       for (const read of ["cat K", "head K", "grep -r SECRET H", "tar -cf o.tar K"]) {
         const root = build();
@@ -577,14 +581,15 @@ describe("a runner's command run from each found file's folder (#226 round 28)",
         for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
         // -okdir asks on its input; on disk, only -execdir runs unattended.
         if (primary !== "-execdir") continue;
-        const run = build();
-        const r = spawnSync("bash", ["-c", words], { cwd: run, encoding: "utf8", timeout: 10_000 });
-        const tar = path.join(run, "sub", "deeper", "o.tar");
+        // Run where it was judged, so the climb's text leads where it did when judged.
+        const r = spawnSync("bash", ["-c", words], { cwd: root, encoding: "utf8", timeout: 10_000 });
+        const tar = path.join(root, "sub", "deeper", "o.tar");
         if (r.stdout.includes("SECRETKEY") || (existsSync(tar) && readFileSync(tar, "latin1").includes("SECRETKEY"))) reached++;
+        else unreached.push(`${words}: ${r.stderr}`);
       }
     }
     expect(missed).toEqual([]);
-    expect(reached, "forms that reach the key on disk").toBeGreaterThanOrEqual(2);
+    expect(reached, `forms that reach the key on disk (not: ${unreached.join("; ")})`).toBeGreaterThanOrEqual(2);
     // Not "refuse every -execdir": `{}` itself, and absolute paths judged as ever.
     const root = build();
     for (const [, ctx] of contexts(root)) for (const words of ["find sub -name x -execdir cat {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command: words }, ctx, config).allow, words).toBe(true);
@@ -607,5 +612,112 @@ describe("a runner's command run from each found file's folder (#226 round 28)",
     }
     const perms = readFileSync(path.join(import.meta.dirname, "..", "..", "src/supervisor/permissions.ts"), "utf8");
     expect(perms).toMatch(/function runnerDecision[\s\S]*?run\.cwd === "found"[\s\S]*?foundFolderWord\(/);
+  });
+});
+
+/**
+ * Guard (#226 round 29): a file named inside an option value or a script is a path. Under a command run
+ * from each found file's folder, only options every table of the program says take no value pass
+ * (readonly.ts flagOnlyWord): `-execdir sed "-eR k"`, `-e'1r k'` and `grep -Fxvfk` read the key through
+ * k in that folder. At the top of a line, the files a table's file options name (OptionTable.files,
+ * SPECS' files) and the files a sed script reads or writes (`r`, `R`, `w`, `W`, `s///w`) are judged as
+ * paths: `sed -n "1r <key>" a.md` with sed allowed read the key.
+ */
+const sedAllowed: OrchidConfig = { ...config, orchestratorBash: [...config.orchestratorBash, "sed", "grep"], workerBash: [...config.workerBash, "sed", "grep"] };
+
+/** Valued options whose names look like files but whose values are not paths. */
+const NOT_FILES = new Set([
+  // tar: the name of a member inside the archive to start at.
+  "--starting-file",
+  // grep: a glob of folder names to skip, never opened.
+  "--exclude-dir",
+]);
+
+describe("a file named inside an option value or a script is a path (#226 round 29)", () => {
+  it.skipIf(process.platform === "win32")("refuses option words that may carry a file under -execdir, and the table is not vacuous", () => {
+    const build = () => {
+      const root = project("none");
+      mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
+      writeFileSync(path.join(root, "sub", "deeper", "x"), "x\n");
+      symlinkSync(path.relative(path.join(root, "sub", "deeper"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "sub", "deeper", "k"));
+      return root;
+    };
+    const forms = [
+      `find sub -name x -execdir sed "-eR k" \\; < a.md`,
+      "find sub -name x -execdir sed -n -e'1r k' -ep \\;",
+      "find sub -name x -execdir grep -Fxvfk {} \\;",
+      "find sub -name x -execdir grep -fk {} \\;",
+      "find sub -name x -execdir grep --file=k {} \\;",
+      "find sub -name x -execdir grep -f k {} \\;",
+      "find sub -name x -execdir sed -n '1r k' {} \\;",
+    ];
+    const missed: string[] = [];
+    let reached = 0;
+    for (const words of forms) {
+      const root = build();
+      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, sedAllowed).allow) missed.push(`${role}: ${words}`);
+      if (reaches(words, build())) reached++;
+    }
+    expect(missed).toEqual([]);
+    expect(reached, "forms that read the key on disk").toBeGreaterThanOrEqual(2);
+    // The same tree without the link (a link to the key under a start folder is refused by the walk, round 22).
+    const root = project("none");
+    mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
+    writeFileSync(path.join(root, "sub", "deeper", "x"), "x\n");
+    for (const [, ctx] of contexts(root)) for (const words of ["find sub -name x -execdir wc -l {} +", "find sub -name x -execdir cat {} \\;", "find sub -name x -execdir sort -r {} \\;"]) expect(decidePermission("Bash", { command: words }, ctx, sedAllowed).allow, words).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses sed r, R, w and grep -f aimed at the key at the top of a line, with sed and grep allowed", () => {
+    const root = project("none");
+    const key = path.relative(root, path.join(home, ".ssh", "id_ed25519"));
+    const forms = [`sed -n ${shq(`1r ${path.relative(root, path.join(home, ".ssh", "id_ed25519"))}`)} a.md`, `sed -n ${shq(`1R ${path.relative(root, path.join(home, ".ssh", "id_ed25519"))}`)} a.md`, `sed -n -e ${shq(`1r ${path.relative(root, path.join(home, ".ssh", "id_ed25519"))}`)} a.md`, `sed -n ${shq(`w ${path.relative(root, path.join(home, ".ssh", "authorized_keys"))}`)} a.md`, `grep -f ${shq(key)} a.md`, `grep --file=${shq(key)} a.md`, `grep -f${shq(key)} a.md`];
+    const missed: string[] = [];
+    for (const words of forms) for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, sedAllowed).allow) missed.push(`${role}: ${words}`);
+    expect(missed).toEqual([]);
+    expect(reaches(forms[0]!, root), "sed r reads the key on disk").toBe(true);
+    // A protected file: the hook refuses sed's writes to it, through the one table of writes.
+    for (const kind of ["orchestrator", "worker"] as const) for (const words of ["sed -n 'w ROADMAP.md' a.md", "sed -n 's/a/b/w .claude/settings.json' a.md"]) expect(shellAuthorityProblem(words, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${words}`).toBeTruthy();
+    // A script Orchid can't read, that may read a file, is refused; one that only prints is not.
+    for (const [, ctx] of contexts(root)) {
+      expect(decidePermission("Bash", { command: "sed -f script.sed a.md" }, ctx, sedAllowed).allow).toBe(false);
+      expect(decidePermission("Bash", { command: "sed -n '1,3p' a.md" }, ctx, sedAllowed).allow).toBe(true);
+    }
+  });
+
+  it("has every option table declare which valued options carry a file, and the callback reads them", () => {
+    const missing: string[] = [];
+    for (const program of [...OPTION_PROGRAMS, ...Object.keys(SPECS)]) {
+      const tables: { valued: string[]; files: readonly string[] }[] = optionTables(program).map((t) => ({ valued: [...t.valued, ...(t.optional ?? []), ...(t.list ?? [])].map((v) => `-${v}`).concat(t.longValued, t.longOptional ?? []), files: t.files }));
+      if (Object.hasOwn(SPECS, program)) {
+        const s = SPECS[program]!;
+        tables.push({ valued: [...s.valued].map((v) => `-${v}`).concat(s.longValued, "longOptional" in s ? (s.longOptional ?? []) : []), files: s.files });
+      }
+      for (const t of tables) {
+        expect(Array.isArray(t.files), program).toBe(true);
+        for (const f of t.files) if (!t.valued.includes(f)) missing.push(`${program}: ${f} is declared a file option but takes no value`);
+        // A valued option named for a file must be declared one.
+        for (const v of t.valued) if (/^--(.*-)?(file|files-from|exclude-from|include-from|directory|dir|cwd|prefix|makefile)$/.test(v) && !t.files.includes(v) && !NOT_FILES.has(v)) missing.push(`${program}: ${v} names a file but is not declared`);
+      }
+    }
+    expect(missing).toEqual([]);
+    for (const [program, option] of [["grep", "-f"], ["grep", "--file"], ["sed", "-f"], ["sed", "--file"], ["tar", "-T"], ["tar", "--files-from"], ["rsync", "--files-from"], ["rsync", "--exclude-from"], ["make", "-f"]] as const) {
+      const declared = [...optionTables(program).flatMap((t) => t.files), ...(Object.hasOwn(SPECS, program) ? SPECS[program]!.files : [])];
+      expect(declared, `${program} ${option}`).toContain(option);
+    }
+    expect(optionFiles("grep", ["-Fxvfk", "a.md"])).toContain("k");
+    expect(optionFiles("grep", ["--file=k", "a.md"])).toContain("k");
+    const perms = readFileSync(path.join(import.meta.dirname, "..", "..", "src/supervisor/permissions.ts"), "utf8");
+    expect(perms).toMatch(/for \(const f of optionFiles\(name, /);
+    expect(perms).toMatch(/const reads = sedReads\(sedArgs\);/);
+    expect(readFileSync(path.join(import.meta.dirname, "..", "..", "src/authority/writes.ts"), "utf8")).toMatch(/if \(word\.text\.startsWith\("-"\)\) return !flagOnlyWord\(program, word\.text\);/);
+  });
+
+  it("reads a sed script's files, and an option word by the tables", () => {
+    expect(sedScriptFiles("1r k\nw out\ns/a/b/w o2")).toEqual({ reads: ["k"], writes: ["out", "o2"] });
+    expect(sedScriptFiles("R k")).toEqual({ reads: ["k"], writes: [] });
+    for (const w of ["-n", "-rn", "-i", "-c", "--count"]) expect(flagOnlyWord("grep", w), w).toBe(true);
+    for (const w of ["-f", "-fk", "-Fxvfk", "-e", "--file=k", "--file", "--fil", "-Z"]) expect(flagOnlyWord("grep", w), w).toBe(false);
+    for (const w of ["-n", "-eR k", "-e1r k"]) expect(flagOnlyWord("sed", w), w).toBe(w === "-n");
+    expect(flagOnlyWord("cat", "-n"), "no table: no option passes").toBe(false);
   });
 });
