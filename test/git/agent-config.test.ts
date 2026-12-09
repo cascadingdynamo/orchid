@@ -288,13 +288,15 @@ describe("the owner's global config is read with its includes, where git works (
     }
   });
 
-  it("caches nothing when git cannot read the owner's config, such as an include that names a folder", async () => {
+  it("caches nothing when git cannot read the owner's config, and caches an empty one when there is none", async () => {
     const { ownerConfigFiles } = await import("../../src/git/daemon-git.js");
     const home = tempDir();
     const global = path.join(home, "gitconfig");
     const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
-    // git fails on an include that is a folder (as `~runner/work` is on CI hosts): its own read gives no answer.
-    writeFileSync(global, `[include]\n\tpath = ${home.split(path.sep).join("/")}\n`);
+    // No global file at all: an empty config, with the file listed so making it later counts as a change.
+    expect(ownerConfigFiles(env)).toEqual([global]);
+    // A line git cannot parse fails git's own read on every OS: Orchid cannot know what it depends on.
+    writeFileSync(global, `[include\n\tpath = x\n`);
     expect(ownerConfigFiles(env)).toBeUndefined();
   });
 

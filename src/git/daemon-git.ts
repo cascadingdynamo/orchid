@@ -317,10 +317,11 @@ export function ownerConfigFiles(env: NodeJS.ProcessEnv, at?: GlobalAt): string[
   const home = env.HOME ?? env.USERPROFILE ?? "";
   const files = env.GIT_CONFIG_GLOBAL ? [env.GIT_CONFIG_GLOBAL] : [path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"), path.join(home, ".gitconfig")];
   const out = (at ? readOwnerGlobal(["--show-origin", "--list"], env, at) : undefined) ?? readOwnerGlobal(["--show-origin", "--list"], env);
-  // git could not read the config (an include it cannot open, a bad line): Orchid cannot know which files it
-  // depends on, so nothing is cached and the values are read again every time, as for `~user/` (fails closed).
-  if (out === undefined) return undefined;
-  const parts = out.split("\0");
+  // git could not read a config that exists (an include it cannot open, a bad line): Orchid cannot know which
+  // files it depends on, so nothing is cached and the values are read again every time, as for `~user/`
+  // (fails closed). No global file at all is an empty config, cached: making one later changes its stamp.
+  if (out === undefined && files.some((f) => existsSync(f))) return undefined;
+  const parts = (out ?? "").split("\0");
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const origin = parts[i]!.startsWith("file:") ? parts[i]!.slice("file:".length) : undefined;
     if (origin === undefined) continue;
