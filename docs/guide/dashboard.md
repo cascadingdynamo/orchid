@@ -87,7 +87,7 @@ page open, nothing is built.
 Green "Active", or amber "Idle" or "Maintenance" (the Idle Orchid enters when the roadmap is done,
 [Maintenance](actors.md#maintenance-when-the-roadmap-is-done)): click it to switch. With
 [working hours](actors.md#working-hours) set, the last badge of the row under the name gives the
-next change: "Back Mon 09:00" while idle outside them, "Hours end 18:00" while working inside them,
+next change, at a fixed width: "Work starts Mon 09:00" while idle outside them, "Hours end 18:00" while working inside them,
 or "Resumed until Mon 09:00" after you resume outside them. The button keeps one width for every
 state, so nothing beside it moves. Idle finishes what is running and starts
 nothing new, as `/orchid idle` does ([Idle](actors.md#idle)); "Active" ends it, as

@@ -101,7 +101,9 @@ twice. `orchid next` says when.
   `bug:`) is not ready (gate `repro`) until the verifier reproduces it; a feature has nothing to
   reproduce and skips this. The verifier works in a worktree Orchid makes on the default branch
   (`orchid agent register --role worker --kind reviewer --reproduce <id>`) and records
-  `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. If it
+  `orchid task repro <id> --command "..." --output "<what is wrong>" --test "<test>"`. Only that
+  verifier, registered with `--reproduce` for the task, or you may record it (#433): the
+  orchestrator cannot, and an agent that worked on the task cannot. If it
   cannot, `--cant "<why>"`: someone else's issue is labelled `orchid:cant-reproduce`, gets one
   comment, and is not worked; an issue the owner filed is never dropped, it becomes a question.
   An issue whose author Orchid cannot tell, or one Orchid filed itself, is not taken as the

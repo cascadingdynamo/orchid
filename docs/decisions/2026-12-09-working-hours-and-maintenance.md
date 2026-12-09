@@ -39,10 +39,19 @@ Issue #415, with the owner's decisions of 2026-12-09.
   issue or not (`orchid task repro` takes a proof for an issue-less fix). The fix itself starts only
   under `maintenanceWork`: a recorded reproduction, an evidenced bug (`--serves bug:`), or a bug
   or security issue from the forge, whose repro gate still holds work until a verifier reproduces it.
+- **Only a checking agent Orchid registered checks** (#433; bug class: a gate trusts a fact the
+  agent it gates can set). A checking agent is one registered with `--reproduce <task>` or
+  `--verify <task>`: that command makes its worktree and writes a binding no other command sets,
+  and the binding holds while the row keeps that task and worktree (`agent update` refuses to
+  move them). Every worker start site asks `isCheckerFor`, never the agent's own `--kind`, and a
+  test keeps it so. Recording a reproduction, or that something does not reproduce, takes the owner
+  or such a checker for that task; the orchestrator and every other agent are refused. A checker
+  bound to the task does not count as having worked on it; its implementers still do. This also
+  closes the same gap for issue-backed tasks, which predates Maintenance.
 - **Roadmap done is judged through the schedule's Idle.** `checkRoadmapDone` asks `nextWork` with
   `throughHours`, so the schedule's own "wait" cannot hide that the roadmap is done, and
   Maintenance replaces the working-hours Idle on the real path.
-- **The dashboard** shows the next change as the last badge of the health row ("Back Mon 09:00",
+- **The dashboard** shows the next change as the last badge of the health row ("Work starts Mon 09:00",
   "Hours end 18:00", "Resumed until Mon 09:00"), updated on every refresh, read-only pages
   included; the state button carries the reason in its accessible label.
 
