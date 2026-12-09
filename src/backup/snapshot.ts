@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "../fs/stamp-cache.js";
+import { withFileLock } from "../fs/file-lock.js";
 
 /**
  * Snapshots of agents' worktrees, kept where no agent can write (#80). The destructive-command
@@ -127,6 +128,18 @@ export function worktreeHead(root: string, worktree: string): string | undefined
 
 const tipsFile = (root: string) => path.join(backupDir(root), "orchid-tips.json");
 
+/**
+ * backup.git's lock between Orchid's processes (#324): the daemon, each hook process and `orchid
+ * undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under it, with
+ * the refs it describes: a prune that deletes a saved tip and drops its record cannot interleave
+ * with a save that read the record before and writes it back after (the record would come back
+ * naming a ref that is gone, and that tip would not be saved again until its branch moved). The
+ * prune's gc runs under it too, so it never deletes objects a fetch has written and not yet named.
+ */
+function withBackupLock<T>(root: string, fn: () => T): T {
+  return withFileLock(path.join(backupDir(root), "orchid-backup.lock"), fn);
+}
+
 /** Which tip of each ref backup.git holds, and the ref it is saved as (orchid-tips.json). */
 type SavedTips = Record<string, { sha: string; saved: string }>;
 
@@ -146,6 +159,10 @@ function readSavedTips(root: string): SavedTips {
  */
 export function saveTips(root: string, now = new Date()): number {
   ensureBackup(root);
+  return withBackupLock(root, () => saveTipsLocked(root, now));
+}
+
+function saveTipsLocked(root: string, now: Date): number {
   const current = currentTips(root);
   const saved = readSavedTips(root);
   const changed = Object.entries(current).filter(([ref, sha]) => saved[ref]?.sha !== sha);
@@ -433,6 +450,10 @@ export function backupNow(root: string, worktree: string | undefined, options: S
 /** Drop snapshots and saved tips older than the retention, then let git drop what nothing names. */
 export function pruneBackups(root: string, retentionDays: number, now = new Date()): number {
   if (!existsSync(backupDir(root))) return 0;
+  return withBackupLock(root, () => pruneLocked(root, retentionDays, now));
+}
+
+function pruneLocked(root: string, retentionDays: number, now: Date): number {
   const cutoff = now.getTime() - retentionDays * 86_400_000;
   const out = bgit(root, ["for-each-ref", "--format=%(refname)", "refs/snapshots/", "refs/tips/", "refs/undo/"]);
   const old = (out ? out.split(GIT_OUTPUT) : []).filter((ref) => {

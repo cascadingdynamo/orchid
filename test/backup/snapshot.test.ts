@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -277,6 +277,33 @@ exec "${realGit}" "$@"
     expect(savedTips(repo, "refs/heads/main").map((t) => t.commit)).toEqual([tip]);
     // Unchanged since: nothing saved again.
     expect(saveTips(repo, new Date("2026-12-08T00:01:00Z"))).toBe(0);
+  });
+
+  // #324: saveTips (the daemon, each hook process, orchid undo) and pruneBackups (the daemon) each
+  // read, change and write orchid-tips.json; interleaved, a pruned tip's record came back. Both run
+  // under backup.git's lock, held here by another process for a moment.
+  it("saves tips and prunes only under backup.git's lock, waiting for another process that holds it", () => {
+    const repo = tempRepo();
+    saveTips(repo, new Date("2026-11-01T00:00:00Z"));
+    const lock = path.join(backupDir(repo), "orchid-backup.lock");
+    const holdFor = (ms: number) => {
+      spawn(process.execPath, ["-e", `const fs=require("fs");fs.writeFileSync(${JSON.stringify(lock)},process.pid+" "+require("os").hostname()+" other",{flag:"wx"});setTimeout(()=>fs.rmSync(${JSON.stringify(lock)}),${ms})`], { stdio: "ignore" });
+      const until = Date.now() + 10_000;
+      while (!existsSync(lock) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      expect(existsSync(lock)).toBe(true);
+      return Date.now();
+    };
+    git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved");
+    let held = holdFor(400);
+    expect(saveTips(repo, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(Date.now() - held).toBeGreaterThanOrEqual(300);
+    held = holdFor(400);
+    expect(pruneBackups(repo, 14, new Date("2026-12-08T00:00:00Z"))).toBeGreaterThan(0);
+    expect(Date.now() - held).toBeGreaterThanOrEqual(300);
+    expect(existsSync(lock)).toBe(false);
+    // The record names only what backup.git still holds.
+    const record = JSON.parse(readFileSync(path.join(backupDir(repo), "orchid-tips.json"), "utf8")) as Record<string, { saved: string }>;
+    for (const { saved } of Object.values(record)) expect(git(repo, "--git-dir", backupDir(repo), "for-each-ref", saved)).not.toBe("");
   });
 
   // The index is only a stat cache: one naming an object backup.git lost is made again from the
