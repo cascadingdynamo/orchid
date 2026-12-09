@@ -26,21 +26,53 @@ afterAll(() => Object.defineProperty(process, "platform", platform));
 vi.resetModules();
 const { decidePermission } = await import("../../src/supervisor/permissions.js");
 const { DEFAULT_CONFIG } = await import("../../src/config.js");
+const { destructiveCommand } = await import("../../src/authority/destructive.js");
 
 const config = { ...DEFAULT_CONFIG, orchestratorBash: [...DEFAULT_CONFIG.orchestratorBash, "rsync"], workerBash: [...DEFAULT_CONFIG.workerBash, "rsync"] };
 const root = "C:\\proj";
+const { REMOTE_LANDINGS } = await import("./remote-landings.js");
 
 describe("an rsync word naming another host gets the remote reason on Windows (#317 class 4)", () => {
   it("refuses it as remote, or asks in restricted mode, never as a local path", () => {
-    for (const command of ["rsync -a src/ dst/ --include=h:x", "rsync -a src/ :x", "rsync -a host:.netrc .", "rsync -a src/ host::mod/"]) {
+    // Each local-path rule once: drive-relative (unplacedInCommand), alternate data stream (pathHitInCommand,
+    // the hook's landing), the restricted place a write must stay in (restrictedTier: host::mod/, the daemon
+    // form, and host:/tmp/x), and a delete (destructiveCommand: --delete into a remote target).
+    for (const command of ["rsync -a src/ dst/ --include=h:x", "rsync -a src/ :x", "rsync -a host:.netrc .", "rsync -a src/ host::mod/", "rsync -a src/ host:/tmp/x", "rsync -a --delete src/ host:x", "rsync -a --delete src/ host::mod/"]) {
       for (const agentId of [undefined, "w1"]) {
         for (const restricted of [false, true]) {
           const d = decidePermission("Bash", { command }, { root, cwd: root, restricted, ...(agentId ? { agentId, worktree: root } : {}) }, config);
           const who = `${agentId ? "worker" : "orchestrator"}${restricted ? " (restricted)" : ""}: ${command}`;
           expect(d.allow, who).toBe(false);
           const reason = (d as { reason: string }).reason;
-          expect(reason, who).toMatch(/another host|agents write only inside their own place/);
-          expect(reason, who).not.toMatch(/drive-relative|alternate data stream|credentials/);
+          // Restricted mode asks the owner about it, with the remote reason; elsewhere it is refused with it.
+          expect(reason, who).toMatch(/another host for host:path, and starts ssh/);
+          expect(Boolean((d as { ask?: unknown }).ask), who).toBe(restricted);
+        }
+      }
+    }
+  });
+
+  it("reads an rsync --delete into another host as no delete here", () => {
+    const state = { changed: [], tracked: () => [], commits: () => [], headPushed: () => false, hasStash: () => false, branch: "feat/w1" };
+    for (const command of ["rsync -a --delete src/ host:x", "rsync -a --delete src/ host::mod/", "rsync -a --delete src/ :x"]) {
+      expect(destructiveCommand(command, { root, cwd: root, base: "main", state, tmp: "C:\\tmp" }), command).toBeUndefined();
+    }
+    // A local target is still judged (here a folder outside the project, which is never deleted into without a question).
+    expect(destructiveCommand("rsync -a --delete src/ D:\\elsewhere", { root, cwd: root, base: "main", state, tmp: "C:\\tmp" })).toBeDefined();
+  });
+
+  // #317 review: what a remote source copies HERE lands as its remote path's last name, judged as one.
+  // C:\proj is not on this disk, so `.` is no folder now and nothing lands in it: the target is written
+  // `./` here (a folder rsync makes); remote-words.test.ts runs `.` on the real disk of every host.
+  it("refuses a remote source that lands on Orchid's state, git's or Claude's files here, in every context", () => {
+    for (const command of REMOTE_LANDINGS.map((c) => c.replace(/ \.$/, " ./"))) {
+      for (const agentId of [undefined, "w1"]) {
+        for (const restricted of [false, true]) {
+          const d = decidePermission("Bash", { command }, { root, cwd: root, restricted, ...(agentId ? { agentId, worktree: root } : {}) }, config);
+          const who = `${agentId ? "worker" : "orchestrator"}${restricted ? " (restricted)" : ""}: ${command}`;
+          expect(d.allow, who).toBe(false);
+          expect((d as { ask?: unknown }).ask, who).toBeUndefined();
+          expect((d as { reason: string }).reason, who).toMatch(/writes \.[\\/]\.(orchid|git|claude)/);
         }
       }
     }

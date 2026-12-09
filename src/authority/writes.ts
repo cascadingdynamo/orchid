@@ -3,6 +3,7 @@ import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
+import { remotePath, remoteWords } from "./remote.js";
 
 /**
  * THE ONE TABLE of what a program writes (#226 round 14, #317 class 5): for each program, which words
@@ -667,6 +668,9 @@ function patchWrites(args: Arg[]): Writes {
 function copyWrites(name: string, args: Arg[]): Writes {
   const out: Written[] = [];
   const rsync = name === "rsync";
+  // A source on another host (`host:.orchid`, `rsync://h/m/.git`) lands here as its remote path's last name (#317 review).
+  const remote = rsync ? remoteWords(name, args) : new Set<string>();
+  const here = (s: Arg): Arg => (remote.has(s.text) ? { text: remotePath(s.text), source: globEscape(remotePath(s.text)) } : s);
   for (const read of readings(name, args)) {
     const writes: Written[] = [];
     // The reader keeps each word as given, so a word Orchid made stays marked.
@@ -683,7 +687,7 @@ function copyWrites(name: string, args: Arg[]): Writes {
     if (!named.length) {
       if (ops.length >= 2) {
         targets = [ops.at(-1)!];
-        sources = ops.slice(0, -1);
+        sources = ops.slice(0, -1).map(here);
       } else if (name === "ln" && ops.length === 1) targets = [{ text: ".", source: "." }];
       else {
         // One operand and no target: cp and mv fail, install -d makes it, rsync lists it. Judged as written either way.

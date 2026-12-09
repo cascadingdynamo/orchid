@@ -8,6 +8,7 @@ import { driveRelative, UNKNOWN, walkCommands, windowsPath } from "../shell/walk
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { localPathWords } from "./remote.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -165,7 +166,10 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
     const word = args[hidden]!;
     return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
   }
+  // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
+  const local = localPathWords(words, sources);
   const del = (w: string, how = name) => {
+    if (!local(w)) return;
     const v = deleteVerdict(resolvePath(dir, w), w, scope, how);
     if (v) out.push(v);
   };

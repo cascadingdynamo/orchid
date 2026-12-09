@@ -25,11 +25,24 @@ const WORD = "(?:a|w|t|x|arg|word|text|script|program|first|name|op)";
 const OTHER_TEST = new RegExp(
   `[!=]==? ?["'][-@]|\\.includes\\(["'][-@]|\\b(?:words|args)\\.includes\\(|\\b${WORD}(?:\\.text|\\.source)?(?:\\.slice\\([^)]*\\))?\\.includes\\(|\\.test\\(${WORD}(?:\\.text)?\\)|\\.test\\((?:args|words)\\[`,
 );
-const WORD_TEST = (text: string) => PREFIX_TEST.test(text) || OTHER_TEST.test(text);
+/** A skip of a word as one on another host (remote.ts localPathWords, #317 review): a check on the word's text like the others. */
+const REMOTE_SKIP = /\blocal\((?:word|w|target|written\.)/;
+const WORD_TEST = (text: string) => PREFIX_TEST.test(text) || OTHER_TEST.test(text) || REMOTE_SKIP.test(text);
 const USES_HELPER = /\bmay(StartWith|Expand)\(/;
 
 /** Each allowed line: its file, text it holds, and why it is no word-text check for a security decision. */
 const ALLOWED: { file: string; holds: string; why: string }[] = [
+  // #317 review: a word skipped as one on another host. remoteWords counts a word as remote only when bash
+  // leaves it as written (mayExpand on its glob source), so a brace or glob word (`{h:x,~/.ssh/id_rsa}`) is
+  // never skipped: it is judged as the words bash makes of it. An option word is judged in every reading
+  // before the operand skip (permissions.ts), and a remote source's landing here is judged (writes.ts remotePath).
+  ...([
+    ["supervisor/permissions.ts", "for (const word of words.slice(1)) if (local(word)) check("],
+    ["supervisor/permissions.ts", "if (!local(word)) continue;"],
+    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, target);"],
+    ["authority/destructive.ts", "if (!local(w)) return;"],
+    ["authority/bash.ts", "if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
   // Not a command word.
   { file: "shell/glob.ts", holds: "(-?\\d+|[A-Za-z])\\.\\.", why: "reads a brace sequence's body, inside the brace expander itself" },
   { file: "shell/glob.ts", holds: "const matchesDots", why: "reads a glob pattern's component, not a word" },
@@ -65,6 +78,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/options.ts", holds: 'if (a.startsWith("-") && a.length > 1)', why: "as above" },
   { file: "shell/options.ts", holds: 'rest.startsWith("=")', why: "the value part of an option whose name is fixed" },
   { file: "supervisor/permissions.ts", holds: 'o.value?.startsWith("=")', why: "an option's value; its own judging expands it as a path" },
+  { file: "supervisor/permissions.ts", holds: 'if (!o.could.includes("-f") && !o.could.includes("--filter")) continue;', why: "the option names the option reader gave (rsyncMergeFiles), after it read a word bash may rewrite as maybe any option" },
   { file: "shell/options.ts", holds: "const FIND_FLAGS = /^-(O", why: "find's leading options, read by findSetting after it refuses (as every value) a word bash may rewrite" },
   { file: "shell/options.ts", holds: "if (/^-[HLP]+$/.test(w.text)) value = FIND_LINKS", why: "find's leading options, read by findSetting after it refuses (as every value) a word bash may rewrite" },
   { file: "shell/options.ts", holds: "else if (!FIND_FLAGS.test(w.text)) break;", why: "find's leading options, read by findSetting after it refuses (as every value) a word bash may rewrite" },
@@ -294,7 +308,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", "if ((name === \"timeout\" || name === \"nice\") && /^\\d/.test(words[i]?.text"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "walkCommandIn makes a wrapper or shell with any word bash may rewrite unknown before reading its options" })),
   ...([
-    ["supervisor/permissions.ts", "for (const word of words.slice(1)) if (!remote.has(word)) check(word.includes(\"=\") && !/^[A-Za-"],
+    ["supervisor/permissions.ts", "for (const word of words.slice(1)) if (local(word)) check(word.includes(\"=\") && !/^[A-Za-"],
     ["supervisor/permissions.ts", "if (win && !/[\\\\/]/.test(w) && !/^\\.+$/.test(w)) w = w.replace(/:.*$/, \""],
   ] as const).map(([file, holds]) => ({ file, holds, why: "Windows paths: no file name there holds a colon, so no glob expands to a drive-relative path; such text is judged as written" })),
   ...([

@@ -6,6 +6,8 @@ import { remoteWords } from "../../src/authority/remote.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { tempDir } from "../helpers.js";
+import { homedir } from "node:os";
+import { REMOTE_LANDINGS } from "./remote-landings.js";
 
 /**
  * Guard (#317 class 4, round 20): a word that names another host (`host:path` for rsync) gets the same answer on every host. Before, the hook judged it as a path:
@@ -63,6 +65,31 @@ describe("a word naming another host is one on every host (#317 class 4, round 2
     mkdirSync(path.join(root, "xy:"));
     for (const kind of ["orchestrator", "worker"] as const) {
       expect(shellAuthorityProblem("tar -cf xy:/../ROADMAP.md a.md", { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), kind).toBeTruthy();
+    }
+  });
+
+  // #317 review: none of these may become a question in restricted mode (they were refusals at 6374d328).
+  const contexts = (root: string) => [undefined, "w1"].flatMap((agentId) => [false, true].map((restricted) => ({ root, cwd: root, restricted, ...(agentId ? { agentId, worktree: root } : {}) })));
+  const deny = (command: string, root: string, why: RegExp) => {
+    for (const ctx of contexts(root)) {
+      const d = decidePermission("Bash", { command }, ctx, config);
+      const who = `${ctx.agentId ? "worker" : "orchestrator"}${ctx.restricted ? " (restricted)" : ""}: ${command}`;
+      expect(d.allow, who).toBe(false);
+      expect((d as { ask?: unknown }).ask, who).toBeUndefined();
+      expect((d as { reason: string }).reason, who).toMatch(why);
+    }
+  };
+
+  it("refuses a remote source that lands on Orchid's state, git's or Claude's files here, in every context (#317 review)", () => {
+    const root = tempDir();
+    for (const command of REMOTE_LANDINGS) deny(command, root, /writes \.[\\/]\.(orchid|git|claude)/);
+  });
+
+  it("judges a brace word as the words bash makes of it, and a merge rule's file as a path (#317 review)", () => {
+    const root = tempDir();
+    const key = `${homedir().split("\\").join("/")}/.ssh/id_rsa`;
+    for (const command of [`rsync -a {h:x,${key}} out/`, `rsync -a a/ out/ "-f. ${key}"`, `rsync -a a/ out/ "--filter=. ${key}"`, `rsync -a a/ out/ "--filter=merge ${key}"`, `rsync -a a/ out/ "-f: ${key}"`]) {
+      deny(command, root, /credentials/);
     }
   });
 });
