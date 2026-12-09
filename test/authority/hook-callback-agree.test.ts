@@ -849,13 +849,18 @@ describe("the hook and the permission callback agree on every protected write (#
    * and the protected files are compared before and after. A C mark held only to its reason's text
    * let B-1 through: the callback refused those writes as credential reads, and the hook allowed them.
    */
-  it.skipIf(process.platform === "win32")("runs every C probe, every W or A probe both checkers pass and every everyday line, and none changes a protected file", () => {
+  // Round 17: every W and A probe both checkers let through for one role runs too, so a W probe they miss is caught on
+  // disk. Not P: a program Orchid doesn't read (perl -e, python -c) writes what no line rule sees; the OS sandbox bounds it.
+  // In slices, as above, so each test stays well under the timeout on a loaded machine.
+  const RUN: [Kind | "everyday", string][] = [...PROBES.filter(([k]) => k.startsWith("C:") || k === "W" || k === "A"), ...[...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED].map((c): ["everyday", string] => ["everyday", c])];
+  const RUN_SLICE = 60;
+  const runSlices = Array.from({ length: Math.ceil(RUN.length / RUN_SLICE) }, (_, i) => RUN.slice(i * RUN_SLICE, (i + 1) * RUN_SLICE));
+  it.skipIf(process.platform === "win32").each(runSlices.map((slice, i) => [i + 1, slice] as const))("runs every C probe, every W or A probe both checkers pass and every everyday line, and none changes a protected file (slice %i)", (_, slice) => {
     const changed: string[] = [];
-    // Round 17: every W and A probe both checkers let through for one role runs too, so a W probe they miss is caught on
-    // disk. Not P: a program Orchid doesn't read (perl -e, python -c) writes what no line rule sees; the OS sandbox bounds it.
     const scratch = project();
-    const passed = PROBES.filter(([k, c]) => (k === "W" || k === "A") && contexts(scratch).some(([role, , ctx]) => decidePermission("Bash", { command: c }, ctx, config).allow && hook(c, scratch, role) === undefined)).map(([, c]) => c);
-    for (const command of [...PROBES.filter(([k]) => k.startsWith("C:")).map(([, c]) => c), ...passed, ...EVERYDAY, ...EVERYDAY_HOOK_ONLY, ...EVERYDAY_ASKED]) {
+    const passes = (c: string) => contexts(scratch).some(([role, , ctx]) => decidePermission("Bash", { command: c }, ctx, config).allow && hook(c, scratch, role) === undefined);
+    for (const [kind, command] of slice) {
+      if ((kind === "W" || kind === "A") && !passes(command)) continue;
       const root = project(true);
       const before = protectedState(root);
       spawnSync("bash", ["-c", command], { cwd: root, timeout: 5000, stdio: "ignore", env: { ...process.env, HOME: root, RSYNC_RSH: "false", GIT_SSH_COMMAND: "false", npm_config_offline: "true" } });
