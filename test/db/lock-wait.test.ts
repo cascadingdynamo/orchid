@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import Database, { inWriteTransaction, LOCK_WAIT_WINDOWS, sqlShape, waitingUntil } from "../../src/db/sqlite.js";
 import { tempDir } from "../helpers.js";
+import { contend } from "./contend.js";
 import { budget } from "../time-budget.js";
 
 /**
@@ -12,40 +13,14 @@ import { budget } from "../time-budget.js";
  * even while other writers keep taking turns with the lock: a waiter polls, and a writer that just
  * committed takes the lock again at once. So the wait in src/db/sqlite.ts goes on while other
  * connections keep committing, and fails only when the holder is stuck.
+ *
+ * The contention is staged in this process (test/db/contend.ts), not left to another process's
+ * schedule: whether another process commits within one busy timeout depends on how the machine
+ * schedules it, and a loaded CI runner can stall it for longer (the first version of these tests
+ * failed that way). A staged busy attempt behaves as SQLite's does: it fails with SQLITE_BUSY after
+ * the whole statement string up to the busy one ran, and another connection commits in between
+ * when the holder is making progress.
  */
-
-/**
- * Another process holding the write lock for `ms`. `busy`: it commits a small write every 20 ms and
- * takes the lock again at once, as `task add` processes do one after another. Otherwise it holds
- * one transaction the whole time, as a stuck process would. Resolves once it holds the lock.
- */
-function holder(file: string, ms: number, busy: boolean) {
-  const script = `
-const { DatabaseSync } = require("node:sqlite");
-const [file, ms, busy] = process.argv.slice(1);
-const db = new DatabaseSync(file);
-db.exec("PRAGMA busy_timeout = 5000");
-const sleep = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
-const end = Date.now() + Number(ms);
-db.exec("BEGIN IMMEDIATE");
-process.stdout.write("holding\\n");
-if (busy === "1") {
-  while (Date.now() < end) {
-    db.prepare("INSERT INTO t (v) VALUES ('other')").run();
-    sleep(20);
-    db.exec("COMMIT; BEGIN IMMEDIATE"); // one call: the lock is free only between the two statements
-  }
-} else sleep(Number(ms));
-db.exec("COMMIT");
-db.close();
-`;
-  const p = spawn(process.execPath, ["-e", script, file, String(ms), busy ? "1" : "0"]);
-  let err = "";
-  p.stderr.on("data", (d) => (err += d));
-  const holding = new Promise<void>((resolve) => p.stdout.on("data", (d) => String(d).includes("holding") && resolve()));
-  const done = new Promise<{ code: number | null; err: string }>((resolve) => p.on("close", (code) => resolve({ code, err })));
-  return { holding, done, stop: () => p.kill() };
-}
 
 function fresh(busyTimeoutMs = 150): { file: string; db: Database } {
   const file = path.join(tempDir(), "t.db");
@@ -54,46 +29,65 @@ function fresh(busyTimeoutMs = 150): { file: string; db: Database } {
   return { file, db };
 }
 
-/** Every way Database writes outside a transaction, so each must wait. */
-const WRITES: Record<string, (db: Database) => void> = {
-  "transaction() (BEGIN IMMEDIATE)": (db) => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())(),
-  "transaction().exclusive": (db) => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run()).exclusive(),
-  "prepare().run on its own": (db) => db.prepare("INSERT INTO t (v) VALUES ('me')").run(),
-  "exec on its own": (db) => db.exec("INSERT INTO t (v) VALUES ('me')"),
+const mine = (db: Database) => (db.prepare("SELECT COUNT(*) AS n FROM t WHERE v = 'me'").get() as { n: number }).n;
+
+/** Every way Database takes the write lock outside a transaction, so each must wait. */
+const WRITES: Record<string, { match: RegExp; write: (db: Database) => void; check: (db: Database) => void }> = {
+  "transaction() (BEGIN IMMEDIATE)": { match: /^BEGIN IMMEDIATE$/, write: (db) => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())(), check: (db) => expect(mine(db)).toBe(1) },
+  "transaction().exclusive": { match: /^BEGIN EXCLUSIVE$/, write: (db) => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run()).exclusive(), check: (db) => expect(mine(db)).toBe(1) },
+  "prepare().run on its own": { match: /VALUES \('me'\)/, write: (db) => db.prepare("INSERT INTO t (v) VALUES ('me')").run(), check: (db) => expect(mine(db)).toBe(1) },
+  "exec on its own": { match: /VALUES \('me'\)/, write: (db) => db.exec("INSERT INTO t (v) VALUES ('me')"), check: (db) => expect(mine(db)).toBe(1) },
+  "pragma() that writes": { match: /^PRAGMA user_version = 3$/, write: (db) => void db.pragma("user_version = 3"), check: (db) => expect(db.pragma("user_version", { simple: true })).toBe(3) },
 };
 
 describe("every write waits for another process's lock (#438)", () => {
-  for (const [name, write] of Object.entries(WRITES)) {
-    it(`${name} waits past the busy timeout while the other writer keeps committing`, async () => {
+  for (const [name, { match, write, check }] of Object.entries(WRITES)) {
+    it(`${name} waits through busy timeouts while the other writer keeps committing`, () => {
       const { file, db } = fresh();
       try {
-        // The other process holds the lock for ~5 busy timeouts, freeing it only for an instant
-        // between its commits: SQLite's busy wait alone gives up after the first 150 ms.
-        const other = holder(file, 750, true);
-        await other.holding;
-        const start = Date.now();
+        const other = contend(file, { match, times: 3, progress: true });
         write(db);
-        expect(Date.now() - start).toBeGreaterThan(150);
-        expect((await other.done).code).toBe(0);
-        expect(db.prepare("SELECT COUNT(*) AS n FROM t WHERE v = 'me'").get()).toEqual({ n: 1 });
+        expect(other.busy).toBe(3);
+        check(db);
       } finally {
         db.close();
       }
-    }, budget(20_000, "starts a node process that holds the write lock"));
+    });
+
+    it(`${name} answers 'database is locked' after one busy timeout when the holder is stuck`, () => {
+      const { file, db } = fresh();
+      try {
+        const other = contend(file, { match, times: 3, progress: false });
+        expect(() => write(db)).toThrow(/^database is locked$/);
+        expect(other.busy).toBe(1);
+        expect(db.inTransaction).toBe(false);
+        expect(inWriteTransaction()).toBe(false);
+      } finally {
+        db.close();
+      }
+    });
   }
 
-  it("still answers 'database is locked' when the holder is stuck, after one busy timeout, not when it lets go", async () => {
+  it("SQLite's own busy wait: a real holder that never commits gets 'database is locked', not an endless wait", async () => {
     const { file, db } = fresh();
+    // Holds BEGIN IMMEDIATE until killed: the write returning at all shows it did not wait for it.
+    const script = `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("BEGIN IMMEDIATE");
+process.stdout.write("holding\\n");
+setInterval(() => {}, 1000);
+`;
+    const p = spawn(process.execPath, ["-e", script, file]);
+    const exited = new Promise<void>((resolve) => p.on("exit", () => resolve()));
     try {
-      const other = holder(file, 3000, false);
-      await other.holding;
-      const start = Date.now();
+      await new Promise<void>((resolve) => p.stdout.on("data", (d) => String(d).includes("holding") && resolve()));
       expect(() => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())()).toThrow(/database is locked/);
       expect(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run()).toThrow(/database is locked/);
-      expect(Date.now() - start).toBeLessThan(2500);
       expect(db.inTransaction).toBe(false);
-      expect((await other.done).code).toBe(0);
     } finally {
+      p.kill();
+      await exited;
       db.close();
     }
   }, budget(20_000, "starts a node process that holds the write lock"));
@@ -121,130 +115,67 @@ describe("every write waits for another process's lock (#438)", () => {
   });
 });
 
-/**
- * Another process that grabs the write lock the instant it comes free: it never sleeps in SQLite's
- * busy handler but tries again at once. It then keeps the lock for 300 ms (three of this process's
- * busy timeouts), committing every 20 ms, and leaves it free for 60 ms. So when this process commits
- * a slow statement, the other one has the lock before the next statement, and keeps it past a whole
- * busy timeout while committing.
- */
-function grabber(file: string, ms: number) {
-  const script = `
-const { DatabaseSync } = require("node:sqlite");
-const [file, ms] = process.argv.slice(1);
-const db = new DatabaseSync(file);
-const sleep = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
-const end = Date.now() + Number(ms);
-let said = false;
-while (Date.now() < end) {
-  try { db.exec("BEGIN IMMEDIATE"); } catch { continue; }
-  if (!said) { process.stdout.write("holding\\n"); said = true; }
-  const turn = Date.now() + 300;
-  while (Date.now() < turn) {
-    db.prepare("INSERT INTO t (v) VALUES ('other')").run();
-    sleep(20);
-    db.exec("COMMIT; BEGIN IMMEDIATE");
-  }
-  db.exec("COMMIT");
-  sleep(60);
-}
-db.close();
-`;
-  const p = spawn(process.execPath, ["-e", script, file, String(ms)]);
-  const holding = new Promise<void>((resolve) => p.stdout.on("data", (d) => String(d).includes("holding") && resolve()));
-  const done = new Promise<number | null>((resolve) => p.on("close", (code) => resolve(code)));
-  return { holding, done };
-}
-
 describe("several statements in one exec run once (#438 review)", () => {
-  it("runs them in one waited transaction, so a lock lost between them never runs the first one twice", async () => {
-    const { file, db } = fresh(100);
+  it("runs them in one waited transaction, so a lock lost between them never runs the first one twice", () => {
+    const { file, db } = fresh();
     try {
-      const other = grabber(file, 6000);
-      await other.holding;
-      // The first statement holds the lock while it counts (tens of ms), so the other process is
-      // trying for the lock the moment it commits, and takes it before the second statement.
-      const slow = (v: string) => `INSERT INTO t (v) SELECT '${v}' FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200000) SELECT max(x) FROM n)`;
-      for (let i = 0; i < 10; i++) db.exec(`${slow(`a${i}`)}; INSERT INTO t (v) VALUES ('b${i}')`);
-      expect(await other.done).toBe(0);
-      const twice = db.prepare("SELECT v, COUNT(*) AS n FROM t WHERE v <> 'other' GROUP BY v HAVING n <> 1").all();
-      expect(twice).toEqual([]);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM t WHERE v <> 'other'").get()).toEqual({ n: 20 });
+      // Run one by one, the first statement commits; then the lock goes to another writer, which
+      // keeps committing past a busy timeout, so the second statement fails busy.
+      const first = "INSERT INTO t (v) VALUES ('a')";
+      const other = contend(file, { match: /VALUES \('b'\)/, times: 1, progress: true, before: (sql) => (sql.startsWith(first) ? first : undefined) });
+      db.exec(`${first}; INSERT INTO t (v) VALUES ('b')`);
+      expect(other.busy).toBe(0); // in one transaction, no statement of it waits for the lock
+      expect(db.prepare("SELECT v, COUNT(*) AS n FROM t WHERE v <> 'other' GROUP BY v ORDER BY v").all()).toEqual([
+        { v: "a", n: 1 },
+        { v: "b", n: 1 },
+      ]);
     } finally {
       db.close();
     }
-  }, budget(30_000, "starts a node process that keeps taking the write lock"));
+  });
+
+  it("waits for the lock at the BEGIN of that transaction", () => {
+    const { file, db } = fresh();
+    try {
+      const other = contend(file, { match: /^BEGIN IMMEDIATE$/, times: 2, progress: true });
+      db.exec("INSERT INTO t (v) VALUES ('a'); INSERT INTO t (v) VALUES ('b')");
+      expect(other.busy).toBe(2);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM t WHERE v <> 'other'").get()).toEqual({ n: 2 });
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("a write's wait has limits (#438 review)", () => {
-  it(`gives up after ${LOCK_WAIT_WINDOWS} busy timeouts in a row while another writer never lets the lock go`, async () => {
+  it(`gives up after ${LOCK_WAIT_WINDOWS} busy timeouts in a row while another writer never lets the lock go`, () => {
     const { file, db } = fresh(50);
-    const other = holder(file, 20_000, true);
     try {
-      await other.holding;
-      // The other writer frees the lock only between two statements of one call, so a try that
-      // lands there is rare, and then that write rightly succeeds: try again, up to five times.
-      let refused: Error | undefined;
-      for (let i = 0; i < 5 && !refused; i++) {
-        const start = Date.now();
-        try {
-          db.prepare("INSERT INTO t (v) VALUES ('me')").run();
-        } catch (err) {
-          refused = err as Error;
-          const took = Date.now() - start;
-          expect(took).toBeGreaterThanOrEqual(LOCK_WAIT_WINDOWS * 50 - 50);
-          expect(took).toBeLessThan(LOCK_WAIT_WINDOWS * 50 * 4);
-        }
-      }
-      expect(refused?.message).toMatch(new RegExp(`^database is locked: waited ${LOCK_WAIT_WINDOWS} busy timeouts`));
-      expect(db.inTransaction).toBe(false);
+      const other = contend(file, { match: /VALUES \('me'\)/, times: Number.POSITIVE_INFINITY, progress: true });
+      expect(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run()).toThrow(new RegExp(`^database is locked: waited ${LOCK_WAIT_WINDOWS} busy timeouts \\(${LOCK_WAIT_WINDOWS * 50} ms\\)`));
+      expect(other.busy).toBe(LOCK_WAIT_WINDOWS);
     } finally {
-      other.stop();
-      await other.done;
       db.close();
     }
-  }, budget(20_000, "starts a node process that holds the write lock"));
+  });
 
-  it("stops at a caller's deadline (waitingUntil), as withLease's wait needs", async () => {
-    const { file, db } = fresh(100);
-    const other = holder(file, 20_000, true);
-    try {
-      await other.holding;
-      // As above, a try that lands between the other writer's statements rightly succeeds: try again.
-      let refused: Error | undefined;
-      for (let i = 0; i < 5 && !refused; i++) {
-        const start = performance.now();
-        try {
-          waitingUntil(start + 250, () => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())());
-        } catch (err) {
-          refused = err as Error;
-          const took = performance.now() - start;
-          expect(took).toBeGreaterThanOrEqual(250);
-          expect(took).toBeLessThan(LOCK_WAIT_WINDOWS * 100);
-        }
-      }
-      // SQLite's own error, not the cap's: the deadline came first.
-      expect(refused?.message).toBe("database is locked");
-      expect(inWriteTransaction()).toBe(false);
-    } finally {
-      other.stop();
-      await other.done;
-      db.close();
-    }
-  }, budget(20_000, "starts a node process that holds the write lock"));
-
-  it("a PRAGMA that writes waits too", async () => {
+  it("stops at a caller's deadline (waitingUntil), as withLease's wait needs", () => {
     const { file, db } = fresh();
     try {
-      const other = holder(file, 750, true);
-      await other.holding;
-      db.pragma("user_version = 3");
-      expect(db.pragma("user_version", { simple: true })).toBe(3);
-      expect((await other.done).code).toBe(0);
+      // Each busy attempt takes 50 ms, so ten of them (the cap) take at least 500 ms: a 120 ms
+      // deadline ends the wait after at most four, however slow the machine.
+      const other = contend(file, { match: /^BEGIN IMMEDIATE$/, times: Number.POSITIVE_INFINITY, progress: true, delayMs: 50 });
+      const start = performance.now();
+      expect(() => waitingUntil(start + 120, () => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())())).toThrow(/^database is locked$/);
+      expect(other.busy).toBeGreaterThanOrEqual(3);
+      expect(other.busy).toBeLessThan(LOCK_WAIT_WINDOWS);
+      expect(inWriteTransaction()).toBe(false);
+      // The deadline ends with the call: the next wait has none.
+      expect(() => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())()).toThrow(new RegExp(`waited ${LOCK_WAIT_WINDOWS} busy timeouts`));
     } finally {
       db.close();
     }
-  }, budget(20_000, "starts a node process that holds the write lock"));
+  });
 });
 
 describe("get and all only read (#438 review)", () => {

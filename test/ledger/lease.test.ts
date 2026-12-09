@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
+import { LOCK_WAIT_WINDOWS } from "../../src/db/sqlite.js";
 import { LEASE_WAIT, withLease } from "../../src/ledger/lease.js";
+import { contend as contendLock } from "../db/contend.js";
 import { NO_SUCH_PID, tempDir, testLedger } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
@@ -227,49 +229,30 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
     },
     budget(60_000, "five child processes start tsx and take the lease 25 times each, with takeovers"),
   );
-  it(
-    "ends its wait at waitMs even while another process keeps the ledger's write lock busy (#438)",
-    async () => {
-      const file = path.join(tempDir(), "orchid.db");
-      const ledger = testLedger(file);
-      // Another process commits an event every 20 ms and takes the lock again at once, for longer
-      // than the lease wait and the ledger's own lock wait (LOCK_WAIT_WINDOWS busy timeouts) together.
-      const script = `
-const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync(process.argv[1]);
-const sleep = (n) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, n);
-db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
-process.stdout.write("holding\\n");
-for (;;) {
-  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('', 'test', 'test', '{}')").run();
-  sleep(20);
-  db.exec("COMMIT; BEGIN IMMEDIATE");
-}
-`;
-      const child = spawn(process.execPath, ["-e", script, file], { stdio: ["ignore", "pipe", "ignore"] });
-      const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  it("ends its wait at waitMs even while another writer keeps the ledger's write lock busy (#438)", () => {
+    const file = path.join(tempDir(), "orchid.db");
+    const ledger = testLedger(file);
+    try {
+      // Another writer keeps committing and never lets the lock go; each busy attempt takes 100 ms.
+      // Without the lease's deadline, one try alone would wait LOCK_WAIT_WINDOWS of them.
+      const other = contendLock(file, {
+        match: /^BEGIN IMMEDIATE$/,
+        times: Number.POSITIVE_INFINITY,
+        progress: true,
+        delayMs: 100,
+        commit: "INSERT INTO events (ts, actor, kind, payload) VALUES ('', 'test', 'test', '{}')",
+      });
+      let err: (Error & { code?: string }) | undefined;
       try {
-        await new Promise<void>((resolve) => child.stdout!.on("data", (d) => String(d).includes("holding") && resolve()));
-        // A try that lands in the instant between the other's COMMIT and BEGIN rightly takes the
-        // lease: then try again.
-        let err: (Error & { code?: string }) | undefined;
-        for (let i = 0; i < 3 && !err; i++) {
-          const start = performance.now();
-          try {
-            withLease(ledger, "backup", () => undefined, { waitMs: 300 });
-          } catch (e) {
-            err = e as Error & { code?: string };
-            // Past waitMs by at most about one of the ledger's 5 s busy timeouts, not ten of them.
-            expect(performance.now() - start).toBeLessThan(12_000);
-          }
-        }
-        expect(err?.code).toBe(LEASE_WAIT);
-      } finally {
-        child.kill();
-        await exited;
-        ledger.close();
+        withLease(ledger, "backup", () => undefined, { waitMs: 300 });
+      } catch (e) {
+        err = e as Error & { code?: string };
       }
-    },
-    budget(60_000, "a child process keeps the ledger's write lock busy past one 5 s busy timeout"),
-  );
+      expect(err?.code).toBe(LEASE_WAIT);
+      expect(other.busy).toBeGreaterThanOrEqual(3);
+      expect(other.busy).toBeLessThan(LOCK_WAIT_WINDOWS);
+    } finally {
+      ledger.close();
+    }
+  });
 });
