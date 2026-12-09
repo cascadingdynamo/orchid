@@ -13,11 +13,29 @@ Agents run as your Unix user. Three layers keep them from doing damage with that
 
 This page says what each layer covers and what none of them cover.
 
+In sandboxed mode, Orchid's command checks are a first filter. They refuse early, with a clear
+reason, and may refuse more than the sandbox would. The sandbox is what stops a command from
+reading your logins or writing outside its place. Only in restricted mode, where there is no
+sandbox, are the checks the boundary. [Guarantees by mode](guarantees.md) lists each promise in
+each mode, what enforces it and its known limits.
+([The decision](../decisions/2026-12-09-os-isolation-is-the-control.md).)
+
 ## The operating system sandbox
 
 Orchid starts every session with Claude Code's sandbox switched on. It uses bubblewrap on Linux
-and Seatbelt on macOS. Subagents run in the same session, so the orchestrator and every worker
-share it.
+and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session of its own
+(`orchid agent start`), with its own sandbox and its own socket to the daemon:
+
+- A worker writes only its own place (its stream's clone, or the checking place Orchid made for
+  it) and its own cache folder, which is also its temp folder. Other workers' clones, the
+  orchestrator's place, the main checkout and `.orchid` are read-only to it.
+- It cannot read other workers' caches and temp folders, or the run folder apart from its own
+  socket, so it reaches neither the shared socket nor another worker's.
+- Every `orchid` call on its socket acts as that worker, whatever the call says it is.
+- The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
+  session starts none.
+
+Without `orchid supervise`, Orchid's workers are subagents of your session and share its sandbox.
 
 The settings are built in `src/authority/sandbox.ts`:
 
@@ -42,8 +60,15 @@ The settings are built in `src/authority/sandbox.ts`:
   - the Claude Code files of the orchestrator's place (.claude/, .mcp.json, CLAUDE.md,
     CLAUDE.local.md), which its session reads. Orchid creates any that are missing, so none can be
     added either;
+  - in a worker's place, the two files Orchid copies there from the main checkout:
+    `.claude/settings.local.json` and `CLAUDE.local.md` (#265). Without a file of yours, Orchid
+    writes an empty one. The project's tracked Claude Code files are the worker's to change;
   - the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`), where the
     dashboard's entry lives, even when `agentSandbox.extraWrite` names it;
+  - Orchid's own folder (`~/.config/orchid`, `$XDG_CONFIG_HOME/orchid`, `%APPDATA%\orchid`, and
+    the folder the running Orchid recorded) and the secrets file, even when
+    `agentSandbox.extraWrite` names a folder above them (`~/.config`). An agent that wrote there
+    could point your `orchid dashboard` commands at a folder it reads;
   - Orchid's machine state (below). It holds the empty folder git takes hooks from on Windows and
     that Orchid runs its own checks in (doctor, the release-tag lookup), so nothing an agent
     leaves there runs as you. Orchid checks that folder before each use and empties it if needed.
@@ -51,29 +76,80 @@ The settings are built in `src/authority/sandbox.ts`:
   - your logins: ssh, gpg, cloud CLIs, gh/glab/tea, git credentials, `.netrc`, `.npmrc`, `.pypirc`,
     keyrings, `pass`, Claude Code's credentials and Orchid's own folder with its secrets and the
     dashboard's link file (`~/.config/orchid`, and `$XDG_CONFIG_HOME/orchid` or
-    `%APPDATA%\orchid` when set);
+    `%APPDATA%\orchid` when set to an absolute path). Where `ORCHID_ENV_FILE` puts the secrets
+    file elsewhere, its folder is refused when the folder is the file's own; in a folder it shares
+    (your home, `/etc`, a folder holding the project or the temp folder) only the file is refused,
+    so the rest stays readable, and
+    `orchid doctor` warns you to give the file a folder of its own (a folder holding anything else, a
+    populated `~/.config` too, is shared). It also warns when the file is inside the worktrees, the
+    temp folder or an `extraWrite` entry, where an agent could rename a folder above it.
+    On Linux a single file is hidden by mounting an empty file over it when the sandbox starts.
+    For a denied path that is not there then, nothing is mounted, so a file made there later is
+    readable in that sandbox (the runtime makes a stand-in only for a missing write-denied path
+    inside a write area). So `orchid supervise` makes the secrets file, empty and private, before
+    every session and command when it is not there yet, and Orchid always saves it in place, so a
+    running sandbox keeps it hidden. Never delete the secrets file while Orchid runs: the next one
+    is a new file, which sandboxes already running can read. To remove a value, run
+    `orchid setup --clear <name>` (such as `ORCHID_GITHUB_TOKEN`), which rewrites it in place. Edit
+    it by hand only with Orchid stopped: many editors save by writing a new file and renaming it
+    over the old one, which the running sandboxes don't mask either. The same limits apply to
+    other denied files and folders made or replaced while a sandbox runs
+    ([#328](https://github.com/cascadingdynamo/orchid/issues/328));
   - `~/.claude` (every session's transcripts and your settings), apart from the shell snapshots
-    Claude Code itself needs;
+    Claude Code itself needs, and, read-only, `~/.claude/skills` and the folders of the plugins the
+    session loads (only inside `plugins/cache`, `plugins/marketplaces` or `plugins/synced`), so
+    skills' bundled scripts run. Plugin data, the plugin lists and every other part stay hidden;
   - Orchid's machine state (`~/.local/state/orchid`, and `$XDG_STATE_HOME/orchid` or
     `%LOCALAPPDATA%\orchid` when set: the job queue, the account database with every project's
     usage and spend, update requests). When `ORCHID_ACCOUNT_DB` or `ORCHID_JOBS_DB` puts a database
-    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too;
+    elsewhere, that file and its SQLite `-wal`, `-shm` and `-journal` files are refused too, and
+    so are `update.json`, `daemon.json` and `update-check.json` in the job queue's folder;
   - the daemon's mirrors of agents' clones, and `.orchid/staging`, where Orchid builds new places;
-  - the folder your other projects sit in (when it is under your home folder);
-  - your `agentSandbox.extraDenyRead` paths.
+  - the folder your other projects sit in, when it is inside your home folder (not home itself),
+    for the orchestrator and every worker alike. It is judged as written and where links lead: a
+    folder of projects reached through a link is judged where it leads, so one that leads out of
+    your home folder isn't hidden. The project, its worktrees and checks areas, and what the
+    session writes (its place, cache and temp folder, your `extraWrite`) stay reachable. This deny
+    is skipped only when something the session writes is that very folder (an `extraWrite` of the
+    folder, or a temp folder that is the folder itself);
+  - your `agentSandbox.extraDenyRead` paths. Don't also list one of them in `extraWrite`: the two
+    conflict. On Linux the write wins and the folder stays readable; on macOS it is written but not
+    read back (not verified on macOS).
 
   Inside the sandbox, a folder whose reads are refused is replaced by an empty throwaway one, so a
-  write there seems to work but never reaches the real folder.
+  write there seems to work but never reaches the real folder. When one of these paths is a
+  symlink, or sits under one (`~/.config/gh` linked into a dotfiles checkout), the folder it leads
+  to is refused as well. When a command fails with "No such
+  file" on a hidden path, the ledger records it (`sandbox.hidden_read`). The path is taken from the
+  error line itself when it names one, so a failure elsewhere is not blamed on a hidden path the
+  command only wrote to. The record says whether the hit is confirmed: the command itself names
+  the path (or a folder above it inside the hidden one), the command failed, and its error line
+  names that path. A path that only appears in what a command printed (a file it showed, a web
+  page, a log) is text the agent does not control, so it is recorded and nothing more. A path in
+  `~/.claude` that the command names gets the agent a note that the file may exist, so a skill's
+  hidden script does not read as "not installed". A confirmed hit in a credential folder is posted
+  to #alerts once per folder, remembered in the ledger across restarts, and says whether the
+  command tried to read or to write there (a redirect or `tee` target is a write). Other hidden
+  paths are only recorded.
 - **Network:**
   - Only the project's package registry is reachable. It is found from the lockfile, for example
-    `registry.npmjs.org` for package-lock.json.
+    `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a
+    project with neither gets no host at all, and `orchid doctor` says so where the sandbox runs.
   - Set allowedDomains under `agentSandbox` to change the list.
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 - **The daemon socket** (`.orchid/run/agent.sock`) is reachable, so `orchid` commands work.
+  - When the project's path is too long for a socket there (about 80 bytes on macOS, 84 on
+    Linux), the socket goes in `orchid-<uid>/<project hash>/` in the daemon's temp folder (or in
+    /tmp), a 0700 folder Orchid makes and checks before each start.
+  - No agent can write those folders, and a session can read only its own socket in them.
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
-    systemd, ssh-agent and X11.
+    systemd, ssh-agent and X11. They stay hidden when the temp folder or an `extraWrite` holds
+    them (`/tmp/.X11-unix`, the ssh-agent's `/tmp/ssh-XXXX`). When the folder can't be hidden
+    because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
+    socket and the session bus are hidden as files instead. Other sockets in such a folder (in
+    `/run/user/<uid>` as an `extraWrite`) are reachable.
 
 ### Git under the sandbox
 
@@ -94,18 +170,29 @@ Orchid makes every clone:
   `<project>-worktrees/<name>`. Agents give only the name; the full path is accepted too.
   A name may not start with `-`. `stream open` and `stream update --worktree` refuse a worktree
   that is, or lies inside, the main checkout, the orchestrator's place or another live stream's
-  place, naming whose it is. A merged or dropped stream's place can be used again.
+  place, naming whose it is. A merged or dropped stream's place can be used again. Both, and
+  any other write of a stream's branch or place, also refuse a place that has another branch
+  checked out than the stream records, or one whose branch git can't read; one rule in
+  `src/ledger/stream-place.ts` judges them all. Git is asked before the ledger's write lock is
+  taken, never under it, so a place that hangs git holds up only the command that asked.
+  While `stream open` makes a place, it holds the place and branch, so a second open of the same
+  place is refused and never removes the first one's clone.
 - Before Orchid makes a place again (a check's clone, the orchestrator's place each session), it
   snapshots the old one. If the snapshot fails, the old place stays as it is.
 - A check's clone is made afresh each time.
 
 Agents commit in their clone. They can fetch from the main repository, which they can read.
 
+#### Orchid's own git in agents' clones
+
 **Orchid's own git never reads a clone's git folder.** An agent can write that folder: its config can
 name a filter, a textconv or an fsmonitor program, and its `.git` can point anywhere. So:
 
 - Every git Orchid runs goes through one function (`src/git/daemon-git.ts`; a test refuses any other
-  way to start git). It runs with replace refs and grafts off (`GIT_NO_REPLACE_OBJECTS=1`,
+  way to start git), and every git process starts in one place (`src/git/process.ts`) with a time
+  budget and SIGKILL at its end. A FIFO an agent puts where git expects HEAD or a config file makes
+  that git fail as timed out, never hang Orchid
+  ([why](../decisions/2026-12-09-every-git-process-is-timed-and-checked.md)). It runs with replace refs and grafts off (`GIT_NO_REPLACE_OBJECTS=1`,
   `GIT_GRAFT_FILE=/dev/null`), so a `git replace --graft` or `.git/info/grafts` cannot make other
   commits look like main's history.
 - Git aimed at an agent's place runs with `GIT_DIR` pinned to a mirror only the daemon writes
@@ -121,6 +208,85 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   the base. This happens before every `orchid` command an agent runs and before each landing pass.
 - Older linked worktrees are read through the admin folder the main repository records. Under the
   sandbox agents cannot commit in them; make streams with `orchid stream open`.
+- Orchid's own scratch worktrees (a revert's branch, a release tree) and scratch copies are made in
+  its state folder (a `scratch` folder there, owner-only), not the temp folder, and git there is pinned the same
+  way: to the admin folder the main repository records, whatever the worktree's `.git` file says by
+  then. Git in a scratch folder Orchid did not pin runs not at all (#239). This holds on native
+  Windows, where nothing keeps an agent out of those folders.
+#### Config an agent could write
+
+- Every git Orchid runs carries overrides for each config key that is one value and runs a program,
+  as `-c` right before the subcommand, where they beat any other `-c` and `GIT_CONFIG_*` entry:
+  hooks, fsmonitor, `ext::`, the pager, editors, askpass, the alternate-refs command, and signing
+  and its programs (kept as the owner's global config sets them, as is `core.sshCommand`). Its
+  diffs, logs, shows and blames run with `--no-ext-diff --no-textconv`. Keys that take a name (filters,
+  diff drivers, `remote.<n>.uploadpack`, `url.<base>.insteadOf`, aliases, credential helpers,
+  includes) cannot be overridden, so they are kept away from every place where they would run
+  (src/git/safe.ts):
+  - git aimed at an agent's place reads Orchid's mirror of it, never the clone's git folder;
+  - with a place as its work tree it runs only subcommands checked to start no git in a nested
+    repository or submodule, whose git folder an agent can write. `--ignore-submodules=all`,
+    `diff.ignoreSubmodules=all` and `submodule.recurse=false` keep most out, but `git add`,
+    `stash` and `describe --dirty` read none of them and start `git status` in every nested
+    repository the index records. So `add` leaves out every such path, and anything not on the
+    checked list (`IN_PLACE` in src/git/safe.ts) is refused there;
+  - a fetch, pull or push whose remote, however it is named (a path, a remote's name, `-c
+    remote.<n>.url`, insteadOf, the remote git picks when none is named), leads into an agents'
+    area is refused unless it goes through the hardened entry below, and every transport to a
+    repository on this machine runs its other side hardened. A push with any `pushInsteadOf`
+    that leads to this machine is refused: git applies it where Orchid cannot ask git for the URL.
+    One judge reads every remote URL (src/git/remote-url.ts): a URL with a control character
+    (CR, LF, tab, NUL, DEL) is refused, since git prints a rewritten URL raw and an LF would split
+    it into two harmless-looking lines; only an ssh, https, http, git or ftp URL counts as another
+    machine, and anything else is treated as this machine and hardened. A transport whose URLs lead
+    both to this machine and to another is refused, as no one invocation can harden both;
+  - git uses only the https, http, ssh, git and file transports (`protocol.allow=never`); a remote
+    helper for another scheme is a program. Allow one you use with `protocol.<scheme>.allow=always`
+    in your global config.
+  Known limit: this is narrower than "Orchid's git never reads config an agent wrote". The other
+  side of a hardened fetch from or push into a clone still reads that clone's config; it runs
+  nothing from it, because no filter, diff driver, alias or URL rewrite is used there and gc, hooks
+  and lazy fetch are off.
+#### Your global config, and agents' commands
+
+- The owner's global config is read as data with every file it includes, `includeIf` too, as git
+  would read it where the command works: the landing check sees an owner alias or `push.default`
+  kept in an included file, and the overrides keep the owner's `core.sshCommand` and signing from one.
+- Git Orchid runs to read an agent's command (the landing check) takes only where that command
+  works (`-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). Its `-c` settings are read
+  as data, never passed to git, and its other options and variables are dropped (#240,
+  src/git/agent-git.ts).
+- The shell check refuses git that would open a repository an agent made (a `.git` file or link
+  leading elsewhere, `--git-dir` naming a folder that is not a `.git` folder), finding it as git
+  does (docs/guide/authority.md). Known limit: any program the check doesn't read (python, node,
+  tar, unzip...), at any time, can plant a repository; the OS sandbox is what confines the agent's
+  own git.
+#### Repositories an agent could have written
+
+- Git Orchid aims at a repository an agent could have written never fetches a missing object
+  "lazily" (`GIT_NO_LAZY_FETCH=1`): a promisor remote in its config would run its `uploadpack`. That
+  covers the mirrors, the other side of every fetch from or push into a clone, the probes of
+  agents' commands, and all git with a place as its work tree, the snapshots' included. Your main repository is left out, since it may really be a partial clone.
+  Git honours this from 2.45.1; `orchid doctor` warns on an older git.
+- All of that git goes through one hardened entry point (`agentRepoGit`, #317): no system or
+  global config, no hooks, every program-valued key overridden, and no automatic gc or maintenance,
+  which would run the repository's `gc.recentObjectsHook`. A push into a clone (putting a saved
+  branch back) and a fetch from one run the other side the same way. Git that would reach an
+  agent's repository any other way is refused.
+- Collecting a measured run (scripts/measure.ts collect) reads the arm's history (its rework) from a copy Orchid makes in its
+  scratch folder by the same hardened fetch, never from the arm's own git folder.
+
+#### What this changes for you
+
+In git Orchid runs:
+
+- Signing that only a repository's own config turns on (`commit.gpgSign`, `tag.gpgSign`) is not
+  used: Orchid's commits and tags there are unsigned. Signing set in your global config is kept.
+- Textconv and external diff programs are off in Orchid's diffs, logs, shows and blames, so a diff
+  Orchid shows or reads is git's plain one.
+- Your global `core.askPass` is not used. `GIT_ASKPASS` in Orchid's environment still is.
+- Orchid reads your global ssh and signing settings again whenever your global config, or a file
+  it includes, changes.
 
 ### Platforms
 
@@ -140,7 +306,9 @@ holds).
 ### Restricted mode (no operating system sandbox)
 
 With `"agentSandbox": { "required": false }` on a machine without a sandbox, Orchid's checks are all
-there is. So more of it needs you:
+there is: here they are the boundary, not a first filter. The rows marked Restricted in
+[Guarantees by mode](guarantees.md) say what still holds, and what is weaker on native Windows. So
+more of it needs you:
 
 - **Runs without asking:**
   - commands whose every part only reads (the read-only list), git's reading subcommands, and
@@ -154,7 +322,8 @@ there is. So more of it needs you:
     apart from spaces. There are no patterns.
   - The list may not name a command that runs project code: package scripts and runners
     (`npm test`, `make`, `pytest`, `cargo`, `vitest`, `eslint`...), interpreters (`node`, `python`,
-    `bash`...), or any program given by a path (./build.sh, node_modules/.bin/..., `sub\cat.exe`, `C:\Git\cmd\git.exe`). Orchid
+    `bash`...), find with a primary that runs a program (`-exec`, `-ok` ...; a find that only
+    lists is read-only and runs without asking), or any program given by a path (./build.sh, node_modules/.bin/..., `sub\cat.exe`, `C:\Git\cmd\git.exe`). Orchid
     refuses such an entry when it loads the config. An agent can change the code those commands run
     (a test file, a script, `node_modules`) just before each run, so without the sandbox each run
     is asked. This is the cost of restricted mode: tests and builds need your yes every time.
@@ -180,6 +349,12 @@ there is. So more of it needs you:
   `orchid stream merge`.
 - **The badge.** "Unsandboxed: restricted" stays in the Discord status, in `orchid status` and in
   `orchid doctor` for as long as this lasts.
+- **Workers are not kept apart.** Each worker still gets a session and a socket of its own, but
+  nothing at the operating system level stops one from writing another's clone, reading its temp
+  folder, or calling the daemon on the shared socket, which is bound to the orchestrator's session,
+  and so acting as the orchestrator. It can also read another session's environment, key
+  included. Only Orchid's checks on file tools and commands stand in the way. On native Windows the per-worker
+  named pipes are not a security boundary either.
 
 ## Destructive commands
 
@@ -258,10 +433,24 @@ They are kept in `<project>/.orchid/backup.git`:
 - objects copied in, not borrowed, so a gc in the project cannot remove them;
 - unchanged snapshots are skipped;
 - files over `backups.maxFileMb` (20) are skipped and noted;
+- a repository nested in the worktree (a submodule too) is skipped: its files are its own
+  repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.
+
+Every write to backup.git runs whole under one lease in the project's ledger: a snapshot pass, a
+tip save (the daemon, each hook, `orchid undo`), a restore, and the daily prune with its gc. So a
+prune never deletes the objects of a snapshot or save still in progress, nor a snapshot index in
+use, nor loses a tip save's record (#324, #369, #368). A snapshot that waits more than 30 s for it
+fails like any failed snapshot, and the alert says another Orchid process was saving or pruning
+backups. A lease is taken over only when its process is provably gone, never from a live one.
 
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
+
+If a snapshot fails, you get one alert in #alerts (or the terminal) for that place and cause. It
+names the cause and says that every delete an agent makes there asks you until a snapshot works
+again. Orchid tries again before each command; a later, different failure is told again. The same
+failure in the same place is told at most once an hour, even if snapshots work in between.
 
 `orchid restore --worktree <name> --at <time> [--ref <branch>]` puts a worktree's files back as
 they were at a time. `<time>` is an ISO time or an age such as `30m`. With `--ref`, it also moves a
@@ -288,13 +477,15 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
 ## What none of this covers
 
 - **File tools.** Claude Code's Read, Write and Edit tools do not go through the bash sandbox.
-  - Orchid's permission checks refuse Read, Glob and Grep on your logins.
+  - Orchid's permission checks refuse Read, Glob and Grep on your logins. A Grep or Glob is also
+    refused when one of those paths lies under the folder it searches (`~`, `~/.local/state`),
+    and a Glob pattern is judged by its part before the first wildcard (`/**` reaches all of them).
   - They refuse writes outside the agent's place and to protected files
     ([Who may do what](authority.md)).
   - A Write that empties a non-empty file asks you.
 - **Hooks and MCP servers.** Claude Code runs them outside the sandbox.
-- **One sandbox for all.** The orchestrator and every worker share one session, so they share one
-  sandbox. A worker can write another stream's clone. Orchid's checks refuse that by path, but the
+- **Subagents without `orchid supervise`.** Workers started as subagents share your session's
+  sandbox, so one can write another stream's clone. Orchid's checks refuse that by path, but the
   operating system does not; the snapshots before each tool call keep what was there.
 - **What the daemon copies.** The daemon reads a clone's objects to bring work back. Orchid refuses
   borrowed objects and linked packs, but a loose object file an agent links to elsewhere would be

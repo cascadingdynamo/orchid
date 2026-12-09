@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { bashAllowed, decidePermission } from "../../src/supervisor/permissions.js";
+import { READ_ONLY_NAMES } from "../../src/supervisor/readonly.js";
 import { writeOrchidShim } from "../../src/supervisor/supervisor.js";
 import { bashPath, tempDir } from "../helpers.js";
 import { posixShell } from "../../src/shell/posix.js";
@@ -154,6 +155,31 @@ describe("decidePermission", () => {
     expect(reason(worker("Bash", { command: `node -e "x(String.raw\`a\`)"` }))).toContain("single quotes");
     expect(reason(worker("Bash", { command: "until grep -q x f; do sleep 2; done" }))).toContain("one command per step");
     expect(reason(worker("Bash", { command: "git log | python3" }))).toContain("Run it on its own");
+  });
+});
+
+describe("the default program lists (#279)", () => {
+  it("name no read-only program: listing one drops its argument check", () => {
+    for (const key of ["skillBash", "workerBash", "orchestratorBash"] as const) {
+      expect(DEFAULT_CONFIG[key].filter((p) => READ_ONLY_NAMES.includes(p)), key).toEqual([]);
+    }
+  });
+
+  it("judge a read-only program the same while a skill runs as without one", () => {
+    // find -exec and find -delete stay refused; ugrep's --filter and --pager get the same verdict as without a skill.
+    for (const command of ["find . -maxdepth 0 -exec echo hi ;", "find . -delete"]) {
+      for (const ctx of [{ skill: "s" }, { skill: "s", agentId: "sub-1" }]) expect(decidePermission("Bash", { command }, ctx, config).allow, `${command} ${JSON.stringify(ctx)}`).toBe(false);
+    }
+    for (const command of ["grep --filter=x:echo y a.md", "grep --pager=less x a.md", "ls -L .", "cat a.md", "jq . a.json"]) {
+      for (const agentId of [undefined, "sub-1"]) {
+        // The same verdict and reason; the list of what is allowed differs by what the skill adds (skillBash).
+        const verdict = (d: ReturnType<typeof decidePermission>) => ({ allow: d.allow, reason: d.allow ? "" : d.reason.replace(/ Allowed: [\s\S]*$/, "") });
+        expect(verdict(decidePermission("Bash", { command }, { skill: "s", agentId }, config)), command).toEqual(verdict(decidePermission("Bash", { command }, { agentId }, config)));
+      }
+    }
+    // Plain reads still work for every agent, through the read-only list.
+    expect(decidePermission("Bash", { command: "grep -n x a.md" }, { skill: "s" }, config)).toEqual({ allow: true });
+    expect(decidePermission("Bash", { command: "ls -la" }, { agentId: "sub-1" }, config)).toEqual({ allow: true });
   });
 });
 

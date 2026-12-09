@@ -1,8 +1,7 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { addedLines as gateAddedLines, mergeBase as gateMergeBase, WORKTREE } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { gateMode, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -12,6 +11,7 @@ import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
 import type { BoundaryRule, PatternRule } from "./rules.js";
+import { fileLines, LINE_BREAK, readText } from "../text/lines.js";
 
 export { DEFAULT_CHECKS, PATTERN_PRESETS, type BoundaryRule, type ChecksConfig, type PatternRule } from "./rules.js";
 
@@ -43,42 +43,27 @@ export interface CheckResult {
   stale: string[];
   files: string[];
   base?: string;
+  /** Why git couldn't say what the branch adds (#307): the check didn't run, and fails. */
+  problem?: { why: string; fix: string };
 }
 
-/** Added lines per file between the merge base and the working tree. */
-export function addedLines(cwd: string, base?: string): { base?: string; added: Map<string, { line: number; text: string }[]> } {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
-  let mergeBase: string | undefined;
-  for (const b of baseRefs(base)) {
-    try {
-      mergeBase = git("merge-base", "HEAD", b).trim();
-      break;
-    } catch {
-      // Next.
-    }
-  }
+/**
+ * Added lines per file between the merge base and the working tree. A `problem` when git can't
+ * find the merge base or show the diff: never an empty map in its place (#307).
+ */
+export function addedLines(cwd: string, base?: string): { base?: string; added: Map<string, { line: number; text: string }[]>; problem?: { why: string; fix: string } } {
   const added = new Map<string, { line: number; text: string }[]>();
+  const from = gateMergeBase(cwd, baseRefs(base));
+  if (!from.ok) return { added, problem: { why: from.why, fix: from.fix } };
+  const mergeBase = from.out;
   if (!mergeBase) return { added };
-  const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", mergeBase);
-  let file: string | undefined;
-  let lineNo = 0;
-  for (const l of diff.split("\n")) {
-    if (l.startsWith("+++ ")) {
-      file = l.startsWith("+++ b/") ? l.slice(6) : undefined;
-      continue;
-    }
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
-    if (hunk) {
-      lineNo = Number(hunk[1]);
-      continue;
-    }
-    if (!file || l.startsWith("---")) continue;
-    if (l.startsWith("+")) {
-      const list = added.get(file) ?? [];
-      list.push({ line: lineNo, text: l.slice(1) });
-      added.set(file, list);
-      lineNo++;
-    }
+  const diff = gateAddedLines(cwd, mergeBase, WORKTREE);
+  if (!diff.ok) return { base: mergeBase, added, problem: { why: diff.why, fix: diff.fix } };
+  for (const [file, lines] of diff.out) {
+    // The `+` line is the file's text, read as LINE_BREAK reads it in the edit hook: no CRLF's CR,
+    // and a lone CR breaks it there too (#165, #341). Git counts it as one line.
+    const list = lines.flatMap((l) => fileLines(l.raw).map((text) => ({ line: l.line, text })));
+    if (list.length) added.set(file, list);
   }
   return { base: mergeBase, added };
 }
@@ -183,12 +168,12 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
     if (/\.(svg)$/.test(file) || generated(file)) continue;
     let text: string;
     try {
-      text = readFileSync(path.join(root, file), "utf8");
+      text = readText(path.join(root, file));
     } catch {
       continue;
     }
     const mine = addedSet.get(file);
-    const lines = text.split("\n").map((t, i) => ({ line: i + 1, text: t })).filter((l) => !mine?.has(l.line));
+    const lines = text.split(LINE_BREAK).map((t, i) => ({ line: i + 1, text: t })).filter((l) => !mine?.has(l.line));
     for (const w of windows(lines, size)) if (!index.has(w.hash)) index.set(w.hash, { file, line: w.line });
   }
   const out: Finding[] = [];
@@ -217,7 +202,8 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
 
 /** Run every check on what the branch in `cwd` adds. */
 export function runChecks(cwd: string, config: OrchidConfig, streams: { id: string; owned: string[] }[], base?: string): CheckResult {
-  const { base: mergeBase, added: all } = addedLines(cwd, base);
+  const { base: mergeBase, added: all, problem } = addedLines(cwd, base);
+  if (problem) return { findings: [], stale: [], files: [], base: mergeBase, problem };
   // Build output (Orchid commits its own dist/) mirrors the source; checking it repeats every finding.
   const added = new Map([...all].filter(([file]) => !generated(file)));
   const used = new Set<string>();
@@ -227,7 +213,12 @@ export function runChecks(cwd: string, config: OrchidConfig, streams: { id: stri
     findings.push(...patternFindings(config.checks.patterns, file, lines, used));
     findings.push(...boundaryFindings(config.checks.boundaries, streams, file, lines, used));
   }
-  findings.push(...duplicateFindings(cwd, config, added, (file) => (mergeBase ? fileAt(cwd, mergeBase, file) : undefined)));
+  findings.push(...duplicateFindings(cwd, config, added, (file) => {
+    if (!mergeBase) return undefined;
+    const was = fileAt(cwd, mergeBase, file);
+    // A file git can't show at the base is judged as new: every copy in it is reported, none hidden.
+    return was.ok ? was.out : undefined;
+  }));
   // Opt-outs only shrink: one that matches nothing any more is reported.
   const stale: string[] = [];
   for (const rule of [...config.checks.patterns, ...config.checks.boundaries]) {
@@ -237,7 +228,7 @@ export function runChecks(cwd: string, config: OrchidConfig, streams: { id: stri
       const lineText = key.slice(file!.length + 2);
       const stillThere = (() => {
         try {
-          return readFileSync(path.join(cwd, file!), "utf8").split("\n").some((l) => l.trim() === lineText);
+          return readText(path.join(cwd, file!)).split(LINE_BREAK).some((l) => l.trim() === lineText);
         } catch {
           return false;
         }
@@ -283,7 +274,7 @@ export function formatFindings(findings: Finding[]): string {
 
 /** The text a Write, Edit or MultiEdit call adds, as lines (line 0 when the position is unknown). */
 export function editedLines(tool: string, input: Record<string, unknown>): { line: number; text: string }[] {
-  const split = (t: unknown, numbered: boolean) => (typeof t === "string" ? t.split("\n").map((text, i) => ({ line: numbered ? i + 1 : 0, text })) : []);
+  const split = (t: unknown, numbered: boolean) => (typeof t === "string" ? t.split(LINE_BREAK).map((text, i) => ({ line: numbered ? i + 1 : 0, text })) : []);
   if (tool === "Write") return split(input.content, true);
   if (tool === "Edit") return split(input.new_string, false);
   if (tool === "MultiEdit" && Array.isArray(input.edits)) return input.edits.flatMap((e: { new_string?: unknown }) => split(e?.new_string, false));

@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fdIdentity, fileIdentity, sameIdentity } from "../fs/identity.js";
 /**
  * Pictures from agents (Marc: "make it possible for an agent to pass a picture to discord"),
  * such as a UI screenshot. `orchid image` checks the file, copies it into `.orchid/images` so
@@ -22,14 +23,14 @@ function within(file, dir) {
  * resolved again and must be the very file that was opened (same device and inode), so a link
  * swapped in between is caught.
  */
-function openedPath(fd, file, st) {
+function openedPath(fd, file) {
     try {
         return readlinkSync(`/proc/self/fd/${fd}`);
     }
     catch {
         const real = realpathSync.native(file);
-        const now = statSync(real);
-        if (now.dev !== st.dev || now.ino !== st.ino)
+        // Compared exactly (bigint): on Windows a number inode loses digits, so another file could match.
+        if (!sameIdentity(fileIdentity(real), fdIdentity(fd)))
             throw new Error(`${file} changed while Orchid read it.`);
         return real;
     }
@@ -54,7 +55,7 @@ export function readInsideOnce(file, roots, max, tooBig, outside = "Save it insi
         const st = fstatSync(fd);
         if (!st.isFile())
             throw new Error(`${file} is not a file.`);
-        const real = openedPath(fd, file, st);
+        const real = openedPath(fd, file);
         const allowed = roots.flatMap((r) => {
             try {
                 return [realpathSync.native(r)];

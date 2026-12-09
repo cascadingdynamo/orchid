@@ -1,7 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import type { Ledger } from "../ledger/ledger.js";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
 import { backupNow } from "../backup/snapshot.js";
-import { makePlace, PLACE_NAME } from "./daemon-git.js";
+import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
@@ -46,9 +49,9 @@ export function baseStart(root: string, base: string, remote: string): string {
 }
 
 /** Snapshot a place (files and tips) just before Orchid makes it again; throws when it cannot. */
-export function snapshotBeforeRemaking(root: string): (place: string) => void {
+export function snapshotBeforeRemaking(ledger: Ledger, root: string): (place: string) => void {
   return (place) => {
-    backupNow(root, place, { label: "before Orchid made it again" });
+    backupNow(ledger, root, place, { label: "before Orchid made it again" });
   };
 }
 
@@ -61,19 +64,89 @@ export const SESSION_FILES = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local
  * place's Claude Code files read-only. `verified` is main's head as Orchid last verified it with the
  * forge (#89, src/authority/real-base.ts): the place starts there when given, not from refs here.
  */
-export function ensureOrchestratorPlace(root: string, base: string, remote: string, verified?: string): string {
+export function ensureOrchestratorPlace(ledger: Ledger, root: string, base: string, remote: string, verified?: string): string {
   const dir = orchestratorPlace(root);
   try {
-    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(root) });
+    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: verified ?? baseStart(root, base, remote), own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
   } catch {
-    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(root) });
+    makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
   }
-  mkdirSync(path.join(dir, ".claude"), { recursive: true });
-  for (const f of [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"]) if (existsSync(path.join(root, f))) copyFileSync(path.join(root, f), path.join(dir, f));
+  // A clone has a .git folder; were it ever a .git file, the reason no exclude lines went in is said.
+  const { excludeSkipped } = copyOwnerSessionFiles(root, dir);
+  if (excludeSkipped) console.warn(`orchid: ${excludeSkipped}`);
   // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
   // denied path that does not exist yet could be created).
-  for (const [f, empty] of [["CLAUDE.md", ""], ["CLAUDE.local.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!existsSync(path.join(dir, f))) writeFileSync(path.join(dir, f), empty);
+  // Through the one no-follow writer (src/fs/daemon-write.ts): a link left at either name is replaced, never written through.
+  for (const [f, empty] of [["CLAUDE.md", ""], [".mcp.json", '{ "mcpServers": {} }\n']] as const) if (!lstatSync(path.join(dir, f), { throwIfNoEntry: false })?.isFile()) replaceFile(path.join(dir, f), empty, dir);
   return dir;
+}
+
+/** The owner's untracked Claude Code files a session in a place Orchid made reads from its cwd. */
+export const OWNER_SESSION_FILES = [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"];
+/** What a place holds when the owner has no such file: empty, so no stale copy outlives the owner's. */
+const OWNER_FILE_EMPTY: Record<string, string> = { [OWNER_SESSION_FILES[0]!]: "{}\n", [OWNER_SESSION_FILES[1]!]: "" };
+
+/**
+ * Copy the owner's untracked Claude Code files into `dir`, a place Orchid made, before a session
+ * starts there: the orchestrator's place, or a worker's (#106, #265). They carry the project's
+ * turned-off skills (`skillOverrides`, `orchid skills off`) and local plugin settings, which a
+ * session would otherwise lose. A file the owner does not have is written empty, so the place
+ * never keeps an older copy and the sandbox has a file to keep read-only. The copies are excluded
+ * from git in the place, so a worker's commit never takes them.
+ *
+ * An agent writes its place, so nothing there is trusted: each file goes through the one no-follow
+ * writer (src/fs/daemon-write.ts), replaced (written beside it, then renamed over it), never written
+ * through a link an agent left, and a folder on the way that is a link is refused, checked again
+ * right before the rename (#273). Only these two files are copied, and their contents are never logged.
+ *
+ * Throws one message that names what to remove when the place is in the way. Returns why the git
+ * exclude step was skipped, when it was: a `.git` file points at a git folder outside the place,
+ * which Orchid does not write, so the caller records it.
+ */
+export function copyOwnerSessionFiles(root: string, dir: string): { excludeSkipped?: string } {
+  try {
+    return copyInto(root, dir);
+  } catch (err) {
+    throw new Error(`Orchid could not copy the owner's local Claude Code files into ${dir}: ${placeProblem(err)}`);
+  }
+}
+
+/** A file error as what to do about it: Orchid's own refusals already say; a few codes get a fix named. */
+function placeProblem(err: unknown): string {
+  const e = err as NodeJS.ErrnoException & { dest?: string };
+  const where = e.dest ?? e.path;
+  if (where && (e.code === "EACCES" || e.code === "EPERM")) return `${where} cannot be written; give your user write access to it, or remove it.`;
+  return e instanceof Error ? e.message : String(err);
+}
+
+function copyInto(root: string, dir: string): { excludeSkipped?: string } {
+  for (const f of OWNER_SESSION_FILES) {
+    const from = path.join(root, f);
+    // The owner's own file, in the main checkout (read-only to agents), read as it is, with its own permissions.
+    if (existsSync(from)) replaceFile(path.join(dir, f), readFileSync(from), dir, { mode: statSync(from).mode & 0o777 });
+    else replaceFile(path.join(dir, f), OWNER_FILE_EMPTY[f]!, dir);
+  }
+  // Orchid's places are clones with a .git folder of their own. A .git file (a linked worktree or a
+  // submodule) points at a git folder outside the place, which Orchid never writes: said, not silent.
+  const dotGit = path.join(dir, ".git");
+  const git = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (git?.isSymbolicLink()) throw new Error(`${dotGit} is a link; remove it, or make the place again.`);
+  if (git?.isFile()) {
+    const lines = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).join(" and ");
+    return { excludeSkipped: `${dotGit} is a file pointing at another git folder, which Orchid does not write, so git there is not told to ignore ${lines}. Add them to that repository's info/exclude, or a commit in ${dir} may take them.` };
+  }
+  if (!git?.isDirectory()) return {};
+  const info = path.join(dir, ".git", "info");
+  safeFolder(info, dir);
+  const exclude = path.join(info, "exclude");
+  // Read only a plain file of the place's own: never a link's or a hard link's target.
+  const st = lstatSync(exclude, { throwIfNoEntry: false });
+  const have = st?.isFile() && st.nlink === 1 ? readFileSync(exclude, "utf8") : "";
+  const lines = new Set(have.split(GIT_LINE));
+  const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
+  if (!add.length && st?.isFile() && st.nlink === 1) return {};
+  replaceFile(exclude, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}${add.length ? "\n" : ""}`, dir);
+  return {};
 }
 
 /**
@@ -106,3 +179,14 @@ export function streamPlaceName(root: string, dir: string, others: { id: string;
 export function addStreamWorktree(root: string, name: string, branch: string, from: string): string {
   return makePlace(root, "worktrees", name, { branch, from });
 }
+
+/**
+ * Take back a stream clone this same call just made with addStreamWorktree, when what it was made
+ * for was then refused: nothing has worked in it yet. Never for a place that existed before.
+ */
+export function removeFreshStreamWorktree(root: string, name: string): void {
+  const dest = path.join(worktreesRoot(root), name);
+  rmSync(dest, { recursive: true, force: true });
+  rmSync(mirrorDir({ root, place: dest, area: "worktrees" }), { recursive: true, force: true });
+}
+

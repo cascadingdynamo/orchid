@@ -1,10 +1,12 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { formatChecks, machineChecks, recommendTestSlots, runDoctor } from "../../src/setup/doctor.js";
+import { formatChecks, loadedChecks, machineChecks, envFileCheck, recommendTestSlots, runDoctor, userDirCheck } from "../../src/setup/doctor.js";
+import { recordRunningUserDir } from "../../src/setup/env.js";
+import { runningUserDirRecord } from "../../src/setup/user-paths.js";
 import type { Shell } from "../../src/update/update.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, NO_SUCH_PID } from "../helpers.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh (copied from setup.test.ts). */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell {
@@ -15,7 +17,7 @@ function fakeShell(overrides: Partial<Record<string, { code: number; stdout: str
       const hit = Object.entries(overrides).find(([k]) => key.startsWith(k))?.[1];
       if (hit) return { stderr: "", ...hit };
       if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
-      if (key === "git --version") return { code: 0, stdout: "git version 2.45.0\n", stderr: "" };
+      if (key === "git --version") return { code: 0, stdout: "git version 2.47.1\n", stderr: "" };
       if (key === "claude --version") return { code: 0, stdout: "2.1.211 (Claude Code)\n", stderr: "" };
       if (key === "claude auth status") return { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }), stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
@@ -30,6 +32,15 @@ function repoWithConfig(config: object) {
 }
 
 const env = () => ({ ORCHID_ENV_FILE: path.join(tempDir(), ".env") });
+
+describe("orchid doctor and git's version", () => {
+  it("warns, never blocks, on a git older than 2.45.1, which fetches missing objects despite GIT_NO_LAZY_FETCH", () => {
+    const at = (v: string) => machineChecks({ root: repoWithConfig({}), env: env(), shell: fakeShell({ "git --version": { code: 0, stdout: `git version ${v}\n` } }) }).find((c) => c.name === "git");
+    for (const v of ["2.45.0", "2.39.5", "2.44.2.windows.1"]) expect(at(v), v).toMatchObject({ level: "warn", detail: expect.stringContaining("2.45.1"), fix: expect.any(String) });
+    for (const v of ["2.45.1", "2.46.0", "3.0.0", "2.55.0.windows.1"]) expect(at(v), v).toMatchObject({ level: "ok" });
+    expect(at("2.45.0")?.blocking).toBeFalsy();
+  });
+});
 
 describe("orchid doctor and the project config", () => {
   it("reports a bad config on its own line, once, and leaves the login check alone", () => {
@@ -247,5 +258,146 @@ describe("orchid doctor's API budget check (#142)", () => {
   it("says nothing about a budget on a subscription", () => {
     expect(find({ allowApiBilling: true }, fakeShell()).find((c) => c.name === "API budget")).toBeUndefined();
     expect(find({}, fakeShell(), { ANTHROPIC_API_KEY: "x" }).find((c) => c.name === "API budget")).toBeUndefined();
+  });
+});
+
+// #188: the owner's shell and the service can disagree on XDG_CONFIG_HOME; then `orchid setup` here
+// writes a secrets file the running Orchid neither reads nor hides from its agents.
+describe("Orchid's folder in this shell and in the running Orchid", () => {
+  it("warns when they differ, and says nothing when they agree or nothing is recorded", () => {
+    const home = tempDir();
+    const service = { XDG_CONFIG_HOME: path.join(tempDir(), "service") };
+    const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell") };
+    expect(userDirCheck(shell, "linux", home)).toBeUndefined();
+    recordRunningUserDir(service, "linux", home);
+    expect(userDirCheck(service, "linux", home)).toBeUndefined();
+    const c = userDirCheck(shell, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain(path.join(service.XDG_CONFIG_HOME, "orchid"));
+    expect(c.detail).toContain(path.join(shell.XDG_CONFIG_HOME, "orchid"));
+    expect(c.fix).toContain("XDG_CONFIG_HOME");
+  });
+
+  // #303: a record Orchid does not trust, or one its Orchid left behind, is ignored; the doctor says so.
+  it.runIf(process.platform !== "win32")("warns when the record is not to be trusted", () => {
+    const home = tempDir();
+    recordRunningUserDir({}, "linux", home);
+    chmodSync(runningUserDirRecord(home), 0o666);
+    const c = userDirCheck({}, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain("ignores");
+    expect(c.detail).toContain("open to other users");
+    expect(c.fix).toContain(runningUserDirRecord(home));
+  });
+
+  it("says when the record names an Orchid that is no longer running", () => {
+    const home = tempDir();
+    recordRunningUserDir({}, "linux", home);
+    const file = runningUserDirRecord(home);
+    const rec = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...rec, pid: NO_SUCH_PID }), { mode: 0o600 });
+    const c = userDirCheck({}, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain("stale");
+    expect(c.detail).toContain(String(NO_SUCH_PID));
+  });
+});
+
+// #303: in a shared folder only the secrets file is denied, not its folder.
+describe("where ORCHID_ENV_FILE is", () => {
+  // The test folders are in the temp folder, which agents write: these places leave it out.
+  const none = { reach: [], writeAreas: [] };
+
+  it("warns when its folder is not its own, and says nothing for a folder of its own or the default", () => {
+    const home = tempDir();
+    expect(envFileCheck({}, home, none)).toBeUndefined();
+    expect(envFileCheck({ ORCHID_ENV_FILE: path.join(tempDir(), "secrets", "orchid.env") }, home, none)).toBeUndefined();
+    const populated = tempDir();
+    writeFileSync(path.join(populated, "notes.txt"), "mine\n");
+    // /etc is a Unix folder: on Windows it would name a folder on the current drive that is not there.
+    const shared = [path.join(home, "orchid.env"), path.join(populated, "orchid.env"), ...(process.platform === "win32" ? [] : ["/etc/orchid.env"])];
+    for (const file of shared) {
+      const c = envFileCheck({ ORCHID_ENV_FILE: file }, home, none)!;
+      expect(c, file).toMatchObject({ name: "Secrets file", level: "warn" });
+      expect(c.detail).toContain(file);
+      expect(c.fix).toBe("Put ORCHID_ENV_FILE in a folder of its own.");
+    }
+  });
+
+  // #303 review, round 4 (N6): each warning says what is true of the folder, a missing one too.
+  it("says why the folder is not the file's own, and that a missing one is missing", () => {
+    const home = tempDir();
+    const populated = tempDir();
+    writeFileSync(path.join(populated, "notes.txt"), "mine\n");
+    const shared = envFileCheck({ ORCHID_ENV_FILE: path.join(populated, "orchid.env") }, home, none)!;
+    expect(shared.detail).toBe(`${path.join(populated, "orchid.env")} is in ${populated}, which holds other files too; agents are kept from the file, not from the folder`);
+    expect(envFileCheck({ ORCHID_ENV_FILE: path.join(home, "orchid.env") }, home, none)!.detail).toContain("which is your home folder");
+    // A folder that is not there, above a place agents reach.
+    const missing = path.join(tempDir(), "absent");
+    const project = path.join(missing, "project");
+    const c = envFileCheck({ ORCHID_ENV_FILE: path.join(missing, "orchid.env") }, home, { reach: [project], writeAreas: [] })!;
+    expect(c.detail).not.toContain("shares its folder");
+    expect(c.detail).not.toContain("other files");
+    expect(c.detail).toBe(`${missing}, the folder for ${path.join(missing, "orchid.env")}, is not there, and it would hold ${project}, which agents reach. Orchid won't make it; made by hand or by \`orchid setup\`, agents are kept from the file, not from the folder`);
+  });
+
+  // #303 review (N2): the doctor asks the rule the deny side asks, with the places the sandbox uses.
+  it("warns exactly when the sandbox denies the file by name, not its folder", async () => {
+    const { envFileDenies } = await import("../../src/setup/user-paths.js");
+    const { agentPlaces } = await import("../../src/setup/doctor.js");
+    const home = tempDir();
+    const projects = tempDir();
+    const root = path.join(projects, "p");
+    mkdirSync(root);
+    const places = { ...agentPlaces(root, undefined, home, path.join(tempDir(), "tmp")), writeAreas: [] };
+    const config = path.join(home, ".config");
+    mkdirSync(path.join(config, "git"), { recursive: true });
+    const own = path.join(tempDir(), "own");
+    for (const file of [path.join(projects, "orchid.env"), path.join(config, "orchid.env"), path.join(own, "orchid.env"), path.join(home, "orchid.env")]) {
+      const env = { ORCHID_ENV_FILE: file };
+      const folderDenied = envFileDenies(env, home, places.reach).includes(path.dirname(file));
+      expect(Boolean(envFileCheck(env, home, places)), file).toBe(!folderDenied);
+    }
+  });
+
+  // #303 review (N3): a rename of a folder above it carries the file out from under a name-only mask.
+  it("warns when it is inside the worktrees, the temp folder or an extraWrite area", async () => {
+    const { agentPlaces } = await import("../../src/setup/doctor.js");
+    const { worktreesRoot } = await import("../../src/authority/sandbox.js");
+    const home = tempDir();
+    const root = path.join(tempDir(), "p");
+    mkdirSync(root);
+    const tmp = tempDir();
+    const extra = tempDir();
+    const places = agentPlaces(root, { agentSandbox: { extraWrite: [extra] } } as never, home, tmp);
+    for (const file of [path.join(worktreesRoot(root), "s1", "keys", "orchid.env"), path.join(tmp, "x", "orchid.env"), path.join(extra, "orchid.env")]) {
+      const c = envFileCheck({ ORCHID_ENV_FILE: file }, home, places)!;
+      expect(c, file).toMatchObject({ name: "Secrets file", level: "warn" });
+      expect(c.detail).toContain("rename");
+    }
+  });
+});
+
+describe("orchid doctor and what the last session loaded (#266)", () => {
+  it("names each failed MCP server and each plugin error on its own line", () => {
+    const repo = repoWithConfig({});
+    const loaded = {
+      session: "s1",
+      at: "2026-12-08T10:00:00.000Z",
+      skills: [],
+      plugins: [],
+      mcpServers: [{ name: "docs", status: "connected" }, { name: "tracker", status: "failed" }, { name: "wiki", status: "needs-auth" }],
+      pluginErrors: [{ plugin: "broken@official", type: "path-not-found", message: "folder missing" }],
+    };
+    const checks = runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir(), loaded });
+    expect(checks.filter((c) => c.name.startsWith("MCP server"))).toEqual([expect.objectContaining({ name: "MCP server tracker", level: "warn", detail: expect.stringContaining("failed") })]);
+    expect(checks.filter((c) => c.name.startsWith("Plugin "))).toEqual([expect.objectContaining({ name: "Plugin broken@official", level: "warn", detail: expect.stringContaining("folder missing") })]);
+    expect(runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() }).some((c) => c.name.startsWith("MCP server"))).toBe(false);
+  });
+
+  it("quotes the MCP server's name in the claude mcp get hint", () => {
+    const at = "2026-12-08T10:00:00.000Z";
+    const [check] = loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name: "my server; rm -rf ~", status: "failed" }], pluginErrors: [] });
+    expect(check!.fix).toContain("`claude mcp get 'my server; rm -rf ~'`");
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "orchid",
-  "version": "0.4.0",
+  "version": "0.5.3",
   "description": "Supervisor that makes a long-running Claude Code orchestrator disposable.",
   "private": true,
   "type": "module",
@@ -23,7 +23,9 @@
     "discord.js": "^14.28.1"
   },
   "devDependencies": {
+    "@anthropic-ai/sandbox-runtime": "^0.0.83",
     "@types/node": "^26.6.11",
+    "rolldown": "1.3.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

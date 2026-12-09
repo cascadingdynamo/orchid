@@ -1,8 +1,9 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { commits, mergeBase } from "../git/gate-read.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 export const DEFAULT_ATTRIBUTION = { claude: true, orchid: true };
 /** The line Orchid adds to the PRs and releases it creates while `attribution.orchid` is on. */
 export const VIA_ORCHID = "via Orchid";
@@ -52,7 +53,7 @@ export function syncClaudeAttribution(root, a) {
     const after = applyClaudeAttribution(before, a);
     if (JSON.stringify(after) === JSON.stringify(before))
         return false;
-    writeProtected(file, JSON.stringify(after, null, 2) + "\n");
+    writeProtected(file, JSON.stringify(after, null, 2) + "\n", root);
     return true;
 }
 /** Why the project's .claude/settings.json does not match `attribution.claude`, or undefined. */
@@ -77,7 +78,7 @@ const ORCHID_LINE = /^\s*via Orchid\s*$/im;
 /** Credit lines in `text` whose switch is off. */
 export function creditLines(text, a) {
     const out = [];
-    text.split("\n").forEach((l, i) => {
+    text.split(LINE_BREAK).forEach((l, i) => {
         if (!a.claude && CLAUDE_LINES.some((re) => re.test(l)))
             out.push({ switch: "claude", line: i + 1, text: l.trim() });
         else if (!a.orchid && new RegExp(ORCHID_LINE.source, "i").test(l))
@@ -85,31 +86,29 @@ export function creditLines(text, a) {
     });
     return out;
 }
-/** Credit lines whose switch is off in the commit messages the branch in `cwd` adds. */
+/**
+ * Credit lines whose switch is off in the commit messages the branch in `cwd` adds. Not ok when git
+ * can't find where the branch left the base or read its commits (#307): the attribution gate says
+ * so rather than reading a failed log as "no credit lines".
+ */
 export function branchCreditLines(cwd, a, base) {
     if (a.claude && a.orchid)
-        return [];
-    const git = (...args) => {
-        try {
-            return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-        }
-        catch {
-            return "";
-        }
-    };
-    const mergeBase = baseRefs(base).map((b) => git("merge-base", "HEAD", b).trim()).find(Boolean);
-    if (!mergeBase)
-        return [];
+        return { ok: true, out: [] };
+    const from = mergeBase(cwd, baseRefs(base));
+    if (!from.ok)
+        return from;
+    if (!from.out)
+        return { ok: true, out: [] };
+    const log = commits(cwd, from.out, "HEAD");
+    if (!log.ok)
+        return log;
     const out = [];
-    for (const entry of git("log", "--format=%H%x00%B%x01", `${mergeBase}..HEAD`).split("\x01")) {
-        const [sha, body] = entry.trim().split("\x00");
-        if (!sha || body === undefined)
-            continue;
-        const subject = body.split("\n")[0].trim();
+    for (const { sha, body } of log.out) {
+        const subject = body.split(LINE_BREAK)[0].trim();
         for (const c of creditLines(body, a))
             out.push({ ...c, commit: sha, subject });
     }
-    return out;
+    return { ok: true, out };
 }
 /** The fix for a credit line, in one sentence. */
 export function creditFix(c) {

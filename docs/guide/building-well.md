@@ -20,6 +20,11 @@ a spec in its plan file. `orchid spec template` prints the sections:
 - **Easier next time**: what would make this kind of change easier. A foundation worth doing
   first becomes its own task.
 
+A high-risk plan is approved once, with its spec: where the spec gate holds the task (block or
+strict), the spec is written before you are asked, and your Approve covers the plan and the spec
+as they read then. A strict task's spec is asked separately only when it is not high risk, or
+the plan changed after you approved it.
+
 The spec gate runs at `orchid task ready`. A strict task also needs the owner to approve the
 spec, asked once as a confirm question.
 
@@ -55,10 +60,23 @@ thrown away.
 - **Showing you.** `orchid share <file> --note "<what to evaluate>"` posts what the spike made
   (a self-contained HTML page, a zip, a diagram, a report, data) in the spike's thread, and a
   revision goes to the same thread. Refused: files that hold or look like secrets (by name, or a
-  private-key header or token prefix in the content, inside zips, gzips and tars too), archives
-  Orchid cannot read all of, and HTML that uses the common ways a page reaches other hosts (best
-  effort, not a sandbox). Secrets written in UTF-16 or base64 are not detected, and a zip made by
-  streaming (`zip out.zip -`) is refused as zip64. Over Discord's upload
+  private-key header or token prefix in the content, inside zips, gzips and tars too, in a
+  PDF's streams, strings and attachments, and in a PNG's compressed text and pixels), archives and
+  PDFs Orchid cannot read with certainty, encrypted PDFs, and HTML that uses the common ways a page
+  reaches other hosts (best effort, not a sandbox). The check fails closed: a PDF whose filter, decode
+  parameters or type are defined twice differently, whose stream length fits no endstream, or that
+  hides an object inside picture data or another stream, is refused. An incremental update (an
+  object defined again, as editors and signers write) is read whole. A file is read as a
+  PDF once it has an object header (`1 0 obj`); notes, code and logs that only name `stream`,
+  `endstream` or `%PDF-` are shared, and inside a PDF a `stream` counts as a keyword only right
+  after a dictionary's `>>`. The check has a budget: what a file unpacks and decodes to
+  (about 60 MB unpacked) and the work of walking it (a picture of about 30 million pixels is the most), with
+  sizes taken from the data rather than the headers; over it, the file is refused. It runs in a
+  worker with its own memory and time limits (60 s), and a check that runs out of either refuses
+  the file. Not detected: secrets
+  written in UTF-16 or base64, text a PDF draws as glyph IDs (subset or CID fonts, where the
+  letters come from the font's own tables), and a zip with more than 64 KB of bytes after its
+  end record (#297). A zip made by streaming (`zip out.zip -`) is refused as zip64. Over Discord's upload
   limit it is gzipped once; if that still does
   not fit, it stays here, and the thread gets its path and size (and a preview, with
   `--preview`) while #alerts tells you.
@@ -137,6 +155,8 @@ or a move tried again), its warnings whose finding is gone are resolved and drop
 gate's warning keeps one id across commits (commit hashes are left out of its spot). The done
 move, the board, the status page and STATE.md show one line of counts per gate ("Warnings: 3
 open (modularity 2, comments 1)"); `orchid warn list --task <id> --open` lists them in full.
+The line counts only the open warnings of unfinished tasks, in one query, so it takes no longer
+however many finished tasks and their warnings the ledger holds.
 
 ## Modularity checks
 

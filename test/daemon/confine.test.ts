@@ -19,7 +19,7 @@ afterEach(async () => {
 
 async function project() {
   const repo = tempRepo();
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { sharedClaims: true });
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { bound: { role: "orchestrator", session: "s-1" } });
   servers.push(server);
   const agent = async (argv: string[], cwd = repo) => {
     const out: string[] = [];
@@ -96,7 +96,9 @@ describe("the daemon's git runs no code from a worktree", () => {
     writeFileSync(monitor, `#!/bin/sh\ntouch ${bashPath(marker)}\n`);
     chmodSync(monitor, 0o755);
     git(repo, "config", "core.fsmonitor", monitor);
-    const env = safeGitEnv({ ...process.env });
+    // Its own environment, none of the host's GIT_CONFIG_* (a GIT_CONFIG_GLOBAL the developer set, #317 class 4).
+    const own = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_CONFIG")));
+    const env = safeGitEnv(own);
     execFileSync("git", ["status", "--porcelain"], { cwd: repo, env, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "x"], { cwd: repo, env, stdio: "ignore" });
     expect(existsSync(marker)).toBe(false);

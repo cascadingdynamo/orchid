@@ -22,6 +22,20 @@ The setting is one file in Orchid's private folder, `~/.config/orchid/dashboard.
 secrets file and never in a project's config. Agents can neither read it nor change it: the
 sandbox denies that folder ([What is enforced](authority.md#what-is-enforced)), and the commands
 refuse to run for an agent. One setting covers every project the Orchid on this machine runs.
+If the file is there but can't be read (not a setting Orchid wrote, or not a regular file), a
+running Orchid leaves the dashboard as it is, on or off, and reads the file again at each look.
+When that lasts for three looks, it says once in its log that it is ignoring the setting, and why.
+
+A relative `XDG_CONFIG_HOME` is ignored, as the XDG spec says. When Orchid runs as a service whose
+`XDG_CONFIG_HOME` differs from your shell's, the `orchid dashboard` commands still use the running
+Orchid's folder: `orchid supervise` records it in `~/.config/orchid/running-dir` as it starts,
+with its process number, and removes the record when it stops cleanly. `orchid doctor` warns that
+the two differ, since `orchid setup` in that shell would save secrets the running Orchid neither
+reads nor hides from its agents. The record is used only when it and the folder it names are
+yours alone (not a link, mode 0600 and 0700 on Linux and macOS, the folder an absolute path
+named `orchid`) and its Orchid still runs; otherwise your commands use this shell's folder, and
+`orchid doctor` says why: a record it does not trust, or a stale one left by an Orchid that is no
+longer running. No agent can write the record or the folder.
 
 `orchid supervise --dashboard 7420` still works: it serves the page on `127.0.0.1:7420` for that
 run, with `--dashboard-host` for proxy names, and ignores the setting.
@@ -49,8 +63,9 @@ The design and its reasons are in
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.
-- **Waiting on you** lists open questions, finished streams waiting to merge, blocked tasks and a
-  halted orchestrator, critical ones first. Each row is the question or problem, where it came
+- **Waiting on you** lists open questions, finished streams waiting for you to merge them, blocked
+  tasks and a halted orchestrator, critical ones first. A stream Orchid lands itself through its PR
+  is not listed, and a blocked task with its own open question is listed once, as that question. Each row is the question or problem, where it came
   from and how long it has waited, and the `orchid` command that answers it. Answering from the
   page is [#167](https://github.com/cascadingdynamo/orchid/issues/167).
 - **Streams**: one line per stream that is not merged, with its current task, the model its work
@@ -59,7 +74,10 @@ The design and its reasons are in
   Below 900px wide, a line stacks: name, task, model and track one under another. Click a line, or press Enter
   or Space on it, to see its tasks by stage.
 - **The footer** has the test queue, a link to the raw status as JSON (`/api/status`, for tools;
-  the full state stays in `orchid status`) and when the page last updated.
+  the full state stays in `orchid status`) and when the page last updated. In that JSON,
+  `snapshot.tasks` is the bounded list a fresh session sees (60 rows, more only when more
+  tasks than that are in flight; see [What a fresh session is told](context.md)), not every task; `orchid task list --all --json`
+  has them all.
 
 The tab title carries the waiting count, e.g. "(2) orchid". The page updates in place every 15
 seconds from `/api/view` while the tab is visible and pauses while it is hidden; opened streams
@@ -92,7 +110,7 @@ service whose output goes to the system journal, and agents can read the journal
   no live link it asks the running dashboard for a new one, then opens your browser. It prints
   nothing secret, and it refuses to run for an agent. The link never goes on a command line,
   where any program could read it: Orchid writes a small page only you can read into the same
-  folder, opens that file with `xdg-open`, `open` or `start`, and the page forwards your browser
+  folder, opens that file with `xdg-open`, `open` or `explorer.exe` (by its full path in the Windows folder), and the page forwards your browser
   to the link (it also shows a plain link, should a browser not forward). The page is deleted as
   soon as the link is used, or after 30 seconds.
 - The link file is readable only by you and holds one line. It sits in Orchid's own folder:
@@ -175,7 +193,8 @@ What the other device gets, and what it doesn't:
   passwords, and checking a key costs microseconds, so a flood of sign-ins can't load the
   computer. At most 32 wrong-key answers are held at once (more are answered straight away), and
   Orchid remembers the last 5 wrong keys of at most 1,000 addresses, so a flood can't make it use
-  more memory or time. The key is compared in constant time.
+  more memory or time. The key is compared in constant time. Held answers never slow down stopping
+  Orchid: when the page closes, they are answered at once.
 - **Only known names answer.** The page answers at `127.0.0.1` and at the names given with
   `--host`; shared on your network, also at an IP address and at this computer's own name (and
   `<name>.local`). Any other name gets a refusal, so a website that points its own name at your

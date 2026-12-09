@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, gitWorkState, type WorkState } from "../../src/authority/index.js";
 import { backupNow, snapshotChanges } from "../../src/backup/index.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo, rootLedger } from "../helpers.js";
 
 const root = "/p/proj";
 const wt = "/p/proj-worktrees/w1";
@@ -103,10 +103,30 @@ describe("destructive commands: state from a real snapshot", () => {
     const w = addWorktree(repo, "w9");
     writeFileSync(path.join(w, "new.ts"), "work\n");
     writeFileSync(path.join(w, "README.md"), "changed\n");
-    const snap = backupNow(repo, w)!;
+    const snap = backupNow(rootLedger(repo), repo, w)!;
     const head = git(w, "rev-parse", "HEAD");
     const s = gitWorkState(repo, { head, branch: "feat/w9", changed: snapshotChanges(repo, snap.commit) });
     expect(s.changed).toEqual(expect.arrayContaining([{ path: "new.ts", status: "A" }, { path: "README.md", status: "M" }]));
     expect(destructiveCommand("rm new.ts", { root: repo, worktree: w, cwd: w, base: "main", state: s, tmp: os.tmpdir() })).toMatchObject({ class: "ask" });
+  });
+
+  // #320: a checkout under core.autocrlf (Git for Windows' default) holds CRLF where HEAD holds LF.
+  // Written by hand here, so every host sees the same bytes a Windows checkout has.
+  it("asks nothing about a place whose files differ from HEAD only by CRLF line ends, and names only a real edit", () => {
+    const repo = tempRepo();
+    const w = addWorktree(repo, "w12");
+    writeFileSync(path.join(w, "README.md"), "test\r\n");
+    const head = git(w, "rev-parse", "HEAD");
+    const ctx = (s: WorkState) => ({ root: repo, worktree: w, cwd: w, base: "main", state: s, tmp: os.tmpdir() });
+    const clean = gitWorkState(repo, { head, branch: "feat/w12", changed: snapshotChanges(repo, backupNow(rootLedger(repo), repo, w)!.commit) });
+    expect(clean.changed).toEqual([]);
+    expect(destructiveCommand("git reset --hard", ctx(clean))).toBeUndefined();
+    writeFileSync(path.join(w, "a.ts"), "work\r\n");
+    git(w, "add", "a.ts");
+    git(w, "commit", "-qm", "a");
+    writeFileSync(path.join(w, "a.ts"), "edited\r\n");
+    const dirty = gitWorkState(repo, { head: git(w, "rev-parse", "HEAD"), branch: "feat/w12", changed: snapshotChanges(repo, backupNow(rootLedger(repo), repo, w, { now: new Date(Date.now() + 2000) })!.commit) });
+    expect(dirty.changed).toEqual([{ path: "a.ts", status: "M" }]);
+    expect(destructiveCommand("git reset --hard", ctx(dirty))).toMatchObject({ class: "ask", lost: ["a.ts (uncommitted changes)"] });
   });
 });

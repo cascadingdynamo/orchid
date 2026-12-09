@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
-import { execGit } from "../git/daemon-git.js";
+import { trackedFiles } from "../git/gate-read.js";
 /**
  * The one check for case-only name collisions (#99), shared by every Orchid move or write into
  * a project (archive moves, `orchid adopt`). On macOS and Windows `CONTEXT.md` and `context.md`
@@ -36,16 +36,18 @@ export class CaseCollisionError extends Error {
 }
 const slash = (p) => p.split(path.sep).join("/");
 const parts = (rel) => slash(rel).split("/").filter((s) => s && s !== ".");
-/** Every path in git's index under `root`, project-relative; empty outside a repository. */
+/**
+ * Every path in git's index under `root`, project-relative; empty outside a repository. An index
+ * git can't list throws (#322 review): an empty list would let a case-only twin of a tracked file
+ * through the refusal.
+ */
 export function gitIndex(root) {
-    try {
-        return execGit(["-C", root, "ls-files", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 })
-            .split("\0")
-            .filter(Boolean);
-    }
-    catch {
+    const r = trackedFiles(root);
+    if (r.ok)
+        return r.out;
+    if (r.kind === "no-repo")
         return [];
-    }
+    throw new Error(`Orchid can't check for case-only name collisions: ${r.why}. ${r.fix}`);
 }
 /**
  * Whether `rel` (project-relative) is on disk under exactly this spelling (#217). On macOS and

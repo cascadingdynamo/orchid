@@ -1,3 +1,4 @@
+import { TASK_STATUSES } from "./schema.js";
 const STOP = new Set(["the", "a", "an", "to", "of", "and", "for", "in", "on", "with", "is", "it", "fix", "add"]);
 function words(title) {
     return new Set(title
@@ -7,21 +8,26 @@ function words(title) {
         .filter((w) => w.length > 1 && !STOP.has(w)));
 }
 /**
- * A likely duplicate among the open tasks: most of the words of the shorter title
- * appear in the other (Jaccard over 0.6, or the shorter one fully contained).
+ * The best likely duplicate of `title` among tasks in `statuses`: most of the words of the shorter
+ * title appear in the other (Jaccard over 0.6, or the shorter one fully contained). SQL keeps only
+ * titles holding one of the words (a superset of any match), so a check never loads every task
+ * ever (#247).
  */
-export function findDuplicate(ledger, title) {
+function bestMatch(ledger, title, statuses) {
     const mine = words(title);
     if (!mine.size)
         return undefined;
+    const list = [...mine];
+    // Words are [a-z0-9] only, so they hold no LIKE wildcards; LIKE ignores ASCII case, as words() does.
+    const rows = ledger.db
+        .prepare(`SELECT * FROM tasks WHERE status IN (${statuses.map(() => "?").join(", ")}) AND (${list.map(() => "title LIKE ?").join(" OR ")}) ORDER BY created_at, id`)
+        .all(...statuses, ...list.map((w) => `%${w}%`));
     let best;
-    for (const t of ledger.listTasks()) {
-        if (t.status === "done" || t.status === "dropped")
-            continue;
+    for (const t of rows.map((r) => ledger.taskFromRow(r))) {
         const theirs = words(t.title);
         if (!theirs.size)
             continue;
-        const common = [...mine].filter((w) => theirs.has(w)).length;
+        const common = list.filter((w) => theirs.has(w)).length;
         const jaccard = common / (mine.size + theirs.size - common);
         const contained = common === Math.min(mine.size, theirs.size) && common >= 2;
         const score = contained ? Math.max(jaccard, 0.8) : jaccard;
@@ -29,4 +35,17 @@ export function findDuplicate(ledger, title) {
             best = { task: t, score };
     }
     return best?.task;
+}
+const OPEN = TASK_STATUSES.filter((s) => s !== "done" && s !== "dropped");
+/** A likely duplicate among the open tasks. */
+export function findDuplicate(ledger, title) {
+    return bestMatch(ledger, title, OPEN);
+}
+/**
+ * A likely duplicate among finished work (done: built, landed or verified), for a note, not a
+ * refusal. The full task table in the prompt used to be the only catch for this, and the prompt
+ * now lists only recent finished work (#247).
+ */
+export function findFinishedDuplicate(ledger, title) {
+    return bestMatch(ledger, title, ["done"]);
 }

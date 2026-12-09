@@ -13,7 +13,10 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
 
 - **In.** Issues labelled `orchid` join the inbox; `orchid:queued` promotes them. Edits on
   GitHub win: a new title, a new milestone, a `priority:<n>` label, `lane:`/`severity:`
-  labels. Closing an issue finishes (completed) or drops (not planned) its task. Issues
+  labels. With no `lane:` label, an issue labelled `bug` (or `type: bug`, `type/bug`, `type::bug`, `kind/bug`, `kind:bug`,
+  `kind::bug`, `bugfix`, `hotfix`, `defect`, `crash`, `regression`, `security`), or titled as a bug report ("Bug: ...",
+  "Fix the crash when ..."), joins the fix lane, which runs even when usage pacing holds features
+  back ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)). Closing an issue finishes (completed) or drops (not planned) its task. Issues
   labelled `adr`, `epic` or `orchid:epic` are records, not work: they never become tasks
   (one imported before this rule is dropped, and its issue left open).
 - **Out.** Every roadmap task and inbox item gets an issue, labelled `lane:<lane>`,
@@ -78,7 +81,8 @@ those headings count as work.
 
 On a repository that already has issues, start with `"dryRun": true` in `github` (or
 `orchid issues sync --dry-run`): the sync prints every issue, milestone, label and comment
-it would write and changes nothing, and the daemon does not sync. Then `--apply` once, or
+it would write and changes nothing, and the daemon does not sync. It works on a copy of the
+ledger in Orchid's scratch folder, never the temp folder. Then `--apply` once, or
 set `dryRun` to false.
 
 It degrades step by step. Without write access only the intake runs, and without the
@@ -101,14 +105,22 @@ it. Orchid needs much less, so give it a token for this one repository:
 3. Under Repository permissions, set Contents, Pull requests and Issues to Read and write.
    Metadata is Read-only, which GitHub sets for you. Leave everything else at No access.
 4. Add the token to Orchid's secrets file (`~/.config/orchid/.env`, or `%APPDATA%\orchid\.env`
-   on Windows) as a line `ORCHID_GITHUB_TOKEN=<the token>`.
+   on Windows) as a line `ORCHID_GITHUB_TOKEN=<the token>`, with Orchid stopped: an editor that
+   saves by replacing the file leaves the new one readable to agents' sandboxes already running
+   ([sandbox.md](sandbox.md)). To remove it later, run `orchid setup --clear ORCHID_GITHUB_TOKEN`
+   (safe while Orchid runs); never delete the file.
 
 Orchid reads the token from that file each time it uses GitHub, so it needs no restart. Every
 `gh` call Orchid makes gets it as `GH_TOKEN`, in place of your `gh` login, and Orchid's `git push`
 and `git fetch` to a remote at `https://github.com` use it through a credential helper that
 reads it from git's environment (an ssh remote keeps your ssh key). It never goes on a command line or into a log, and agents never get it: their
 sessions start without `ORCHID_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. Without the token,
-Orchid uses your `gh` login as before.
+Orchid uses your `gh` login as before. Git gets the token only for the remote it will use, read as
+git reads the command's options, and never when the command names `--repo`, `--upload-pack` or
+`--receive-pack`.
+
+Agents' own shells have no `gh` login and no token. An agent acts on GitHub through Orchid's
+commands (`orchid stream pr`, `orchid pr show`, `orchid issues show` and the rest), which run with Orchid's login.
 
 `orchid doctor` asks GitHub what the login in use may do in the repository. If it is an admin,
 doctor warns that the login can change repo settings and delete the repo, and names the file to

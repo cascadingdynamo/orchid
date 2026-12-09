@@ -10,10 +10,13 @@ import { HANDLERS, type HookPayload } from "../../src/hooks/handlers.js";
 import { credentialPath, IMAGE_SEEN, OWNER_NOTE, pruneAgentImages, seeAgentImage } from "../../src/ledger/agent-images.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
-import { addWorktree, tempDir, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, tempDir, tempRepo, testProject, rootLedger } from "../helpers.js";
 import { DISCORD_OWNER_LABEL } from "../../src/authority/applied.js";
 import { OwnerWatch } from "../../src/authority/watch.js";
-import { HOOK_CONDITIONS, mergeHooks } from "../../src/init.js";
+import { mergeHooks } from "../../src/init.js";
+import { REQUIRED_HOOKS } from "../../src/hooks/hook-set.js";
+
+const PICTURE_RULES = REQUIRED_HOOKS.find((g) => g.name === "post-tool-use" && g.matcher === "Read")!.conditions;
 import { readImage } from "../../src/ledger/images.js";
 import { orchidRoot } from "../../src/update/update.js";
 import { testSupervisor } from "../test-supervisor.js";
@@ -134,7 +137,7 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
 
   it("counts a verifier's <project>-checks worktree as its own, and not another agent's", async () => {
     const t = await setup();
-    const dir = checkWorktree(t.repo, "verify-T3", "HEAD");
+    const dir = checkWorktree(rootLedger(t.repo), t.repo, "verify-T3", "HEAD");
     t.ledger.registerAgent({ role: "worker", id: "v1", kind: "reviewer", task_id: "T3", stream_id: "settings", worktree_path: dir, session_id: "sub-v1", status: "running" });
     const shot = png(path.join(dir, "verify.png"));
     t.hook({ agent_id: "sub-v1", tool_name: "Read", tool_input: { file_path: shot } });
@@ -344,10 +347,10 @@ describe("hook conditions", () => {
     const merged = mergeHooks({}, "orchid") as { hooks: Record<string, { matcher?: string; hooks: { if?: string; command: string }[] }[]> };
     const post = merged.hooks.PostToolUse![0]!;
     expect(post.matcher).toBe("Read");
-    expect(post.hooks.map((h) => h.if)).toEqual(HOOK_CONDITIONS["post-tool-use"]);
+    expect(post.hooks.map((h) => h.if)).toEqual(PICTURE_RULES);
     expect(post.hooks.map((h) => h.if)).toEqual(["png", "jpg", "jpeg", "gif", "webp"].map((e) => `Read(//**/*.${e})`)); // Claude Code ignores case
     const plugin = JSON.parse(readFileSync(path.join(orchidRoot(), "plugin", "hooks", "hooks.json"), "utf8")).hooks.PostToolUse[0];
-    expect(plugin.hooks.map((h: { if: string }) => h.if)).toEqual(HOOK_CONDITIONS["post-tool-use"]);
+    expect(plugin.hooks.map((h: { if: string }) => h.if)).toEqual(PICTURE_RULES);
   });
 });
 

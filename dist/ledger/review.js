@@ -1,11 +1,13 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
 import { docAreas } from "../docs/docs.js";
 import { commentFindings } from "../maintenance/comments.js";
+import { unreadableFinding } from "../maintenance/diff.js";
 import { modularityFindings } from "../maintenance/modularity.js";
 import { effectiveMode } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId } from "./warnings.js";
+import { readText } from "../text/lines.js";
 function findingsGate(ledger, config, task, gate, findings) {
     const inputs = findings.map((f) => ({ rule: gate, task: task.id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }));
     // Only warnings this gate raised on files (the per-finding ones) are its to settle.
@@ -32,7 +34,7 @@ function findingsGate(ledger, config, task, gate, findings) {
 /** Whether a decision note or a filed ADR names this interface. */
 function decided(ledger, root, config) {
     const dir = path.join(root, config.docs.decisions);
-    const notes = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => readFileSync(path.join(dir, f), "utf8")) : [];
+    const notes = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => readText(path.join(dir, f))) : [];
     const adrs = ledger.listEvents({ kind: "adr.filed", limit: 100_000 }).map((e) => String(e.payload.title ?? ""));
     return (name) => {
         const re = new RegExp(`\\b${name}\\b`);
@@ -45,7 +47,11 @@ const REVIEWED = (task) => `review.head:${task}`;
  * the commit's subject and the line, not its hash, so an amended commit keeps the warning's id.
  */
 function attributionFindings(cwd, config) {
-    return branchCreditLines(cwd, config.attribution, config.merge?.base).map((c) => ({
+    const lines = branchCreditLines(cwd, config.attribution, config.merge?.base);
+    // Not "no credit lines": the gate can't tell, and says so in its own mode (#307).
+    if (!lines.ok)
+        return [unreadableFinding("Orchid can't read this branch's commit messages", lines)];
+    return lines.out.map((c) => ({
         file: "(commit message)",
         line: c.line,
         message: `"${c.text.slice(0, 80)}" is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line in commit ${c.commit.slice(0, 7)} ("${c.subject.slice(0, 60)}").`,

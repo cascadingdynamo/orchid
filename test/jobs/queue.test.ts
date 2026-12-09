@@ -1,4 +1,5 @@
 import os from "node:os";
+import { budget } from "../time-budget.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
@@ -189,7 +190,7 @@ describe("JobQueue", () => {
 
     /** A jobs.db as Orchid made it before #150. */
     const oldJobsDb = (file: string) => {
-      const old = new Database(file);
+      const old = new Database(file, { busyTimeoutMs: 5000 });
       old.exec("CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project TEXT NOT NULL, duration_ms INTEGER NOT NULL, ended_at TEXT NOT NULL)");
       old.exec("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, pool TEXT NOT NULL, slots INTEGER NOT NULL, kind TEXT NOT NULL, project TEXT NOT NULL, task_id TEXT, command TEXT NOT NULL, cwd TEXT NOT NULL, urgency INTEGER NOT NULL DEFAULT 2, priority INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, pid INTEGER NOT NULL, pid_token TEXT, child_pgid INTEGER, enqueued_at TEXT NOT NULL, started_at TEXT)");
       old.exec("INSERT INTO history (kind, project, duration_ms, ended_at) VALUES ('test', '/p', 1000, '2026-12-01T00:00:00Z')");
@@ -225,7 +226,7 @@ describe("JobQueue", () => {
       const q = testQueue(file, { probe: new FakeProbe() });
       expect(q.peakMb("test")).toBeUndefined();
       q.close();
-    }, 30_000);
+    }, budget(30_000, "starts many node processes that open one jobs.db at once"));
 
     it("does not hold a job for another pool's running job", () => {
       const { q, probe } = queue();

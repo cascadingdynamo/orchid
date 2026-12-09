@@ -15,17 +15,18 @@ import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
 import { makeProcessGitSafe } from "./git/safe.js";
+import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch } from "./authority/watch.js";
 import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.js";
-import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState } from "./update/update.js";
+import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, shellGit, writeUpdateState } from "./update/update.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
 import { accountFor } from "./streams/account.js";
@@ -41,6 +42,7 @@ import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
 import { takeSummary } from "./schedule/summary.js";
 import { afterRetire, applyProposals, suggestRetirements } from "./skills/manage.js";
 import { listSkills } from "./skills/skills.js";
+import { recall } from "./recall/recall.js";
 import { staleReading, usageBudget, usageReadings, WINDOW_MS } from "./streams/usage.js";
 import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
@@ -106,19 +108,29 @@ export async function startDaemon(options) {
     const account = accountFor(options);
     const discordProjects = options.chat ? (options.discordProjects ?? (accountDb ? new DiscordProjects(accountDb) : undefined)) : undefined;
     // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
-    makeProcessGitSafe();
+    makeProcessGitSafe(ownerGlobalConfig());
     const checks = [];
     /** Resume advice for halts, on the surface the owner uses. */
     const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
     for (const [i, entry] of options.projects.entries()) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
+        // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
+        const forgotten = forgetAllSessions(project.ledger);
+        if (forgotten)
+            log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
         const config = loadConfig(project.paths.root);
         // Agents' orchid commands come here, over a socket only the owner's user can reach; their
-        // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts).
+        // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have
+        // sockets of their own, so every call on this one is the orchestrator session the supervisor
+        // runs now; with none running, a nameless worker's.
         let agents;
+        // `orchid agent start` reaches the supervisor made below; a worker's own socket has no way to start workers (#106).
+        let starts;
+        const workers = { start: (req) => (starts ? starts.startWorker(req) : Promise.reject(new Error("Orchid's supervisor is not running for this project."))) };
+        const agentLog = (t) => log(`[${entry.name}] ${t}`);
         if (entry.supervise !== false) {
             try {
-                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, options.agentCli), { log: (t) => log(`[${entry.name}] ${t}`), sharedClaims: true });
+                agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, bound: () => starts?.orchestratorCaller() });
             }
             catch (err) {
                 log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${err.message}`);
@@ -126,7 +138,17 @@ export async function startDaemon(options) {
         }
         const supervisor = entry.supervise === false
             ? undefined
-            : new Supervisor({ project, config, runner: options.runner, claudeExecutable: config.claudePath ?? options.claudeExecutable, env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) }, terminal: !options.chat, billing: billingKind(config, options.login, process.env) });
+            : new Supervisor({
+                project,
+                config,
+                runner: options.runner,
+                claudeExecutable: config.claudePath ?? options.claudeExecutable,
+                env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) },
+                terminal: !options.chat,
+                billing: billingKind(config, options.login, process.env),
+                serveWorker: (socket, bound) => serveAgents(socket, agentCliHandler(project.paths.root, options.agentCli), { log: agentLog, bound }),
+            });
+        starts = supervisor;
         let bot;
         if (options.chat) {
             // The bot finds its channels by saved id, and creates or recreates what is missing, with
@@ -434,7 +456,8 @@ export async function startDaemon(options) {
                 const cfg = loadConfig(r.project.paths.root);
                 if (!cfg.idle.after || !actorRuns(r.project.ledger, cfg, "idleTrigger"))
                     continue;
-                const tag = idleAfter(r.project.ledger, cfg.idle.after, (t) => shell.run("git", ["rev-parse", "-q", "--verify", `refs/tags/${t}`], r.project.paths.root).code === 0, now);
+                // 1: no such tag yet. A tag git can't read throws, and this project is tried again next pass.
+                const tag = idleAfter(r.project.ledger, cfg.idle.after, (t) => tagExists(shell, r.project.paths.root, t), now);
                 if (tag) {
                     act(r, "idleTrigger", `${tag} exists, so Orchid is idle now (idle.after)`);
                     r.supervisor?.noticeIdle();
@@ -573,7 +596,7 @@ export async function startDaemon(options) {
                         if (o.outcome === "skipped")
                             act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`);
                         else
-                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
+                            act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"${o.tasks?.length ? ` with its listed task${o.tasks.length === 1 ? "" : "s"} ${o.tasks.join(", ")} as planned work` : ""}` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
                     }
                     askPieces(ledger);
                 }
@@ -581,8 +604,10 @@ export async function startDaemon(options) {
                 if (actorRuns(ledger, cfg, "skillRetire") && (!last || now.getTime() - Date.parse(last) >= 86_400_000)) {
                     r.project.ledger.setSetting("skills.retire.checked", now.toISOString());
                     const report = listSkills({ root, home: env.HOME, required: cfg.requiredPlugins });
-                    for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now))
-                        act(r, "skillRetire", `${n} has not been used in ${cfg.skills.retireAfterDays} days; asked whether to retire it.`);
+                    // Only skills Orchid made with the owner's approval (#269), with what is recalled about each.
+                    const recalled = (name) => recall(r.project.ledger, cfg, root, r.project.paths.dir, name, { max: 3 }).map((e) => `[${e.source}] ${e.ref}: ${e.text.slice(0, 160)}`);
+                    for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now, { recalled }))
+                        act(r, "skillRetire", `Asked whether to keep the skill ${n}: Orchid saw no sign of agents using it in ${cfg.skills.retireAfterDays} days.`);
                 }
             }
             catch (err) {
@@ -727,8 +752,8 @@ export async function startDaemon(options) {
  */
 export async function runAsOwner(root, argv) {
     const { runCli } = await import("./cli/app.js");
-    const env = { ...process.env, ORCHID_ACTOR: "owner (Discord)" };
-    for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"])
+    const env = { ...process.env, [OWNER_LABEL_VAR]: "owner (Discord)" };
+    for (const k of ["ORCHID_ROLE", "ORCHID_TASK_ID", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", SESSION_KEY_VAR, "ORCHID_SUPERVISED", "ORCHID_JOB_HELD"])
         delete env[k];
     const lines = [];
     try {
@@ -765,6 +790,13 @@ function lockTampered(project, bot, log, what) {
     void bot?.alert(text);
 }
 /** The owner's yes behind an action: the question and when they answered it. */
+/** Whether the tag `tag` exists: rev-parse's quiet 1 is "no"; a tag git can't read throws, never "no" (#364). */
+function tagExists(shell, root, tag) {
+    const r = shellGit(shell, ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], root, { answers: [1] });
+    if (!r.ok)
+        throw new Error(r.why);
+    return r.status === 0;
+}
 function yesTo(ledger, question) {
     if (question === undefined)
         return undefined;

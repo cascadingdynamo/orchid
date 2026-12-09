@@ -1,5 +1,7 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { programPath } from "../fs/program.js";
 import { sandboxSupport } from "../authority/sandbox.js";
+import { skillNameOf } from "../skills/skills.js";
 import { AsyncQueue, } from "./session.js";
 /**
  * Runs the orchestrator through the Claude Agent SDK. Not covered by the offline
@@ -33,52 +35,111 @@ export function sdkOptions(options) {
         sdkOptions.permissionMode = options.permissionMode;
     if (options.model)
         sdkOptions.model = options.model;
-    // Checked against SDK 0.3.336's Options.fallbackModel: used when the model is overloaded or unavailable (#256).
-    if (options.fallbackModel)
-        sdkOptions.fallbackModel = options.fallbackModel;
+    // By its absolute path (src/fs/program.ts): a bare `claude` (claudePath) is never found in the session's working folder (#237).
     if (options.claudeExecutable)
-        sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
+        sdkOptions.pathToClaudeCodeExecutable = programPath(options.claudeExecutable);
     if (options.allowedTools?.length)
         sdkOptions.allowedTools = options.allowedTools;
+    if (options.tools)
+        sdkOptions.tools = options.tools;
     // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
     if (options.sandbox)
         sdkOptions.sandbox = options.sandbox;
+    const hooks = sessionHooks(options);
+    if (Object.keys(hooks).length)
+        sdkOptions.hooks = hooks;
     return sdkOptions;
 }
 /**
- * What a system message says about the session's model (#256), or undefined. Checked against SDK
- * 0.3.336's types: the init message's `model`; `model_refusal_fallback`, where Claude Code re-ran a
- * declined request on a model it chose and the session goes on there (`scope: "local"` was a
- * subagent's request and leaves the session's model alone; absent means the session's; "revert" is
- * no longer sent but kept in the type, and means back on the original); and
- * `model_refusal_no_fallback`, which ended the turn and has no scope.
+ * In-process hooks for what canUseTool never sees. Claude Code 2.1.339 allows the Skill tool itself
+ * (no canUseTool call), but fires PreToolUse for it: probed with SDK 0.3.336, a project skill's
+ * call logged \`Skill {"skill":...}\` in PreToolUse and nothing in canUseTool (#263). The hooks only
+ * watch; they never decide, so a failure in one changes nothing about what runs.
  */
-export function modelEventOf(message) {
-    if (message.type !== "system")
-        return undefined;
-    if (message.subtype === "init")
-        return message.model ? { type: "running", model: message.model } : undefined;
-    if (message.subtype === "model_refusal_fallback") {
-        if (message.scope === "local")
-            return undefined;
-        if (message.direction === "revert")
-            return { type: "running", model: message.original_model };
-        return { type: "declined", from: message.original_model, to: message.fallback_model, category: message.api_refusal_category ?? null };
+function sessionHooks(options) {
+    const hooks = {};
+    const onSkill = options.onSkill;
+    if (onSkill) {
+        hooks.PreToolUse = [
+            {
+                matcher: "Skill",
+                hooks: [
+                    async (input) => {
+                        if (input.hook_event_name === "PreToolUse" && input.tool_name === "Skill") {
+                            const name = skillNameOf((input.tool_input ?? {}));
+                            if (name)
+                                onSkill(name, { agentId: input.agent_id });
+                        }
+                        return { continue: true };
+                    },
+                ],
+            },
+        ];
     }
-    if (message.subtype === "model_refusal_no_fallback")
-        return { type: "declined", from: message.original_model, category: message.api_refusal_category ?? null };
-    return undefined;
+    const afterBash = options.afterBash;
+    if (afterBash) {
+        // A failing command fires PostToolUseFailure (its error text), one that exits 0 fires PostToolUse.
+        const after = (event) => [
+            {
+                matcher: "Bash",
+                hooks: [
+                    async (input) => {
+                        if ((input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") || input.tool_name !== "Bash")
+                            return { continue: true };
+                        const command = String(input.tool_input?.command ?? "");
+                        const failure = input.hook_event_name === "PostToolUseFailure";
+                        const output = failure ? input.error : bashOutput(input.tool_response);
+                        const note = afterBash(command, output, { agentId: input.agent_id, failed: failure || exitedNonZero(input.tool_response) });
+                        return note ? { continue: true, hookSpecificOutput: { hookEventName: event, additionalContext: note } } : { continue: true };
+                    },
+                ],
+            },
+        ];
+        hooks.PostToolUse = after("PostToolUse");
+        hooks.PostToolUseFailure = after("PostToolUseFailure");
+    }
+    return hooks;
+}
+/** Display text from Claude Code, made safe to store and show: no control characters, bounded. */
+const clean = (v, max = 300) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").slice(0, max);
+/**
+ * What a session loaded, from its init message (#266), checked against SDK 0.3.336's SDKSystemMessage:
+ * `skills` (names as the Skill tool takes them), `plugins` (name, path), `mcp_servers` (name, status)
+ * and `plugin_errors` (plugin, type, message; absent when there are none). The issue called these
+ * plugin warnings. Only names, paths and statuses are kept: never a server's config.
+ */
+export function loadedFromInit(message) {
+    const list = (v) => (Array.isArray(v) ? v : []);
+    return {
+        skills: list(message.skills).map((n) => clean(n, 200)).filter(Boolean),
+        plugins: list(message.plugins).map((p) => ({ name: clean(p?.name, 200), path: clean(p?.path, 1000) })).filter((p) => p.name),
+        mcpServers: list(message.mcp_servers).map((m) => ({ name: clean(m?.name, 200), status: clean(m?.status, 40) })).filter((m) => m.name),
+        pluginErrors: list(message.plugin_errors).map((e) => ({ plugin: clean(e?.plugin, 200), type: clean(e?.type, 60), message: clean(e?.message) })),
+    };
+}
+/** Whether a Bash result that reached PostToolUse still reports a non-zero exit code. */
+function exitedNonZero(response) {
+    const r = response;
+    const code = r && typeof r === "object" ? (r.exitCode ?? r.exit_code ?? r.returnCode) : undefined;
+    return typeof code === "number" && code !== 0;
+}
+/** A Bash result's text: its stdout and stderr when it has them (Claude Code's shape), else the value as JSON. */
+function bashOutput(response) {
+    if (typeof response === "string")
+        return response;
+    const r = response;
+    if (r && (typeof r.stdout === "string" || typeof r.stderr === "string"))
+        return [r.stdout, r.stderr].filter((x) => typeof x === "string").join("\n");
+    return JSON.stringify(response ?? "");
 }
 class SdkSession {
     input = new AsyncQueue();
     output = new AsyncQueue();
     q;
-    onModel;
     closing = false;
     rateLimited = false;
     constructor(options) {
         const opts = sdkOptions(options);
-        this.onModel = options.onModel;
         const decide = options.canUseTool;
         if (decide) {
             opts.canUseTool = async (toolName, input, ctx) => {
@@ -108,17 +169,8 @@ class SdkSession {
     translate(message) {
         switch (message.type) {
             case "system":
-                if (message.subtype === "init") {
-                    const m = modelEventOf(message);
-                    if (m)
-                        this.onModel?.(m);
-                    this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version });
-                }
-                else if (message.subtype === "model_refusal_fallback" || message.subtype === "model_refusal_no_fallback") {
-                    const m = modelEventOf(message);
-                    if (m)
-                        this.onModel?.(m);
-                }
+                if (message.subtype === "init")
+                    this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version, loaded: loadedFromInit(message) });
                 else if (message.subtype === "compact_boundary") {
                     this.output.push({
                         type: "compacted",

@@ -1,4 +1,4 @@
-import { callDaemon, identityFromEnv, SOCKET_VAR } from "../daemon/rpc.js";
+import { callDaemon, callClaims, givenSocket, SOCKET_VAR } from "../daemon/rpc.js";
 /**
  * The `orchid` command in an agent's shell: when Orchid gave the session its daemon's socket
  * (ORCHID_DAEMON_SOCKET), the command goes to the daemon instead of running here. Hooks are the
@@ -15,5 +15,5 @@ async function readStdin() {
     return Buffer.concat(chunks).toString("utf8");
 }
 export function runThroughDaemon(argv, deps) {
-    return callDaemon(deps.env[SOCKET_VAR], { argv, cwd: deps.cwd, identity: identityFromEnv(deps.env) }, { out: deps.out, err: deps.err, stdin: deps.stdin ?? readStdin, exec: deps.exec, env: deps.env });
+    return callDaemon(givenSocket(deps.env[SOCKET_VAR]), { argv, cwd: deps.cwd, identity: callClaims(deps.env) }, { out: deps.out, err: deps.err, stdin: deps.stdin ?? readStdin, exec: deps.exec, env: deps.env });
 }

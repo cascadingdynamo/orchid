@@ -5,18 +5,26 @@ import { draftPlan } from "../ledger/plans.js";
 import { getGoal, goalKey, NEXT_RELEASE, setGoal } from "./goals.js";
 import { getIntent } from "./intent.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
+import { checkLane, laneFor } from "../streams/lane.js";
 import { recordServes, setFoundBy } from "./record.js";
 
 /**
  * The plan, approved piece by piece (#97). The orchestrator drafts the first plan from the
  * owner's intent (intent.ts) as pieces: release goals, then the tasks under each, each task naming
  * its goal. Each piece is one question with Accept, Change and Drop, recommending Accept with a
- * reason. No answer covers more than one piece or takes them all at once. Nothing becomes a
- * goal, a milestone or a task until the owner accepted that piece.
+ * reason. Nothing becomes a goal, a milestone or a task until the owner accepted it.
  *
  * - A goal piece the owner accepts becomes a release goal (setGoal, as the owner's).
- * - A task piece is asked only once its goal is accepted, never under a dropped goal; accepted, it
- *   becomes a planned task that serves the goal, in the goal's milestone.
+ * - A goal's question lists the task drafts under it (up to LISTED_MAX, saying how many more are
+ *   asked on their own), and Accept on it accepts exactly those listed tasks with it (#286 D1).
+ *   The list is frozen on the piece when the question is asked and the card is never updated in
+ *   place, so an Accept can only cover what the owner saw. A listed task is accepted only if it
+ *   still reads as listed (same title, same goal, still a draft); one drafted, retitled or moved
+ *   while the card is open is asked on its own later. Each can still be changed or dropped on its
+ *   own afterwards. After Change, the goal is accepted in the owner's words and its tasks are
+ *   asked on their own, since the owner answered about the goal's wording, not the list.
+ * - A task drafted later, or not listed, is asked only once its goal is accepted, never under a
+ *   dropped goal; accepted, it becomes a planned task that serves the goal, in its milestone.
  * - Change asks for the owner's wording (a text question with the draft as the recommendation);
  *   their answer is accepted as it stands. Yes, y and ok read as Accept; any other answer that
  *   is not a button is asked again, quoting it.
@@ -48,6 +56,8 @@ export interface Piece {
   goal?: string;
   /** A task: the id it gets once accepted. */
   task?: string;
+  /** A task: the lane the drafter chose. Unset, it is decided on accept (`pieceLane`). */
+  lane?: string;
   /** Why the drafter recommends accepting it. */
   why?: string | null;
   status: PieceStatus;
@@ -61,10 +71,18 @@ export interface Piece {
   n: number;
   /** Failed: why its question could not be asked. */
   reason?: string;
+  /** A goal: the task drafts its question lists, accepted with it (#286 D1). */
+  listed?: { task: string; title: string }[];
+  /** A goal: further task drafts under it when it was asked, beyond the listed ones. */
+  more?: number;
   /** The owner's last answer that was not a button, quoted when it is asked again. */
   unclear?: string;
 }
 
+/** A task piece's title at most, in characters: the goal's question lists titles in full. */
+export const TITLE_MAX = 100;
+/** Task drafts a goal's question lists at most; more are asked on their own once it is accepted. */
+export const LISTED_MAX = 10;
 /** Open piece questions at once: few enough to answer in one sitting. */
 export const PIECE_BATCH = 5;
 /** Pieces drafted or asked and not yet settled: a plan the owner can still read through. */
@@ -83,7 +101,7 @@ export const goalPieceId = (name: string) => `goal/${goalKey(name)}`;
 export const taskPieceId = (task: string) => `task/${task}`;
 
 export function listPieces(ledger: Ledger): Piece[] {
-  const rows = ledger.db.prepare("SELECT value FROM kv WHERE key LIKE 'piece:%'").all() as { value: string }[];
+  const rows = ledger.settingsWithPrefix("piece:");
   return rows.map((r) => JSON.parse(r.value) as Piece).sort((a, b) => a.n - b.n);
 }
 
@@ -129,6 +147,15 @@ function refuseCommandWording(p: Piece): void {
   }
 }
 
+/**
+ * A goal piece as it holds its name: one the owner accepted lets go of it once the owner dropped
+ * that goal (`goal drop`), so the goal can be proposed again as a new piece (#211).
+ */
+function goalPieceHolding(ledger: Ledger, name: string): Piece | undefined {
+  const p = getPiece(ledger, goalPieceId(name));
+  return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
+}
+
 function refuseTaken(p: Piece | undefined, what: string): void {
   if (!p) return;
   if (p.status === "accepted") throw new Error(`${what} is already accepted.`);
@@ -145,7 +172,7 @@ export function proposeGoal(ledger: Ledger, input: { name: string; text?: string
   const purpose = getPurpose(ledger);
   if (purpose && !input.servesPurpose?.trim()) throw new Error(`Say how ${name} serves the purpose ("${shortPurpose(purpose)}"): --serves-purpose "<one line>".`);
   const id = goalPieceId(name);
-  const before = getPiece(ledger, id);
+  const before = goalPieceHolding(ledger, name);
   refuseTaken(before, `the goal "${name}"`);
   refuseCap(ledger, before);
   const draft: Piece = {
@@ -166,17 +193,29 @@ export function proposeGoal(ledger: Ledger, input: { name: string; text?: string
   return p;
 }
 
-/** Propose a task piece under a goal that is proposed or set. */
-export function proposeTask(ledger: Ledger, input: { task: string; title: string; goal: string; text?: string; why?: string }, by: string): Piece {
+/**
+ * Propose a task piece under a goal that is proposed or set. `lane` is the drafter's choice, checked
+ * against the built-in lanes and `lanes` (orchid.config.json's). Once accepted, its task's lane is fixed.
+ */
+export function proposeTask(
+  ledger: Ledger,
+  input: { task: string; title: string; goal: string; text?: string; why?: string; lane?: string; lanes?: Record<string, unknown> },
+  by: string,
+): Piece {
   const task = input.task.trim();
-  const title = input.title.trim();
+  const title = clean(input.title) ?? "";
   if (!task || !title) throw new Error("A task needs an id and a title.");
+  // The goal's question lists each title in full, so a title is kept short enough to read there.
+  if (title.length > TITLE_MAX) throw new Error(`The title is ${title.length} characters; keep it to ${TITLE_MAX} or fewer, and put the detail in --text.`);
+  const lane = input.lane?.trim() ? checkLane(input.lane, input.lanes) : undefined;
   if (ledger.getTask(task)) throw new Error(`There is already a task ${task}.`);
   const goal = getGoal(ledger, input.goal);
   const goalPiece = getPiece(ledger, goalPieceId(input.goal));
   if (!goal) {
     if (!goalPiece) throw new Error(`No goal "${input.goal}" is proposed or set. Propose it first: orchid plan propose-goal "${input.goal}".`);
+    // Dropped as a piece, or accepted and later dropped with `goal drop`: no task goes under it.
     if (goalPiece.status === "dropped") throw new Error(`The owner dropped the goal "${goalPiece.name}"; no task goes under it.`);
+    if (goalPiece.status === "accepted") throw new Error(`The owner dropped the goal "${goalPiece.name}" after accepting it; no task goes under it until it is accepted again: propose it again only if the owner asks for it.`);
   }
   const id = taskPieceId(task);
   const before = getPiece(ledger, id);
@@ -189,6 +228,7 @@ export function proposeTask(ledger: Ledger, input: { task: string; title: string
     text: clean(input.text),
     goal: goal?.name ?? goalPiece!.name,
     task,
+    ...(lane ? { lane } : {}),
     why: clean(input.why),
     status: "draft",
     by,
@@ -211,9 +251,15 @@ export function pieceQuestionText(p: Piece): string {
 
 function pieceAsk(p: Piece): string {
   if (p.kind === "goal") {
+    const head = `Accept the goal "${p.name}"${p.text ? `: ${p.text}` : ""}?${p.serves_purpose ? ` It serves the purpose by: ${p.serves_purpose}.` : ""}`;
+    if (!p.listed?.length) return [head, "Accept makes it a release goal; its tasks come next, each asked on its own. Change lets you reword it. Drop discards it."].join("\n");
+    const more = p.more ? [`${p.more} more drafted task${p.more === 1 ? "" : "s"} will be asked on ${p.more === 1 ? "its" : "their"} own once the goal is accepted.`] : [];
     return [
-      `Accept the goal "${p.name}"${p.text ? `: ${p.text}` : ""}?${p.serves_purpose ? ` It serves the purpose by: ${p.serves_purpose}.` : ""}`,
-      "Accept makes it a release goal; its tasks come next, each asked on its own. Change lets you reword it. Drop discards it.",
+      head,
+      `Accept makes it a release goal and adds these ${p.listed.length} task${p.listed.length === 1 ? "" : "s"} as planned work for it:`,
+      ...p.listed.map((t) => `- ${t.task} "${t.title}"`),
+      ...more,
+      "Each can still be changed or dropped on its own afterwards; a task drafted or reworded after this question is asked on its own. Change lets you reword the goal (its tasks are then asked one by one). Drop discards it with its tasks.",
     ].join("\n");
   }
   return [
@@ -226,6 +272,30 @@ function defaultWhy(ledger: Ledger, p: Piece): string {
   if (p.kind === "task") return `It is a step toward the goal "${p.goal}".`;
   const release = getIntent(ledger, "release");
   return release ? `Drafted from your answer about the next release: "${cut(release.text, 100)}".` : "Drafted as a step toward the project's purpose.";
+}
+
+/**
+ * The task drafts a goal's question lists (drafts under it, not yet tasks, in the order proposed),
+ * frozen when the question is asked, and how many more there are beyond LISTED_MAX.
+ */
+function listedUnder(ledger: Ledger, goal: Piece): { listed: { task: string; title: string }[]; more?: number } {
+  const drafts = listPieces(ledger).filter((t) => t.kind === "task" && t.status === "draft" && goalKey(t.goal ?? "") === goalKey(goal.name) && !ledger.getTask(t.task!));
+  const listed = drafts.slice(0, LISTED_MAX).map((t) => ({ task: t.task!, title: t.name }));
+  const more = drafts.length - listed.length;
+  return more > 0 ? { listed, more } : { listed, more: undefined };
+}
+
+function goalQuestion(ledger: Ledger, p: Piece): Question {
+  return ledger.askQuestion({
+    agent_id: pieceTag(p.id),
+    subject: pieceTag(p.id),
+    kind: "choose",
+    text: pieceQuestionText(p),
+    options: [ACCEPT, CHANGE, DROP],
+    recommend: ACCEPT,
+    why: cut(p.why ?? defaultWhy(ledger, p), 200),
+    unblocks: `the goal "${p.name}" and its tasks`,
+  });
 }
 
 /** A piece is ready to ask: a goal with what it needs, a task whose goal the owner accepted. */
@@ -254,17 +324,22 @@ export function askPieces(ledger: Ledger, max = PIECE_BATCH): Piece[] {
     if (free <= 0) break;
     if (!askable(ledger, p)) continue;
     let q: Question;
+    // A goal's list is frozen here: the card is never updated in place (#286 D1).
+    const piece = p.kind === "goal" ? { ...p, ...listedUnder(ledger, p) } : p;
     try {
-      q = ledger.askQuestion({
-        agent_id: pieceTag(p.id),
-        subject: pieceTag(p.id),
-        kind: "choose",
-        text: pieceQuestionText(p),
-        options: [ACCEPT, CHANGE, DROP],
-        recommend: ACCEPT,
-        why: cut(p.why ?? defaultWhy(ledger, p), 200),
-        unblocks: p.kind === "goal" ? `the goal "${p.name}" and its tasks` : `task ${p.task} for "${p.goal}"`,
-      });
+      q =
+        piece.kind === "goal"
+          ? goalQuestion(ledger, piece)
+          : ledger.askQuestion({
+              agent_id: pieceTag(p.id),
+              subject: pieceTag(p.id),
+              kind: "choose",
+              text: pieceQuestionText(p),
+              options: [ACCEPT, CHANGE, DROP],
+              recommend: ACCEPT,
+              why: cut(p.why ?? defaultWhy(ledger, p), 200),
+              unblocks: `task ${p.task} for "${p.goal}"`,
+            });
     } catch (err) {
       // One piece that can't be asked must not hold up the rest: it fails, once, with the reason.
       const reason = (err as Error).message;
@@ -272,7 +347,7 @@ export function askPieces(ledger: Ledger, max = PIECE_BATCH): Piece[] {
       ledger.logEvent("piece.failed", { id: p.id, reason }, "plan");
       continue;
     }
-    const next = save(ledger, { ...p, status: "asked", question: q.id, change: undefined, unclear: undefined });
+    const next = save(ledger, { ...piece, status: "asked", question: q.id, change: undefined, unclear: undefined });
     ledger.logEvent("piece.asked", { id: p.id, question: q.id }, "plan");
     asked.push(next);
     free--;
@@ -313,7 +388,8 @@ function reworded(p: Piece, wording: string): Piece {
   return m ? { ...p, name: m[1]!.trim(), text: m[2]!.replace(/\s+/g, " ").trim() } : { ...p, name: w, text: null };
 }
 
-export type PieceOutcome = { piece: Piece; outcome: "accepted" | "dropped" | "change-asked" | "skipped" | "unclear"; question: number; reason?: string };
+/** `tasks`: an accepted goal's listed tasks, accepted with it (#286 D1). */
+export type PieceOutcome = { piece: Piece; outcome: "accepted" | "dropped" | "change-asked" | "skipped" | "unclear"; question: number; reason?: string; tasks?: string[] };
 
 export interface PiecePaths {
   /** The project's .orchid folder, for the accepted task's plan. */
@@ -325,19 +401,35 @@ export interface PiecePaths {
 /**
  * Accept one piece. The goal or task and the piece's state are written in one transaction, so a
  * crash cannot leave a task without its accepted piece (which the next pass would mark dropped).
- * The task's plan file is drafted after it.
+ * The task's plan file is drafted after it; if that fails, the piece stays accepted (its task exists),
+ * and the failure is logged: the plan check asks for the plan when the task moves on.
  */
-function accept(ledger: Ledger, p: Piece, q: Question, paths: PiecePaths, by: string): PieceOutcome {
-  const out = ledger.db.transaction(() => acceptInLedger(ledger, p, q, by))();
-  if (out.outcome === "accepted" && p.kind === "task") {
-    const task = ledger.getTask(p.task!)!;
-    const plan = draftPlan(paths.orchidDir, paths.root, paths.roadmap, task);
-    if (plan.created) ledger.logEvent("plan.drafted", { task: task.id, path: plan.path }, by);
+function accept(ledger: Ledger, p: Piece, q: Question, paths: PiecePaths, by: string, withListed = true): PieceOutcome {
+  const out = ledger.db.transaction(() => acceptInLedger(ledger, p, q, by, withListed))();
+  const added = out.outcome !== "accepted" ? [] : p.kind === "task" ? [p.task!] : (out.tasks ?? []);
+  for (const id of added) {
+    const task = ledger.getTask(id)!;
+    try {
+      const plan = draftPlan(paths.orchidDir, paths.root, paths.roadmap, task);
+      if (plan.created) ledger.logEvent("plan.drafted", { task: task.id, path: plan.path }, by);
+    } catch (err) {
+      ledger.logEvent("plan.draft_failed", { task: task.id, error: (err as Error).message }, by);
+    }
   }
   return out;
 }
 
-function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): PieceOutcome {
+/** Add an accepted task piece as a planned task serving its goal, in the goal's milestone, in its lane (`pieceLane`). */
+function addAcceptedTask(ledger: Ledger, p: Piece, goal: { name: string }, q: Question, by: string, withGoal?: string): Piece {
+  const task = ledger.addTask({ id: p.task!, title: p.name, status: "planned", milestone: goal.name, lane: pieceLane(p) });
+  setFoundBy(ledger, task.id, "owner");
+  recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
+  const next = save(ledger, { ...p, goal: goal.name, status: "accepted" });
+  ledger.logEvent("piece.accepted", { id: p.id, kind: "task", task: task.id, goal: goal.name, question: q.id, answered_at: q.answered_at, ...(withGoal ? { with_goal: withGoal } : {}) }, by);
+  return next;
+}
+
+function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string, withListed: boolean): PieceOutcome {
   if (p.kind === "goal") {
     // Proposed before the purpose was set, so it names no way it serves it: say so rather than invent one.
     const serves = p.serves_purpose ?? (getPurpose(ledger) ? "proposed before the purpose was set" : undefined);
@@ -350,7 +442,30 @@ function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): Piec
     }
     const next = save(ledger, { ...p, name: r.goal.name, status: "accepted" });
     ledger.logEvent("piece.accepted", { id: p.id, kind: "goal", name: r.goal.name, question: q.id, answered_at: q.answered_at }, by);
-    return { piece: next, outcome: "accepted", question: q.id };
+    // Exactly the tasks the question listed, each only if it still reads as listed (#286 D1).
+    const tasks: string[] = [];
+    for (const l of withListed ? (p.listed ?? []) : []) {
+      const t = getPiece(ledger, taskPieceId(l.task));
+      const reason = !t
+        ? "its draft is gone"
+        : ledger.getTask(l.task)
+          ? `a task ${l.task} already exists`
+          : t.status !== "draft"
+            ? `it is ${t.status}, no longer a draft`
+            : goalKey(t.goal ?? "") !== goalKey(r.goal.name)
+              ? `it moved to the goal "${t.goal}" after the question was asked`
+              : t.name !== l.title
+                ? `it was retitled "${t.name}" after the question was asked`
+                : undefined;
+      if (reason) {
+        // Not taken from the card: it stays as it is and, if still a draft, is asked on its own.
+        ledger.logEvent("piece.skipped", { id: taskPieceId(l.task), reason, question: q.id, with_goal: r.goal.name }, by);
+        continue;
+      }
+      addAcceptedTask(ledger, t!, r.goal, q, by, r.goal.name);
+      tasks.push(l.task);
+    }
+    return { piece: next, outcome: "accepted", question: q.id, ...(tasks.length ? { tasks } : {}) };
   }
   const goal = getGoal(ledger, p.goal ?? "");
   if (!goal || ledger.getTask(p.task!)) {
@@ -359,12 +474,19 @@ function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string): Piec
     ledger.logEvent("piece.skipped", { id: p.id, reason, question: q.id }, by);
     return { piece: next, outcome: "skipped", question: q.id, reason };
   }
-  const task = ledger.addTask({ id: p.task!, title: p.name, status: "planned", milestone: goal.name });
-  setFoundBy(ledger, task.id, "owner");
-  recordServes(ledger, task.id, { kind: "goal", ref: goal.name }, by);
-  const next = save(ledger, { ...p, status: "accepted" });
-  ledger.logEvent("piece.accepted", { id: p.id, kind: "task", task: task.id, goal: goal.name, question: q.id, answered_at: q.answered_at }, by);
+  const next = addAcceptedTask(ledger, p, goal, q, by);
   return { piece: next, outcome: "accepted", question: q.id };
+}
+
+/**
+ * The lane of an accepted task piece (#241): the one the drafter chose, else fix when the task's
+ * title reads as a bug report, else feature. Only the title, as for every other task (task add, an
+ * issue, a recorded task): its text may mention bugs it does not fix ("report crashes to Sentry"). Neither its goal nor the owner's answer about the
+ * next release decides it: either can ask for a fix and features at once, so the first-plan prompt
+ * tells the drafter to pass `--lane fix` on the fix task instead (fix is opt-in).
+ */
+export function pieceLane(p: Pick<Piece, "lane" | "name">): string {
+  return laneFor({ lane: p.lane, wording: [p.name] });
 }
 
 function drop(ledger: Ledger, p: Piece, q: Question, by: string): PieceOutcome {
@@ -398,7 +520,8 @@ export function applyPieces(ledger: Ledger, paths: PiecePaths, by: string): Piec
     if (q.status !== "answered" || !q.answer?.trim()) continue;
     const answer = q.answer.trim();
     try {
-      if (p.change !== undefined) out.push(accept(ledger, reworded(p, answer), q, paths, by));
+      // The owner reworded the goal: its tasks are asked on their own, not taken from the old card.
+      if (p.change !== undefined) out.push(accept(ledger, reworded(p, answer), q, paths, by, false));
       else if (ACCEPTS.test(answer)) out.push(accept(ledger, p, q, paths, by));
       else if (DROPS.test(answer)) out.push(drop(ledger, p, q, by));
       else if (CHANGES.test(answer)) out.push({ piece: askChange(ledger, p), outcome: "change-asked", question: q.id });

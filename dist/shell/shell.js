@@ -12,11 +12,22 @@
  * Input it cannot read (an unclosed quote, a function definition) is an error, and callers refuse on
  * an error.
  */
+import { globEscape, LIT } from "./glob.js";
 class ShellError extends Error {
 }
 const BREAK = " \t\n;&|()<>";
 const isBreak = (c) => c === undefined || BREAK.includes(c);
-const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, substitutions: [] });
+const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, source: "", substitutions: [] });
+/** Appends text bash takes literally (quoted or escaped) to a word: marked in its glob source. */
+function literal(w, text) {
+    w.text += text;
+    w.source += globEscape(text);
+}
+/** Appends unquoted text to a word, which bash may expand: as it is in both. */
+function bare(w, text) {
+    w.text += text;
+    w.source += text;
+}
 class Parser {
     s;
     info;
@@ -92,6 +103,7 @@ class Parser {
             const op = this.s.slice(this.pos, this.pos + 2);
             if (op === "&&" || op === "||") {
                 this.pos += 2;
+                pipeline.then = op;
                 needCommand = true;
                 while (this.skipSpace(), this.peek() === "\n")
                     this.newline();
@@ -155,7 +167,7 @@ class Parser {
                 break;
             if (this.peek(1) === "&") {
                 // `a |& b` is `a 2>&1 | b`.
-                items.at(-1).redirects.push({ op: ">&", fd: "2", target: { ...newWord(), text: "1" } });
+                items.at(-1).redirects.push({ op: ">&", fd: "2", target: { ...newWord(), text: "1", source: "1" } });
                 this.pos += 2;
             }
             else
@@ -266,7 +278,7 @@ class Parser {
                 this.pos += 2;
                 const body = this.parseList(")");
                 this.pos++;
-                words.push({ ...newWord(), text: this.s.slice(start, this.pos), expands: true, substitutions: [body] });
+                words.push({ ...newWord(), text: this.s.slice(start, this.pos), source: this.s.slice(start, this.pos), expands: true, substitutions: [body] });
                 continue;
             }
             words.push(this.readWord());
@@ -301,6 +313,8 @@ class Parser {
     readWord() {
         const w = newWord();
         const start = this.pos;
+        // Where the first unquoted `[` is in the word's source: a glob if any `]` follows it in the word.
+        let bracket = -1;
         while (!this.done()) {
             const c = this.peek();
             if (isBreak(c))
@@ -310,14 +324,14 @@ class Parser {
                 if (next === undefined)
                     this.fail("a trailing backslash");
                 if (next !== "\n")
-                    w.text += next;
+                    literal(w, next);
                 this.pos += 2;
             }
             else if (c === "'") {
                 const end = this.s.indexOf("'", this.pos + 1);
                 if (end < 0)
                     this.fail("an unclosed single quote");
-                w.text += this.s.slice(this.pos + 1, end);
+                literal(w, this.s.slice(this.pos + 1, end));
                 w.quoted = true;
                 this.pos = end + 1;
             }
@@ -329,19 +343,29 @@ class Parser {
             else if (c === "`")
                 this.readBacktick(w);
             else if (c === "$")
-                this.readDollar(w);
+                this.readDollar(w, false);
             else {
                 if (c === "{" && /^\{[^\s{}]*(,|\.\.)[^\s{}]*\}/.test(this.s.slice(this.pos)))
                     w.braces = true;
-                // A glob, and `~` where bash expands it: at the start, or after an unquoted `=` or `:`.
-                if (c === "*" || c === "?" || (c === "[" && /^\[[^\s;&|()<>]*\]/.test(this.s.slice(this.pos))))
+                // A glob, and `~` where bash expands it: at the start, or after an unquoted `=` or `:`. An
+                // unquoted `[` counts when any `]` follows it in the word, quoted or not, whatever lies
+                // between (a quoted space or `;`, round 7); a lone `[` or `[[` is no glob.
+                if (c === "*" || c === "?")
                     w.pattern = true;
+                if (c === "[" && bracket < 0)
+                    bracket = w.source.length;
                 if (c === "~" && (this.pos === start || /[=:]/.test(this.s[this.pos - 1])))
                     w.pattern = true;
-                w.text += c;
+                // LIT itself in the command is text, never a mark.
+                if (c === LIT)
+                    literal(w, c);
+                else
+                    bare(w, c);
                 this.pos++;
             }
         }
+        if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0)
+            w.pattern = true;
         return w;
     }
     /** Double-quoted text up to the closing quote; with `toEnd`, a heredoc body to its end. */
@@ -359,21 +383,21 @@ class Parser {
             }
             if (c === "\\" && /["\\$`\n]/.test(this.peek(1) ?? "")) {
                 if (this.peek(1) !== "\n")
-                    w.text += this.peek(1);
+                    literal(w, this.peek(1));
                 this.pos += 2;
             }
             else if (c === "`")
                 this.readBacktick(w);
             else if (c === "$")
-                this.readDollar(w);
+                this.readDollar(w, true);
             else {
-                w.text += c;
+                literal(w, c);
                 this.pos++;
             }
         }
     }
     expansion(w, start, detail) {
-        w.text += this.s.slice(start, this.pos);
+        bare(w, this.s.slice(start, this.pos));
         w.expands = true;
         this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
     }
@@ -398,9 +422,36 @@ class Parser {
         this.pos = j + 1;
         this.expansion(w, start, "a backtick");
     }
-    readDollar(w) {
+    /**
+     * A `$` and what it starts. `quoted`: inside double quotes (or a heredoc body), where `$'` and
+     * `$"` are a literal dollar; outside them `$'...'` is an ANSI-C string and `$"..."` a locale
+     * string, whose text comes from the message catalog when it runs (#226 round 8): both are
+     * expansions. A `$` before a line continuation (`$\<newline>HOME`) is read by bash as the `$`
+     * of what follows the break: counted as an expansion.
+     */
+    readDollar(w, quoted) {
         const start = this.pos;
         const n = this.peek(1);
+        if (n === "\\" && this.peek(2) === "\n") {
+            this.pos += 3;
+            this.expansion(w, start, "a $ before a line continuation");
+            return;
+        }
+        if (quoted && (n === "'" || n === '"')) {
+            literal(w, "$");
+            this.pos++;
+            return;
+        }
+        if (n === '"') {
+            // A locale string: read as a double-quoted string (its substitutions run), its text unknown.
+            this.pos += 2;
+            const inner = newWord();
+            this.readDouble(inner, false);
+            w.substitutions.push(...inner.substitutions);
+            w.quoted = true;
+            this.expansion(w, start, '$"..."');
+            return;
+        }
         if (n === "(" && this.peek(2) === "(") {
             // Arithmetic: its << and >> are shifts, not heredocs or redirects.
             let depth = 0;
@@ -457,8 +508,8 @@ class Parser {
             this.expansion(w, start);
         }
         else {
-            // A lone $ (before a space, a quote or the end) is a literal dollar.
-            w.text += "$";
+            // A lone $ (before a space, `/`, `.`, a closing quote or the end) is a literal dollar.
+            literal(w, "$");
             this.pos++;
         }
     }

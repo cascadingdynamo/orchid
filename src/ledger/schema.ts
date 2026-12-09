@@ -36,8 +36,15 @@ const inList = (values: readonly string[]) => values.map((v) => `'${v}'`).join("
 /**
  * Ordered migrations. Each runs once, in a transaction, and bumps
  * PRAGMA user_version to its index + 1. Never edit a released migration;
- * append a new one.
+ * append a new one. Each has a short stable name; refer to a migration by name, since its number
+ * is only its position. test/ledger/migrations.lock pins every number, name and SQL, so two
+ * branches that each append a migration conflict there and the second renumbers on purpose.
  */
+export interface Migration {
+  name: string;
+  sql: string;
+}
+
 // The lists migration 1 was released with. Later statuses are checked in code (migration 3).
 const V1 = {
   agentRoles: ["orchestrator", "worker"],
@@ -47,8 +54,10 @@ const V1 = {
   endReasons: ["clear", "compact", "crash", "stop"],
 };
 
-const MIGRATIONS: string[] = [
-  `
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    name: "initial-tables",
+    sql: `
   CREATE TABLE agents (
     id            TEXT PRIMARY KEY,
     role          TEXT NOT NULL CHECK (role IN (${inList(V1.agentRoles)})),
@@ -105,8 +114,11 @@ const MIGRATIONS: string[] = [
   CREATE INDEX events_kind ON events (kind, id);
   CREATE INDEX agents_status ON agents (status);
   `,
+  },
   // 2: checkpoints written by `orchid checkpoint`, and small supervisor settings.
-  `
+  {
+    name: "checkpoints-kv",
+    sql: `
   CREATE TABLE checkpoints (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     ts          TEXT NOT NULL,
@@ -125,9 +137,12 @@ const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN compactions INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN source TEXT;
   `,
+  },
   // 3: scheduling design. Status checks move from SQL into code (so new statuses need
   // no table rebuild), tasks gain queue fields, and streams and runs are added.
-  `
+  {
+    name: "scheduling",
+    sql: `
   CREATE TABLE agents_new (
     id            TEXT PRIMARY KEY,
     role          TEXT NOT NULL,
@@ -222,8 +237,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX runs_task ON runs (task_id, id);
   `,
+  },
   // 4: bugs by class. One row per failure fingerprint, one hit per time it was seen.
-  `
+  {
+    name: "bugs",
+    sql: `
   CREATE TABLE bugs (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     fingerprint  TEXT NOT NULL UNIQUE,
@@ -253,42 +271,92 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX bug_hits_bug ON bug_hits (bug_id, id);
   `,
+  },
   // 5: question types. The asker says what kind of answer it needs; Orchid alone picks the
   // Discord control for it (see src/ledger/questions.ts).
-  `
+  {
+    name: "question-kinds",
+    sql: `
   ALTER TABLE questions ADD COLUMN kind TEXT NOT NULL DEFAULT 'confirm';
   ALTER TABLE questions ADD COLUMN default_answer TEXT;
   ALTER TABLE questions ADD COLUMN expires_at TEXT;
   ALTER TABLE questions ADD COLUMN multi INTEGER NOT NULL DEFAULT 0;
   UPDATE questions SET kind = 'choose' WHERE options != '[]';
   `,
+  },
   // 6: one question per decision (subject), owner actions (the command a button runs), what an
   // answer unblocks, for "Waiting on you", and changing an answer: when it was acted on, and the
   // owner's notes (see src/ledger/questions.ts).
-  `
+  {
+    name: "question-subjects",
+    sql: `
   ALTER TABLE questions ADD COLUMN subject TEXT;
   ALTER TABLE questions ADD COLUMN action TEXT;
   ALTER TABLE questions ADD COLUMN unblocks TEXT;
   ALTER TABLE questions ADD COLUMN acted_at TEXT;
   ALTER TABLE questions ADD COLUMN notes TEXT NOT NULL DEFAULT '[]';
   `,
+  },
   // 7: the asker's recommended answer and its reason, and whether the owner's answer took it
   // (null when there was no recommendation), for the agreement rate on the board.
-  `
+  {
+    name: "question-recommendations",
+    sql: `
   ALTER TABLE questions ADD COLUMN recommended TEXT;
   ALTER TABLE questions ADD COLUMN recommend_why TEXT;
   ALTER TABLE questions ADD COLUMN recommend_taken INTEGER;
   `,
+  },
   // 8: who answered (src/authority): only the owner's answer moves a gate. Answers from before
   // this was recorded cannot be told apart from an agent's (orchid question answer had no role
   // check), so they stay NULL and count as nobody's; their gates ask again.
-  `
+  {
+    name: "question-answered-by",
+    sql: `
   ALTER TABLE questions ADD COLUMN answered_by TEXT;
   `,
-  // 9: the model each session started on and why (#256, src/models/), with its role, agent and
-  // task, so a session row joins its spend (cost_usd) to the task's outcome; and the task's latest
-  // model. Rows from before stay NULL: their model was never recorded.
-  `
+  },
+  // Indexes for the bounded context (#247, docs/decisions/2026-12-08-bounded-initial-context.md):
+  // the selection a fresh session gets reads unfinished tasks, the newest finished ones, the tasks
+  // of open streams and the agents in listed worktrees, without scanning all of history. Indexes
+  // only, IF NOT EXISTS: no row changes, and safe to run again.
+  {
+    name: "bounded-context-indexes",
+    sql: `
+  CREATE INDEX IF NOT EXISTS tasks_status ON tasks (status, milestone);
+  CREATE INDEX IF NOT EXISTS tasks_updated ON tasks (updated_at);
+  CREATE INDEX IF NOT EXISTS tasks_stream ON tasks (stream_id);
+  CREATE INDEX IF NOT EXISTS streams_status ON streams (status);
+  CREATE INDEX IF NOT EXISTS agents_worktree ON agents (worktree_path);
+  `,
+  },
+  // Lookups that must not read all of history (#248): one stream's agents (Ledger.streamAgents,
+  // the forum tags per stream) and the open questions and the answered ones of a subject (every ask, via planAskInput). Indexes only,
+  // IF NOT EXISTS: no row changes, and safe to run again.
+  {
+    name: "history-lookup-indexes",
+    sql: `
+  CREATE INDEX IF NOT EXISTS agents_stream ON agents (stream_id, started_at);
+  CREATE INDEX IF NOT EXISTS questions_status ON questions (status);
+  CREATE INDEX IF NOT EXISTS questions_subject ON questions (subject);
+  `,
+  },
+  // Runs by commit (#286 D2, #317): admission and `orchid ci sync` look up every run on one commit
+  // (ledger.ts runsOnCommit, evidence.ts forgeRunsOn), and the flaky check reads runs on it too,
+  // without scanning all of history. An index only, IF NOT EXISTS: no row changes.
+  {
+    name: "runs-commit-index",
+    sql: `
+  CREATE INDEX IF NOT EXISTS runs_commit ON runs (commit_sha);
+  `,
+  },
+  // The model each session started on and why (#256, src/models/), with its role, agent and task,
+  // so a session row joins its spend (cost_usd) to the task's outcome; and the task's latest model.
+  // Rows from before stay NULL: their model was never recorded. Status and the dashboard look up
+  // a stream editor's latest session and the orchestrator's by index, never by scanning (#248).
+  {
+    name: "session-models",
+    sql: `
   ALTER TABLE sessions ADD COLUMN model TEXT;
   ALTER TABLE sessions ADD COLUMN model_reason TEXT;
   ALTER TABLE sessions ADD COLUMN role TEXT;
@@ -296,7 +364,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN task_id TEXT;
   ALTER TABLE tasks ADD COLUMN model TEXT;
   ALTER TABLE tasks ADD COLUMN model_reason TEXT;
+  CREATE INDEX IF NOT EXISTS sessions_agent ON sessions (agent_id, started_at);
+  CREATE INDEX IF NOT EXISTS sessions_role ON sessions (role, started_at);
   `,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -321,7 +392,7 @@ export function migrate(db: Database, target: number = MIGRATIONS.length, backup
   if (backup && current > 0 && current < target) backup(current);
   for (let v = current; v < target; v++) {
     db.transaction(() => {
-      db.exec(MIGRATIONS[v]!);
+      db.exec(MIGRATIONS[v]!.sql);
       db.pragma(`user_version = ${v + 1}`);
     })();
   }

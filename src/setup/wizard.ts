@@ -13,6 +13,7 @@ import { TEMPLATES, type TemplateName } from "../templates.js";
 import type { Shell } from "../update/update.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
 import { orchidEnvFile, readEnvFile, writeEnvFile } from "./env.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * `orchid setup`: from a fresh machine to a supervised project in a few answers. Checks the
@@ -113,7 +114,7 @@ export async function runWizard(o: WizardOptions): Promise<number> {
     for (const [what, args] of steps) {
       const r = o.shell.run(claude, args, o.root);
       if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
-        o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split("\n")[0]}). Run it yourself: claude ${args.join(" ")}`);
+        o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
         break;
       }
     }
@@ -155,7 +156,7 @@ async function apiBudgetStep(o: WizardOptions, ask: Ask, chosen: boolean): Promi
     o.out(`"${answer}" is not an amount of 0 or more; the budget stays 0. Set apiBudget.monthlyUsd in ${CONFIG_FILE} later.`);
     monthlyUsd = 0;
   }
-  writeProtected(file, JSON.stringify({ ...raw, allowApiBilling: true, apiBudget: { ...raw.apiBudget, monthlyUsd } }, null, 2) + "\n");
+  writeProtected(file, JSON.stringify({ ...raw, allowApiBilling: true, apiBudget: { ...raw.apiBudget, monthlyUsd } }, null, 2) + "\n", o.root);
   o.out(monthlyUsd > 0 ? `API billing is on, with a budget of $${monthlyUsd} a month.` : `API billing is on with no budget, so Orchid spends nothing until you set apiBudget.monthlyUsd in ${CONFIG_FILE}.`);
 }
 
@@ -186,7 +187,7 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
     o.out("No token given. Run `orchid setup --discord` again when you have it.");
     return 1;
   }
-  writeEnvFile(file, { DISCORD_TOKEN: token, DISCORD_GUILD_ID: guild, DISCORD_OWNER_ID: owner, DISCORD_APP_ID: app });
+  writeEnvFile(file, { DISCORD_TOKEN: token, DISCORD_GUILD_ID: guild, DISCORD_OWNER_ID: owner, DISCORD_APP_ID: app }, o.env);
   o.out(`Saved to ${file} (readable only by you, outside every repository).`);
   if (o.chat) {
     const client = o.chat(token, guild);
@@ -197,7 +198,7 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
       for (const f of r.failed) o.out(`Could not set up ${f.name}: ${f.error}`);
       if (!r.failed.length) o.out("Discord is ready. Mute #activity and the tasks forum if you like.");
     } catch (err) {
-      o.out(`Could not reach the server yet (${(err as Error).message.split("\n")[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
+      o.out(`Could not reach the server yet (${(err as Error).message.split(LINE_BREAK)[0]}). Invite the bot with the link above; \`orchid supervise\` creates the channels when it starts.`);
     } finally {
       await client.disconnect().catch(() => undefined);
     }

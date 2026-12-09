@@ -1,25 +1,34 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
+import { shellGit } from "../update/update.js";
 import { protectedRejection } from "../forge/pulls.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
 import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { bumpFor, compareVersions, nextVersion, parseCommit, parsePrerelease, parseVersion, releasable, renderPrerelease, splitVersion, } from "./version.js";
+import { GIT_OUTPUT, LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 /**
  * `orchid release`: version, changelog, notes, commit, tag, push and forge release, gated on CI;
  * and the consistency check that `orchid release check` and the "versioning" standard run.
  */
+/** git's output, or a throw with why: every git a release runs is checked (#364). */
 function git(shell, root, args) {
-    const r = shell.run("git", args, root);
-    if (r.code !== 0)
-        throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().split("\n")[0]}`);
-    return r.stdout;
+    const r = shellGit(shell, args, root, { what: `git ${args.join(" ")}` });
+    if (!r.ok)
+        throw new Error(r.why);
+    return r.out;
 }
-function gitTry(shell, root, args) {
-    const r = shell.run("git", args, root);
-    return r.code === 0 ? r.stdout : undefined;
+/**
+ * Whether `git <args>` said yes (0) or its named no (`no`, an exit with nothing on stderr but what
+ * `quiet` matches). Any other end throws: a git that failed is never the "no" (#364).
+ */
+function gitYes(shell, root, args, no, quiet) {
+    const r = shellGit(shell, args, root, { answers: [no], quiet, what: `git ${args.join(" ")}` });
+    if (!r.ok)
+        throw new Error(r.why);
+    return { yes: r.status === 0, out: r.out };
 }
 // ---------------------------------------------------------------------------------------------
 // Version files
@@ -89,7 +98,7 @@ export function readFileVersion(root, f) {
         return { file, problem: `${file} does not exist` };
     let found;
     try {
-        found = locate(f, readFileSync(full, "utf8"));
+        found = locate(f, readText(full));
     }
     catch (err) {
         return { file, problem: err.message };
@@ -103,22 +112,21 @@ export function readFileVersion(root, f) {
 }
 export function writeFileVersion(root, f, version) {
     const full = path.join(root, filePath(f));
-    const text = readFileSync(full, "utf8");
-    const found = locate(f, text);
-    if (!found)
-        throw new Error(`${filePath(f)} holds no version Orchid can find`);
-    let next = text;
-    for (const s of [...found].sort((a, b) => b.index - a.index))
-        next = next.slice(0, s.index) + version + next.slice(s.index + s.value.length);
-    if (next === text)
-        return false;
-    writeFileSync(full, next);
-    return true;
+    return rewriteText(full, (text) => {
+        const found = locate(f, text);
+        if (!found)
+            throw new Error(`${filePath(f)} holds no version Orchid can find`);
+        let next = text;
+        for (const s of [...found].sort((a, b) => b.index - a.index))
+            next = next.slice(0, s.index) + version + next.slice(s.index + s.value.length);
+        return next;
+    });
 }
 /** Release tags reachable from HEAD that fit the scheme, oldest first. */
 export function releaseTags(shell, root, config) {
     const out = [];
-    const list = (gitTry(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]) ?? "").split("\n").map((t) => t.trim()).filter(Boolean);
+    // A tag list git can't give is not "no releases yet": that would number the next one from scratch (#322).
+    const list = git(shell, root, ["tag", "--merged", "HEAD", "--list", `${config.tagPrefix}*`]).split(GIT_OUTPUT).map((t) => t.trim()).filter(Boolean);
     for (const tag of list) {
         const version = tag.slice(config.tagPrefix.length);
         const split = splitVersion(config.scheme, version);
@@ -139,7 +147,8 @@ export function latestRelease(tags) {
 }
 export function commitsSince(shell, root, tag) {
     const range = tag ? [`${tag}..HEAD`] : ["HEAD"];
-    const raw = gitTry(shell, root, ["log", "--no-merges", "--format=%H%x00%B%x01", ...range]) ?? "";
+    // A log git can't read is not "no commits since the last release" (#322).
+    const raw = git(shell, root, ["log", "--no-merges", "--format=%H%x00%B%x01", ...range]);
     const parsed = [];
     const skipped = [];
     for (const entry of raw.split("\x01")) {
@@ -150,7 +159,7 @@ export function commitsSince(shell, root, tag) {
         if (c)
             parsed.push(c);
         else
-            skipped.push(`${sha.slice(0, 7)} ${body.trim().split("\n")[0]}`);
+            skipped.push(`${sha.slice(0, 7)} ${body.trim().split(LINE_BREAK)[0]}`);
     }
     return { parsed: parsed.reverse(), skipped };
 }
@@ -181,7 +190,7 @@ export function changelogBody(changelog, commits, omit = (t) => t) {
 export function insertChangelog(existing, section) {
     if (!existing?.trim())
         return `# Changelog\n\n${section.trimEnd()}\n`;
-    const lines = existing.split("\n");
+    const lines = existing.split(LINE_BREAK);
     const first = lines.findIndex((l) => /^##\s/.test(l));
     const at = first >= 0 ? first : lines.length;
     const head = lines.slice(0, at).join("\n").trimEnd();
@@ -190,7 +199,7 @@ export function insertChangelog(existing, section) {
 }
 /** The newest version the changelog lists (the first heading that names one). */
 export function changelogVersion(text, config) {
-    for (const l of text.split("\n")) {
+    for (const l of text.split(LINE_BREAK)) {
         if (!/^##\s/.test(l))
             continue;
         for (const word of l.replace(/[[\]()]/g, " ").split(/\s+/)) {
@@ -267,7 +276,7 @@ export function planRelease(o) {
     const tag = `${config.tagPrefix}${version}`;
     if (previous && compareVersions(config.scheme, core, previous.core) <= 0)
         throw new Error(`${version} is not newer than the last release ${previous.tag}.`);
-    if (tags.some((t) => t.tag === tag) || gitTry(o.shell, o.root, ["rev-parse", "-q", "--verify", `refs/tags/${tag}`])?.trim())
+    if (tags.some((t) => t.tag === tag) || gitYes(o.shell, o.root, ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], 1).yes)
         throw new Error(`The tag ${tag} already exists.`);
     const isPre = Boolean(suffix);
     const date = now.toISOString().slice(0, 10);
@@ -285,7 +294,12 @@ export function planRelease(o) {
 export function checkVersioning(o) {
     const { root, config, shell } = o;
     const out = [];
-    const nearest = gitTry(shell, root, ["describe", "--tags", "--abbrev=0", "--match", `${config.tagPrefix}*`])?.trim();
+    // 128 with git's "No names found" (or "No tags can describe"): no release tag yet. Any other
+    // failure is reported as a problem, never read as "no tag" (#364).
+    const described = shellGit(shell, ["describe", "--tags", "--abbrev=0", "--match", `${config.tagPrefix}*`], root, { answers: [128], quiet: /^fatal: No (names found|tags can describe)/ });
+    if (!described.ok)
+        return [`Orchid could not read the latest release tag, so the versions were not checked: ${described.why}`];
+    const nearest = described.status === 0 ? described.out.trim() : undefined;
     let tagged;
     if (nearest) {
         tagged = nearest.slice(config.tagPrefix.length);
@@ -308,7 +322,7 @@ export function checkVersioning(o) {
         const final = latestRelease(releaseTags(shell, root, config));
         const file = path.join(root, config.changelog.file);
         if (final && existsSync(file)) {
-            const listed = changelogVersion(readFileSync(file, "utf8"), config);
+            const listed = changelogVersion(readText(file), config);
             if (listed !== final.version)
                 out.push(`${config.changelog.file} ${listed ? `lists ${listed} first` : "lists no release"}, but the latest release tag is ${final.tag}.`);
         }
@@ -323,7 +337,9 @@ function writeRelease(dir, config, plan) {
             changed.push(filePath(f));
     if (config.changelog && plan.changelogSection) {
         const file = path.join(dir, config.changelog.file);
-        writeFileSync(file, insertChangelog(existsSync(file) ? readFileSync(file, "utf8") : undefined, plan.changelogSection));
+        const existed = existsSync(file);
+        const section = plan.changelogSection;
+        rewriteText(file, (text) => insertChangelog(existed ? text : undefined, section), { missing: "" });
         changed.push(config.changelog.file);
     }
     return changed;
@@ -346,7 +362,8 @@ function commitInCheckout(o, plan, message) {
         return changed;
     }
     catch (err) {
-        gitTry(shell, root, ["reset", "-q", "--", ...touched]);
+        // Putting the index back; the error that got here is the one reported, and the files below are restored either way.
+        shellGit(shell, ["reset", "-q", "--", ...touched], root);
         for (const [f, content] of before) {
             const full = path.join(root, f);
             if (content === undefined)
@@ -371,8 +388,9 @@ export async function runRelease(o) {
     if (dirty)
         throw new Error(`Commit or stash these first:\n${dirty}`);
     if (config.push && !o.dryRun) {
-        if (gitTry(shell, root, ["fetch", config.remote, config.branch]) === undefined)
-            throw new Error(`Could not fetch ${config.remote}/${config.branch}; releasing needs it to be sure ${config.branch} is current.`);
+        const fetched = shellGit(shell, ["fetch", config.remote, config.branch], root);
+        if (!fetched.ok)
+            throw new Error(`Could not fetch ${config.remote}/${config.branch} (${fetched.why}); releasing needs it to be sure ${config.branch} is current.`);
         const behind = git(shell, root, ["rev-list", "--count", `HEAD..${config.remote}/${config.branch}`]).trim();
         if (behind !== "0")
             throw new Error(`${config.branch} is ${behind} commit(s) behind ${config.remote}/${config.branch}. Pull first.`);
@@ -433,7 +451,7 @@ export async function runRelease(o) {
         if ("problem" in real)
             throw new Error(real.problem);
         const head = git(shell, root, ["rev-parse", "HEAD"]).trim();
-        if (head !== real.sha && gitTry(shell, root, ["merge-base", "--is-ancestor", head, real.sha]) === undefined)
+        if (head !== real.sha && !gitYes(shell, root, ["merge-base", "--is-ancestor", head, real.sha], 1).yes)
             throw new Error(`HEAD is at ${head.slice(0, 7)}, which is not on the forge's ${config.branch} (${real.sha.slice(0, 7)}). Release from ${config.branch} as it is on the forge.`);
     }
     const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
@@ -449,13 +467,13 @@ export async function runRelease(o) {
     const target = git(shell, root, ["rev-parse", "HEAD"]).trim();
     step(`Tagged ${plan.tag} at ${target.slice(0, 7)}.`);
     if (config.push) {
-        const pushed = shell.run("git", ["push", config.remote, ...(o.landsThroughPr ? [] : [`HEAD:${config.branch}`]), plan.tag], root);
-        if (pushed.code !== 0 && protectedRejection(pushed.stderr || pushed.stdout)) {
+        const pushed = shellGit(shell, ["push", config.remote, ...(o.landsThroughPr ? [] : [`HEAD:${config.branch}`]), plan.tag], root);
+        if (!pushed.ok && protectedRejection(pushed.detail)) {
             step(`${config.branch} is protected on the forge, so the release commit cannot be pushed to it (expected; not retried). The commit and tag ${plan.tag} are local: put the commit on a branch and land it through a PR with green CI (for a stream, orchid stream pr), then push the tag with git push ${config.remote} ${plan.tag}.`);
             return { plan, released: false, steps };
         }
-        if (pushed.code !== 0) {
-            step(`Push failed (${(pushed.stderr || pushed.stdout).trim().split("\n")[0]}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
+        if (!pushed.ok) {
+            step(`Push failed (${pushed.why}). The release commit and tag are local: push them with git push ${config.remote} HEAD:${config.branch} ${plan.tag}.`);
             return { plan, released: false, steps };
         }
         step(o.landsThroughPr ? `Pushed ${plan.tag} to ${config.remote}.` : `Pushed ${config.branch} and ${plan.tag} to ${config.remote}.`);
@@ -467,7 +485,7 @@ export async function runRelease(o) {
             step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
         }
         catch (err) {
-            step(`The tag is pushed, but the GitHub release could not be created (${err.message.split("\n")[0]}). Create it from the tag on GitHub.`);
+            step(`The tag is pushed, but the GitHub release could not be created (${err.message.split(LINE_BREAK)[0]}). Create it from the tag on GitHub.`);
         }
     }
     return { plan, released: true, steps, url };

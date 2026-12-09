@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Ledger } from "./ledger.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * The warn-mode standard, for every gate (Marc, 2026-12-05: warn mode is there to make an agent
@@ -134,14 +135,28 @@ export function describeWarningCounts(c: { open: Record<string, number>; overrid
 
 /** Warning counts per gate on tasks still being worked on, in one line: boards and status show counts, not each warning. */
 export function warningLine(ledger: Ledger): string | undefined {
-  const live = new Set(ledger.listTasks().filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => t.id));
-  return describeWarningCounts(warningCounts(ledger, live));
+  // In SQL (#247): every status refresh and spawn reads this, and the warnings of finished tasks
+  // (most of them, over time) are never parsed. Same counts as warningCounts over the live tasks.
+  const rows = ledger.db
+    .prepare(
+      `SELECT w.value AS value FROM kv w JOIN tasks t ON t.id = json_extract(w.value, '$.task')
+       WHERE w.key >= 'warning:' AND w.key < 'warning;' AND json_valid(w.value)
+         AND t.status NOT IN ('done', 'dropped') AND json_extract(w.value, '$.resolvedAt') IS NULL`,
+    )
+    .all() as { value: string }[];
+  const open: Record<string, number> = {};
+  let overridden = 0;
+  for (const w of rows.map((r) => JSON.parse(r.value) as StoredWarning)) {
+    if (w.reason) overridden++;
+    else open[w.rule] = (open[w.rule] ?? 0) + 1;
+  }
+  return describeWarningCounts({ open, overridden });
 }
 
 export function acknowledge(ledger: Ledger, id: string, reason: string, by: string): StoredWarning {
   const w = getWarning(ledger, id);
   if (!w) throw new Error(`No warning ${id}. \`orchid warn list\` shows them.`);
-  const line = reason.trim().split("\n")[0]!;
+  const line = reason.trim().split(LINE_BREAK)[0]!;
   if (line.length < 8) throw new Error("Give a real reason, in one line: why is going ahead right here?");
   const done: StoredWarning = { ...w, reason: line, by, reasonAt: new Date().toISOString() };
   ledger.setSetting(KEY(id), JSON.stringify(done));
@@ -174,9 +189,10 @@ export const GATE_FIX: Record<string, string> = {
   plan: "write the plan file with Scope, Risk, Test plan and Files.",
   spec: "add the spec sections to the plan (orchid spec template).",
   acceptance: "put each AC id in the name or a comment of the test that checks it.",
-  repro: "register the orchid:verifier subagent with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
+  repro: "register an orchid:verifier worker with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
   selfcheck: "record a self-check: each Done when line with its test, likely failure modes with tests (or none credible: <why>), changed docs' new or changed promises with tests (orchid task selfcheck <id> --template).",
   evidence: "commit, then run the tests through orchid run on that commit.",
+  evidence_command: "run the project's test command (release.checks) through orchid run on that commit.",
   docs: 'update the doc that covers the code, or add a commit trailer "Docs: unaffected — <reason>".',
   redo_better: 'add a "## Redo-better candidates" section to the plan ("None found" is an answer).',
   identity: "record a search note for the new asset, run the look tests, or post before and after screenshots.",

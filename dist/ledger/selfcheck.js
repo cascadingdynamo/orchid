@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { changedSinceBase } from "../bugs/bugs.js";
+import { existsSync } from "node:fs";
+import { branchFiles } from "../bugs/bugs.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
  * done, its worker records, and the reviewer reads:
@@ -29,7 +30,7 @@ export const SELFCHECK_SECTIONS = ["Done when", "Failure modes", "Doc promises"]
 export function parseMapped(text) {
     const out = new Map();
     let current;
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             current = h[1].toLowerCase();
@@ -63,7 +64,7 @@ export function doneWhenLines(text) {
         return [];
     const out = [];
     let inSection = false;
-    for (const line of text.replace(/```[\s\S]*?```/g, "").split(/\r?\n/)) {
+    for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
         if (h) {
             inSection = /^done when$/i.test(h[1]);
@@ -82,23 +83,80 @@ export function doneWhenLines(text) {
     }
     return [...new Set(out)];
 }
-const norm = (s) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
+/**
+ * Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). Every
+ * look-alike of a quote, apostrophe or dash is folded to the ASCII one first, here and nowhere else,
+ * so "doesn\u2019t" (curly) reads as "doesn't" and still counts as a negation.
+ */
+const norm = (s) => s
+    .replace(/[\u2018\u2019\u201B\u02BC\u02B9\u2032\uFF07\u00B4`]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB\u2033\uFF02]/g, '"')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-")
+    .toLowerCase()
+    .replace(/[`*_"'.,:;!?()]/g, "")
+    .replace(/[/\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+/** Words that carry no claim of their own, so a reword may add or drop them. Negations are never here. */
+const STOP = new Set(["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "by", "from", "as", "is", "are", "be", "been", "being", "was", "were", "it", "its", "this", "that", "these", "those", "then", "so", "into", "onto", "has", "have", "had", "does", "do", "did"]);
+/** Words that turn a claim around: a line and the entry for it must agree on having one. */
+const NEGATION = /^(not|no|never|none|nothing|nor|neither|without|cannot|(do|does|did|is|are|was|were|has|have|had|ca|wo|would|should|could|must)nt)$/;
+/**
+ * A light stem, so shows/showing/shown-style endings match: -s, -es, -ies, -ed and -ing come off,
+ * a doubled last consonant is undone (logged, running) and a final e is dropped (delete, deleted).
+ */
+function stem(w) {
+    if (w.length <= 3)
+        return w;
+    let s = w;
+    if (s.endsWith("ing") && s.length > 5)
+        s = s.slice(0, -3);
+    else if (s.endsWith("ed") && !s.endsWith("eed") && s.length > 4)
+        s = s.slice(0, -2);
+    else if (s.endsWith("ies") && s.length > 4)
+        s = `${s.slice(0, -3)}y`;
+    else if (/(ss|sh|ch|x|z)es$/.test(s))
+        s = s.slice(0, -2);
+    else if (s.endsWith("s") && !/(ss|us|is)$/.test(s))
+        s = s.slice(0, -1);
+    if (s !== w && /([b-df-hj-np-tv-z])\1$/.test(s) && !/(ll|ss|zz)$/.test(s))
+        s = s.slice(0, -1);
+    if (s.length > 3 && s.endsWith("e"))
+        s = s.slice(0, -1);
+    return s;
+}
+const contentWords = (normed) => normed.split(" ").filter((w) => w && !STOP.has(w));
 /**
  * Whether a self-check entry is the given "Done when" line: it holds the whole line (copied, maybe
- * with more around it), or at least two thirds of the line's words (reworded a little). An entry
- * that holds only a word or half of the line doesn't cover it, so "sums" can't stand for "sums
- * two numbers and rejects strings".
+ * with more around it), or it is the line reworded a little. A reword is judged on the line's content
+ * words (small words like "the" or "and" dropped, endings stripped, `/` and `-` splitting words):
+ * a line of three needs all three, a longer one may miss one word in four. A line of one or two
+ * content words must be there as written, and a line with a negation needs an entry with one (and
+ * the other way round). So "sums" can't stand for "sums two numbers and rejects strings", a dropped
+ * clause isn't a reword, and "deletes a branch" can't stand for "never deletes a branch" (#191, #285).
  */
 const covers = (line, entry) => {
     const a = norm(line);
     const b = norm(entry);
     if (!a || !b)
         return false;
+    const words = contentWords(a);
+    const have = contentWords(b);
+    // Negation parity comes first, before any shortcut: "never deletes an unmerged branch" holds
+    // "deletes an unmerged branch" word for word but claims the opposite. This may over-refuse an
+    // entry that negates some other clause; copying the line as written still passes.
+    if (words.some((w) => NEGATION.test(w)) !== have.some((w) => NEGATION.test(w)))
+        return false;
     if (b.includes(a))
         return true;
-    const words = new Set(a.split(" "));
-    const have = new Set(b.split(" "));
-    return [...words].filter((w) => have.has(w)).length * 3 >= words.size * 2;
+    if (words.length <= 2)
+        return false;
+    // Every negation reads as "not", so "doesn't" and "does not" are the same word.
+    const token = (w) => (NEGATION.test(w) ? "not" : stem(w));
+    const need = new Set(words.map(token));
+    const got = new Set(have.map(token));
+    const matched = [...need].filter((w) => got.has(w)).length;
+    return matched >= need.size - (need.size >= 4 ? Math.floor(need.size / 4) : 0);
 };
 const key = (task) => `task.selfcheck:${task}`;
 /** The owner's question about going past an incomplete self-check. */
@@ -117,7 +175,7 @@ export function selfCheck(ledger, taskId) {
         return undefined;
     }
 }
-const planText = (task) => (task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined);
+const planText = (task) => (task.plan_path && existsSync(task.plan_path) ? readText(task.plan_path) : undefined);
 const fixedKey = (task) => `task.donewhen:${task}`;
 /**
  * Fix the plan's "Done when" lines when the task becomes ready (#103 rule 7): a worker attaches
@@ -159,10 +217,21 @@ export function selfCheckProblems(check, doneWhen, changedDocs) {
         problems.push(`these changed docs have no promise pinned by a test (or "no promise changed: <why>"): ${unpinned.join(", ")}`);
     return problems;
 }
+/**
+ * The docs changed on the branch whose promises the self-check pins, and why they can't be known
+ * when git can't list them (#293). The done gate and `orchid task selfcheck` both read it.
+ */
+export function changedPromiseDocs(cwd, base) {
+    const changed = branchFiles(cwd, base);
+    return { docs: (changed.files ?? []).filter(isPromiseDoc), ...(changed.problem ? { problem: `Orchid can't tell which docs changed: ${changed.problem}` } : {}) };
+}
+/** What still keeps a self-check from complete, with the changed docs' problem first. */
+export function selfCheckProblemsAt(check, doneWhen, changed) {
+    return [...(changed.problem ? [changed.problem] : []), ...selfCheckProblems(check, doneWhen, changed.docs)];
+}
 /** The done gate's self-check rule. */
 export function selfCheckGate(ledger, task, cwd, base) {
-    const docs = (changedSinceBase(cwd, base) ?? []).filter(isPromiseDoc);
-    const problems = selfCheckProblems(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), docs);
+    const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
     if (!problems.length)
         return undefined;
     return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file <file> (orchid task selfcheck ${task.id} --template prints one to fill in).` };

@@ -1,10 +1,11 @@
 import path from "node:path";
 import { GitWorktreeSource, mainRepoRoot, type WorktreeSource } from "../git/worktrees.js";
 import { Ledger, type LedgerOptions } from "./ledger.js";
-import { reconcile, worktreeViews, type ReconcileResult, type SessionProbe } from "./reconcile.js";
+import { reconcile, worktreeAgents, worktreeViews, type ReconcileResult, type SessionProbe } from "./reconcile.js";
 import { renderStateMarkdown, writeStateFile, type Snapshot } from "./state.js";
 import { warningLine } from "./warnings.js";
 import { statusLabel } from "../streams/work-state.js";
+import { contextTasks } from "./context.js";
 
 export interface ProjectPaths {
   root: string;
@@ -32,9 +33,10 @@ export class Project {
   constructor(
     readonly paths: ProjectPaths,
     private readonly sessions: SessionProbe,
-    options: LedgerOptions & { worktrees?: WorktreeSource } = {},
+    options: LedgerOptions & { worktrees?: WorktreeSource; readOnly?: boolean } = {},
   ) {
-    this.ledger = new Ledger(paths.db, options);
+    // readOnly: the ledger through its one read-only opener (#332), for commands that promise to change nothing in it.
+    this.ledger = options.readOnly ? Ledger.openReadOnly(paths.db) : new Ledger(paths.db, { root: paths.root, ...options });
     this.worktrees = options.worktrees ?? new GitWorktreeSource(paths.root);
     this.now = options.now ?? (() => new Date());
   }
@@ -46,6 +48,7 @@ export class Project {
   }
 
   reconcile(): ReconcileResult {
+    this.ledger.flushMalformed();
     return reconcile(this.ledger, this.worktrees, this.sessions);
   }
 
@@ -58,16 +61,22 @@ export class Project {
       views = result.worktrees;
     } else {
       try {
-        views = worktreeViews(this.worktrees.list(), this.ledger.listAgents());
+        const listed = this.worktrees.list();
+        views = worktreeViews(listed, worktreeAgents(this.ledger, listed));
       } catch {
         views = undefined;
       }
     }
-    const tasks = this.ledger.listTasks();
+    // Bounded (#247): the selected tasks and the active agents, with the rest counted in SQL.
+    const { tasks, hidden, history } = contextTasks(this.ledger);
+    const agents = this.ledger.listAgents({ active: !options.showAll });
     const snapshot: Snapshot = {
       generatedAt: this.now().toISOString(),
-      agents: this.ledger.listAgents(),
+      agents,
+      finishedAgents: options.showAll ? undefined : this.ledger.finishedAgentCount(),
       tasks,
+      hiddenTasks: hidden,
+      history,
       labels: Object.fromEntries(tasks.map((t) => [t.id, statusLabel(this.ledger, t)])),
       openQuestions: this.ledger.listQuestions("open"),
       worktrees: views,

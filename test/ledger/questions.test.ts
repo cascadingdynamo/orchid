@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { asksToRunCommand, referencedQuestions } from "../../src/ledger/questions.js";
+import { asksToRunCommand, planAskInput, referencedQuestions, reminderPings } from "../../src/ledger/questions.js";
 import { ownerAction } from "../../src/ledger/owner-actions.js";
 import { tempRepo, testProject } from "../helpers.js";
 
@@ -76,5 +76,190 @@ describe("one question per decision", () => {
     expect(() => ownerAction("stream open web --force; rm -rf /")).toThrow(/one plain orchid command/);
     expect(referencedQuestions("Fixes #14 in the parser")).toEqual([]);
     expect(referencedQuestions("#14: how?")).toEqual([14]);
+  });
+});
+
+describe("planAskInput: what planAsk reads, chosen in one place (#248)", () => {
+  const q = (id: number, status: "open" | "answered", subject: string | null = null) => ({ id, agent_id: null, text: `q${id}`, status, answer: status === "answered" ? "yes" : null, subject });
+
+  it("reads the open questions and the ones the text names by number, each once, never the whole table", () => {
+    const calls: string[] = [];
+    const rows = new Map([1, 2, 3].map((id) => [id, q(id, id === 3 ? "open" : "answered")]));
+    const source = {
+      openQuestions: () => (calls.push("open"), [rows.get(3)!]),
+      question: (id: number) => (calls.push(`#${id}`), rows.get(id)),
+      answeredWithSubject: (s: string) => (calls.push(`subject:${s}`), [rows.get(2)!]),
+    };
+    const input = planAskInput("Question #1: still? See question #3 and question #9.", "api", source);
+    expect(input.map((x) => x.id)).toEqual([1, 2, 3]);
+    // #3 is open, so it is not fetched again; #9 does not exist; the answered ones of the subject come once.
+    expect(calls).toEqual(["open", "#1", "#9", "subject:api"]);
+  });
+
+  it("reads no answered question when the new one has no subject", () => {
+    const source = { openQuestions: () => [], question: () => undefined, answeredWithSubject: () => { throw new Error("read"); } };
+    expect(planAskInput("hello", null, source)).toEqual([]);
+  });
+
+  it("is what the ledger's ask reads: restating an answered question by number is refused", () => {
+    const project = testProject(tempRepo());
+    const first = project.ledger.askQuestion({ text: "Ship the parser now?", kind: "text" });
+    project.ledger.answerQuestion(first.id, "yes", OWNER);
+    expect(() => project.ledger.askQuestion({ text: `Question #${first.id}: ship the parser now?`, kind: "text" })).toThrow(/already answered/);
+  });
+});
+
+describe("dedup against answered decisions (#285 F2)", () => {
+  const ask = (t: ReturnType<typeof setup>, text: string, more: Record<string, unknown> = {}) =>
+    t.ledger.askQuestion({ text, subject: "api-shape", options: ["REST", "RPC"], recommend: "REST", why: "Test reason.", ...more });
+
+  it("refuses a repeat of an answered question with the same subject (case and punctuation aside), quoting the answer and asking for a check first", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    let message = "";
+    try {
+      ask(t, "should the API use REST, or RPC, for the task list");
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/#1 already settled this \(api-shape\): "REST"\./);
+    expect(message).toMatch(/If your question differs in scope \(an amount, file, commit, command or target\), ask again starting with `Changed since #1:`\. If it is the same question, act on #1's answer\./);
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+    // The refused repeat is recorded, for the owner-load measure (F7).
+    expect(t.ledger.listEvents({ kind: "question.repeat_refused" })[0]!.payload).toMatchObject({ id: 1, subject: "api-shape" });
+  });
+
+  it("matches across askers: a fresh worker re-asking what the orchestrator had answered is refused too", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?", { agent_id: "orchestrator" });
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(() => ask(t, "Should the API use REST or RPC for the task list?", { agent_id: "worker-7" })).toThrow(/already settled/);
+  });
+
+  it("asks again when the circumstances differ: other words, other options or another kind", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(ask(t, "The task list now streams live updates to the dashboard; does that change REST versus RPC?").id).toBe(2);
+    t.ledger.answerQuestion(2, "REST", OWNER);
+    expect(ask(t, "Should the API use REST or RPC for the task list?", { options: ["REST", "RPC", "GraphQL"] }).id).toBe(3);
+  });
+
+  it("an answer never covers a different amount, dependency, file or commit (#295 review)", () => {
+    const t = setup();
+    const spend = (text: string) => t.ledger.askQuestion({ text, subject: "api-spend", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const a = spend("Approve spending $20 on Anthropic API credits for the benchmark run?");
+    t.ledger.answerQuestion(a.id, "Approved", OWNER);
+    const b = spend("Approve spending $200 on Anthropic API credits for the benchmark run?");
+    expect(b.status).toBe("open");
+    t.ledger.answerQuestion(b.id, "Rejected", OWNER);
+    const dep = (text: string) => t.ledger.askQuestion({ text, subject: "deps:web", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const d = dep("Add the runtime dependency lodash to the web package for the date picker?");
+    t.ledger.answerQuestion(d.id, "Approved", OWNER);
+    expect(dep("Add the runtime dependency zod to the web package for the date picker?").status).toBe("open");
+    const file = (text: string) => t.ledger.askQuestion({ text, subject: "protected", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const f = file("Allow editing `src/config.ts` to add the new flag?");
+    t.ledger.answerQuestion(f.id, "Approved", OWNER);
+    expect(file("Allow editing `src/daemon.ts` to add the new flag?").status).toBe("open");
+    const sha = (text: string) => t.ledger.askQuestion({ text, subject: "land-head", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const h = sha("Land web at a1b2c3d with the failing lint warning?");
+    t.ledger.answerQuestion(h.id, "Approved", OWNER);
+    expect(sha("Land web at 9f8e7d6 with the failing lint warning?").status).toBe("open");
+    // The identical question (case and punctuation aside) is still refused, with the earlier answer.
+    t.ledger.answerQuestion(t.ledger.listQuestions().at(-1)!.id, "Approved", OWNER);
+    expect(() => sha("land web at 9f8e7d6 with the failing lint warning")).toThrow(/#\d+ already settled this \(land-head\): "Approved"/);
+    expect(() => spend("Approve spending $20 on Anthropic API credits for the benchmark run?")).toThrow(/already settled this \(api-spend\): "Approved"/);
+    expect(() => spend("Approve spending $200 on Anthropic API credits for the benchmark run?")).toThrow(/already settled this \(api-spend\): "Rejected"/);
+  });
+
+  it("a reworded repeat asks again (the safe side), and so does a mirror image of the answered question (#295 review F2)", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    expect(ask(t, "For the task list, should the API use REST or RPC?").status).toBe("open");
+    const pairs = [
+      ["Delete the web branch and keep the docs branch?", "Keep the web branch and delete the docs branch?"],
+      ["Allow network access for the web stream but not the api stream?", "Allow network access for the api stream but not the web stream?"],
+      ["Spend 20 dollars, not 200 dollars, on credits?", "Spend 200 dollars, not 20 dollars, on credits?"],
+      ["Rebase main onto release?", "Rebase release onto main?"],
+    ];
+    for (const [i, [a, b]] of pairs.entries()) {
+      const one = (text: string) => t.ledger.askQuestion({ text, subject: `mirror-${i}`, kind: "confirm", recommend: "approve", why: "Test reason." });
+      t.ledger.answerQuestion(one(a!).id, "Approved", OWNER);
+      expect(one(b!).status, b).toBe("open");
+    }
+  });
+
+  it("an open question is not taken for another that differs in an amount", () => {
+    const t = setup();
+    const a = t.ledger.ask({ text: "Approve spending $20 on API credits for the benchmark run?", kind: "confirm", recommend: "approve", why: "Test reason." });
+    const b = t.ledger.ask({ text: "Approve spending $200 on API credits for the benchmark run?", kind: "confirm", recommend: "approve", why: "Test reason." });
+    expect(b.outcome).toBe("new");
+    expect(b.question.id).not.toBe(a.question.id);
+  });
+
+  it("a question that says what changed since the answer is asked again", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.answerQuestion(1, "REST", OWNER);
+    const q = ask(t, "Changed since #1: the client is now a CLI only. Should the API use REST or RPC for the task list?");
+    expect(q.id).toBe(2);
+    expect(q.status).toBe("open");
+  });
+
+  it("never reuses a per-command, per-invocation or per-SHA approval: Orchid's own tagged questions ask every time", () => {
+    const t = setup();
+    for (const tag of ["approval:7", "terminal:stream-open-web", "landing:web", "ratchet:T1:typeErrors:src"]) {
+      const first = t.ledger.askQuestion({ text: "Allow the same thing as before?", agent_id: tag, subject: tag, kind: "confirm", recommend: "approve", why: "Test reason." });
+      t.ledger.answerQuestion(first.id, "Approved", OWNER);
+      const again = t.ledger.askQuestion({ text: "Allow the same thing as before?", agent_id: tag, subject: tag, kind: "confirm", recommend: "approve", why: "Test reason." });
+      expect(again.id).not.toBe(first.id);
+      expect(again.status).toBe("open");
+    }
+  });
+
+  it("never reuses an action question: each press runs a command once", () => {
+    const t = setup();
+    const first = t.ledger.askQuestion({ text: "Open web over the cap?", subject: "cap:web", run: "stream open web --force", recommend: "run", why: "Test reason." });
+    t.ledger.answerQuestion(first.id, "Done: opened", OWNER);
+    const again = t.ledger.askQuestion({ text: "Open web over the cap?", subject: "cap:web", run: "stream open web --force", recommend: "run", why: "Test reason." });
+    expect(again.id).not.toBe(first.id);
+  });
+
+  it("an answer that is not the owner's settles nothing", () => {
+    const t = setup();
+    ask(t, "Should the API use REST or RPC for the task list?");
+    t.ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'REST', answered_by = 'agent' WHERE id = 1").run();
+    expect(ask(t, "Should the API use REST or RPC for the task list?").id).toBe(2);
+  });
+});
+
+describe("reminders weigh the work a question holds (#285 F5)", () => {
+  const q = (more: Partial<Parameters<typeof reminderPings>[0]> = {}) => ({ kind: "confirm" as const, agent_id: null, unblocks: null, ...more });
+  const task = (severity: "critical" | "normal" | "minor", status = "blocked") => ({ severity, status }) as Parameters<typeof reminderPings>[1];
+
+  it("pings for a question that holds a task, unless the task is low impact or finished", () => {
+    expect(reminderPings(q({ agent_id: "heal:T1" }), task("normal"))).toBe(true);
+    expect(reminderPings(q({ agent_id: "heal:T1" }), task("critical"))).toBe(true);
+    expect(reminderPings(q({ agent_id: "heal:T1" }), task("minor"))).toBe(false);
+    expect(reminderPings(q({ agent_id: "plan:T1" }), task("normal", "done"))).toBe(false);
+  });
+
+  it("pings for Orchid's own questions that hold work by nature: a landing, a command approval, the first plan", () => {
+    for (const agent_id of ["land:web", "approval:7", "terminal:confirm", "intent:purpose", "piece:goal/m3", "release:M2"]) expect(reminderPings(q({ agent_id }), undefined), agent_id).toBe(true);
+  });
+
+  it("an agent's question with no task pings: a boundary question holds the work even without --unblocks", () => {
+    expect(reminderPings(q({ agent_id: "orchestrator", unblocks: "the web stream" }), undefined)).toBe(true);
+    expect(reminderPings(q({ agent_id: "orchestrator" }), undefined)).toBe(true);
+    expect(reminderPings(q({ agent_id: null }), undefined)).toBe(true);
+  });
+
+  it("non-urgent matters stay in Waiting on you without a ping: polls, update offers, skill proposals and retirements, decision merges", () => {
+    expect(reminderPings(q({ kind: "poll", unblocks: "the review slot" }), task("critical"))).toBe(false);
+    for (const agent_id of ["orchid-update:v1.2.0", "skill-proposal:orchid-forms", "archive:3", "decision-merge:4", "maintenance-poll:2"]) {
+      expect(reminderPings(q({ agent_id }), undefined), agent_id).toBe(false);
+    }
   });
 });

@@ -1,14 +1,19 @@
+import { HOOK_EVENTS } from "./hook-set.js";
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
-import { idleHolds, idleRefusal } from "../actors/index.js";
-import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
+import { workerStartRefusal } from "../actors/index.js";
+import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
+import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
-import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
+import { readToolProcessProblem } from "../authority/sandbox.js";
+import { destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
+import { BACKUP_FAILED } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
+import { skillNameOf } from "../skills/skills.js";
 import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
@@ -16,49 +21,36 @@ import { effectiveMode } from "../ledger/modes.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
-import { checkMove, enforce } from "../ledger/gates.js";
 import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
-import { writeHandoff } from "../streams/heal.js";
-import { activeEditor } from "../streams/next.js";
-import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
+import { agentEnded, rowKind, rowKindsFor, supervisedSpawnProblem } from "../supervisor/workers.js";
+import { spawnProblem } from "../supervisor/spawn.js";
+import { claimReviewerSession } from "../streams/blind-review.js";
 import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRESOLVED } from "../streams/landing.js";
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
-import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { AGENT_TAG_PATTERN, buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
-import { settingsRefusal, spawnModelRefusal } from "../models/pick.js";
-import { envModelOverride } from "../models/subagent.js";
-export const HOOK_EVENTS = {
-    "session-start": "SessionStart",
-    "session-end": "SessionEnd",
-    "pre-compact": "PreCompact",
-    "post-compact": "PostCompact",
-    "subagent-start": "SubagentStart",
-    "subagent-stop": "SubagentStop",
-    "pre-tool-use": "PreToolUse",
-    "post-tool-use": "PostToolUse",
-};
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { hookAgent, hookCaller } from "./hook-agent.js";
+export { HOOK_EVENTS };
 const OK = { exitCode: 0 };
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const SPAWN_TOOLS = new Set(["Agent", "Task"]);
 /**
- * Who this hook is running for. ORCHID_ROLE (set by the supervisor) wins, and an unknown one is
- * a worker. With none, a hook inside a subagent is a worker, a session in the main worktree is
- * the orchestrator, and a session in a linked worktree is a worker.
+ * Who this hook is running for: a hook inside a subagent is a worker; otherwise the caller as the
+ * authority function names it (hookCaller: the session record, never the role variable alone). With
+ * no agent's variables (a plain Claude Code session), a session in the main worktree is the
+ * orchestrator and one in a linked worktree is a worker.
  */
 export function hookRole(payload, ctx) {
     if (payload.agent_id)
         return "worker";
-    const fromEnv = ctx.env.ORCHID_ROLE;
-    if (fromEnv === "orchestrator" || fromEnv === "worker")
-        return fromEnv;
-    // Any other role is a worker's, never more (#105); only a missing one is told by the folder.
-    if (fromEnv)
-        return "worker";
+    const who = hookCaller(ctx).kind;
+    if (who === "orchestrator" || who === "worker")
+        return who;
     const cwd = payload.cwd ?? process.cwd();
     try {
         const top = execGit(["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
@@ -69,6 +61,10 @@ export function hookRole(payload, ctx) {
     }
 }
 /** The linked worktree `cwd` is in, when it is not the main checkout. */
+/** How a hook tells the owner a snapshot failed: a ledger event chat posts in #alerts (the hook has no chat of its own). */
+function snapshotAlert(ctx) {
+    return (text) => ctx.project.ledger.logEvent(BACKUP_FAILED, { text }, "hook");
+}
 function linkedWorktree(cwd, root) {
     if (!cwd)
         return undefined;
@@ -113,7 +109,7 @@ export function sessionStart(payload, ctx) {
 export function lastAssistantText(transcriptPath, maxChars = 2000) {
     if (!transcriptPath || !existsSync(transcriptPath))
         return undefined;
-    const lines = readFileSync(transcriptPath, "utf8").trimEnd().split("\n");
+    const lines = readText(transcriptPath).trimEnd().split(LINE_BREAK);
     for (let i = lines.length - 1; i >= 0; i--) {
         try {
             const entry = JSON.parse(lines[i]);
@@ -141,9 +137,9 @@ export function lastAssistantText(transcriptPath, maxChars = 2000) {
 export function preCompact(payload, ctx) {
     // A stream agent compacting: count it, and past its allowance ask for a handoff. Its
     // compaction is not blocked, because blocking a recovery compaction fails the request.
-    if (payload.agent_id) {
+    const agent = hookAgent(payload, ctx);
+    if (payload.agent_id || agent) {
         const { ledger } = ctx.project;
-        const agent = ledger.listAgents().find((a) => a.session_id === payload.agent_id);
         if (!agent)
             return OK;
         const key = `compactions:${agent.id}`;
@@ -195,15 +191,6 @@ export function postCompact(payload, ctx) {
     ctx.project.ledger.recordCompaction(payload.session_id);
     return OK;
 }
-const BLIND_REVIEWER_TYPE = "orchid:blind-reviewer";
-const FITS = {
-    [BLIND_REVIEWER_TYPE]: ["bound-reviewer"],
-    "orchid:implementer": ["implementer"],
-    "orchid:reviewer": ["reviewer"],
-    "orchid:verifier": ["reviewer"],
-};
-const ANY_UNBOUND = ["implementer", "reviewer"];
-const rowKind = (ledger, a) => isBoundReviewer(ledger, a.id) ? "bound-reviewer" : a.kind === "reviewer" ? "reviewer" : "implementer";
 export function subagentStart(payload, ctx) {
     const subId = payload.agent_id;
     if (!subId)
@@ -216,8 +203,14 @@ export function subagentStart(payload, ctx) {
         ctx.project.snapshot();
         return OK;
     }
+    // Under the supervisor no subagent is a worker: workers run in sessions of their own (#106), and an
+    // Explore or Plan subagent claims no row.
+    if (ctx.env.ORCHID_SUPERVISED === "1") {
+        ledger.logEvent("subagent.claim_refused", { agent_id: subId, agent_type: payload.agent_type ?? null, reason: "supervised" }, "hook");
+        return OK;
+    }
     // The spawns the PreToolUse guard let through with no session yet, oldest first, that this type fits.
-    const fits = FITS[payload.agent_type ?? ""] ?? ANY_UNBOUND;
+    const fits = rowKindsFor(payload.agent_type);
     const requested = ledger.listEvents({ kind: "agent.spawn_requested", limit: 1000 }).map((e) => String(e.payload.id));
     const pending = [...new Set(requested)]
         .map((id) => ledger.getAgent(id))
@@ -225,8 +218,10 @@ export function subagentStart(payload, ctx) {
     // A reviewer's session is frozen from Claude Code's own SubagentStart (src/streams/blind-review.ts),
     // which runs with the orchestrator's environment (or the owner's, when no supervisor runs). A
     // worker's command piping a made-up payload into this hook carries its own role; one that dropped
-    // every variable while a supervisor runs is unconfirmed. Neither is it.
-    const who = actor(ctx.env).kind;
+    // every variable while a supervisor runs is unconfirmed. Neither is it. One that names the
+    // orchestrator but keeps its own session, or runs from its own worktree, is placed as the worker
+    // it is (#182), as every CLI path places its caller.
+    const who = hookCaller(ctx).kind;
     const mayBindReviewer = who === "orchestrator" || who === "owner";
     for (const agent of pending) {
         if (rowKind(ledger, agent) === "bound-reviewer" && !mayBindReviewer) {
@@ -264,19 +259,7 @@ export function subagentStop(payload, ctx) {
         ledger.logEvent("subagent.stopped_untracked", { agent_id: subId }, "hook");
         return OK;
     }
-    const summary = payload.last_assistant_message?.trim().slice(0, 500);
-    ledger.updateAgent(agent.id, {
-        status: TERMINAL_AGENT_STATUSES.includes(agent.status) ? agent.status : "done",
-        last_summary: summary || agent.last_summary || undefined,
-    }, "hook");
-    // The per-stream checkpoint: where this agent left off, for the next one in the stream.
-    const ended = ledger.getAgent(agent.id);
-    writeHandoff(ctx.project.paths.dir, ended, summary, new Date().toISOString());
-    // A worker saying it is finished moves its task to verifying, not done: done needs a passing run.
-    const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-    if (task?.status === "running")
-        ledger.updateTask(task.id, { status: "verifying" });
-    ctx.project.snapshot();
+    agentEnded(ctx.project, agent, { summary: payload.last_assistant_message }, "hook");
     return OK;
 }
 function docsNudge(ctx, file, session) {
@@ -310,18 +293,19 @@ function commentWarnings(payload, ctx, file, tool, input) {
             : [{ text: String(input.new_string ?? ""), old: String(input.old_string ?? "") }];
     let current = "";
     try {
+        // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
         current = readFileSync(path.resolve(root, file), "utf8");
     }
     catch {
         current = "";
     }
-    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const agent = hookAgent(payload, ctx);
     const shown = [];
     for (const e of edits) {
         // Only lines the edit adds: a comment already there is the stale-comment check's business.
-        const before = new Set((e.old ?? "").split("\n").map((l) => l.trim()));
+        const before = new Set((e.old ?? "").split(LINE_BREAK).map((l) => l.trim()));
         const at = e.old ? current.indexOf(e.old) : -1;
-        const first = at >= 0 ? current.slice(0, at).split("\n").length : 1;
+        const first = at >= 0 ? current.slice(0, at).split(LINE_BREAK).length : 1;
         for (const f of commentsInText(rel, e.text, first)) {
             if (before.has(f.spot))
                 continue;
@@ -344,7 +328,7 @@ function docReadGuard(payload, ctx) {
     const file = String(input.file_path ?? "");
     if (!file)
         return undefined;
-    const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const agent = hookAgent(payload, ctx);
     const task = agent?.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
     const mode = effectiveMode(ctx.project.ledger, ctx.config, "doc_read", task);
     if (mode === "off")
@@ -365,7 +349,7 @@ function docReadGuard(payload, ctx) {
 }
 /** The command rewritten to run in the agent's stream's sandbox, if it has one. */
 function sandboxed(payload, ctx, command, run = command) {
-    const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
+    const agent = hookAgent(payload, ctx);
     if (!agent?.stream_id || !command.trim())
         return undefined;
     const sb = streamSandbox(ctx.project.ledger, ctx.config, agent.stream_id);
@@ -417,7 +401,7 @@ function mainLandingGuard(payload, ctx, command) {
             `so Orchid cannot tell whether it lands work on ${base}. Write the branch or ref literally and rerun. ` +
             `Streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`);
     if (hit.endsWith(UNREADABLE))
-        return deny(`Orchid: \`${hit.slice(0, -UNREADABLE.length).trim()}\` is shell Orchid cannot read (such as case, a function, or an unclosed quote), and it may run git, ` +
+        return deny(`Orchid: \`${hit.slice(0, -UNREADABLE.length).trim()}\` is shell Orchid can't read (such as case, a function, or an unclosed quote), and it may run git, ` +
             `so it is refused. Run the git command on its own; streams reach ${base} through \`${cmd} stream pr <stream>\` and \`${cmd} stream merge <stream>\`.`);
     if (hit.endsWith(TOO_DEEP))
         return deny(`Orchid: \`${hit.slice(0, -TOO_DEEP.length).trim()}\` nests shells, evals or aliases too deeply to check whether it lands work on ${base}, so it is refused. ` +
@@ -438,18 +422,76 @@ export function isEditable(file, root, allowed) {
         return false;
     return allowed.some((a) => (a.endsWith("/") ? rel.startsWith(a) || rel + "/" === a : rel === a));
 }
+/** An edit tool call as the protected-paths check reads it: who edits, and in which checkout. One reading for before and after the edit. */
+function editRequest(payload, ctx) {
+    const role = hookRole(payload, ctx);
+    const agent = hookAgent(payload, ctx);
+    const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
+    return { kind: role, tool: payload.tool_name ?? "", input: (payload.tool_input ?? {}), root: ctx.project.paths.root, worktree };
+}
+/**
+ * PreToolUse, and for an edit it lets through, the protected file's text kept for the check after the
+ * edit (src/authority/after-edit.ts): the prediction above may be wrong, the check after is not.
+ */
+export function withEditKept(pre) {
+    return (payload, ctx) => {
+        const result = pre(payload, ctx);
+        if (!EDIT_TOOLS.has(payload.tool_name ?? "") || result.exitCode !== 0)
+            return result;
+        try {
+            const out = result.stdout ? JSON.parse(result.stdout) : {};
+            if (out.hookSpecificOutput?.permissionDecision === "deny")
+                return result;
+        }
+        catch {
+            // Not Orchid's JSON: the edit goes ahead, so its file is kept.
+        }
+        // A protected file Orchid cannot keep could not be put back after the edit: refused (fail closed).
+        let cannotKeep;
+        try {
+            cannotKeep = keepBeforeEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined);
+        }
+        catch (err) {
+            cannotKeep = `Orchid could not keep a copy of this file before the edit (${err.message}), so the edit is refused.`;
+        }
+        return cannotKeep ? deny(cannotKeep) : result;
+    };
+}
+/**
+ * PostToolUse: an edit of a protected file is checked on disk (after-edit.ts) and put back when it
+ * changed the owner's part; then the picture hook for Read.
+ */
+export function postToolUseAll(payload, ctx) {
+    if (EDIT_TOOLS.has(payload.tool_name ?? "")) {
+        let after;
+        try {
+            const purpose = getPurpose(ctx.project.ledger);
+            after = checkAfterEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined, {
+                orchidDir: ctx.project.paths.dir,
+                owner: purpose ? [purposeSection(purpose)] : [],
+                actor: payload.agent_id ?? payload.session_id,
+            });
+        }
+        catch (err) {
+            // A check that fails is never a pass: the agent is told to put the file back.
+            after = { message: `Orchid could not check this ${payload.tool_name} after it landed (${err.message}). If it touched a file only the owner changes (the purpose in ROADMAP.md, the owner's keys in orchid.config.json, a protected file), put that part back as it was.` };
+        }
+        if (after.message)
+            return { exitCode: 0, stdout: json({ decision: "block", reason: after.message, hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: after.message } }) };
+        return OK;
+    }
+    return postToolUse(payload, ctx);
+}
 export function preToolUse(payload, ctx) {
     const tool = payload.tool_name ?? "";
     const input = payload.tool_input ?? {};
     // A subagent's tool call is its heartbeat; the supervisor uses it to spot stalls.
-    if (payload.agent_id) {
-        const agent = ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id);
-        if (agent)
-            ctx.project.ledger.setSetting(`heartbeat:${agent.id}`, new Date().toISOString());
-    }
+    const beating = hookAgent(payload, ctx);
+    if (beating)
+        ctx.project.ledger.setSetting(`heartbeat:${beating.id}`, new Date().toISOString());
     // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
     if (tool === "Skill") {
-        const name = String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0];
+        const name = skillNameOf(input);
         if (name)
             recordSkillUse(ctx.project.ledger, name, payload.agent_id ?? payload.session_id);
     }
@@ -478,16 +520,16 @@ export function preToolUse(payload, ctx) {
     // the owner without waiting (the hook has a time limit): run the same command again once answered.
     if (WRITING_TOOLS.includes(tool) && tool !== "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
         // A file tool can empty or overwrite work too: the places are snapshotted first.
-        before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, () => undefined);
+        before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
     }
     if (tool === "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
         const root = ctx.project.paths.root;
         const role = hookRole(payload, ctx);
-        const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+        const agent = hookAgent(payload, ctx);
         const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, root)) : undefined;
         const place = worktree ?? root;
         const command = String(input.command ?? "");
-        const watched = before(root, place, ctx.config, () => undefined);
+        const watched = before(root, place, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
         const d = destructiveCommand(command, { root, worktree, cwd: payload.cwd ?? place, base: baseOf(ctx.config), state: watched.state });
         if (d?.class === "never") {
             ctx.project.ledger.logEvent("guard.denied", { tool, rule: "destructive", command: command.slice(0, 300) }, "hook");
@@ -501,7 +543,7 @@ export function preToolUse(payload, ctx) {
                 agent: agent?.id ?? role,
                 stream: agent?.stream_id ?? undefined,
                 what: d.what,
-                risk: d.kind === "history" ? "rewrites or deletes git history" : d.kind === "discard" ? "throws away uncommitted work" : "deletes work for good",
+                risk: destructiveRisk(d.kind),
                 lost: d.lost,
                 recommend: d.ownWork ? ALLOW : DENY,
                 why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
@@ -513,6 +555,14 @@ export function preToolUse(payload, ctx) {
             if (state.status === "denied")
                 return deny(`Orchid: ${deniedMessage(ask, state.question)}`);
             saveUndoPoint(ctx.project.ledger, root, { id: state.question.id, command, cwd: ask.cwd, agent: ask.agent, place });
+        }
+    }
+    // Every agent: other processes' environments (session keys) and memory are no read tool's (src/authority/sandbox.ts).
+    if (isAgentEnv(ctx.env) || payload.agent_id) {
+        const proc = readToolProcessProblem(tool, input, payload.cwd ?? ctx.cwd ?? process.cwd());
+        if (proc) {
+            ctx.project.ledger.logEvent("guard.denied", { tool, rule: "process_secret" }, "hook");
+            return deny(proc);
         }
     }
     // Every role: long docs are read by section, not whole.
@@ -543,7 +593,7 @@ export function preToolUse(payload, ctx) {
         // Every agent: no command acts as someone else or writes a protected file (src/authority/bash.ts).
         if (isAgentEnv(ctx.env) || payload.agent_id) {
             const role = hookRole(payload, ctx);
-            const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+            const agent = hookAgent(payload, ctx);
             const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
             const problem = shellAuthorityProblem(String(input.command ?? ""), { kind: role, root: ctx.project.paths.root, worktree, cwd: payload.cwd, base: baseOf(ctx.config), remote: remoteOf(ctx.config) });
             if (problem) {
@@ -553,7 +603,7 @@ export function preToolUse(payload, ctx) {
         }
     }
     // A worker's command carries its own identity (src/authority/actor.ts): it inherited the orchestrator's.
-    const worker = tool === "Bash" && payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+    const worker = tool === "Bash" && payload.agent_id ? hookAgent(payload, ctx) : undefined;
     const run = tool === "Bash" && payload.agent_id ? tagWorkerCommand(String(input.command ?? ""), { session: payload.agent_id, agent: worker?.id }) : undefined;
     const tagged = (r) => {
         if (!run || r.exitCode !== 0)
@@ -563,7 +613,7 @@ export function preToolUse(payload, ctx) {
             return r;
         return { exitCode: 0, stdout: json({ hookSpecificOutput: { ...out.hookSpecificOutput, updatedInput: { ...input, command: run } } }) };
     };
-    const wrapped = tool === "Bash" && payload.agent_id ? sandboxed(payload, ctx, String(input.command ?? ""), run) : undefined;
+    const wrapped = tool === "Bash" ? sandboxed(payload, ctx, String(input.command ?? ""), run) : undefined;
     const inSandbox = (w, note) => ({
         exitCode: 0,
         stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: w.command }, additionalContext: [note, `Orchid: this command ran in the ${w.name} sandbox.`].filter(Boolean).join("\n") } }),
@@ -573,7 +623,7 @@ export function preToolUse(payload, ctx) {
         const command = String(input.command ?? "");
         const kind = unwrappedKind(command, ctx.config);
         if (kind) {
-            const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+            const agent = hookAgent(payload, ctx);
             const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
             if (gateMode(ctx.config, "unwrapped_run") === "block") {
                 ctx.project.ledger.logEvent("gate.blocked", event, "hook");
@@ -590,7 +640,7 @@ export function preToolUse(payload, ctx) {
         return inSandbox(wrapped);
     // Every role: a new file in a shared area needs a search first.
     if (tool === "Write") {
-        const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
+        const agent = hookAgent(payload, ctx);
         const verdict = searchBeforeCreate(ctx.project.ledger, ctx.config, ctx.project.paths, String(input.file_path ?? ""), agent?.id);
         if (verdict.deny)
             return deny(verdict.deny);
@@ -615,24 +665,23 @@ export function preToolUse(payload, ctx) {
     }
     // Every agent: the protected paths (src/authority), one list for workers and the orchestrator.
     if (EDIT_TOOLS.has(tool)) {
-        const role = hookRole(payload, ctx);
-        const agent = payload.agent_id ? ctx.project.ledger.listAgents().find((a) => a.session_id === payload.agent_id) : undefined;
-        const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
-        const problem = editProblem({ kind: role, tool, input: input, root: ctx.project.paths.root, worktree });
+        const problem = editProblem(editRequest(payload, ctx));
         if (problem) {
             ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
             return deny(`Orchid: ${problem}`);
         }
     }
-    // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
-    // Settings that would move a subagent off the orchestrator's model are read from the files, and,
-    // in a session Orchid started, from the environment Claude Code gives its hooks (settings applied).
-    const spawnInput = input;
-    const envOverride = ctx.config.models && (tool === "Agent" || tool === "Task") && ctx.env.ORCHID_SUPERVISED === "1" ? envModelOverride(ctx.env) : undefined;
-    const modelRefusal = spawnModelRefusal(ctx.config, tool, spawnInput, { dirs: [payload.cwd, ctx.project.paths.root].filter((d) => Boolean(d)), env: ctx.env }) ?? (envOverride ? settingsRefusal(envOverride) : undefined);
-    if (modelRefusal) {
-        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", ...(spawnInput.model !== undefined ? { model: String(spawnInput.model) } : {}), ...(envOverride ? { variable: envOverride } : {}) }, "hook");
-        return deny(modelRefusal);
+    // Under the supervisor, workers run in sessions of their own (#106): the orchestrator starts only
+    // read-only subagents, and a worker's session none. canUseTool refuses the same; this holds it
+    // where an allow rule skips that.
+    if (SPAWN_TOOLS.has(tool) && ctx.env.ORCHID_SUPERVISED === "1") {
+        const problem = supervisedSpawnProblem(input, hookRole(payload, ctx), ctx.config.hookCommand);
+        if (problem) {
+            ctx.project.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? "") }, "hook");
+            return deny(`Orchid: ${problem}`);
+        }
+        // An Explore or Plan subagent: no worker, so no ledger entry and no idle hold (agent start has those).
+        return OK;
     }
     if (hookRole(payload, ctx) !== "orchestrator")
         return tagged(OK);
@@ -646,55 +695,25 @@ export function preToolUse(payload, ctx) {
         }
         return OK;
     }
-    // Idle: no new workers. canUseTool refuses this too; the hook holds it where that is not in the path.
-    // When the roadmap is done, workers still run: only fix tasks can start then.
-    if (SPAWN_TOOLS.has(tool) && idleHolds(ctx.project.ledger, true)) {
+    // Idle: no new workers, even with no ledger entry required (spawnProblem holds a tagged one too).
+    // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
+    const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config.hookCommand) : undefined;
+    if (idle) {
         ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
-        return deny(idleRefusal("starting a worker", ctx.config.hookCommand));
+        return deny(idle);
     }
     if (SPAWN_TOOLS.has(tool) && ctx.config.requireLedgerEntryForAgents) {
         const text = `${input.description ?? ""}\n${input.prompt ?? ""}`;
         const match = AGENT_TAG_PATTERN.exec(text);
-        const agent = match ? ctx.project.ledger.getAgent(match[1]) : undefined;
-        if (!agent) {
-            ctx.project.ledger.logEvent("guard.denied", { tool, reason: match ? "unknown agent" : "no tag" }, "hook");
-            return deny(`Orchid: register the worker first with \`${ctx.config.hookCommand} agent register --role worker --task <id>\`, ` +
-                "then put `[orchid:<id>]` in the Agent prompt.");
+        if (!match) {
+            ctx.project.ledger.logEvent("guard.denied", { tool, reason: "no tag" }, "hook");
+            return deny(`Orchid: register the worker first with \`${ctx.config.hookCommand} agent register --role worker --task <id>\`, then put \`[orchid:<id>]\` in the Agent prompt.`);
         }
-        if (agent.status !== "queued") {
-            ctx.project.ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, "hook");
-            return deny(`Orchid: agent ${agent.id} is ${agent.status}, not queued. Register a new worker for a new spawn.`);
-        }
-        // Streams: the stream must be open, and it has at most one editor at a time.
-        const stream = agent.stream_id ? ctx.project.ledger.getStream(agent.stream_id) : undefined;
-        if (stream && gateMode(ctx.config, "editor") !== "off") {
-            const editor = agent.kind === "implementer" ? activeEditor(ctx.project.ledger, stream.id, agent.id) : undefined;
-            const problem = stream.status !== "open"
-                ? `stream ${stream.id} is ${stream.status}, not open`
-                : editor
-                    ? `stream ${stream.id} already has an editor (${editor.id} on ${editor.task_id ?? "?"}); one editing agent per stream`
-                    : undefined;
-            if (problem) {
-                const event = { gate: "editor", tool, agent: agent.id, stream: stream.id, reason: problem };
-                if (gateMode(ctx.config, "editor") === "block") {
-                    ctx.project.ledger.logEvent("gate.blocked", event, "hook");
-                    return deny(`Orchid: not spawning ${agent.id}: ${problem}.`);
-                }
-                ctx.project.ledger.logEvent("gate.would_block", event, "hook");
-            }
-        }
-        // The agent's task must be ready to work on: planned, dependencies done. A reviewer of a task
-        // already past running (verifying or done) leaves it there (#37); `--kind` is self-declared,
-        // so on any other task a reviewer passes the same gate as an implementer.
-        const task = agent.task_id ? ctx.project.ledger.getTask(agent.task_id) : undefined;
-        const reviewing = agent.kind === "reviewer" && (task?.status === "verifying" || task?.status === "done");
-        if (task && !reviewing && ctx.config.enforcement !== "off" && task.status !== "running") {
-            const gate = checkMove({ ledger: ctx.project.ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config: ctx.config }, task, "running");
-            const outcome = enforce(ctx.project.ledger, effectiveMode(ctx.project.ledger, ctx.config, gate.gate, task), task, "running", gate, { actor: "hook" });
-            if (!outcome.applied)
-                return deny(`Orchid: not spawning ${agent.id}. ${gate.reason}`);
-            ctx.project.ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
-        }
+        const agent = { id: match[1] };
+        // One gate for a subagent here and a worker's own session (orchid agent start).
+        const problem = spawnProblem(ctx, agent.id, "hook", tool);
+        if (problem)
+            return deny(`Orchid: ${problem}${/^no agent /.test(problem) ? " Then put `[orchid:<id>]` in the Agent prompt." : ""}`);
         ctx.project.ledger.logEvent("agent.spawn_requested", { id: agent.id, tool_use_id: payload.tool_use_id ?? null }, "hook");
         return OK;
     }
@@ -720,6 +739,6 @@ export const HANDLERS = {
     "post-compact": postCompact,
     "subagent-start": subagentStart,
     "subagent-stop": subagentStop,
-    "pre-tool-use": withOwnerNotes(preToolUse),
-    "post-tool-use": postToolUse,
+    "pre-tool-use": withOwnerNotes(withEditKept(preToolUse)),
+    "post-tool-use": postToolUseAll,
 };

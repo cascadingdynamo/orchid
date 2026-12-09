@@ -5,7 +5,8 @@ import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { checkPlan } from "../../src/ledger/gates.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
   const out: string[] = [];
@@ -104,6 +105,21 @@ describe("task gates in block mode", () => {
     l = ledger();
     expect(l.listEvents({ kind: "gate.blocked" }).length).toBeGreaterThanOrEqual(4);
     l.close();
+  }, budget(30_000, "walks one task through every gate: 20 orchid commands, about 300 git processes (20 s p95, 54 s once on Windows CI)"));
+
+  it("records a self-check but says it can't tell it is complete when git can't list the branch's docs (#308)", async () => {
+    const repo = repoWith("block");
+    await orchid(repo, ["task", "add", "T1", "Add sum.js"]);
+    git(repo, "checkout", "-q", "-b", "feat/sum");
+    writeFileSync(path.join(repo, "GUIDE.md"), "Promises a thing.\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "docs: guide");
+    dropObject(repo, "main^{tree}");
+    const check = path.join(repo, "..", "check.md");
+    writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n");
+    const r = await orchid(repo, ["task", "selfcheck", "T1", "--file", check]);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/^T1: self-check recorded, still incomplete: Orchid can't tell which docs changed: git could not list the files this branch changes since [0-9a-f]{7}\.$/);
   });
 
   it("does not accept a pass from an older commit", async () => {

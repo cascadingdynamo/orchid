@@ -299,7 +299,7 @@ describe("only the owner changes what Orchid may spend (#232 review)", () => {
     watch.start();
     try {
       // An agent's own process writes the ledger directly, past the CLI's check.
-      const db = new Database(file);
+      const db = new Database(file, { busyTimeoutMs: 5000 });
       db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run("usage.free", JSON.stringify({ until: Date.now() + DAY, since: "", by: "owner" }));
       db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run("paused", "1");
       db.close();
@@ -320,7 +320,7 @@ describe("only the owner changes what Orchid may spend (#232 review)", () => {
 
   it("names the forged owner action's effects that cannot be put back", async () => {
     const { OWNER_ONLY } = await import("../../src/authority/index.js");
-    expect(OWNER_ONLY["usage.free"]).toBe("Only the owner turns spending freely on or off. Ask with `orchid question ask`.");
+    expect(OWNER_ONLY["usage.free"]).toBe("Only the owner turns spending freely on or off. If your work needs it, ask with `orchid question ask`.");
   });
 
   it("never lets spending freely last past a week, whatever a reading says", () => {

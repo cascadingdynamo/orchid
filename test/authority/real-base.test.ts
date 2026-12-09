@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { baseProblem, lastVerified, realBase, verifiedBase } from "../../src/authority/real-base.js";
@@ -15,7 +15,7 @@ import { configValue, protectedChange, setConfigValue } from "../../src/authorit
 import { startDaemon } from "../../src/daemon.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { projectChecks } from "../../src/setup/doctor.js";
-import { git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { git, legacyStream, tempDir, tempRepo, testProject, rootLedger } from "../helpers.js";
 
 /**
  * #89, detect and block (owner's decision): main's real head comes from the forge, never from git.
@@ -404,7 +404,7 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
   it("the orchestrator's place starts from the verified head, not from main here", async () => {
     const w = world();
     git(w.repo, "update-ref", "HEAD", w.stream);
-    const dir = ensureOrchestratorPlace(w.repo, "main", "origin", w.main);
+    const dir = ensureOrchestratorPlace(rootLedger(w.repo), w.repo, "main", "origin", w.main);
     expect(git(dir, "rev-parse", "HEAD")).toBe(w.main);
   });
 
@@ -494,6 +494,37 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     expect(r.err).not.toMatch(/reset|move the ref/);
     git(w.repo, "push", "-q", "origin", "main");
     expect((await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next")).code).toBe(0);
+  });
+
+  it("a stream open refused in its transaction takes back the place it just made (#317)", async () => {
+    const w = world();
+    const places = `${w.repo}-worktrees`;
+    // Another stream tries to take the branch while this open is between its checks and its write:
+    // the open's reservation refuses it (#332). A row that got past the rule anyway (one written
+    // straight into the table) still refuses the open in its transaction, which takes its place back.
+    const orig = w.pulls.headOf;
+    let raced = false;
+    let rivalRefused = "";
+    w.pulls.headOf = (b) => {
+      if (!raced) {
+        raced = true;
+        const p = w.project();
+        try {
+          p.ledger.addStream({ id: "rival", branch: "orchid/next" });
+        } catch (err) {
+          rivalRefused = (err as Error).message;
+        }
+        legacyStream(p.ledger, { id: "rival", branch: "orchid/next" });
+        p.close();
+      }
+      return orig(b);
+    };
+    const r = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
+    expect(raced).toBe(true);
+    expect(r.code).toBe(1);
+    expect(rivalRefused).toMatch(/being opened for stream next/);
+    expect(r.err).toMatch(/stream rival's/);
+    expect(existsSync(path.join(places, "next"))).toBe(false);
   });
 
   it("the land pass says a base problem again when a different set of refs is ahead", async () => {

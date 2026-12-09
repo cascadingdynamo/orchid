@@ -2,13 +2,29 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
+import { OWNER_ONLY } from "../../src/authority/owner-only.js";
 import { buildOrchestratorPrompt, mechanismRules } from "../../src/orchestrator/prompt.js";
 import { orchidRoot } from "../../src/update/update.js";
+import { workerPrompt } from "../../src/supervisor/workers.js";
+import type { Agent } from "../../src/ledger/ledger.js";
 import { git, tempRepo, testProject } from "../helpers.js";
 
 function prompt(repo: string): string {
   return buildOrchestratorPrompt(testProject(repo), loadConfig(repo));
 }
+
+describe("the orchestrator prompt teaches the shell forms Orchid allows (#226 round 12)", () => {
+  it("tells each worker session the same glob advice (#226 round 12)", () => {
+    const agent = { id: "w1", worktree_path: "/w", task_id: null, stream_id: null } as unknown as Agent;
+    const text = workerPrompt({ brief: "Build." } as Parameters<typeof workerPrompt>[0], agent, "orchid");
+    expect(text).toContain("Write file globs as `./*`, not `*`, and put `--` before file names");
+  });
+
+  it("says to write ./* rather than *, and -- before file names", () => {
+    const text = prompt(tempRepo());
+    expect(text).toContain("Write file globs as `./*`, not `*`, and put `--` before file names");
+  });
+});
 
 describe("the orchestrator prompt teaches how streams land", () => {
   it("AC1: where PRs are required, streams land through stream pr and stream merge", () => {
@@ -112,5 +128,60 @@ describe("spikes (#136)", () => {
     expect(brief).toContain("orchid share <file>");
     const skill = flat(readFileSync(path.join(orchidRoot(), "plugin", "skills", "orchid-plan", "SKILL.md"), "utf8"));
     expect(skill).toContain("A spike (kind spike) needs only `## Scope`");
+  });
+});
+
+describe("ask only when it matters (#285 F1)", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+  const boundary = "at a boundary (security, permissions, spending, a release, purpose or scope, relaxing a required check) or when the other reading would change the design";
+
+  it("the orchestrator checks recall before asking, asks only at a boundary, and settles routine choices itself", () => {
+    const text = flat(prompt(tempRepo()));
+    expect(text).toContain("Before deciding, redoing or asking about something, `orchid recall <topic>`");
+    expect(text).toContain("If a recorded answer or decision covers it, act on it and cite it.");
+    expect(text).toContain(`Ask the owner only when it matters: ${boundary}.`);
+    expect(text).toContain("Settle routine, reversible choices inside approved scope yourself and record why");
+    expect(text).toContain("An answered decision is not asked again unless something changed; then the new question says what changed.");
+  });
+
+  it("the implementer brief carries the same rule", () => {
+    const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
+    expect(brief).toContain("Ask the owner only when it matters. First `orchid recall <topic>`: if a recorded answer or decision covers it, act on it and cite it.");
+    expect(brief).toContain(`Ask only ${boundary}`);
+    expect(brief).toContain("settle routine, reversible choices inside your task's scope yourself and say why in the stream notes");
+  });
+
+  it("the promote refusal does not send agents to ask: the inbox card already offers Promote", () => {
+    expect(OWNER_ONLY["task.promote"]).not.toMatch(/question ask/);
+    expect(OWNER_ONLY["task.promote"]).toContain("Its inbox card already offers Promote");
+    // The other refusals ask only when the work needs it, not by reflex.
+    for (const [key, text] of Object.entries(OWNER_ONLY)) {
+      if (text.includes("question ask")) expect(text, key).toContain("If your work needs it, ask with `orchid question ask`.");
+    }
+  });
+});
+
+describe("conversation is not a request (#285 F8)", () => {
+  const flat = (text: string) => text.replace(/\s+/g, " ");
+
+  it("pins the bullet: read intent in context, phrases are examples, not matching rules", () => {
+    const text = flat(prompt(tempRepo()));
+    expect(text).toContain("The owner talks with you about the software; not every message is a request.");
+    expect(text).toContain("an idea (\"wouldn't it be cool if...\") invites exploration; a concern invites discussion or a proportionate look");
+    expect(text).toContain("\"what do you think\" invites analysis and honest disagreement");
+    expect(text).toContain("agreement is agreement with the assessment, not by itself a go-ahead");
+    expect(text).toContain("These phrases show intentions; they are not matching rules.");
+    expect(text).toContain("plan and build within the usual boundaries without asking for formal wording");
+    expect(text).toContain("challenge assumptions, name implications, check what exists and what was decided (`orchid recall`, `orchid docs find`)");
+    expect(text).toContain("Don't turn discussion into tasks, issues or questions until the owner's intent to act is clear; if you can't tell, ask in your reply, not through a question card.");
+  });
+
+  it("the feature-request rule applies once the intent to act is clear, and comes after the bullet", () => {
+    const text = flat(prompt(tempRepo()));
+    const bullet = text.indexOf("not every message is a request");
+    const request = text.indexOf("Once the owner's intent to act is clear, a request for a feature is a need, not a design.");
+    expect(bullet).toBeGreaterThan(-1);
+    expect(request).toBeGreaterThan(bullet);
+    expect(text).not.toContain("- A request for a feature is a need");
   });
 });

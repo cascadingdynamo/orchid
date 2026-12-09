@@ -1,8 +1,9 @@
-import { spawnGit } from "../git/daemon-git.js";
+import { agentPlaceOf, historyCopy, spawnGit } from "../git/daemon-git.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 const SUBJECT = /^(fixup!|squash!|amend!)/i;
 const REVIEW_FIX = /\b(fix(es|ed|ing)?|address(es|ed|ing)?)\b[^\n]*\breview(er)?(['’]s)? (comments?|feedback|findings?)\b/i;
 function git(cwd, args) {
-    const r = spawnGit(["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
+    const r = spawnGit(["-C", cwd, ...args], { cwd: cwd, encoding: "utf8", maxBuffer: 50 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : undefined;
 }
 /** Line ranges of `parent`'s version of each file that `sha` changed or deleted. */
@@ -10,7 +11,7 @@ function touchedRanges(cwd, sha) {
     const out = new Map();
     const diff = git(cwd, ["diff", "-U0", "--no-color", "--no-renames", `${sha}^`, sha]) ?? "";
     let file;
-    for (const line of diff.split("\n")) {
+    for (const line of diff.split(GIT_OUTPUT)) {
         const f = /^--- (?:a\/(.+)|\/dev\/null)$/.exec(line);
         if (f) {
             file = f[1];
@@ -31,7 +32,7 @@ function touchesEarlier(cwd, sha, earlier) {
     for (const [file, ranges] of touchedRanges(cwd, sha)) {
         const args = ["blame", "--porcelain", ...ranges.flatMap(([a, b]) => ["-L", `${a},${b}`]), `${sha}^`, "--", file];
         const blame = git(cwd, args) ?? "";
-        for (const line of blame.split("\n")) {
+        for (const line of blame.split(GIT_OUTPUT)) {
             const m = /^([0-9a-f]{40}) \d+ \d+/.exec(line);
             if (m && earlier.has(m[1]))
                 return true;
@@ -39,13 +40,45 @@ function touchesEarlier(cwd, sha, earlier) {
     }
     return false;
 }
-/** Measure the commits `from..to` in the checkout `cwd`. */
+/**
+ * Measure the commits `from..to` in the checkout `cwd`. An agent's place is read through its mirror
+ * (daemon-git.ts); any other repository (the measured arm's, which its agent could write) through a
+ * copy of its history, so git never reads its config: a promisor remote there would run its
+ * uploadpack when blame or diff met a missing object (PR #283 review).
+ */
 export function measureRework(cwd, from, to) {
+    let place;
+    try {
+        place = agentPlaceOf(cwd) !== undefined;
+    }
+    catch {
+        return undefined;
+    }
+    if (place)
+        return measureIn(cwd, from, to);
+    let copy;
+    try {
+        copy = historyCopy(cwd, [
+            [from, "refs/rework/from"],
+            [to, "refs/rework/to"],
+        ]);
+    }
+    catch {
+        return undefined;
+    }
+    try {
+        return measureIn(copy.dir, "refs/rework/from", "refs/rework/to");
+    }
+    finally {
+        copy.drop();
+    }
+}
+function measureIn(cwd, from, to) {
     const log = git(cwd, ["log", "--reverse", "--no-merges", "--format=%H%x09%s", `${from}..${to}`]);
     if (log === undefined)
         return undefined;
     const rows = log
-        .split("\n")
+        .split(GIT_OUTPUT)
         .filter(Boolean)
         .map((l) => {
         const [sha, ...rest] = l.split("\t");
@@ -85,7 +118,7 @@ export function reworkRatio(ledger, stream) {
 }
 export function landedOutcomes(ledger, stream) {
     // Post-merge findings are REV-<stream>-<n> (blind-review.ts); a revert is the stream <stream>-revert (revert.ts).
-    const foundAfterLanding = ledger.listTasks().filter((t) => t.id.startsWith(`REV-${stream}-`)).length;
+    const foundAfterLanding = ledger.countTasksWithPrefix(`REV-${stream}-`);
     const reverted = !!ledger.getStream(`${stream.slice(0, 25)}-revert`);
     return { landed: reverted || ledger.getStream(stream)?.status === "merged", foundAfterLanding, reverted };
 }

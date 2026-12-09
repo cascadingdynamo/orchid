@@ -1,6 +1,6 @@
 import { repoRelative } from "../git/worktrees.js";
 import path from "node:path";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import { Option } from "commander";
 import { applyApproved, listArchiveRequests, moveToArchive, checkPaths, requestArchive } from "../archive/archive.js";
 import { loadConfig } from "../config.js";
@@ -12,10 +12,11 @@ import { takeSummary, workSummary } from "../schedule/summary.js";
 import { describeWhen, nextRun, parseWhen } from "../schedule/when.js";
 import { afterRetire, applyProposals, formatResidue, proposeSkill, requestRetire, residue, setSkillOverride } from "../skills/manage.js";
 import { listSkills } from "../skills/skills.js";
+import { LINE_BREAK } from "../text/lines.js";
 /** `orchid schedule`, `archive`, `sandbox`, `skill`, `recall` and `decisions`. */
 export function registerOpsCommands(program, ctx) {
     const { deps } = ctx;
-    const actor = () => callerOf(deps.env).id;
+    const actor = () => callerOf(deps).id;
     const config = () => loadConfig(ctx.open().paths.root);
     // ---- schedules -------------------------------------------------------------
     const schedule = program.command("schedule").description("Jobs at plain-English times: the sweep, a summary to Discord, or a message for the orchestrator.");
@@ -102,7 +103,7 @@ export function registerOpsCommands(program, ctx) {
         .action((paths, opts) => {
         const p = ctx.open();
         if (opts.now) {
-            requireOwner(callerOf(deps.env), "archive.now");
+            requireOwner(callerOf(deps), "archive.now");
             const to = moveToArchive(p.paths.root, checkPaths(p.paths.root, paths), { reason: opts.reason, by: actor() });
             p.ledger.logEvent("archive.done", { paths, to, kind: "file" }, actor());
             return deps.out(`Moved to ${to}/ (see ARCHIVED.md there). Commit the move.`);
@@ -131,7 +132,7 @@ export function registerOpsCommands(program, ctx) {
         .command("set <stream> <name>")
         .description('Give a stream a sandbox by name, "off" to run it here, or "default" for the project\'s.')
         .action((stream, name) => {
-        requireOwner(callerOf(deps.env), "sandbox");
+        requireOwner(callerOf(deps), "sandbox");
         const p = ctx.open();
         if (!p.ledger.getStream(stream))
             throw new Error(`No stream ${stream}.`);
@@ -204,7 +205,7 @@ export function registerOpsCommands(program, ctx) {
             .command(`${cmd} <name>`)
             .description(`Turn one skill ${value} for this project (skillOverrides in .claude/settings.local.json; plugin skills go by their plugin).`)
             .action((name) => {
-            requireOwner(callerOf(deps.env), "skills.toggle");
+            requireOwner(callerOf(deps), "skills.toggle");
             setSkillOverride(ctx.open().paths.root, name, value);
             deps.out(`${name} is ${value} for this project. A session started from now on sees it.`);
         });
@@ -266,7 +267,7 @@ export function registerOpsCommands(program, ctx) {
             const d = all.find((x) => x.name === n.replace(/\.md$/, ""));
             if (!d)
                 throw new Error(`No decision ${n}.`);
-            return `## ${d.name}\ntopic: ${d.topic ?? "-"} · status: ${d.status}${d.areas.length ? ` · areas: ${d.areas.join(", ")}` : ""}\n${d.description ?? ""}\n\n${d.body.trim().split("\n").slice(0, 40).join("\n")}`;
+            return `## ${d.name}\ntopic: ${d.topic ?? "-"} · status: ${d.status}${d.areas.length ? ` · areas: ${d.areas.join(", ")}` : ""}\n${d.description ?? ""}\n\n${d.body.trim().split(LINE_BREAK).slice(0, 40).join("\n")}`;
         });
         deps.out(`${out.join("\n\n")}\n\nJudge: the same decision (merge), in conflict (merge into one that says which holds, or ask the owner), or distinct (orchid decisions distinct ${a} ${b}).`);
     });

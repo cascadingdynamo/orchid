@@ -1,15 +1,18 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Every skill Orchid's agents can use, by where it comes from: Orchid's plugin, the project
  * (.claude/skills), the user (~/.claude/skills) and the plugins enabled in the user's or the
- * project's settings. Read from disk, without starting a session; Claude Code itself is the
- * judge of what a session finally loads, so this is a close view, not a promise.
+ * project's settings. Claude Code itself is the judge of what a session loads, and its init message
+ * says (#266): the list follows the last supervised session's report when there is one, and is read
+ * from disk, as a guess, when there is none.
  */
 
-export type SkillSource = "orchid" | "project" | "user" | "plugin";
+/** `other`: a skill the session loaded from a source Orchid does not read, such as Claude Code's own. */
+export type SkillSource = "orchid" | "project" | "user" | "plugin" | "other";
 
 export interface Skill {
   name: string;
@@ -27,13 +30,61 @@ export interface PluginInfo {
   required: boolean;
   /** Which settings enable it: user, project or local. */
   enabledIn: string[];
+  /** Whether the last session loaded it; unset when no session has reported. */
+  loaded?: boolean;
 }
 
 export interface SkillsReport {
   skills: Skill[];
   plugins: PluginInfo[];
-  /** Required plugins that are not installed or not enabled. */
+  /** Required plugins that are not installed or not enabled (or, from a session, not loaded). */
   missing: string[];
+  /** The session whose own list this is; unset when it is read from disk. */
+  from?: { session: string; at: string };
+}
+
+/**
+ * What one session loaded, from its init message (#266): skills by the name the Skill tool uses,
+ * plugins with their folders, MCP servers with their status, and plugin load errors.
+ */
+export interface SessionLoaded {
+  session: string;
+  at: string;
+  skills: string[];
+  plugins: { name: string; path: string }[];
+  mcpServers: { name: string; status: string }[];
+  pluginErrors: { plugin: string; type: string; message: string }[];
+}
+
+/** Where the ledger keeps the last supervised session's list. */
+export const LOADED_SETTING = "session.loaded";
+
+/** Save a session's list, once per change: the same list from the next session rewrites nothing. */
+export function saveLoaded(ledger: { getSetting(k: string): string | undefined; setSetting(k: string, v: string): void }, loaded: SessionLoaded): void {
+  const was = readLoaded(ledger);
+  const same = was && was.session === loaded.session && JSON.stringify({ ...was, at: "" }) === JSON.stringify({ ...loaded, at: "" });
+  if (!same) ledger.setSetting(LOADED_SETTING, JSON.stringify(loaded));
+}
+
+export function readLoaded(ledger: { getSetting(k: string): string | undefined }): SessionLoaded | undefined {
+  try {
+    const raw = ledger.getSetting(LOADED_SETTING);
+    return raw ? (JSON.parse(raw) as SessionLoaded) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What in a session's list is a problem, as stable keys: failed MCP servers as `name:status` and
+ * plugins that did not load cleanly as `plugin:type`, each sorted. Message text is left out, so a
+ * reworded or re-pathed error is not a new problem.
+ */
+export function loadProblems(loaded: Pick<SessionLoaded, "mcpServers" | "pluginErrors">): { mcp: string[]; plugins: string[] } {
+  return {
+    mcp: [...new Set(loaded.mcpServers.filter((m) => m.status === "failed").map((m) => `${m.name}:${m.status}`))].sort(),
+    plugins: [...new Set(loaded.pluginErrors.map((e) => `${e.plugin}:${e.type}`))].sort(),
+  };
 }
 
 export interface SkillsOptions {
@@ -46,13 +97,22 @@ export interface SkillsOptions {
   required?: string[];
   /** Only skills whose name contains this. */
   filter?: string;
+  /** The last session's own list (readLoaded): the report follows it instead of the disk. */
+  loaded?: SessionLoaded;
+  /** For CLAUDE_CONFIG_DIR, which moves Claude Code's folder from ~/.claude. */
+  env?: NodeJS.ProcessEnv;
+}
+
+/** The skill a Skill tool call names (`skill`, or older `name`/`command`), without a leading / or arguments. */
+export function skillNameOf(input: Record<string, unknown>): string {
+  return String(input.skill ?? input.name ?? input.command ?? "").replace(/^\//, "").split(/\s/)[0] ?? "";
 }
 
 /** name and description from a SKILL.md's frontmatter (the folder name when it has none). */
 export function readSkill(file: string, fallbackName: string): { name: string; description: string } {
   let text = "";
   try {
-    text = readFileSync(file, "utf8");
+    text = readText(file);
   } catch {
     return { name: fallbackName, description: "" };
   }
@@ -61,7 +121,7 @@ export function readSkill(file: string, fallbackName: string): { name: string; d
     const m = new RegExp(`^${key}:\\s*(.*)$`, "m").exec(fm);
     return m ? m[1]!.trim().replace(/^["']|["']$/g, "") : undefined;
   };
-  const firstLine = text.replace(/^---[\s\S]*?---/, "").split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
+  const firstLine = text.replace(/^---[\s\S]*?---/, "").split(LINE_BREAK).map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
   return { name: field("name") || fallbackName, description: field("description") || firstLine };
 }
 
@@ -89,9 +149,9 @@ function readJson(file: string): Record<string, unknown> | undefined {
  * shape has changed between Claude Code releases, so both a list and a single entry per plugin
  * are read, and a missing file means none.
  */
-export function installedPlugins(home: string): Map<string, string> {
+export function installedPlugins(home: string, claudeDir = path.join(home, ".claude")): Map<string, string> {
   const out = new Map<string, string>();
-  const file = path.join(home, ".claude", "plugins", "installed_plugins.json");
+  const file = path.join(claudeDir, "plugins", "installed_plugins.json");
   const data = readJson(file);
   const plugins = (data?.plugins ?? {}) as Record<string, unknown>;
   for (const [id, value] of Object.entries(plugins)) {
@@ -103,13 +163,46 @@ export function installedPlugins(home: string): Map<string, string> {
   return out;
 }
 
-function enabledIn(root: string, home: string): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  const sources: [string, string][] = [
-    ["user", path.join(home, ".claude", "settings.json")],
+/**
+ * Every folder an enabled plugin is installed in (each version and scope installed_plugins.json
+ * lists), for the sandbox to show them to commands (#264). A disabled plugin's folders are left out.
+ */
+export function enabledPluginDirs(root: string, home: string): string[] {
+  const data = readJson(path.join(home, ".claude", "plugins", "installed_plugins.json"));
+  const plugins = (data?.plugins ?? {}) as Record<string, unknown>;
+  const out: string[] = [];
+  for (const [id, scopes] of enabledIn(root, home)) {
+    if (!scopes.length) continue;
+    const value = plugins[id];
+    const entries = (Array.isArray(value) ? value : [value]) as ({ installPath?: unknown } | undefined)[];
+    for (const e of entries) if (typeof e?.installPath === "string") out.push(e.installPath);
+  }
+  return out;
+}
+
+function settingsFiles(root: string, claudeDir: string): [string, string][] {
+  return [
+    ["user", path.join(claudeDir, "settings.json")],
     ["project", path.join(root, ".claude", "settings.json")],
     ["local", path.join(root, ".claude", "settings.local.json")],
   ];
+}
+
+/** Skills a settings file turns off (`skillOverrides`), later scopes over earlier ones. */
+function skillsOff(root: string, claudeDir: string): Set<string> {
+  const off = new Set<string>();
+  for (const [, file] of settingsFiles(root, claudeDir)) {
+    for (const [name, value] of Object.entries((readJson(file)?.skillOverrides ?? {}) as Record<string, unknown>)) {
+      if (value === "off") off.add(name);
+      else off.delete(name);
+    }
+  }
+  return off;
+}
+
+function enabledIn(root: string, home: string, claudeDir = path.join(home, ".claude")): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const sources = settingsFiles(root, claudeDir);
   for (const [scope, file] of sources) {
     const enabled = (readJson(file)?.enabledPlugins ?? {}) as Record<string, boolean>;
     for (const [id, on] of Object.entries(enabled)) {
@@ -123,14 +216,18 @@ function enabledIn(root: string, home: string): Map<string, string[]> {
 
 export function listSkills(options: SkillsOptions): SkillsReport {
   const home = options.home ?? os.homedir();
-  const installed = installedPlugins(home);
-  const enabled = enabledIn(options.root, home);
+  const claudeDir = options.env?.CLAUDE_CONFIG_DIR ? path.resolve(options.env.CLAUDE_CONFIG_DIR) : path.join(home, ".claude");
+  const installed = installedPlugins(home, claudeDir);
+  const enabled = enabledIn(options.root, home, claudeDir);
   const required = options.required ?? [];
+  const off = skillsOff(options.root, claudeDir);
 
+  // In Claude Code's order for a bare name: the user's (personal) skills over the project's.
+  // Orchid's and plugins' skills go by their namespaced name only, so their place does not matter.
   const skills: Skill[] = [
-    ...(options.orchidPlugin ? skillsIn(path.join(options.orchidPlugin, "skills"), "orchid") : []),
+    ...skillsIn(path.join(claudeDir, "skills"), "user"),
     ...skillsIn(path.join(options.root, ".claude", "skills"), "project"),
-    ...skillsIn(path.join(home, ".claude", "skills"), "user"),
+    ...(options.orchidPlugin ? skillsIn(path.join(options.orchidPlugin, "skills"), "orchid") : []),
   ];
   const ids = new Set([...installed.keys(), ...enabled.keys(), ...required]);
   const plugins: PluginInfo[] = [...ids].sort().map((id) => {
@@ -142,11 +239,90 @@ export function listSkills(options: SkillsOptions): SkillsReport {
     // Orchid's own plugin is listed once, from the checkout the supervisor loads.
     if (p.enabled && dir && !(options.orchidPlugin && p.id.startsWith("orchid@"))) skills.push(...skillsIn(path.join(dir, "skills"), "plugin", p.id));
   }
-  const filter = options.filter?.toLowerCase();
-  return {
-    skills: filter ? skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) : skills,
+  const disk: SkillsReport = {
+    // A skill turned off by skillOverrides does not load (plugin skills go by their plugin).
+    skills: skills.filter((s) => s.source === "plugin" || !off.has(s.name)),
     plugins,
     missing: plugins.filter((p) => p.required && !(p.installed && p.enabled)).map((p) => p.id),
+  };
+  const report = options.loaded ? fromSession(disk, options.loaded, required) : disk;
+  const filter = options.filter?.toLowerCase();
+  return filter ? { ...report, skills: report.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) } : report;
+}
+
+/** File endings of code a skill may bundle and run. */
+const CODE = /\.(py|js|mjs|cjs|ts|sh|bash|rb|pl)$/;
+
+/** Whether a skill's folder bundles code: a scripts/ or bin/ folder, or a script or executable file beside SKILL.md. */
+function bundlesCode(dir: string): boolean {
+  if (isDir(path.join(dir, "scripts")) || isDir(path.join(dir, "bin"))) return true;
+  try {
+    return readdirSync(dir).some((f) => {
+      if (f === "SKILL.md") return false;
+      const st = statSync(path.join(dir, f));
+      return st.isFile() && (CODE.test(f) || (st.mode & 0o111) !== 0);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the skill the Skill tool calls `name` bundles code its commands may run (skillBash): its
+ * folder found the way Claude Code finds it: a bare name from the user's skills, then the project's;
+ * `<plugin>:<skill>` from Orchid's plugin, the enabled plugins and the plugin folders the session
+ * reported. Undefined when no folder is found (Claude Code's own skills, or a source Orchid does not
+ * read), so the caller can keep its old answer. False, with no folder looked up, for a name the
+ * session did not report loading or one whose skill part is not a single folder name (#296): such a
+ * call runs nothing of Orchid's choosing, and a name like `p:../../x` must not reach another folder.
+ */
+export function skillRunsCode(name: string, options: Omit<SkillsOptions, "filter" | "required">): boolean | undefined {
+  const part = name.slice(name.indexOf(":") + 1);
+  if (!part || part === "." || part === ".." || /[/\\]/.test(part)) return false;
+  if (options.loaded && !options.loaded.skills.includes(name)) return false;
+  const found = listSkills({ ...options, loaded: undefined }).skills.find((s) => toolName(s).includes(name));
+  if (found) return bundlesCode(path.dirname(found.path));
+  const at = name.indexOf(":");
+  const plugin = at > 0 ? options.loaded?.plugins.find((p) => p.name === name.slice(0, at)) : undefined;
+  const dir = plugin ? path.join(plugin.path, "skills", name.slice(at + 1)) : undefined;
+  return dir && existsSync(path.join(dir, "SKILL.md")) ? bundlesCode(dir) : undefined;
+}
+
+/** The name the Skill tool calls a skill by: plugin skills (Orchid's too) are `<plugin>:<skill>`. */
+function toolName(s: Skill): string[] {
+  if (s.plugin) return [`${s.plugin.split("@")[0]}:${s.name}`];
+  return s.source === "orchid" ? [`orchid:${s.name}`] : [s.name];
+}
+
+/**
+ * The session's own list, each skill matched to its file on disk for the description and source; a
+ * skill Orchid finds no file for keeps the name the session gave it. Plugins the session did not load
+ * are kept with their settings' state, marked not loaded.
+ */
+function fromSession(disk: SkillsReport, loaded: SessionLoaded, required: string[]): SkillsReport {
+  const byName = new Map<string, Skill>();
+  for (const s of disk.skills) for (const n of toolName(s)) if (!byName.has(n)) byName.set(n, s);
+  const skills = [...new Set(loaded.skills)].map((n): Skill => {
+    const known = byName.get(n);
+    if (known) return known;
+    const at = n.indexOf(":");
+    return at > 0 ? { name: n.slice(at + 1), description: "", source: "plugin", plugin: n.slice(0, at), path: "" } : { name: n, description: "", source: "other", path: "" };
+  });
+  const names = new Set(loaded.plugins.map((p) => p.name));
+  const nameOf = (id: string) => id.split("@")[0]!;
+  const plugins: PluginInfo[] = disk.plugins.map((p) => ({ ...p, loaded: names.has(nameOf(p.id)) }));
+  for (const p of loaded.plugins) {
+    if (!disk.plugins.some((d) => nameOf(d.id) === p.name)) plugins.push({ id: p.name, installed: true, enabled: true, required: false, enabledIn: [], loaded: true });
+  }
+  // A plugin skill with a known plugin shows its full id.
+  for (const s of skills) {
+    if (s.source === "plugin" && s.plugin && !s.plugin.includes("@")) s.plugin = plugins.find((p) => nameOf(p.id) === s.plugin)?.id ?? s.plugin;
+  }
+  return {
+    skills,
+    plugins: plugins.sort((a, b) => a.id.localeCompare(b.id)),
+    missing: required.filter((id) => !names.has(nameOf(id))),
+    from: { session: loaded.session, at: loaded.at },
   };
 }
 
@@ -155,7 +331,15 @@ export const SOURCE_LABEL: Record<SkillSource, string> = {
   project: "Project (.claude/skills)",
   user: "User (~/.claude/skills)",
   plugin: "Plugins",
+  other: "Other (Claude Code's own, or a source Orchid does not read)",
 };
+
+/** Where the list comes from, for the first line. */
+function origin(report: SkillsReport): string {
+  return report.from
+    ? `As the last session loaded them (${report.from.at.slice(0, 16).replace("T", " ")} UTC).`
+    : "Read from disk, a guess: no supervised session has reported its own list yet. A session's Skill tool lists what really loaded.";
+}
 
 function oneLine(text: string, max = 110): string {
   const t = text.replace(/\s+/g, " ").trim();
@@ -164,9 +348,10 @@ function oneLine(text: string, max = 110): string {
 
 /** Skills grouped by source, for the terminal. */
 export function formatSkills(report: SkillsReport): string {
-  const lines: string[] = [];
+  const lines: string[] = [origin(report), ""];
   for (const source of Object.keys(SOURCE_LABEL) as SkillSource[]) {
     const group = report.skills.filter((s) => s.source === source);
+    if (source === "other" && !group.length) continue;
     lines.push(`${SOURCE_LABEL[source]} (${group.length})`);
     if (!group.length) lines.push("  none");
     for (const s of group) lines.push(`  ${s.name}${s.plugin ? ` [${s.plugin}]` : ""}: ${oneLine(s.description) || "(no description)"}`);
@@ -175,7 +360,7 @@ export function formatSkills(report: SkillsReport): string {
   lines.push(`Plugins (${report.plugins.length})`);
   if (!report.plugins.length) lines.push("  none");
   for (const p of report.plugins) {
-    const state = p.enabled ? (p.installed ? "enabled" : "enabled, not installed") : p.installed ? "installed, off" : "not installed";
+    const state = p.loaded ? "loaded" : p.enabled ? (p.installed ? (p.loaded === false ? "enabled, not loaded" : "enabled") : "enabled, not installed") : p.installed ? "installed, off" : "not installed";
     lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
   }
   if (report.missing.length) {
@@ -213,11 +398,12 @@ export function skillsEmbeds(report: SkillsReport): EmbedPage[] {
   };
   for (const source of Object.keys(SOURCE_LABEL) as SkillSource[]) {
     const group = report.skills.filter((s) => s.source === source);
+    if (source === "other" && !group.length) continue;
     push(`${SOURCE_LABEL[source]} · ${group.length}`, group.map((s) => `**${s.name}**${s.plugin ? ` · ${s.plugin.split("@")[0]}` : ""}: ${oneLine(s.description, 80)}`));
   }
   push(
     `Plugins · ${report.plugins.length}`,
-    report.plugins.map((p) => `${p.enabled && p.installed ? "✅" : p.required ? "⚠️" : "▫️"} ${p.id}${p.required ? " (required)" : ""}${p.enabled && !p.installed ? " · not installed" : !p.enabled && p.installed ? " · off" : ""}`),
+    report.plugins.map((p) => `${p.loaded || (p.loaded === undefined && p.enabled && p.installed) ? "✅" : p.required ? "⚠️" : "▫️"} ${p.id}${p.required ? " (required)" : ""}${p.loaded ? "" : p.enabled && !p.installed ? " · not installed" : p.loaded === false && p.enabled ? " · not loaded" : !p.enabled && p.installed ? " · off" : ""}`),
   );
   const pages: EmbedPage[] = [];
   let current: EmbedPage = { title: "Skills", fields: [] };
@@ -233,7 +419,7 @@ export function skillsEmbeds(report: SkillsReport): EmbedPage[] {
     size += n;
   }
   pages.push(current);
-  const footer = report.missing.length ? `Missing required plugins: ${report.missing.join(", ")}` : `${report.skills.length} skill(s)`;
+  const footer = `${report.missing.length ? `Missing required plugins: ${report.missing.join(", ")}` : `${report.skills.length} skill(s)`} · ${report.from ? `as the last session loaded them, ${report.from.at.slice(0, 16).replace("T", " ")} UTC` : "read from disk, a guess"}`;
   return pages.map((p, i) => ({ ...p, footer: pages.length > 1 ? `${footer} · page ${i + 1} of ${pages.length}` : footer }));
 }
 

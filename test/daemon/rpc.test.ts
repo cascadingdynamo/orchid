@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -7,7 +6,7 @@ import { asAgentCall, noteOwnerWrite, takeOwnerWrite, watching } from "../../src
 import { runThroughDaemon, sendsToDaemon } from "../../src/cli/agent-client.js";
 import { startDaemon } from "../../src/daemon.js";
 import { agentCliHandler, agentEnv } from "../../src/daemon/agent-call.js";
-import { agentSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions } from "../../src/daemon/rpc.js";
+import { agentSocketPath, workerSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEMON_DOWN, serveAgents, type AgentServer, type CallIdentity, type ServeOptions, type SocketPath } from "../../src/daemon/rpc.js";
 import { localExec, withProjectExec, type ProjectExec } from "../../src/jobs/exec.js";
 import { measure, DEFAULT_HEALTH } from "../../src/maintenance/health.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -34,7 +33,7 @@ function spyExec(): ProjectExec & { ran: { command: string; cwd: string }[] } {
 async function project() {
   const repo = tempRepo();
   const jobs = testQueue(path.join(tempDir(), "jobs.db"));
-  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs, jobPollMs: 10 }), { sharedClaims: true });
+  const server = await serveAgents(agentSocketPath(repo), agentCliHandler(repo, { jobs, jobPollMs: 10 }), { bound: { role: "orchestrator", session: "s-1" } });
   servers.push(server);
   const exec = spyExec();
   const agent = async (argv: string[], env: NodeJS.ProcessEnv = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-1" }, o: { stdin?: string; cwd?: string } = {}) => {
@@ -269,18 +268,25 @@ describe("agents act through the daemon", () => {
     expect(agentEnv("/p", { identity: { role: "orchestrator" } }).ORCHID_ROLE).toBe("orchestrator");
   });
 
-  it("runs a call with no role or an unknown role with a worker's rights, never the orchestrator's (#105)", async () => {
-    const t = await project();
+  it("runs every call on a worker's socket with a worker's rights, whatever role the call claims (#105, #318)", async () => {
+    const repo = tempRepo();
+    const socket = workerSocketPath(tempDir(), "w1");
+    const server = await serveAgents(socket, agentCliHandler(repo, { jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10 }), { bound: { role: "worker", session: "s-w", agent: "w1" } });
+    servers.push(server);
     // Merging a stream is the orchestrator's (or the owner's), never a worker's.
-    for (const env of [{}, { ORCHID_ROLE: "x" }, { ORCHID_SESSION_ID: "s-1" }]) {
-      const r = await t.agent(["stream", "merge", "nope"], env);
-      expect(r.code).not.toBe(0);
-      expect(r.err).toMatch(/workers do not merge streams/);
+    for (const env of [{}, { ORCHID_ROLE: "x" }, { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-1" }, { ORCHID_ACTOR: "owner (Discord)" }]) {
+      const err: string[] = [];
+      const code = await runThroughDaemon(["stream", "merge", "nope"], { cwd: repo, env: { PATH: process.env.PATH, ORCHID_DAEMON_SOCKET: server.path, ...env }, out: () => {}, err: (t) => err.push(t) });
+      expect(code, JSON.stringify(env)).not.toBe(0);
+      expect(err.join("\n")).toMatch(/workers do not merge streams/);
     }
-    // The orchestrator's own calls still get past the caller check (to the missing stream).
-    const own = await t.agent(["stream", "merge", "nope"]);
-    expect(own.code).not.toBe(0);
-    expect(own.err).not.toMatch(/Refused/);
+    // The orchestrator's socket gets past the caller check (to the missing stream), whatever the call says.
+    const t = await project();
+    for (const env of [{}, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s-w" }]) {
+      const own = await t.agent(["stream", "merge", "nope"], env);
+      expect(own.code).not.toBe(0);
+      expect(own.err).not.toMatch(/Refused|workers do not merge/);
+    }
     for (const identity of [{}, { role: "x" }, { role: "Orchestrator" }]) {
       expect(agentEnv("/p", { identity }).ORCHID_ROLE).toBe("worker");
     }
@@ -323,7 +329,7 @@ describe("agents act through the daemon", () => {
 
 describe("a socket's identity (#106)", () => {
   /** A fresh socket path: a file in a new folder, or a named pipe on Windows. */
-  const freshSocket = () => (process.platform === "win32" ? `\\\\.\\pipe\\orchid-test-${randomUUID()}` : path.join(tempDir(), "run", "s.sock"));
+  const freshSocket = () => workerSocketPath(tempDir(), "s");
   /** A socket in its own folder whose handler records who each call ran as. */
   async function recording(options: ServeOptions) {
     const seen: CallIdentity[] = [];
@@ -384,7 +390,7 @@ describe("a socket's identity (#106)", () => {
     const t = await recording({});
     await t.call({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch", ORCHID_AGENT_ID: "B" });
     expect(t.seen).toEqual([{ role: "worker" }]);
-    expect(callIdentity({ role: "orchestrator", session: "s" }, {})).toEqual({ role: "worker" });
+    expect(callIdentity({ role: "orchestrator", session: "s" } as never, {})).toEqual({ role: "worker" });
   });
 
   it("refuses the orchestrator's commands on an unbound socket, whatever the call claims", async () => {
@@ -397,14 +403,15 @@ describe("a socket's identity (#106)", () => {
     expect(err.join("\n")).toMatch(/workers do not merge streams/);
   });
 
-  it("is either bound or shared, never both", async () => {
-    await expect(serveAgents(freshSocket(), async () => 0, { bound: A, sharedClaims: true })).rejects.toThrow(/either bound/);
-  });
-
   it.skipIf(process.platform === "win32")("makes a session's socket 0600 in a folder only the owner can open, and refuses a path too long for a Unix socket", async () => {
     const t = await recording({ bound: A });
     expect(statSync(path.dirname(t.server.path)).mode & 0o777).toBe(0o700);
     expect(statSync(t.server.path).mode & 0o777).toBe(0o600);
-    await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock"), async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
+    await expect(serveAgents(path.join(tempDir(), "x".repeat(100), "s.sock") as SocketPath, async () => 0, { bound: A })).rejects.toThrow(/too long for a Unix socket/);
+  });
+
+  it.skipIf(process.platform === "win32")("says something still serves a worker's socket: its previous start, or another Orchid daemon", async () => {
+    const t = await recording({ bound: A });
+    await expect(serveAgents(t.server.path, async () => 0, { bound: A })).rejects.toThrow(`Something still serves this worker's socket at ${t.server.path} (its previous start, or another Orchid daemon); start it again once that has ended.`);
   });
 });

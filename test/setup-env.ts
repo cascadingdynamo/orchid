@@ -1,7 +1,8 @@
-import { afterAll, afterEach, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { runningTicks } from "../src/db/ticks.js";
 import { takeForceClosed } from "./open-databases.js";
 import { isProtected, prepare, PROTECTED_VAR } from "./global-setup.js";
+import { budgetProblem, guardAction } from "./time-budget.js";
 
 /**
  * Runs before every test file (vitest `setupFiles`). See test/global-setup.ts: it clears the
@@ -21,7 +22,7 @@ vi.mock("../src/db/sqlite.js", async (importOriginal) => {
   const { trackDatabase, untrackDatabase } = await import("./open-databases.js");
   class GuardedDatabase extends Original {
     readonly file: string;
-    constructor(file: string, shared?: { busyTimeoutMs: number }) {
+    constructor(file: string, shared: { busyTimeoutMs: number }) {
       const guarded = JSON.parse(process.env[PROTECTED_VAR] ?? "[]") as string[];
       if (isProtected(file, guarded)) {
         throw new Error(`Test isolation: a test tried to open real Orchid state at ${file}. Tests must use temporary paths (see test/global-setup.ts).`);
@@ -55,6 +56,24 @@ afterEach(() => {
   if (ticks.length) left.push(`${ticks.length} timer(s) still running (${[...new Set(ticks.map((t) => t.label))].join(", ")}): stop the supervisor or daemon the test started`);
   if (dbs.length) left.push(`${dbs.length} database(s) still open (${shortNames(dbs)}): close the Project, Ledger or queue the test opened`);
   if (left.length) throw new Error(`The test left ${left.join("; and ")}.`);
+});
+
+/**
+ * The time-budget guard (test/time-budget.ts, #336): a test that used more than 75% of its budget
+ * fails here with its numbers (warns on CI), so it is made cheaper before it times out on a slower machine. The
+ * time runs from the first beforeEach to after the test's own afterEach hooks: they count too.
+ */
+let started = 0;
+beforeEach(() => {
+  started = performance.now();
+});
+afterEach((ctx) => {
+  if (ctx.task.result?.errors?.length) return;
+  const problem = budgetProblem(performance.now() - started, ctx.task.timeout);
+  if (!problem) return;
+  if (guardAction() === "fail") throw new Error(problem);
+  // On CI, an annotation on the run: seen, without failing on a runner's slow moment.
+  process.stdout.write(`::warning title=Test time budget::${ctx.task.file?.name ?? ""} > ${ctx.task.name}: ${problem}\n`);
 });
 
 // A database opened in beforeAll and left open past the file's end.

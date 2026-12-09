@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Command } from "commander";
-import { actor as callerOf, applyUndo, requireOwner, restoreAt, worktreesRoot } from "../authority/index.js";
+import { callerOf, applyUndo, requireOwner, restoreAt, worktreesRoot } from "../authority/index.js";
 import type { Project } from "../ledger/project.js";
 import type { CliDeps } from "./app.js";
 
@@ -32,7 +32,7 @@ export function registerUndoCommands(program: Command, ctx: Ctx): void {
     .command("undo <id>")
     .description("Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.")
     .action((id: string) => {
-      requireOwner(callerOf(deps.env), "undo");
+      requireOwner(callerOf(deps), "undo");
       const p = ctx.open();
       deps.out(applyUndo(p.ledger, p.paths.root, Number(id)).join("\n"));
     });
@@ -44,9 +44,9 @@ export function registerUndoCommands(program: Command, ctx: Ctx): void {
     .requiredOption("--at <time>", "ISO time or an age such as 30m")
     .option("--ref <ref>", "also move this ref (refs/heads/x) back to its saved tip")
     .action((opts: { worktree: string; at: string; ref?: string }) => {
-      requireOwner(callerOf(deps.env), "undo");
+      requireOwner(callerOf(deps), "undo");
       const p = ctx.open();
       const ref = opts.ref && !opts.ref.startsWith("refs/") ? `refs/heads/${opts.ref}` : opts.ref;
-      deps.out(restoreAt(p.paths.root, { worktree: worktreeByName(p.paths.root, opts.worktree), at: parseWhen(opts.at), ref }).join("\n"));
+      deps.out(restoreAt(p.ledger, p.paths.root, { worktree: worktreeByName(p.paths.root, opts.worktree), at: parseWhen(opts.at), ref }).join("\n"));
     });
 }

@@ -134,6 +134,19 @@ describe("Supervisor", () => {
     } finally {
       delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
       delete process.env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL;
+      }
+    });
+
+  it("starts the orchestrator, and so its workers, without CDPATH (#226 round 9)", async () => {
+    process.env.CDPATH = "/tmp";
+    try {
+      const t = setup();
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      expect("CDPATH" in env && env.CDPATH !== undefined).toBe(false);
+      await t.supervisor.stop();
+    } finally {
+      delete process.env.CDPATH;
     }
   });
 
@@ -588,11 +601,16 @@ describe("Supervisor", () => {
       }),
     );
     await t.supervisor.start();
-    for (let i = 0; i < 30; i++) {
-      await waitFor(() => !t.supervisor.status().turnActive && t.supervisor.state === "running", `turn ${i}`);
+    // Turns go on until the fourth clear, not for a fixed count: each reload remakes the
+    // orchestrator's place with real git (about 40 processes), and seven reloads where four
+    // prove the point put the test at half its time budget on an idle machine (#218).
+    const idle = () => !t.supervisor.status().turnActive && t.supervisor.state === "running";
+    for (let i = 0; t.clears.length < 4; i++) {
+      expect(i, "turns before the fourth clear").toBeLessThan(30);
+      await waitFor(idle, `turn ${i}`);
       t.supervisor.sendFromHuman(`keep going ${i}`);
     }
-    await waitFor(() => t.clears.length >= 4, "several clears");
+    await waitFor(idle, "the last reload");
     expect(t.clears.every((c) => c.checkpoint === "agent")).toBe(true);
     const ids = t.runner.sessions.map((s) => s.options.sessionId);
     expect(new Set(ids).size).toBe(ids.length);

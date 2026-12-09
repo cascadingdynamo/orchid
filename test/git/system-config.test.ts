@@ -93,7 +93,9 @@ describe("Orchid's git and the system config (#180)", () => {
     expect(get("core.longpaths")).toBe("true");
     expect(get("core.hooksPath")).toBeDefined();
     expect(get("http.sslbackend")).toBe("schannel");
-    for (const key of ["alias.x", "filter.lfs.clean", "diff.astextplain.textconv", "credential.helper", "core.editor"]) expect(get(key), key).toBeUndefined();
+    for (const key of ["alias.x", "filter.lfs.clean", "diff.astextplain.textconv", "credential.helper"]) expect(get(key), key).toBeUndefined();
     expect(get("core.fsmonitor")).toBe("false");
+    // The system config's editor is not carried: the overrides' no-editor stands (src/git/safe.ts).
+    expect(get("core.editor")).toBe(":");
   });
 });

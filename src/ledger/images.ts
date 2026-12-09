@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fdIdentity, fileIdentity, sameIdentity } from "../fs/identity.js";
 import type { Ledger } from "./ledger.js";
 
 /**
@@ -40,13 +41,13 @@ function within(file: string, dir: string): boolean {
  * resolved again and must be the very file that was opened (same device and inode), so a link
  * swapped in between is caught.
  */
-function openedPath(fd: number, file: string, st: Stats): string {
+function openedPath(fd: number, file: string): string {
   try {
     return readlinkSync(`/proc/self/fd/${fd}`);
   } catch {
     const real = realpathSync.native(file);
-    const now = statSync(real);
-    if (now.dev !== st.dev || now.ino !== st.ino) throw new Error(`${file} changed while Orchid read it.`);
+    // Compared exactly (bigint): on Windows a number inode loses digits, so another file could match.
+    if (!sameIdentity(fileIdentity(real), fdIdentity(fd))) throw new Error(`${file} changed while Orchid read it.`);
     return real;
   }
 }
@@ -69,7 +70,7 @@ export function readInsideOnce(file: string, roots: string[], max: number, tooBi
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error(`${file} is not a file.`);
-    const real = openedPath(fd, file, st);
+    const real = openedPath(fd, file);
     const allowed = roots.flatMap((r) => {
       try {
         return [realpathSync.native(r)];

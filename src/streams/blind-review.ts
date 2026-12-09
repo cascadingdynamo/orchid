@@ -1,5 +1,4 @@
-import { spawnGit } from "../git/daemon-git.js";
-import { spawnSync } from "node:child_process";
+import { changedFiles, commitAt, type Checked } from "../git/gate-read.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { runsIn, type Actor } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
@@ -135,6 +134,20 @@ export function claimReviewerSession(ledger: Ledger, agent: string, session: str
 }
 
 /**
+ * Undo claimReviewerSession for a session that never started (its worker's start failed): the
+ * reviewer is unclaimed again, so the next start can bind its own session. Only `session`'s claim
+ * is freed, never one a later start or hook made.
+ */
+export function releaseReviewerSession(ledger: Ledger, agent: string, session: string): void {
+  ledger.db
+    .transaction(() => {
+      const b = binding(ledger, agent);
+      if (b?.session === session) ledger.setSetting(bindKey(agent), JSON.stringify({ ...b, session: null }));
+    })
+    .immediate();
+}
+
+/**
  * Who may record a finding or end the review of `stream`: an agent registered as its reviewer
  * (`orchid agent register --role worker --kind reviewer --review <stream>`), bound to the head it
  * was registered for, or the owner (recorded as theirs). The stream's worker and the orchestrator
@@ -191,7 +204,9 @@ export function requestBlindReview(ledger: Ledger, stream: string, root?: string
   const existing = blindReview(ledger, stream);
   if (existing) return existing;
   const branch = ledger.getStream(stream)?.branch;
-  const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+  // Unpinned when git can't read the branch: the review then reads the branch by name.
+  const read = root && branch ? commitAt(root, `refs/heads/${branch}`) : undefined;
+  const head = read?.ok ? read.out : undefined;
   const r: BlindReview = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
   save(ledger, r);
   ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });
@@ -206,13 +221,14 @@ export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
   return [...pre, ...post];
 }
 
-/** The files the diff under review changes: from where the stream began to its pinned head (or its branch). */
-export function reviewedFiles(ledger: Ledger, stream: string, root: string): string[] {
+/** The files the diff under review changes, gitlinks included: from where the stream began to its pinned head (or its branch). */
+export function reviewedFiles(ledger: Ledger, stream: string, root: string): Checked<string[]> {
   const r = activeReview(ledger, stream);
   const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
-  if (!r?.start || !to) return [];
-  const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
-  return out.status === 0 ? (out.stdout ?? "").split("\n").filter(Boolean) : [];
+  if (!r?.start || !to) return { ok: true, out: [] };
+  // Every changed tree entry, a submodule link included (#341): diff-tree, not Orchid's porcelain diff.
+  // A list git can't give is passed on as it is, never "no files" (#364).
+  return changedFiles(root, r.start, to);
 }
 
 /**
@@ -225,7 +241,7 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
   const s = ledger.getStream(stream);
   if (!s) throw new Error(`No stream ${stream}.`);
   const pre = r?.when === "before-merge";
-  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
+  const tasks = ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
   const pr = savedPr(ledger, stream);
   const goal = (t: Task) => [`- ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}`, ...taskChecklist(ledger, t).filter((p) => p !== t.title).map((p) => `  - ${p}`)];
   const range = r?.start && r.head ? `${r.start}..${r.head}` : s.branch ? `<base>...${s.branch}` : "the PR's diff";
@@ -265,8 +281,8 @@ export function recordFinding(ledger: Ledger, stream: string, f: { title: string
   if (!f.scenario.trim() || !f.evidence.trim()) throw new Error("A finding needs the failure scenario and the command and output that show it.");
   const pre = r.when === "before-merge";
   const prefix = pre ? `PRE-${stream}-` : `REV-${stream}-`;
-  const n = ledger.listTasks().filter((t) => t.id.startsWith(prefix)).length + 1;
-  const parent = ledger.listTasks().find((t) => t.stream_id === stream);
+  const n = ledger.countTasksWithPrefix(prefix) + 1;
+  const parent = ledger.streamTasks(stream)[0];
   // A spike stream takes no normal work (#136): a finding there goes to the inbox like a post-merge one.
   const task = pre && !isSpikeStream(ledger, stream)
     ? ledger.addTask({ id: `${prefix}${n}`, title: f.title, status: "ready", lane: "fix", stream_id: stream, ...(parent ? { parent: parent.id } : {}) })

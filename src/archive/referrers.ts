@@ -1,6 +1,7 @@
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readlinkSync, readSync } from "node:fs";
 import path from "node:path";
 import { execGit } from "../git/daemon-git.js";
+import { LINE_BREAK, readText as readLfText } from "../text/lines.js";
 
 /**
  * What in the repo points at a path about to be archived (#98). Archiving moves a file, and
@@ -104,7 +105,7 @@ function referrersIn(rel: string, text: string, targets: string[]): Referrer[] {
   const out: Referrer[] = [];
   const doc = DOC.test(rel);
   const config = isConfig(rel);
-  const lines = text.split("\n");
+  const lines = text.split(LINE_BREAK);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const at = (kind: ReferrerKind, target: string) => out.push({ file: rel, line: i + 1, kind, target });
@@ -147,7 +148,7 @@ function referrersIn(rel: string, text: string, targets: string[]): Referrer[] {
 /** The project's files, project-relative: git's tracked and not-ignored untracked files, or a walk without git. */
 function projectFiles(root: string): string[] {
   try {
-    const out = execGit(["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
+    const out = execGit(["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 * 1024 * 1024 });
     return [...new Set(out.split("\0").filter(Boolean))].sort();
   } catch {
     const files: string[] = [];
@@ -187,7 +188,7 @@ function readText(full: string): string | undefined {
     } finally {
       closeSync(fd);
     }
-    return readFileSync(full, "utf8");
+    return readLfText(full);
   } catch {
     return undefined;
   }

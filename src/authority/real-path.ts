@@ -1,5 +1,6 @@
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { unmarked } from "../shell/glob.js";
 
 /** A path Orchid cannot resolve (a symlink loop, too many links, or on Windows a UNC path or data stream): every caller refuses it. */
 export class UnresolvablePath extends Error {
@@ -30,6 +31,8 @@ const parts = (p: string) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p: string): string {
+  // The standard streams are the command's own: a write there is no path through the checker's.
+  if (STREAMS.test(p)) return p;
   const out = longForm(walk(plainForm(p)));
   if (process.platform === "win32") {
     // A symlink can lead to a UNC path (or the OS can spell a mapped drive as one): refused as one given.
@@ -47,22 +50,30 @@ const TRAILING_WHY = "has a name ending in a dot or space, which Windows may dro
 
 /**
  * A path as the rules that judge it by name compare it (#180, #164): the protected-path rules
- * (paths.ts foldName), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
+ * (paths.ts protectedHit), the credential paths, the `.orchid/` check of the shell. On Windows and macOS a file
  * system ignores case, so `.CLAUDE\Settings.json` is `.claude/settings.json`, and on Windows a
  * name's trailing dots and spaces are dropped. real() settles both for the components that exist;
  * this settles them for the rest and for a path judged as written. A rule compares the key of the
  * path with the key of its own names, never the raw text.
+ *
+ * `fold` says whose file system: "host" (the default) folds as this machine's does, for a path an
+ * agent writes here. "any" folds as the widest of them does (Windows' rules, with `\\` a separator
+ * and case folded both ways), for a name in a git tree, which is checked out on every OS (#308):
+ * it can only make more names meet a rule, never fewer.
  */
-export function pathKey(p: string): string {
-  if (process.platform === "darwin") return p.toLowerCase();
-  if (process.platform !== "win32") return p;
+export type Fold = "host" | "any";
+export function pathKey(p: string, fold: Fold = "host"): string {
+  const os = fold === "any" ? "win32" : process.platform;
+  if (os === "darwin") return p.toLowerCase();
+  if (os !== "win32") return p;
   // Per component: `.` and `..` and a drive (`C:`) as they are; a stream (`.git::$INDEX_ALLOCATION`)
   // is its file; trailing dots and spaces dropped; case folded.
-  return p
+  const key = (fold === "any" ? p.replace(/\\/g, "/") : p)
     .split(/([\\/])/)
     .map((c) => (c === "." || c === ".." || c === "/" || c === "\\" || /^[A-Za-z]:$/.test(c) ? c : c.replace(/:.*$/, "").replace(/[. ]+$/, "")))
-    .join("")
-    .toLowerCase();
+    .join("");
+  // Windows compares upper-cased names (`ſ` is `S`), so the widest fold upper-cases first.
+  return fold === "any" ? key.toUpperCase().toLowerCase() : key.toLowerCase();
 }
 
 /**
@@ -82,6 +93,28 @@ export function streamless(p: string): string {
   if (file === parts[last] || file === "" || file === "." || file === "..") return p;
   parts[last] = file;
   return head + parts.join("");
+}
+
+/**
+ * Where a path stops being literal (#226): the index of its first glob character (`*`, `?`, `[`,
+ * `{`) or unexpanded variable (`$`) that is not marked literal (LIT, src/shell/glob.ts), or -1 for a
+ * plain path. On Windows the device prefixes
+ * (`\\?\`, `\\.\`, `\??\`) are not globs: their `?` is skipped, so `\\?\C:\x` is plain.
+ */
+export function globStart(p: string): number {
+  const skip = process.platform === "win32" ? (DEVICE.exec(p)?.[0].length ?? 0) : 0;
+  // A character marked literal in a glob source (src/shell/glob.ts) is no glob.
+  return unmarked(p, "*?[{$", skip);
+}
+
+/**
+ * Whether `inner` is `outer` or under it, both compared by pathKey (on Windows and macOS letter
+ * case does not count): the one comparison every protected-path rule makes (#180, #226).
+ */
+export function within(inner: string, outer: string): boolean {
+  const a = pathKey(inner);
+  const b = pathKey(outer);
+  return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
 }
 
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
@@ -157,7 +190,116 @@ function driveRoot(root: string, p: string): string {
   }
 }
 
-function walk(p: string): string {
+/**
+ * Linux's per-process links (#226 rounds 15 and 16): /proc/<pid>/cwd, root, exe, fd/<n>, map_files/<x>
+ * and the same under a task, /proc/self and /proc/thread-self, and /dev/fd and /dev/stdin, which lead
+ * into /proc/self/fd. Each leads where the process OPENING it is, and a path through one is no
+ * regular path: Orchid refuses it rather than model where it lands (the ADR
+ * 2026-12-08-configured-readers-refuse-irregular-forms.md, "the irregular-path class"). Round 15
+ * judged the text after the link by name, as if it were the checkout's; that followed no link in it
+ * and ignored the command's folder, and round 16 wrote .claude/settings.json through
+ * `/proc/self/cwd/lc/settings.json`. So: real() never follows one, and `processPath` says whether a
+ * path names one, for every check of a write (bash.ts writeProblem) and a read (permissions.ts).
+ */
+const MAGIC_LINK = /^\/proc\/[^/]+(\/task\/[^/]+)?\/(cwd|root|exe|fd\/[^/]+|map_files\/[^/]+)$/;
+/** THE reason a path through one is refused, in every check that refuses it. */
+export const PROCESS_WHY = "goes through /proc or /dev/fd, which lead to wherever the process that opens them is";
+/** The standard streams by their names, which real() returns as they are. */
+const STREAMS = /^\/dev\/(stdin|stdout|stderr|fd\/[012])$/;
+/** Whether a path is a standard stream by its name (/dev/stdin, /dev/fd/0 ...): the command's own input or output, no file. */
+export const standardStream = (p: string): boolean => STREAMS.test(p);
+/** The streams a write may name: what the command prints. */
+const WRITE_STREAMS = /^\/dev\/(stdout|stderr|fd\/[12])$/;
+
+/**
+ * Whether an absolute path goes through a per-process link, as written or with `.` and `..` folded
+ * (`/dev/fd/../../proc/self/cwd/x`, `/tmp/../proc/self/cwd`). For a write, anything under /proc and
+ * /dev/fd counts, and /dev/stdin, but /dev/stdout, /dev/stderr, /dev/fd/1 and /dev/fd/2 do not (what
+ * the command prints). For a read, the links themselves and what is under them (`/proc/cpuinfo` is
+ * no link) and not the standard streams. A link elsewhere that leads into /proc is refused by real(),
+ * which stops at the per-process link it meets.
+ */
+export function processPath(p: string, use: "write" | "read"): boolean {
+  if (!/^[\\/]/.test(p)) return false;
+  const raw = p.split(/[\\/]+/).filter((x) => x !== "" && x !== ".");
+  const folded = path.posix.resolve("/" + raw.join("/")).split("/").filter((x) => x !== "");
+  return [raw, folded].some((s) => {
+    const text = "/" + s.join("/");
+    if (use === "write" ? WRITE_STREAMS.test(text) : STREAMS.test(text)) return false;
+    if (s[0] === "dev") return s[1] === "fd" || (use === "write" && s[1] === "stdin");
+    if (s[0] !== "proc") return false;
+    if (use === "write") return true;
+    const j = s[2] === "task" ? 4 : 2;
+    return s[1] === "thread-self" || ["cwd", "root", "exe", "fd", "map_files"].includes(s[j] ?? "") || (s[2] === "task" && s.length > 4);
+  });
+}
+
+/**
+ * Every spelling of a path the OS walks on its way to it (#317 class 1, round 19): the path as given,
+ * then the path after each link on disk is followed, component by component as real() walks it
+ * (`..` kept as written after the link, as the OS reads it), and real()'s answer. A question about
+ * what a line does to a path must be asked of each: `rr/x` with `rr -> r` on disk is also `r/x`.
+ * A path real() refuses (a loop, a per-process link) gives the spellings walked before it stopped;
+ * every check refuses it through real() anyway.
+ */
+/**
+ * A symbolic link's text as the OS stores it, letter for letter, or undefined when `p` is no link (or
+ * is not there). Read only (round 20: a hard link to a symbolic link carries this text to a new folder,
+ * line-disk.ts relocated). Here so that every look at where a link leads stays in this file.
+ */
+export function linkText(p: string): string | undefined {
+  try {
+    return lstatSync(p).isSymbolicLink() ? readlinkSync(p) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Every symbolic link at or under `root`, walked without following any (round 22): a runner hands each
+ * entry under its start folder to a program that follows it (`find out -exec cat {} +`). Where each
+ * leads is the caller's to judge: real() and the link's own text (linkText). An empty list for a root
+ * that is not there; undefined past `cap` entries or a folder that can't be listed, which the caller
+ * reads as "may reach anything".
+ */
+export function linksUnder(root: string, cap: number): string[] | undefined {
+  const links: string[] = [];
+  let seen = 0;
+  const stack = [root];
+  while (stack.length) {
+    const p = stack.pop()!;
+    if (++seen > cap) return undefined;
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+      return undefined;
+    }
+    if (st.isSymbolicLink()) links.push(p);
+    else if (st.isDirectory()) {
+      try {
+        for (const name of readdirSync(p)) stack.push(path.join(p, name));
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return links;
+}
+
+export function spellings(p: string): string[] {
+  const out = [p];
+  try {
+    walk(plainForm(p), (s) => out.push(s));
+    out.push(real(p));
+  } catch (e) {
+    if (!(e instanceof UnresolvablePath)) throw e;
+  }
+  return [...new Set(out)];
+}
+
+function walk(p: string, seen?: (spelling: string) => void): string {
   const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
   const root = path.parse(abs).root;
   let done = driveRoot(root, p);
@@ -189,6 +331,7 @@ function walk(p: string): string {
       continue;
     }
     if (++links > MAX_LINKS) throw new UnresolvablePath(p);
+    if (MAGIC_LINK.test(next.split(path.sep).join("/"))) throw new UnresolvablePath(p, PROCESS_WHY);
     // A relative target is read from the link's own folder (`done`); an absolute one from its root.
     if (path.isAbsolute(target)) {
       const top = path.parse(target).root;
@@ -197,6 +340,7 @@ function walk(p: string): string {
     } else {
       todo.unshift(...parts(target));
     }
+    if (seen) seen(todo.length === 0 ? done : done.endsWith(path.sep) ? done + todo.join(path.sep) : done + path.sep + todo.join(path.sep));
   }
   return done;
 }

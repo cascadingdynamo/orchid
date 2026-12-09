@@ -1,8 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import { releaseGates } from "../streams/merge.js";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import type { Command } from "commander";
 import { loadConfig, type OrchidConfig } from "../config.js";
@@ -12,10 +11,11 @@ import { checkVersioning, planRelease, runRelease, type IssueRef, type ReleaseOv
 import { completeReleases, pendingByPr, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
-import { realShell, type Shell } from "../update/update.js";
+import { realShell, shellGit, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
 import { userOmitList } from "../release/omit.js";
+import { fromGit } from "../git/reported-path.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -26,7 +26,7 @@ interface Ctx {
 
 function gitRoot(cwd: string): string {
   try {
-    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     return cwd;
   }
@@ -34,9 +34,12 @@ function gitRoot(cwd: string): string {
 
 /** Issues of tasks finished since the last release (the ledger knows their titles). */
 function finishedIssues(ctx: Ctx, shell: Shell, root: string, since?: string): IssueRef[] {
+  // A date git can't give stops the release, never "every done task" in its notes (#364).
+  const date = since ? shellGit(shell, ["log", "-1", "--format=%cI", since], root) : undefined;
+  if (date?.ok === false) throw new Error(`Orchid could not read when ${since} was made, so it can't tell which issues this release closes: ${date.why}`);
+  const after = date?.out.trim() ?? "";
   try {
     const p = ctx.open();
-    const after = since ? shell.run("git", ["log", "-1", "--format=%cI", since], root).stdout.trim() : "";
     return p.ledger
       .listTasks()
       .filter((t) => t.issue && t.status === "done" && (!after || t.updated_at > new Date(after).toISOString()))
@@ -88,7 +91,7 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
     .option("--dry-run", "compute and run the checks; change nothing")
     .option("--no-push", "commit and tag locally only (no push, no GitHub release)")
     .action(async (opts: { version?: string; bump?: string; pre?: string; dryRun?: boolean; push: boolean }) => {
-      if (!opts.dryRun) requireOwner(callerOf(deps.env), "release");
+      if (!opts.dryRun) requireOwner(callerOf(deps), "release");
       const root = gitRoot(deps.cwd);
       const config = loadConfig(root);
       if (!config.release.enabled) throw new Error("Versioning is off for this project (release.enabled is false). Set it to true in orchid.config.json to cut releases; orchid release next previews what one would be.");

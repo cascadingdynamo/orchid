@@ -14,7 +14,11 @@ New gates start in warn mode. Modes come in layers:
   once. Loosening asked for by an agent becomes a yes/no question for you.
 - **Task:** strict only, for one task: block, plus no ratchet exceptions, a clean adversarial
   review of the final commit, and evidence on that commit. A high-risk task is strict and a
-  medium one is at least block.
+  medium one is at least block. High risk means the work touches security, permissions or
+  sandboxing; spending; publishing; your config or protected files; or it can lose data; or it
+  is a consequential architecture change that is hard to reverse, or a compatibility break or
+  data migration that is hard to undo for users or their data. Ordinary engineering (refactors, internal changes, tests) is not high risk. The
+  plan template, drafted plans and the gate's message carry this definition.
 
 Three gates keep claims honest ([built, landed, verified](honesty.md)): `selfcheck` (the worker's
 self-check at done, checked last), `repro` (a bug from an issue is reproduced by a fresh verifier before its
@@ -23,6 +27,27 @@ the default branch; off closes it on landing). `selfcheck` and `close_verify` bl
 default; past them only the owner's yes to a question counts, never an agent's reason. At done every
 gate runs before any mode applies, so a reason given for a warning never carries the move past a
 blocking `selfcheck` (the refusal names the warnings too).
+
+Evidence is a passing run on the final commit. When `release.checks` names a test command (one
+the `test` job kind's patterns match), the `evidence_command` gate notes evidence that ran something
+else, such as `orchid run test -- true`. The test command with more arguments counts, but not
+with a shell operator, a `${` or a comment after it: `npm test || true` always passes, and
+`npm test # note` is refused too. `npm run test` counts for `npm test` (and the reverse; likewise
+`pnpm run test` and `yarn run test`), and so does the package script that `npm test` (or pnpm,
+yarn, bun) runs. It warns by default
+([why](../decisions/2026-12-08-adopt-drafts-only-what-the-project-supports.md)).
+
+A gate that reads git and gets no answer says so. This covers a bad base ref (one git reads as
+missing because its file is garbage or unreadable counts too), a shallow clone, a damaged object,
+git missing, a timeout and a lock another git holds. It never treats the failure as "no
+changes", "no base" or "no commits". The evidence gate also refuses when git can't tell whether
+the tree is clean. The gate reports why git failed and what to do about it, in
+its own mode: a warning in warn mode, a refusal in block mode. The ratchet's health check and
+`orchid check` stop and fail
+([why](../decisions/2026-12-09-a-failed-git-read-is-never-nothing-changed.md)). The same holds
+outside the gates: `orchid release`, its versioning check, `orchid update` and setup read git through
+one checked runner, so a failed read is never "no tag" or "no commits"
+([why](../decisions/2026-12-09-every-git-process-is-timed-and-checked.md)).
 
 `orchid gates show` lists the modes, and the board shows them. `orchid gates report` says
 which gates still fire and which streams are ready for block mode. It also lists each quiet gate
@@ -104,7 +129,13 @@ When getting worse is right:
   no push, no PR and no merge, whoever asks (see "Spikes" in building-well.md).
 
 A refused ratchet counts toward the task's retry budget, and then the task comes to you. The
-reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same.
+reviewer flags gaming (`orchid task review <id> --verdict gaming`), which counts the same. That
+question offers Re-plan the task, Grant an exception and Drop it, and names what Grant an
+exception covers: the open findings of the task's last health check, at no worse than their
+values. Your Grant then covers the worker's `orchid ratchet allow` for those findings, so you are
+not asked a second time for the same exception. Anything it did not name (another file, a worse
+value, an escalation with no health check to name) asks as before. If you change the Grant
+answer within the change window, the exception it covered is withdrawn.
 
 ## Maintenance
 
@@ -145,12 +176,14 @@ it on Orchid's own docs, or `orchid release` (#154). A tracked file always count
 - **Covered code.** A doc says what it covers with `<!-- orchid:covers src/parser/** -->`, or
   in `docs.map`, or in `docs/doc-map.json`. A branch that changes covered code without
   touching its doc is flagged, unless the commit that changed it says `Docs: unaffected — <reason>`
-  (the note covers that commit's files only, not the rest of the branch). Workers get
+  (the note covers that commit's files only, not the rest of the branch). When git can't list the
+  branch's files or read its commits, the check says it can't tell instead of finding nothing. Workers get
   a nudge before they edit covered code, and the done gate warns.
   An area in `docs/doc-map.json` may also carry `"review": "before-merge"`: a stream PR that
   touches its code merges only after a blind review passes it
   ([Review before merge](honesty.md#review-before-merge-for-critical-areas)). It is the only
-  setting for that review, and it is read from the map as main has it.
+  setting for that review, and it is read from the map as main has it. In Orchid itself a test
+  checks the map against the security code list (`src/docs/review-coverage.ts`).
 - **What a change hits.** An area may list `hits` (other areas or paths a change there also
   affects, each `{ "area" or "path", "why" }`) and `doesNotHit` (nearby areas it leaves alone).
   `orchid next` shows both for the areas a task's plan files and stream paths touch, and the

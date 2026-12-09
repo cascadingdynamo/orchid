@@ -51,3 +51,26 @@ order, still editable, with one "Picked up after a restart" line in #orchestrato
 once: a turn cut off by a stop is read again.
 
 Migration 6 adds `subject`, `action`, `unblocks`, `acted_at` and `notes` to questions.
+
+## Amended 2026-12-08: answers are reused narrowly (#285 F2, F3, F5; #295 review)
+
+The owner approved reusing answers (#285) with refinements that bind every rule here: an earlier
+answer settles a later question only where scope and circumstances are equivalent, and a narrow
+approval never becomes standing permission.
+
+- **Repeats (F2).** An answered question is a repeat only when the words are the same (order, case and
+  punctuation aside) and every circumstance-bearing token matches exactly: backticked code, and words
+  with a digit, `/`, `.`, `@`, `$`, `_`, `-` or an inner capital (amounts, files, SHAs, versions,
+  packages, identifiers). A 0.6 word overlap counted "$20" and "$200" as one question. The open-question
+  merge by wording needs the same tokens too. The refusal asks the agent to check: a question that
+  differs in scope asks again with "Changed since #n:"; the same question acts on #n's answer.
+- **Shared heal cards (F3).** Only an agent the ledger binds to the card's task (its diagnoser or
+  worker) may add a finding to `heal:<task>`; anyone else, the orchestrator included, is refused. A
+  finding keeps the card's kind, adds no command, and keeps Orchid's options in their order (new ones
+  after), since buttons carry an option's index and a click on the old card must mean the same choice.
+  The card says "Finding from <agent>", and `question.updated` records who updated it.
+- **Reminders (F5).** An agent's question with no task pings: it is usually a boundary question that
+  holds the orchestrator, and `--unblocks` is optional. Polls, quiet tags and minor or finished tasks
+  stay quiet. Whether a question pings is decided on every look, so one that becomes urgent still pings once.
+- A ratchet exception granted by an escalation's "Grant an exception" records that question, and is
+  withdrawn if the owner changes the answer within the change window, like any other granted exception.

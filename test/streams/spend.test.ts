@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import Database from "../../src/db/sqlite.js";
+import Database, { inWriteTransaction } from "../../src/db/sqlite.js";
 import { Account } from "../../src/streams/account.js";
 import { foldPendingSpend, monthOf, nextMonthStart, pendingSpent, recordSpend } from "../../src/streams/spend.js";
 import { onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
@@ -265,7 +265,7 @@ describe("API spend (#142)", () => {
 
   it("an account database from before the billing column keeps its rows as API spend", () => {
     const file = path.join(tempDir(), "account.db");
-    const old = new Database(file);
+    const old = new Database(file, { busyTimeoutMs: 5000 });
     old.exec("CREATE TABLE spend (root TEXT NOT NULL, month TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month)); INSERT INTO spend VALUES ('/p/a', '2026-12', 4);");
     old.close();
     const a = new Account(file);
@@ -275,6 +275,33 @@ describe("API spend (#142)", () => {
     a.addSpend("/p/a", "2026-12", 2, "subscription");
     expect(a.spent("2026-12")).toBe(5);
     expect(a.spent("2026-12", undefined, "subscription")).toBe(2);
+  });
+
+  it("migrates the old spend table inside a counted write transaction, rolling back on a throw (#379)", () => {
+    const file = path.join(tempDir(), "account.db");
+    const old = new Database(file, { busyTimeoutMs: 5000 });
+    old.exec("CREATE TABLE spend (root TEXT NOT NULL, month TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (root, month)); INSERT INTO spend VALUES ('/p/a', '2026-12', 4);");
+    old.close();
+    // The migration's rebuild runs under the write lock, so code that must never run there sees it.
+    const seen: boolean[] = [];
+    const exec = Database.prototype.exec;
+    const spy = vi.spyOn(Database.prototype, "exec").mockImplementation(function (this: Database, sql: string) {
+      if (sql.includes("spend_new")) {
+        seen.push(inWriteTransaction());
+        if (seen.length === 1) throw new Error("disk full");
+      }
+      return exec.call(this, sql);
+    });
+    try {
+      expect(() => new Account(file)).toThrow("disk full");
+      expect(inWriteTransaction()).toBe(false);
+      const a = new Account(file);
+      onCleanup(() => a.close());
+      expect(a.spent("2026-12")).toBe(4);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toEqual([true, true]);
   });
 
   it("works without an account database", () => {

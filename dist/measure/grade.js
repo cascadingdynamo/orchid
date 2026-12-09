@@ -3,6 +3,8 @@ import { cpSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync } from 
 import os from "node:os";
 import path from "node:path";
 import { measureRework } from "../streams/rework.js";
+import { programPath } from "../fs/program.js";
+import { windowsProgram } from "../shell/system-program.js";
 const TAP_COUNT = (name, out) => {
     const all = [...out.matchAll(new RegExp(`^# ${name} (\\d+)\\s*$`, "gm"))];
     return all.length ? Number(all.at(-1)[1]) : null;
@@ -33,7 +35,7 @@ function killGroup(pid) {
         return;
     try {
         if (process.platform === "win32")
-            spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+            spawnSync(windowsProgram("System32\\taskkill.exe"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
         else
             process.kill(-pid, "SIGKILL");
     }
@@ -48,7 +50,7 @@ export function runTest(command, cwd, env, timeoutMs) {
         let out = "";
         let timedOut = false;
         let settled = false;
-        const child = spawn(cmd === "node" ? process.execPath : cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        const child = spawn(cmd === "node" ? process.execPath : programPath(cmd), args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
         const finish = (exit) => {
             if (settled)
                 return;

@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { programPath, tryProgramPath } from "../fs/program.js";
 /**
  * Orchid runs on your Claude Code login (your Pro or Max subscription), never on
  * API billing unless you opt in. The Agent SDK starts the same Claude Code CLI as
@@ -77,7 +78,7 @@ export function readAuthStatus(claudePath = "claude") {
     const env = { ...process.env };
     for (const k of API_KEY_VARS)
         delete env[k];
-    return parseAuthStatus(execFileSync(claudePath, ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }));
+    return parseAuthStatus(execFileSync(programPath(claudePath), ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }));
 }
 /** readAuthStatus without blocking: the dashboard re-reads the login while it serves. */
 export function readAuthStatusAsync(claudePath = "claude") {
@@ -85,7 +86,15 @@ export function readAuthStatusAsync(claudePath = "claude") {
     for (const k of API_KEY_VARS)
         delete env[k];
     return new Promise((resolve, reject) => {
-        execFile(claudePath, ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }, (err, stdout) => {
+        let program;
+        try {
+            program = programPath(claudePath);
+        }
+        catch (err) {
+            reject(err);
+            return;
+        }
+        execFile(program, ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }, (err, stdout) => {
             if (err)
                 reject(err);
             else {
@@ -126,13 +135,10 @@ export function followLogin(initial, read, ttlMs = LOGIN_TTL_MS, now = Date.now)
         return kind;
     };
 }
-/** The `claude` executable on PATH, so the SDK drives the CLI you installed and logged in with. */
+/**
+ * The `claude` executable on PATH, so the SDK drives the CLI you installed and logged in with: by
+ * its absolute path from Orchid's own PATH (src/fs/program.ts), never one in the working folder (#237).
+ */
 export function findClaude() {
-    try {
-        const cmd = process.platform === "win32" ? "where" : "which";
-        return execFileSync(cmd, ["claude"], { encoding: "utf8" }).split(/\r?\n/)[0]?.trim() || undefined;
-    }
-    catch {
-        return undefined;
-    }
+    return tryProgramPath("claude");
 }

@@ -31,7 +31,7 @@ actors.
 - `actors.updateOffer` (update offer; plumbing; hourly (checks at most daily)): Looks for a new Orchid release and asks whether to update. Off: No update questions; `orchid update` still works.
 - `actors.updateRestart` (update restart; plumbing; 30 seconds): Restarts Orchid onto an approved update at a task boundary, and announces the result. Off: An approved update waits until you restart Orchid yourself.
 - `actors.approvals` (approvals; plumbing; every minute): Carries out what you said yes to: archive moves, plugin disables, skill writes, decision merges, and the plan pieces you accepted; applies your answers about the purpose, the next release and what is out of scope. Off: Your yeses wait; `orchid archive apply`, `orchid skill apply`, `orchid decisions apply` and `orchid plan apply` carry them out.
-- `actors.skillRetire` (skill retire; plumbing; daily): Asks whether to retire skills unused for skills.retireAfterDays. Off: No retire questions.
+- `actors.skillRetire` (skill retire; plumbing; daily): Asks once whether to keep each skill Orchid made with your approval, after no sign of use for skills.retireAfterDays; never plugins or your own skills. Off: No retire questions.
 - `actors.schedules` (scheduled jobs; development; every minute): Runs your scheduled jobs when due (summaries also in Idle; sweeps and orchestrator jobs wait). Off: No scheduled job runs.
 - `actors.healthSweep` (health sweep; development; hourly check, weekly run): Writes the weekly health report in #activity; only bugs that keep coming back become inbox tasks. Off: No weekly sweep; `orchid sweep` still runs it.
 - `actors.accountClaims` (account claims; plumbing; 5 minutes): Keeps this project's claim on the account's shared stream slots fresh. Off: Other projects on the account may take this project's slots.
@@ -88,14 +88,17 @@ this variant still lets fixes through:
 - Reproduced bug and security fixes (the fix lane, and critical tasks) run: `orchid next` offers
   them, and their streams, workers, task starts and fresh agents are allowed. A stream counts as
   a fix only when every task it names is one (its `--lane` does not decide), and a worker only
-  when its `--task` is one.
+  when its `--task` is one. The same rule holds where the worker starts: `orchid agent start`
+  starts one only when its task is fix work, and the hook lets an Agent spawn through only when the
+  worker its `[orchid:<id>]` tag names has a fix task.
 - Open PRs still land and finished releases go out (auto-land and releases run).
 - The orchestrator keeps answering you.
 - New features, planning from roadmap gaps and upkeep for its own sake (the health sweep,
   scheduled sweeps) are refused with the reason; a failing check with evidence is a bug.
 
 It ends when work that is not a fix is queued: a new ROADMAP task, any task you add or promote out
-of the inbox, or a roadmap section with no task. A ROADMAP issue filed on the forge arrives through
+of the inbox, or a roadmap section with no task. A section that any task ever covered, a long-finished one
+included, is not a section with no task. A ROADMAP issue filed on the forge arrives through
 the sync in the inbox, like any synced issue, and ends it once you queue it. The change is noticed
 at the next `orchid next` or sync pass; you can also resume. After you resume, the same roadmap does not put it back;
 it can enter again once new ROADMAP tasks exist and are done.

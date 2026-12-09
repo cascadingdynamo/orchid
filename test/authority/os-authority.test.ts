@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { budget } from "../time-budget.js";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { processVerdict, supervision, type ProcessView, type Supervision } from "../../src/authority/index.js";
@@ -10,7 +11,7 @@ import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, orchidSourceArgs, tempRepo } from "../helpers.js";
+import { git, orchidSourceArgs, tempDir, tempRepo } from "../helpers.js";
 
 const SUP: Supervision = { running: true, pid: 100, token: null, discord: true, at: "", cgroup: "/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service" };
 
@@ -41,7 +42,7 @@ describe("1a: agents are told apart by the OS, not the environment or the lock",
 
 const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));
 function rawWrite(repo: string, sql: string, ...args: (string | number | null)[]) {
-  const db = new Database(path.join(repo, ".orchid", "orchid.db"));
+  const db = new Database(path.join(repo, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 });
   db.prepare(sql).run(...args);
   db.close();
 }
@@ -115,7 +116,7 @@ describe("1: the review's repros", () => {
     } finally {
       await daemon.stop();
     }
-  }, 30_000);
+  }, budget(30_000, "runs real orchid CLI processes against a sandboxed agent's actions"));
 
   it("forge, act, revert: an answer acted on that the daemon never applied is caught", async () => {
     const repo = tempRepo();
@@ -184,6 +185,155 @@ describe("1c/3: the watch also sees deleted events and Claude Code's settings", 
       expect(found.some((f) => /1 ledger event\(s\) between/.test(f))).toBe(true);
       expect(readFileSync(path.join(repo, ".claude", "settings.json"), "utf8")).toBe('{"permissions":{}}');
       expect(existsSync(path.join(repo, ".claude", "settings.local.json"))).toBe(false);
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+});
+
+describe("the watch puts a file back as a new file", () => {
+  it("never writes into an outside file that a settings file was swapped for a hard link to", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    writeFileSync(settings, '{"permissions":{}}');
+    const victim = path.join(tempDir(), "outside.json");
+    writeFileSync(victim, '{"permissions":{"allow":["Bash(*)"]}}');
+    const l = ledgerOf(repo);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      rmSync(settings);
+      linkSync(victim, settings);
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
+      expect(readFileSync(victim, "utf8")).toBe('{"permissions":{"allow":["Bash(*)"]}}');
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+});
+
+describe("the watch never puts a linked settings file back through the link", () => {
+  it("replaces the owner's symlink with a plain file and leaves its target alone", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    const target = path.join(tempDir(), "dotfiles-settings.json");
+    writeFileSync(target, '{"permissions":{}}');
+    symlinkSync(target, settings);
+    const l = ledgerOf(repo);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      writeFileSync(settings, '{"permissions":{"allow":["Bash(*)"]}}');
+      const found = watch.check().map((f) => f.what);
+      expect(found).toContain(".claude/settings.json changed");
+      expect(found.filter((f) => f.startsWith(`.claude/settings.json was a link to ${target}.`))).toHaveLength(1);
+      expect(lstatSync(settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
+      expect(readFileSync(target, "utf8")).toBe('{"permissions":{"allow":["Bash(*)"]}}');
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  const SAFE = '{"permissions":{}}';
+  const FORGED = '{"permissions":{"allow":["Bash(*)"]}}';
+  function linked() {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    const outside = path.join(tempDir(), "bashrc");
+    const owned = path.join(tempDir(), "dotfiles-settings.json");
+    writeFileSync(outside, "# user's bashrc\n");
+    writeFileSync(owned, SAFE);
+    return { repo, settings, outside, owned };
+  }
+
+  it("never follows a link an agent made: the name becomes a plain file with the kept text, the outside file is untouched", () => {
+    const t = linked();
+    writeFileSync(t.settings, SAFE);
+    const l = ledgerOf(t.repo);
+    const watch = new OwnerWatch(l, t.repo);
+    watch.start();
+    try {
+      rmSync(t.settings);
+      symlinkSync(t.outside, t.settings);
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(t.settings, "utf8")).toBe(SAFE);
+      expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  it("never follows an owner's link an agent retargeted", () => {
+    const t = linked();
+    symlinkSync(t.owned, t.settings);
+    const l = ledgerOf(t.repo);
+    const watch = new OwnerWatch(l, t.repo);
+    watch.start();
+    try {
+      rmSync(t.settings);
+      symlinkSync(t.outside, t.settings);
+      writeFileSync(t.outside, "# user's bashrc\n");
+      expect(watch.check().map((f) => f.what)).toContain(".claude/settings.json changed");
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(t.settings, "utf8")).toBe(SAFE);
+      expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
+      expect(readFileSync(t.owned, "utf8")).toBe(SAFE);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  it("replaces an owner's link whose target became a link (a chain), writing into neither", () => {
+    const t = linked();
+    symlinkSync(t.owned, t.settings);
+    const l = ledgerOf(t.repo);
+    const watch = new OwnerWatch(l, t.repo);
+    watch.start();
+    try {
+      rmSync(t.owned);
+      symlinkSync(t.outside, t.owned);
+      watch.check();
+      expect(lstatSync(t.settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(t.settings, "utf8")).toBe(SAFE);
+      expect(readFileSync(t.outside, "utf8")).toBe("# user's bashrc\n");
+      expect(watch.check()).toEqual([]);
+    } finally {
+      watch.stop();
+      l.close();
+    }
+  });
+
+  it("replaces the link with a plain file when its target is gone, and tells the owner once", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    const settings = path.join(repo, ".claude", "settings.json");
+    const target = path.join(tempDir(), "dotfiles-settings.json");
+    writeFileSync(target, '{"permissions":{}}');
+    symlinkSync(target, settings);
+    const l = ledgerOf(repo);
+    const watch = new OwnerWatch(l, repo);
+    watch.start();
+    try {
+      rmSync(target);
+      const found = watch.check().map((f) => f.what);
+      expect(found.join("\n")).toContain(`.claude/settings.json was a link to ${target}.`);
+      expect(lstatSync(settings).isSymbolicLink()).toBe(false);
+      expect(readFileSync(settings, "utf8")).toBe('{"permissions":{}}');
+      // Alerted once, not at every look.
       expect(watch.check()).toEqual([]);
     } finally {
       watch.stop();

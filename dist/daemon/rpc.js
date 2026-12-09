@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { localExec } from "../jobs/exec.js";
+import { prepareSocketFolder, socketFits, socketLimit } from "./socket-path.js";
 /**
  * Agents act through the daemon (docs/decisions/2026-12-05-agents-act-through-the-daemon.md).
  * Agents' shells run in an OS sandbox that cannot write the ledger or read the owner's
@@ -14,11 +14,12 @@ import { localExec } from "../jobs/exec.js";
  * client for its stdin (`stdin`) or to run project code in the agent's own shell (`exec`, answered
  * by `exec.data` chunks and `exec.exit`): tests, builds and setup never run in the daemon.
  *
- * Whoever connects gets an agent's authority, never the owner's. Who the agent is depends on the
- * socket (#106, ServeOptions): a bound socket belongs to one session and every call on it is that
- * session's, whatever the call names; the shared agent.sock (`sharedClaims`, until every session
- * has its own) takes the identity a call names as a label, like the variables it replaces; any other
- * socket runs a call as a nameless worker.
+ * Whoever connects gets an agent's authority, never the owner's. Who the agent is depends only on
+ * the socket (#106, ServeOptions): every socket is bound to one session, a worker's own socket to
+ * that worker and the shared agent.sock to the orchestrator session the supervisor runs now, and
+ * every call on it is that session's, whatever the call names
+ * (docs/decisions/2026-12-09-identity-from-orchids-records.md). A socket with no session behind
+ * it runs a call as a nameless worker.
  */
 export const RPC_VERSION = 1;
 /** Set in every agent session's environment: where the daemon listens for its `orchid` commands. */
@@ -30,18 +31,13 @@ export const EXIT_DAEMON_DOWN = 69;
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
 /** Longest piece of output one `exec.data` line carries, before base64. */
 const CHUNK_BYTES = 64 * 1024;
-/** Where the daemon listens for a project's agents: `<root>/.orchid/run/agent.sock` (a named pipe on Windows). */
-export function agentSocketPath(root) {
-    if (process.platform === "win32")
-        return `\\\\.\\pipe\\orchid-agent-${createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 16)}`;
-    return path.join(root, ".orchid", "run", "agent.sock");
-}
+export { agentSocketPath, givenSocket, workerSocketPath } from "./socket-path.js";
 /** A worker with no name: the most an unbound socket, or a bound one whose session is unknown, grants. */
 const NAMELESS_WORKER = { role: "worker" };
 /**
- * The identity a call runs as. On a bound socket, the bound one: what the client sent is ignored,
- * except `jobHeld`, which says the client already holds a queue slot (not who it is). With shared
- * claims, the client's labels as before. Otherwise a nameless worker, never the orchestrator.
+ * The identity a call runs as: the socket's bound one. What the client sent is ignored, except
+ * `jobHeld`, which says the client already holds a queue slot (not who it is). A socket with no
+ * binding, or a binding with no session now, runs the call as a nameless worker, never the orchestrator.
  *
  * Known gap, for #106 step 7: `jobHeld` is the client's claim even on a bound socket, so a worker
  * that sets ORCHID_JOB_HELD=1 skips the job queue and its memory admission. The daemon should know
@@ -60,19 +56,15 @@ export function callIdentity(claimed, socket) {
         }
         return { ...(bound ? { role: bound.role, session: bound.session, agent: bound.agent, task: bound.task } : NAMELESS_WORKER), ...held };
     }
-    if (socket.sharedClaims)
-        return claimed;
     return { ...NAMELESS_WORKER, ...held };
 }
-/** The agent's variables, as a call names them. */
-export function identityFromEnv(env) {
-    return {
-        role: env.ORCHID_ROLE || undefined,
-        session: env.ORCHID_SESSION_ID || undefined,
-        agent: env.ORCHID_AGENT_ID || undefined,
-        task: env.ORCHID_TASK_ID || undefined,
-        jobHeld: env.ORCHID_JOB_HELD === "1" || undefined,
-    };
+/**
+ * What a call sends about itself: only whether it already holds a queue slot. Who it is, the daemon
+ * knows from the socket; the protocol's other identity fields are accepted and ignored, so an older
+ * client still connects.
+ */
+export function callClaims(env) {
+    return env.ORCHID_JOB_HELD === "1" ? { jobHeld: true } : {};
 }
 /** Split a stream into lines, refusing one longer than `max` bytes. */
 function lineReader(socket, max, onLine, onTooLong) {
@@ -216,30 +208,29 @@ function serveConnection(socket, handler, o) {
 /**
  * Listen for agents' commands at `socketPath`. The folder is made private to the owner (0700) and
  * the socket 0600; a stale socket from a daemon that died is replaced, a live one is an error.
- * Who calls is `options.bound`, else the call's own labels with `sharedClaims`, else a nameless
- * worker (callIdentity).
+ * Who calls is `options.bound`, else a nameless worker (callIdentity).
  */
 export async function serveAgents(socketPath, handler, options = {}) {
-    if (options.bound !== undefined && options.sharedClaims)
-        throw new Error("A socket is either bound to one session or shared, not both.");
     const o = {
         log: options.log ?? (() => { }),
         requestTimeoutMs: options.requestTimeoutMs ?? 10_000,
         callTimeoutMs: options.callTimeoutMs ?? 6 * 3_600_000,
         bound: options.bound,
-        sharedClaims: options.sharedClaims,
     };
     const unix = process.platform !== "win32";
     if (unix) {
-        // sun_path holds 107 bytes on Linux (103 on macOS): a deeper project cannot have the socket.
-        if (Buffer.byteLength(socketPath) > 103)
-            throw new Error(`The agent socket path is too long for a Unix socket (${Buffer.byteLength(socketPath)} bytes, at most 103): ${socketPath}. Move the project to a shorter path.`);
-        mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-        chmodSync(path.dirname(socketPath), 0o700);
+        // orchidSocketPath always fits; a path made another way may not (sun_path: 107 bytes on Linux, 103 on macOS).
+        if (!socketFits(socketPath))
+            throw new Error(`The agent socket path is too long for a Unix socket (${Buffer.byteLength(socketPath)} bytes, at most ${socketLimit()}): ${socketPath}.`);
+        prepareSocketFolder(socketPath);
         if (existsSync(socketPath)) {
-            if (await answers(socketPath))
-                throw new Error(`Another Orchid daemon already listens at ${socketPath}.`);
-            unlinkSync(socketPath);
+            if (await answers(socketPath)) {
+                // A bound socket is one worker's. Within one pool a restart waits for the previous start's socket,
+                // so what answers is that start still closing, or another Orchid daemon on the same project.
+                throw new Error(options.bound !== undefined ? `Something still serves this worker's socket at ${socketPath} (its previous start, or another Orchid daemon); start it again once that has ended.` : `Another Orchid daemon already listens at ${socketPath}.`);
+            }
+            // Gone already when something else removed the stale file meanwhile.
+            rmSync(socketPath, { force: true });
         }
     }
     const server = net.createServer((socket) => serveConnection(socket, handler, o));
@@ -257,14 +248,10 @@ export async function serveAgents(socketPath, handler, options = {}) {
         path: socketPath,
         close: () => new Promise((resolve) => {
             server.close(() => resolve());
-            if (unix) {
-                try {
-                    unlinkSync(socketPath);
-                }
-                catch {
-                    // Already gone.
-                }
-            }
+            // libuv removes a listening socket's file as it closes, whoever's file it is by then: one
+            // worker's starts therefore take turns on its path (WorkerPool waits for a stopped start).
+            if (unix)
+                rmSync(socketPath, { force: true });
         }),
     };
 }

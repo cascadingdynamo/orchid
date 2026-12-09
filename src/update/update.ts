@@ -1,10 +1,14 @@
 import { spawnGit } from "../git/daemon-git.js";
+import { failureOf, type Checked, type FailureKind } from "../git/process.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
+import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 import { outsideProjects } from "../setup/empty-dir.js";
+import { GIT_OUTPUT } from "../text/lines.js";
+import { programPath } from "../fs/program.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
@@ -21,20 +25,78 @@ export interface ShellResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** How a run failed when it never gave an exit of its own (git timed out, was stopped or refused): the real shell's git sets it. */
+  failure?: { why: string; fix: string; kind: FailureKind };
 }
 export interface Shell {
-  /** `env` replaces the inherited environment when given. */
+  /** `env` replaces the inherited environment when given. Git goes through shellGit, never this directly. */
   run(cmd: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): ShellResult;
 }
 
+/**
+ * Whether `cmd` names git, however it is spelled: by name or path (`/usr/bin/git`, `C:\\Git\\git.exe`),
+ * in any case, with or without `.exe`. Every such run goes through the git runner (#382 review), so
+ * no spelling of git gets past its budget, its kill or its write-lock refusal.
+ */
+export function isGitProgram(cmd: string): boolean {
+  const base = cmd.split(/[\\/]/).pop()!.toLowerCase();
+  return base === "git" || base === "git.exe";
+}
+
+/** How long one shell step may take: an npm install, a smoke test, a fetch. */
+const STEP_BUDGET_MS = 15 * 60_000;
+
 export const realShell: Shell = {
   run(cmd, args, cwd, env) {
-    const options = { cwd, env, encoding: "utf8" as const, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], timeout: 15 * 60_000 };
-    // git goes through the one safe runner (src/git/daemon-git.ts), like every git Orchid starts.
-    const r = cmd === "git" ? spawnGit(args, options) : spawnSync(cmd, args, options);
+    // git goes through the one git runner (src/git/daemon-git.ts), like every git Orchid starts;
+    // anything else by its absolute path (src/fs/program.ts), never one found in `cwd` (#237).
+    if (isGitProgram(cmd)) {
+      // git's own default budget (src/git/process.ts), not a shell step's: a git that hangs is stopped sooner.
+      const r = spawnGit(args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      // An exit of git's own is handed back as it is; shellGit decides which are answers.
+      if (typeof r.status === "number" && !r.error) return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+      // No exit of its own: timed out, stopped, missing, or refused by Orchid (spawnGit's pid 0).
+      const f = failureOf(r.pid === 0 && r.error ? r.error : r);
+      const why = `git ${args[0] ?? ""} failed: ${f.cause || r.error?.message || "no exit status"}`;
+      return { code: 1, stdout: "", stderr: why, failure: { why, fix: f.fix, kind: f.kind } };
+    }
+    const options = { cwd, env, encoding: "utf8" as const, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], timeout: STEP_BUDGET_MS };
+    let program: string;
+    try {
+      program = programPath(cmd);
+    } catch (err) {
+      return { code: 1, stdout: "", stderr: (err as Error).message };
+    }
+    const r = spawnSync(program, args, options);
     return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
   },
 };
+
+/** One git run through a Shell: its output and exit status, or why it failed, with all git said (`detail`). */
+export type ShellGit = { ok: true; out: string; status: number } | ({ ok: false; detail: string } & Exclude<Checked<string>, { ok: true }>);
+
+/**
+ * Git through a Shell, checked (#364): the one way Orchid's shell steps (release, update, setup,
+ * the doctor) run git. `ok` with what git printed, or not, with why: a failed run has no output to
+ * read as "no tag" or "no commits". An exit besides 0 is an answer only when the caller names it
+ * (`answers`, with what it may say on stderr in `quiet`); `status` then says which.
+ */
+export function shellGit(shell: Shell, args: string[], cwd: string, o: { env?: NodeJS.ProcessEnv; answers?: number[]; quiet?: RegExp; what?: string } = {}): ShellGit {
+  const r = shell.run("git", args, cwd, o.env);
+  const what = o.what ?? `git ${args[0] ?? ""}`.trim();
+  if (r.failure) return { ok: false, why: r.failure.why, fix: r.failure.fix, kind: r.failure.kind, detail: r.failure.why };
+  const said = r.stderr.split(GIT_OUTPUT).map((l) => l.trim()).filter((l) => l && !l.startsWith("hint:"));
+  if (r.code === 0) return { ok: true, out: r.stdout, status: 0 };
+  if ((o.answers ?? []).includes(r.code) && said.every((l) => o.quiet?.test(l))) return { ok: true, out: r.stdout, status: r.code };
+  return { ok: false, why: `${what} failed: ${said[0] ?? `exit ${r.code}`}`, fix: "Run the same git command in the checkout to see what is wrong.", kind: "error", detail: `${r.stderr}\n${r.stdout}`.trim() };
+}
+
+/** shellGit's output, or a throw with why: for a step that can't go on without it. */
+export function shellGitOut(shell: Shell, args: string[], cwd: string, o: { env?: NodeJS.ProcessEnv; what?: string } = {}): string {
+  const r = shellGit(shell, args, cwd, o);
+  if (!r.ok) throw new Error(r.why);
+  return r.out;
+}
 
 /** The daemon exits with this code to ask its keeper for a restart (75: try again). */
 export const RESTART_CODE = 75;
@@ -74,7 +136,7 @@ export interface UpdateState {
 export type InstallKind = "checkout" | "npm";
 
 export function updateStateFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(orchidHome(env), "update.json");
+  return path.join(orchidHome(env), BESIDE_JOBS_DB.update);
 }
 
 export function readUpdateState(env: NodeJS.ProcessEnv = process.env): UpdateState | undefined {
@@ -111,8 +173,13 @@ export interface UpdatePlan {
 }
 
 function must(shell: Shell, cmd: string, args: string[], cwd: string, what: string): string {
+  if (isGitProgram(cmd)) {
+    const g = shellGit(shell, args, cwd, { what });
+    if (!g.ok) throw new Error(g.why);
+    return g.out.trim();
+  }
   const r = shell.run(cmd, args, cwd);
-  if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-5).join("\n")}`);
+  if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split(GIT_OUTPUT).slice(-5).join("\n")}`);
   return r.stdout.trim();
 }
 
@@ -133,11 +200,14 @@ export function planUpdate(shell: Shell, root: string, ref = "origin/main"): Upd
   const to = must(shell, "git", ["rev-parse", `${ref}^{commit}`], root, "git rev-parse");
   const tag = isTag ? ref : undefined;
   if (from === to) return { kind: "checkout", tag, root, from, to, ref, commits: [], files: [], upToDate: true, schemaChanged: false, pluginOnly: false };
-  if (shell.run("git", ["merge-base", "--is-ancestor", from, to], root).code !== 0) {
+  // 1: not an ancestor. Any other failure stops the plan: never read as "has commits of its own".
+  const ahead = shellGit(shell, ["merge-base", "--is-ancestor", from, to], root, { answers: [1] });
+  if (!ahead.ok) throw new Error(ahead.why);
+  if (ahead.status !== 0) {
     throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
   }
-  const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split("\n").filter(Boolean);
-  const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split("\n").filter(Boolean);
+  const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_OUTPUT).filter(Boolean);
+  const files = must(shell, "git", ["diff", "--name-only", from, to], root, "git diff").split(GIT_OUTPUT).filter(Boolean);
   return {
     kind: "checkout",
     tag,
@@ -248,7 +318,7 @@ export function describePlan(plan: UpdatePlan): string {
 
 /** The daemon's keeper, if one is running: { pid } in daemon.json, checked for life. */
 export function runningKeeper(env: NodeJS.ProcessEnv = process.env, alive: (pid: number) => boolean = isAlive): number | undefined {
-  const file = path.join(orchidHome(env), "daemon.json");
+  const file = path.join(orchidHome(env), BESIDE_JOBS_DB.daemon);
   if (!existsSync(file)) return undefined;
   try {
     const { pid } = JSON.parse(readFileSync(file, "utf8")) as { pid: number };
@@ -260,7 +330,7 @@ export function runningKeeper(env: NodeJS.ProcessEnv = process.env, alive: (pid:
 
 export function writeKeeperPid(pid: number, env: NodeJS.ProcessEnv = process.env): void {
   mkdirSync(orchidHome(env), { recursive: true });
-  writeFileSync(path.join(orchidHome(env), "daemon.json"), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
+  writeFileSync(path.join(orchidHome(env), BESIDE_JOBS_DB.daemon), JSON.stringify({ pid, startedAt: new Date().toISOString() }) + "\n");
 }
 
 function isAlive(pid: number): boolean {
@@ -305,13 +375,16 @@ export function compareTags(a: string, b: string): number {
 /** Final release tags (vX.Y.Z, no prerelease suffix) on Orchid's remote, oldest first. */
 export function remoteReleaseTags(shell: Shell, root: string): string[] {
   const kind = installKind(root);
-  const remote = kind === "checkout" ? shell.run("git", ["remote", "get-url", "origin"], root).stdout.trim() || `${ORCHID_URL}.git` : `${ORCHID_URL}.git`;
+  // 2: no remote named origin, so the official one. A failed read is not "no origin" (#364).
+  const origin = kind === "checkout" ? shellGit(shell, ["remote", "get-url", "origin"], root, { answers: [2], quiet: /^error: No such remote/ }) : undefined;
+  if (origin && !origin.ok) throw new Error(`Could not read the Orchid checkout's origin (${origin.why}).`);
+  const remote = (origin?.ok && origin.status === 0 ? origin.out.trim() : "") || `${ORCHID_URL}.git`;
   // An install is not a repository: ls-remote runs outside every project (#184), so no config planted above the temp folder (a credential helper, core.sshCommand) runs.
   const outside = kind === "checkout" ? undefined : outsideProjects();
-  const r = outside ? shell.run("git", ["ls-remote", "--tags", "--refs", remote], outside.cwd, outside.env) : shell.run("git", ["ls-remote", "--tags", "--refs", remote], root);
-  if (r.code !== 0) throw new Error(`Could not list Orchid's releases (${(r.stderr || r.stdout).trim().split("\n")[0]}).`);
-  return r.stdout
-    .split("\n")
+  const r = outside ? shellGit(shell, ["ls-remote", "--tags", "--refs", remote], outside.cwd, { env: outside.env }) : shellGit(shell, ["ls-remote", "--tags", "--refs", remote], root);
+  if (!r.ok) throw new Error(`Could not list Orchid's releases (${r.why}).`);
+  return r.out
+    .split(GIT_OUTPUT)
     .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
     .filter((t) => SEMVER.test(t))
     .sort(compareTags);
@@ -342,7 +415,7 @@ export interface UpdateCheck {
   error?: string;
 }
 
-const checkFile = (env: NodeJS.ProcessEnv) => path.join(orchidHome(env), "update-check.json");
+const checkFile = (env: NodeJS.ProcessEnv) => path.join(orchidHome(env), BESIDE_JOBS_DB.updateCheck);
 
 export function readUpdateCheck(env: NodeJS.ProcessEnv = process.env): UpdateCheck | undefined {
   try {

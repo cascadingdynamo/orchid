@@ -9,6 +9,7 @@ import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
 import { tempRepo, testProject } from "../helpers.js";
+import { spawnProblem } from "../../src/supervisor/spawn.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
@@ -92,13 +93,14 @@ describe("Idle in the supervisor", () => {
     await t.supervisor.start();
     const session = t.runner.current!;
     const ask = session.options.canUseTool!;
-    expect(await ask("Agent", { prompt: "[orchid:w1] go" }, {})).toEqual({ allow: true });
+    t.ledger.registerAgent({ id: "w1", role: "worker", status: "queued" });
+    expect(spawnProblem({ project: t.project, config: DEFAULT_CONFIG }, "w1", "orchestrator")).toBeUndefined();
     enterIdle(t.ledger, "owner");
     t.supervisor.noticeIdle();
     t.supervisor.noticeIdle();
-    const denied = await ask("Agent", { prompt: "[orchid:w1] go" }, {});
-    expect(denied.allow).toBe(false);
-    expect((denied as { message: string }).message).toMatch(/Orchid is idle, so starting a worker waits/);
+    // Workers start with `orchid agent start`, which idle holds; reading subagents still run.
+    expect(spawnProblem({ project: t.project, config: DEFAULT_CONFIG }, "w1", "orchestrator")).toMatch(/Orchid is idle/);
+    expect(await ask("Agent", { subagent_type: "Explore", prompt: "find the parser" }, {})).toEqual({ allow: true });
     await waitFor(() => session.received.some((m) => m.startsWith("Orchid: Idle is on")), "the idle notice");
     expect(session.received.filter((m) => m.startsWith("Orchid: Idle is on"))).toHaveLength(1);
     // No forced clear: the same session keeps its context.
@@ -107,6 +109,8 @@ describe("Idle in the supervisor", () => {
     expect(t.ledger.openSessions()).toHaveLength(1);
     // A fresh orchestrator reads it from its prompt.
     expect(buildOrchestratorPrompt(t.project, DEFAULT_CONFIG)).toContain("## Orchid is idle");
+    // Conversation is not a request (#285 F8): filing waits for the owner's intent to act.
+    expect(buildOrchestratorPrompt(t.project, DEFAULT_CONFIG)).toContain("Once the owner's intent to act is clear, file what they ask for with `orchid task add --serves request:<link>`");
     await t.supervisor.stop();
   });
 

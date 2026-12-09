@@ -10,7 +10,8 @@ import { recordDecline, recordRunning, recordSelection, topDeclined, type Sessio
 /**
  * The one call a session start makes for its model (#256): pick it for the session's role and
  * work, record the choice, and hand back what goes into StartOptions. The orchestrator's start
- * (src/supervisor/supervisor.ts) and a worker's (src/supervisor/workers.ts) both spread it in.
+ * (src/supervisor/supervisor.ts) passes it to sessionStartOptions (src/supervisor/session-start.ts),
+ * where it is required.
  */
 
 export interface SessionModelInput {

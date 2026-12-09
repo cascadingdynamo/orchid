@@ -12,8 +12,9 @@ write asks it ([the decision](../decisions/2026-12-05-one-authority-check.md)).
 You, when the shell has none of the variables Orchid gives its agents (ORCHID_ROLE,
 ORCHID_SESSION_ID, ORCHID_SUPERVISED) and Orchid is not running agents for the project. While the
 daemon supervises the project (it keeps `.orchid/supervisor.json` with its process id and a copy
-in the ledger, and puts either back within seconds if it is deleted or changed, with an alert), a
-shell without those variables could be an agent that dropped them, so Orchid does not take it for
+in the ledger, and puts either back within seconds if it is deleted or changed, with an alert; a
+copy that cannot be read, because the ledger stayed busy or is from a newer Orchid, counts as a
+running daemon), a shell without those variables could be an agent that dropped them, so Orchid does not take it for
 you: see [While Orchid runs agents](#while-orchid-runs-agents). In Discord only `DISCORD_OWNER_ID`
 is you.
 
@@ -24,12 +25,32 @@ inside the daemon's systemd service (the daemon records its cgroup at start). If
 read the process's cgroup while agents run, it counts it as an agent. Your terminal is outside all
 of these. On Windows, macOS or without /proc, the variables and the lock decide.
 
-Otherwise it is an agent. A worker is named by its own session: Claude Code runs a subagent's
-tools in the orchestrator's process, so Orchid puts `ORCHID_ROLE=worker`, the worker's session and
-its ledger agent id in front of every command a worker runs (the PreToolUse hook does it, and the
-supervisor's permission callback when the hook is not installed). Only an agent whose
-`ORCHID_ROLE` is exactly `orchestrator` is the orchestrator; an agent with no role or any other
-role is a worker, never more. Independence checks (a verifier
+Otherwise it is an agent, and which agent comes from Orchid's own records, never from what the
+agent says ([the decision](../decisions/2026-12-09-identity-from-orchids-records.md)):
+
+- **Through the daemon**, a call is the session its socket belongs to. Each worker's socket is
+  bound to that worker, and the shared `agent.sock` to the orchestrator session the supervisor
+  runs now. A call that names another role, session or agent still acts as the socket's session.
+  With no orchestrator session running, a call on `agent.sock` is a worker with no name.
+- **In a session's own process** (its hooks), the caller is the session the supervisor recorded
+  when it started it. The process proves it with a key that only that session's environment holds.
+  The ledger keeps only the key's hash. A session id alone, made up or read from the ledger, names
+  no one while a supervisor runs.
+- **With no supervisor at all** (a plain Claude Code session), workers are subagents in your
+  session. Orchid puts `ORCHID_ROLE=worker`, the worker's session and its ledger agent id in front
+  of every command a worker runs (the PreToolUse hook does it, and the supervisor's permission
+  callback when the hook is not installed). The ledger names the worker by that session.
+
+`ORCHID_ACTOR` in an agent's environment is ignored. It labels only your own commands, such as
+`owner (Discord)` for a Discord Run. An agent's id is its ledger row's id, or plain
+`orchestrator` or `worker`. An agent row whose id is reserved or isn't a plain name
+(`[A-Za-z0-9._-]`, at most 64 characters) still names a worker. That worker runs as `worker`, and
+the command prints a note and logs `authority.reserved_id_declined`. The hook also holds an Agent
+spawn while Orchid is idle; in the roadmap-done Idle it lets one through when the worker its
+`[orchid:<id>]` tag names has a fix task ([When the roadmap is done](actors.md#when-the-roadmap-is-done)). Only an agent whose
+`ORCHID_ROLE` is exactly `orchestrator` is the orchestrator, and only from the main checkout or the
+orchestrator's own place; an agent with no role, any other role, or anywhere else is a worker,
+never more. Independence checks (a verifier
 never verified its own work) use that agent, never the folder it runs in alone, and refuse a
 worker the ledger cannot name.
 
@@ -47,21 +68,24 @@ With no supervisor running there are no agents, and your terminal acts as before
 ## Agents act through the daemon
 
 Agents' `orchid` commands do not run in their own shell. The daemon listens on a socket at
-`<project>/.orchid/run/agent.sock` (a folder only your user can open) and gives each session its
+`<project>/.orchid/run/agent.sock` (a folder only your user can open; for a project whose path is
+too long for a socket there, a private folder of yours in the temp folder) and gives each session its
 path in `ORCHID_DAEMON_SOCKET`; with it set, `orchid` sends the command there and the daemon
 carries it out as that agent, in its own process, with the ledger and your forge login that the
-agent's sandbox keeps out of its reach. Over the socket a command is always an agent's: its role
-is a worker's or the orchestrator's whatever the call claims (the orchestrator's only when the
-call names it; no role or an unknown one runs as a worker), so everything below that only you
-do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
+agent's sandbox keeps out of its reach. Over the socket a command is always an agent's. Which
+agent depends on the socket, never on what the call claims ([Who is calling](#who-is-calling)): a
+worker's own socket is that worker's, and `agent.sock` is the orchestrator session the supervisor
+runs. So everything below that only you do is refused outright, and `supervise`, `update`, `init`, `setup`, `adopt` and `discord` are
 refused by name. It acts only from inside the project or one of its worktrees, and reads or
 writes only files there that an agent names, as an option, an argument or a path in
 orchid.config.json (links followed), so it never reads past the sandbox for an agent. The
+project's worktrees come from `git worktree list`, kept in memory only while git's worktree
+records (each gitdir file, the worktrees folder, the repository's config) are unchanged, so a
+worktree removed or a record rewritten counts at the next call (#324). The
 daemon's own git runs no hooks or file monitors, whatever a worktree's config says, and never
 reads Git's system config, which a per-user Git install keeps where agents can write; on Windows
 it takes only the line-ending, long-path, TLS and credential-helper settings from it, as data
-(#180). The socket cannot tell agents apart (they share a session and your user), so
-the agent it names is a label, as the variables were.
+(#180).
 
 Project code never runs in the daemon: for `orchid run`, worktree setup and the health check's
 commands the daemon sends the command back to the agent's shell, which runs it inside its
@@ -89,8 +113,15 @@ Only your answers count. An agent's `orchid question answer` is refused, the led
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own
 name: `--agent` with one of Orchid's tags (`selfcheck:`, `closecheck:`, `plan:`, `landing:`,
-`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused, and an
-agent's question never rewrites one of Orchid's by restating it or sharing its subject.
+`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
+own name is never such a tag or a reserved name (`supervisor`, `owner`, `orchid`, `hook`,
+`github`, `daemon`, or any name that starts with `owner`, such as `owner2` or `Owner (Discord)`).
+Orchid compares names the way you read them. It folds fullwidth letters and colons (`heal：T7` is
+`heal:T7`) and drops zero-width characters before comparing. `orchid agent register --id` refuses
+a reserved name, and also `orchestrator` and `worker`, the names Orchid gives an agent with no id
+of its own. A checkpoint carries its questions over under the caller's own name, so a worker's
+checkpoint never asks as the orchestrator. Orchid's tags come only from Orchid itself. An agent's question never
+rewrites one of Orchid's by restating it or sharing its subject.
 
 ## Files no agent edits
 
@@ -153,7 +184,15 @@ and `env cd` are programs that move nothing (#180).
 - Reading your logins and Orchid's own folder (the secrets file, the dashboard's link file and its setting with the access key's hash):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
-  `%APPDATA%\orchid`. The sandbox denies the same list ([The agent sandbox](sandbox.md)).
+  `%APPDATA%\orchid`, and so does the secrets file where `ORCHID_ENV_FILE` puts it: with its
+  folder when that is the file's own, else alone. The sandbox
+  denies the same list ([The agent sandbox](sandbox.md)). A
+  sandboxed command that fails on one of these paths is recorded in the ledger and posted to
+  #alerts once per folder, across restarts; a skill's own scripts in `~/.claude` stay readable.
+  How the list is matched is below ([How a command's paths are judged](#how-a-commands-paths-are-judged)).
+- Writing Orchid's own folder (wherever it is, and the one the running Orchid recorded) or the
+  secrets file, through Write, Edit or a Bash command that names it, whatever
+  `agentSandbox.extraWrite` says.
 - Writing the app-menu folder (`~/.local/share/applications`, `$XDG_DATA_HOME/applications`),
   where the dashboard's entry lives, through Write, Edit or a Bash command that names it: an
   entry's command runs as you when you click it.
@@ -162,6 +201,206 @@ and `env cd` are programs that move nothing (#180).
   counts only from the reviewer's own worktree under its own session.
 - Dropping the variables that say who is calling: `env -u`, `env -i`, `unset`, `export -n`,
   `declare +x`, `VAR=value`.
+
+### How a command's paths are judged
+
+How the list of your logins and Orchid's folder is matched against what an agent names (#226).
+
+#### How paths are matched
+
+- Each path is matched both as listed and where it really leads, so a protected folder that
+  is a symlink hides the folder it leads to. Letter case doesn't count on Windows and macOS.
+- A Grep or Glob whose search folder holds a protected path (`~`, `~/.local/state`) is refused.
+  So is a Glob pattern that may reach one, judged by its part before the first wildcard (`/**`
+  reaches all of them) and by what it matches on disk, as for a command below. Glob lists
+  names and follows no link, so its `**` is judged by the part before it only. Searches inside
+  the worktree are not affected.
+
+#### Wildcards, quotes and braces
+
+- A wildcard word in a command is judged two ways. By what comes before the first wildcard:
+  `cat ~/.ssh/id_*`, `cat ~/.git-credential?` and `cat ~/.*` are refused, while `ls ~/notes*`
+  is not, since no protected name starts with `notes`. And, when bash expands it (it is not
+  quoted), by every path it matches on disk, each judged where it really leads: in a worktree
+  with a link `in/netrclink` to `~/.netrc`, `cat in/*`, `cat i?/netrclink` and `grep x in/*`
+  are refused, and `cat *.md` is not. A match that is a folder is judged by everything under it
+  for a program that prints contents (`grep x in/*` when that folder holds a link to `~/.ssh`).
+  The word as written is judged too, since bash keeps a word that matches nothing. A word
+  that matches more than 512 paths, needs more than 256 folders read, or meets a folder Orchid
+  cannot read is refused with its own reason ("name the folder or use the Grep/Glob tool"),
+  not as a credential, unless its part before the first wildcard already reaches one.
+- Matching is wider than bash's, never narrower: `*` also matches names starting with a dot;
+  `**` matches any depth of real folders as well as one name; letters match in either case on
+  every OS, as with nocaseglob (`cat in/NETRCLIN?`); a component that starts with a dot also
+  matches `.` and `..` (as bash 5.1 and earlier, or with globskipdots off, read
+  `src/.?/.?/.netrc`; a leading bracket never matches them in bash); and any bracket (`[[:alpha:]]`, `[[=n=]]`, `[z-a]`, `[]n]`)
+  matches any text up to the last `]` of its name, so no reading of a bracket is narrower and
+  none can make the check fail. Any unquoted `[` with a `]` after it makes a word a wildcard,
+  whatever lies between (`in/['n ']etrclink`).
+- What a word quotes or escapes is literal: `cat 'e/[n]etrc'`, `cat e/\*star` and `cat
+  "e/{x}"` name those files, each judged where it really leads, and in `e/'[n]'*` only the `*`
+  is a wildcard. A path the Read, Grep or Glob tool is given is literal the same way, and so is
+  the folder a command runs in: a worktree named `w[1]` is that folder. A quoted leading `~`
+  is judged both as a folder named `~` and as your home folder, since some programs expand it
+  themselves.
+- Braces are expanded as bash does, before `~`, and each alternative is judged:
+  `cat {,~/.ssh/}id_rsa` is refused. So is a word with more than 64 alternatives, and a Glob
+  pattern is judged the same way. `~name` is that user's home folder; when Orchid cannot look
+  it up, the word is refused.
+
+#### Where a command runs
+
+- Every word of a command is a path from the folder it runs in, `cd` followed: `cd ~ && cat
+  .netrc` and `cd ~/.docker && jq . config.json` are refused like `cat ~/.netrc`. So is an
+  option's value, after `=` or attached (`grep -f../../.netrc`). Not grep's or rg's pattern:
+  their first operand, unless a pattern came with `-e` or the patterns with `-f`, and every `-e`
+  value (`grep -rn '~/' src` runs). When grep or rg is given an option Orchid does not list,
+  every word counts as a path. After a `cd` Orchid cannot follow (in a `case` arm, to a
+  wildcard), a relative path may be anywhere, and is refused. `cd` is read as bash's default
+  `cd -L`, where `..` drops the name before it as text: `cd in/sshlink/..` is `in`, wherever
+  the link `in/sshlink` leads. Where that and the folder the links lead to differ, the folder
+  counts as one Orchid cannot follow (`cd in/sshlink/.. && cat netrclink` is refused), since a
+  shell with `set -P` reads it the other way.
+- The folder a command runs in is known only when every way of reaching it ran the same `cd`s. A
+  `cd` that fails leaves the shell where it was, and only what is joined to it by `&&` is
+  skipped. So after a `;`, `||` or line break that follows a `cd`, the folder counts as one Orchid
+  cannot follow: `cd nonexist; cat ../../.netrc` and `cd src; cat x` are refused, `cd src && cat
+  x` runs. So does a `cd` that may not run at all: after `||` (`true || cd src && cat x` skips the
+  cd), negated by `!`, in an `if`, `while` or `until` condition or body, in a loop (which may run
+  it again from where it left off), after `eval` or `source`, and after a function definition,
+  `trap`, `alias` or `enable`, which change what a later command does. The refusal says Orchid cannot
+  tell which folder the command runs in, and suggests joining the cd with `&&`. `cd`'s options are
+  read up to `--`; `cd` with no folder, or only `--`, is your home folder (`cd --; cat .netrc` is refused).
+- CDPATH sends a bare folder name (`cd src`, not `./src`, `../src` or `/x`) to any folder it lists.
+  Orchid starts every session with CDPATH removed, restricted ones too (a test checks every place
+  that starts one), and Claude Code's shell snapshot does not export it, so `cd src` is the folder
+  `src` in every mode. In a command that names CDPATH, a bare name counts as a folder Orchid
+  cannot follow ([Configured readers refuse irregular forms](../decisions/2026-12-08-configured-readers-refuse-irregular-forms.md)).
+  POSIXLY_CORRECT is removed the same way: it makes GNU grep read `grep foo a.md -e ~/.netrc`'s
+  ~/.netrc as a file. `orchid doctor` warns when your shell makes `cd` a function or an alias (zoxide, rvm).
+- A word is judged by what bash may make of it (src/shell/glob.ts `mayStartWith`): `*`, `?x`,
+  `[@]x` and `{@x,y}` may all become `@x`, which bsdtar reads as an archive, so in a tar command
+  they are refused with the advice to write `./*` instead of `*`. A word that may become an option
+  (`*` with a file named `-R` there) is refused for every program whose options Orchid reads (tar,
+  cp, rsync, grep, find, sort, git ...), with the same advice; `cat *.md` still runs.
+- A word bash may rewrite may stand only where a file name does (round 12). Where a read-only
+  program reads an option's value, its script or program (sed, jq) or a pattern (grep, rg), a glob
+  is refused: in a folder holding `1` and `1eid`, `sed -l 1* p ./a.md` would run `1eid` as its
+  script. Write values and scripts out in quotes, and file names last, after `--`, as `./*`:
+  `jq . -- ./*.json` and `sed -n 1p ./*.md` run. A written word is judged as every protected file
+  it may name, so `cp a.ts R*` is refused as `cp a.ts ROADMAP.md` is, and `rm ./*.ts` runs.
+- The PreToolUse hook and the permission callback judge writes with the same function (round 13),
+  since the hook is the only check when a settings rule allows a command. A copy, move or link into
+  a folder is judged as the file that lands there (`cp settings.json .claude/` is
+  `.claude/settings.json`; `cp -T` writes the target itself), with `-t.claude`, `--target=` and
+  `--target-dir=` read as getopt reads them. A folder's contents copied into one that holds
+  protected files (`cp -r src/. ./`) are refused. dd's operands may not hold a glob or braces, and
+  sed's `w`, `W` and `s///w` files are judged; `sed -f` is refused. A write from a folder Orchid
+  can't place (`cd .c* && echo x > settings.json`) is refused, as is a line Orchid can't read
+  (`echo x > @(R)OADMAP.md`); extglobs count as globs. After a literal `--` no word is an option.
+- One table (src/authority/writes.ts, round 14) says which words each program writes, for the hook
+  and the permission callback both: the copiers, dd, sed, tee, sort -o, uniq's output, find's
+  -fprint and -exec command, tree -o, tar and bsdtar -f when they create, zip's archive, xxd and
+  patch. A copy to a name that is no folder writes that name alone, so `cp ROADMAP.md
+  ROADMAP.md.bak` runs; into a folder it writes `<folder>/<name>` for each source. rsync -R and
+  --files-from land each source's path after its last `/./` under the target, and rsync's long
+  options may be abbreviated. ROADMAP.md and orchid.config.json are protected only at the top of
+  the checkout or a place (round 16): a ROADMAP.md in a subfolder is the project's own file.
+- The disk is read only where no other command on the same line may change it first (round 15,
+  src/authority/line-disk.ts). Where one may, a glob is judged by its pattern, a target both as
+  its name and as a folder, a path as written as well as where its links lead, and a write
+  through a link the line itself makes (`ln -s .claude y && cp settings.json y`) is refused. A
+  read through one is judged where it leads when ln's target is written out (`ln -s dist d && ls
+  d`). mkdir and touch only make names, and a move or copy of plain files makes no link, so
+  `mkdir -p x && mv a.md x/` and `mv a.md b.md && cp b.md c.md` run. A refusal that holds only
+  because of another command says so first and names it: run the command on a line of its own.
+- A write to any path under /proc, /dev/fd (but /dev/fd/1 and 2) or /dev/stdin is refused
+  outright (round 16): /proc/self/cwd and its kin lead to wherever the process that opens them
+  is, so Orchid never judges what follows them. A read through one of those links is refused
+  with that reason.
+- An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
+  refused like `$HOME`: bash fills in their text when it runs.
+- An option that moves a program to another folder moves its relative words too: git's `-C`
+  (each from the last), `--work-tree` and `--git-dir`, make's and tar's `-C`/`--directory`
+  (and bsdtar's `--cd`),
+  npm's `--prefix`/`-C`, pnpm's `-C`/`--dir`, yarn's `--cwd` and go's `-C`. Each relative word
+  is judged from where the command runs and from each such folder, so `git -C src diff
+  ../../../.netrc /dev/null` is refused. Each program's options are read by one reader with its
+  own table of the options that take a value (src/shell/options.ts): `tar -xCf d` moves tar to
+  `f`, tar's old style (`tar cfC o.tar d`) is read, and so is `make -kC d`. When the folder is a
+  variable or wildcard, or the reader is not sure of the option or its value (a letter the table
+  does not list before it, an abbreviation of more than one option), every relative word is refused.
+
+#### Programs that read whole folders
+
+- A program that reads whole folders (grep, rg, find, diff -r, du, ls -R, and for a
+  configured list tar, tree, cp -r, rsync -r, zip -r; git with `--no-index`, `--untracked` or
+  `--no-exclude-standard`, git grep, diff and blame, and any git command with `--work-tree`,
+  which reads the files of that folder that carry the names its repository tracks) has each folder it is
+  given, and the folder it runs in (git's `-C` and `--work-tree` folders too), judged like a Grep
+  search folder: `grep token ~`, `diff -r ~/.config x`, `rg token ~/.config` and `git
+  --work-tree=../.. grep --untracked -h . -- :/` are refused, `grep -rn foo src` is not. grep
+  always counts: in Claude Code's Bash tool it is ugrep, which reads a folder it is given
+  without `-r` and recurses on `-NUM` and with no file. A folder given to a program that prints
+  the files in it (grep, diff, cat ...) is judged the same way, recursive or not: `diff ~ x`.
+  Every read-only program declares whether it recurses and what it reads of a folder
+  (src/supervisor/readonly.ts). Options are matched as GNU reads them, abbreviations included.
+- No reader follows a link out of the folder it was given. The options that follow every link
+  (`grep -R`/`-S`, `rg -L`, `find -L`/`-follow`, `ls -L`, `du -L`) are refused, and when a
+  configured list runs one with them, its folders count as reaching anywhere. ugrep, bfs, rg,
+  GNU grep -r, find, du and ls follow no link they find by default (Orchid's tests run Claude
+  Code's own ugrep and bfs to check); a link named in the command is judged where it leads.
+  GNU diff follows the links in a folder it compares unless `--no-dereference`, so a folder
+  given to diff without it is refused, and the refusal says to add `--no-dereference`. The
+  programs a configured list may run say the same, each checked by running it, their options
+  read by the shared reader: zip follows links unless `-y` is surely given and `-k`/`--DOS-names`
+  is not (`zip -r -n -y` gives `-y` to `-n`, and nothing after a `-i`/`-x` list is sure); tar
+  with `-h`/`--dereference` (bsdtar `-L`, `-h` or `-W dereference`), old style included (`tar
+  chf`, `bsdtar cLf`); cp with `-L`/`--dereference`, or `-r`, which macOS and FreeBSD cp read as
+  `-RL` (the refusal says to use `cp -R` or `-a`, which copy a link as a link everywhere); rsync with `-L`, `-k`, `-K` or
+  `--copy-*links`; tree with `-l`. One that reads the names of what it reads from a list (zip
+  `-@`, tar `-T`/`--files-from`, rsync `--files-from`, tree `--fromfile`/`--fromtabfile`) is
+  refused, since Orchid does not see the list. bsdtar reads a word that starts with `@` as an
+  archive, and an archive may be an mtree spec whose entries name files to read, so any such word
+  in a tar or bsdtar command is refused, wherever it stands. The refusal says such a command may
+  reach anything, including your logins, not that it found one. Extracting, listing or adding to
+  an archive with `tar` or `bsdtar` (its x, t, r and u modes: `tar -xzf a.tgz`, `tar -tvf a.tgz`)
+  asks you first: on macOS and Windows, tar can treat a crafted archive as a list of files to copy,
+  from anywhere on your computer. git diff shows a link as the path it holds. The
+  Grep tool runs rg with `--no-follow`.
+- `tar` is GNU tar on most Linux systems and bsdtar on macOS and Windows, and Orchid cannot see
+  which runs. So `tar` is read both ways: an option passes only when both allow it, and a
+  link-follow or a list of names counts when either finds one (`tar -cLf` follows links as
+  bsdtar). `gtar` is read as GNU tar and `bsdtar` as bsdtar, so where GNU tar is installed as
+  `gtar`, `gtar -xzf a.tgz` runs without asking.
+- Where a program may stop reading options at the first operand, every later word is read both as
+  an option and as an operand: bsdtar always stops there (`bsdtar -cf o.tar src -X @a.md` reads
+  the archive `@a.md`), BSD cp and macOS's rsync do, and GNU cp and rsync do when POSIXLY_CORRECT
+  is set. GNU tar, zip and tree read an option wherever it stands. tar's first word without a dash
+  must be letters only (`tar czfh:o.tgz` is refused).
+- zip, tar, gtar, bsdtar, cp, rsync and tree are read by an allowlist of their options
+  (src/shell/options.ts): the ones Orchid understands and has judged, or knows how to judge (the
+  link-following ones above; a value that names a file, such as `tar -X` or `rsync
+  --exclude-from`, judged as that file; bsdtar's `-W name=value` as `--name=value`). Any other
+  option, or one the reader cannot place, is not auto-allowed: refused, and asked about in
+  restricted mode with Deny recommended. No option that makes the program start another program
+  named by its arguments, a file, a variable or a shell is ever on a list: `rsync
+  -e`/`--rsync-path`, `tar -I`/`--to-command`/`--checkpoint-action`, `zip -T`/`--test` (it runs
+  unzip through the shell with the archive's name in it) and `-TT`, and a remote archive or copy
+  (`tar -f host:x`, which starts rsh; `rsync host:x`, which starts ssh). The compressor tar starts
+  for `-z`, `-j`, `-J` and the like is the one exception: its name and arguments are tar's own,
+  found on the agent's PATH. `orchid doctor` warns when that PATH has a relative entry such as `.`. Refused too
+  are the options that read a
+  named file in every folder (`rsync -F`/`--cvs-exclude`, `tree --info`/`--gitignore`, tar's
+  `--exclude-vcs-ignores`), that re-read the files an archive names (zip `-f`, `-u`, `-FS`),
+  and that delete (`zip -m`, `tar --remove-files`, `--remove-source-files`). An rsync filter rule (`-f`, `--filter`) passes only as an exclude,
+  include, hide, show, protect, risk or clear rule: a merge rule (`merge FILE`, `. FILE`) may
+  merge files Orchid does not see, and a dir-merge rule (`: NAME`) reads a file in every folder.
+  rsync's `-f=rule` is judged both as `=rule` and as `rule`, since rsync drops the `=`. A tree
+  bundle with letters after a letter that takes a value (`tree -Il x`, which tree reads as `-I x
+  -l`) is refused, except `-L2`. git is read by its own rules (below).
+- A long or device path in a command (`\\?\C:\Users\me\.ssh\id_rsa`) is judged as its drive path;
+  its `?` is not a wildcard.
 
 ### A line that runs git
 
@@ -228,6 +467,25 @@ variables or loop in a separate command.
 - Turning off which repositories git trusts: `-c safe.*` or `git config safe.*`. Agents' git runs
   with `safe.bareRepository=explicit`, so a folder of plain files an agent wrote is not opened as a
   repository (#164).
+- Naming a repository that is not a `.git` folder (#228): `--git-dir=<dir>` or `--bare`, unless the
+  folder is a `.git` folder or inside one, and `init` or `clone` with `--separate-git-dir`. An agent
+  can make a bare repository anywhere and write its config; `url.<base>.insteadOf` there would send
+  a push where the check never looked, and `core.fsmonitor`, `remote.<n>.uploadpack` or a hook would
+  run a program. Run git in your own checkout (`git -C <dir>`), or name its `.git` folder.
+  The same holds where git finds its repository itself: a `.git` file (`gitdir: ../fake`) or link
+  that leads to a folder that is not a `.git` folder is refused, wherever git would find it from
+  the folder it runs in (`git -C gf push`, `cd gf && git status`), and so is `--git-dir` naming
+  one. A linked worktree's `.git` file may lead only to the record the main repository keeps for
+  that worktree (src/authority/git-repo.ts). A `.git` file or link may lead only into the agent's
+  own checkout or its own git folder: one naming the main repository's `.git`, or another place's,
+  would let `git -C <dir> remote set-url` write config that is not the agent's. The walk looks only
+  for `.git` at each folder, so it relies on `safe.bareRepository=explicit` (above): without it git
+  would open a planted bare repository on the way up. The check finds the repository as git does: a `.git`
+  folder git would not open (an empty `mkdir .git`) is passed by, a `commondir` is followed, and a
+  `.git` file is read with git's exact rules (`gitdir: ../.git ` names `.git `, with the space).
+  `mkdir` of a `.git` folder, and writes to `.git ` or `.git.`, are writes into `.git`. Known limit:
+  any program the check doesn't read (python, node, tar, unzip...), at any time, can plant a
+  repository; the OS sandbox is what confines the agent's own git.
 
 ### Git's programs and arguments
 
@@ -275,7 +533,14 @@ variables or loop in a separate command.
   keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
   outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
   `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
-  diff summary and Reject recommended. It lands only on your yes.
+  diff summary and Reject recommended. It lands only on your yes. Landing reads the diff against
+  the forge's head of the base, not the local refs an agent can move. When Orchid can't tell what
+  the branch changes (no base, no branch point, or git fails to list the files), the PR waits and
+  says why, with no question. A branch's file names are judged as Windows and macOS would read
+  them, whatever OS Orchid runs on, since you may check it out on either: a lower-case roadmap.md,
+  .Claude/Settings.json and a settings.json with a trailing dot count as the protected files. A symlink or
+  submodule link the branch puts at a folder a protected file could be in (`.claude`, `.orchid`,
+  `.config/git`) waits for you too, since the file behind it is out of Orchid's sight.
 
 ## Where main really is
 
@@ -338,7 +603,14 @@ between two checks is still seen:
   acts. One the daemon did not run itself (from Discord) is forged: the tasks and streams it names
   go back to their status, a task it created out of the inbox goes back to the inbox, and what
   cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
-  with how to undo it.
+  with how to undo it. A merged or dropped stream is put back unless another live stream (or a
+  `stream open` still making its place) now has its branch or its place (the same folder, or one its
+  place lies inside). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
+  once, naming both streams and the branch or place: for example "x stays dropped because y now
+  works on branch orchid/w. To bring x back, finish or drop y, then run `orchid stream update x
+  --status open`." Nothing else stops a put-back: which branch the stream's own place has checked
+  out (another, none while a rebase runs, or one git cannot read) does not, so a forged drop cannot
+  be made to stick by changing that place.
 - Every gate that first acts on one of your answers records `owner.answer_used`. An answer the
   daemon did not apply from Discord (and that was not there when it started) is forged, even if it
   was put back before the watch looked; the alert says what the question unblocked.
@@ -357,6 +629,26 @@ put back afterwards is that tree's text.
 This also catches you: if you edit the owner keys of orchid.config.json or Claude Code's settings
 by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the change in Discord.
 
+## The check after an edit
+
+The check before an edit predicts what Claude Code's Edit will do to a protected file, and a
+prediction can be wrong (Edit with an empty `new_string` also removes the line break after the
+match, which once let two allowed edits join a forged purpose marker). So the prediction is a first
+filter, and the control is the file on disk (#317). Before an edit the hook lets through to a
+protected file, Orchid keeps the file's text in the ledger; after the edit (the PostToolUse hook, for
+Edit, Write, MultiEdit and NotebookEdit) it reads the file again. When the protected part changed (the
+purpose, the owner's config keys, or a wholly protected file), the file goes back to the text kept
+before the edit, the agent's version is saved under `.orchid/restored/`, the agent is told, and you
+get an alert. With nothing kept (the hook before did not run), the reference is the file at the
+checkout's HEAD, and for ROADMAP.md in the main checkout also the purpose you set. A wholly protected
+file with no commit to go back to is reported, not put back (src/authority/after-edit.ts). An edit
+of a protected file too big to keep a copy of (over 4 MB) is refused before it runs.
+
+The check needs the post-tool-use hook for the edit tools. A project set up with an older Orchid may
+lack it in `.claude/settings.json`: `orchid doctor` fails and names the missing hook, `orchid update`
+says so, and `orchid init` adds it (keeping your own hooks). Orchid's plugin runs its copy of a hook
+whenever the settings lack that group (src/hooks/hook-set.ts).
+
 ## At a glance
 
 | What | Enforced (refused before it runs) | Detected and put back | The limit |
@@ -364,6 +656,7 @@ by hand while Orchid runs, they are put back. Stop Orchid first, or ask for the 
 | Owner-only commands from an agent | Yes, by variables, and on Linux by process tree and service | `owner.action` events the daemon did not run | An agent that leaves the tree and the service (`systemd-run --user`, a double fork) and forges the lock is only detected |
 | Your answers | Only you answer; gates read only your answers | Changed answers, and answers acted on that you never gave | A gate may act in the seconds before the check |
 | Idle, purpose, goals, config owner keys, Claude Code settings | Agents' edits and shell writes | Any change the daemon did not make | Same window |
+| A protected file an Edit changed past the check before it | The check before the edit | Read after every edit and put back, with an alert | Needs Orchid's hooks installed |
 | Git running programs, or writing the main checkout | Options, subcommands and config keys above | | A program an agent may run (node, python) can run git itself |
 | Protected files on a branch | Held for your yes before landing | | |
 | The lock | | Put back within seconds, with an alert | |
@@ -375,13 +668,22 @@ runs: a script it calls (`source ./env.sh`, `bash run.sh`, `npm test`) can set a
 any git, and the check does not open it. Keeping what those scripts do in bounds is the OS
 sandbox's job.
 
+In sandboxed mode the command checks are a first filter. They may refuse more than the sandbox
+would, never less, and a form whose grammar is irregular is refused whole rather than modelled.
+Only in restricted mode are they the boundary. Claude Code's file tools (Read, Grep, Glob, Write, Edit)
+are the exception: no OS sandbox covers them in any mode, so their path checks are the boundary
+everywhere.
+[Guarantees by mode](guarantees.md) lists what holds in each mode and what enforces it
+([the decision](../decisions/2026-12-09-os-isolation-is-the-control.md)).
+
 None of the checks above hold against an agent that sets out to get around them: it runs as you,
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system
 sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) closes most of that
 gap: agents' shell commands cannot write the ledger, the lock or the main checkout, read your
-logins, or reach sites past the package registry. Acting through the daemon (above) keeps every
-`orchid` command working inside it. In every mode, deleting work and rewriting history ask you
-first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
+logins, or reach sites past the project's package registry (none when Orchid finds no registry
+for the project; `orchid doctor` then says how to set `allowedDomains` under `agentSandbox`).
+Acting through the daemon (above) keeps every `orchid` command working inside it. In every mode,
+deleting work and rewriting history ask you first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
 no agents unless you choose restricted mode, and says so on every start.
 [The agent sandbox](sandbox.md) has what it covers and what it does not.
 
@@ -393,4 +695,5 @@ still apply to agents' own tool calls, the reads of your logins and Orchid's fol
 Orchid's private files (the secrets file, the dashboard's link file and setting) get an ACL for your account
 alone, which keeps other accounts out. Agents run as you, so it does not stop them, nor any other
 program running as you: such a program can read the link file. Native Windows is not the
-recommended setup; run Orchid under WSL2, which has the sandbox.
+recommended setup; run Orchid under WSL2, which has the sandbox. What is weaker there, row by row,
+is in [Guarantees by mode](guarantees.md#native-windows-what-is-weaker-and-why).

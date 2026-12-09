@@ -1,4 +1,4 @@
-import { execGit } from "../git/daemon-git.js";
+import { trackedFiles } from "../git/gate-read.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * Code health: budgets plus ratchets (design doc, "Maintenance"; Marc, 2026-12-04).
  *
@@ -69,15 +70,12 @@ export function projectAreas(ledger) {
     return Object.fromEntries(ledger.listStreams().filter((s) => s.status !== "dropped").map((s) => [s.id, streamArea(ledger, s)]).filter(([, g]) => g.length));
 }
 function listFiles(ctx) {
-    let out = "";
-    try {
-        out = execGit(["ls-files"], { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    }
-    catch {
-        return [];
-    }
+    const tracked = trackedFiles(ctx.cwd);
+    // No files measured would pass every budget and ratchet: a list git can't give stops the check (#322).
+    if (!tracked.ok)
+        throw new Error(`Orchid can't measure code health: ${tracked.why}. ${tracked.fix}`);
     const include = new RegExp(ctx.config.include);
-    return out.split("\n").filter((f) => f && include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
+    return tracked.out.filter((f) => include.test(f) && !ownsPath(ctx.config.exclude, f) && existsSync(path.join(ctx.cwd, f)));
 }
 const defaultRun = (command, cwd) => {
     // In the daemon, for an agent: the commands' output must come from the agent's shell (healthRuns).
@@ -90,7 +88,7 @@ const defaultRun = (command, cwd) => {
 /** file:line references in tool output, attributed to areas; lines with none count for "*". */
 function countByArea(output, match, ctx) {
     const counts = new Map();
-    for (const line of output.split("\n")) {
+    for (const line of output.split(LINE_BREAK)) {
         if (!match.test(line))
             continue;
         const ref = /([\w@./-]+\.\w+)[:(]\d+/.exec(line)?.[1];
@@ -103,8 +101,8 @@ function countByArea(output, match, ctx) {
 function duplication(files, ctx, min) {
     const seen = new Map();
     for (const f of files) {
-        const lines = readFileSync(path.join(ctx.cwd, f), "utf8")
-            .split("\n")
+        const lines = readText(path.join(ctx.cwd, f))
+            .split(LINE_BREAK)
             .map((l) => l.trim())
             .filter((l) => l.length > 2 && !/^[{}()[\];,]*$/.test(l) && !/^(import|export \{|\/\/|\*|#)/.test(l));
         for (let i = 0; i + min <= lines.length; i++) {
@@ -149,7 +147,7 @@ export function measure(ctx, options = {}) {
     const areas = new Set(files.map((f) => areaOf(f, ctx.areas)));
     if (cfg.fileLines.on) {
         for (const f of files)
-            out.push({ metric: "fileLines", scope: f, value: readFileSync(path.join(ctx.cwd, f), "utf8").split("\n").length });
+            out.push({ metric: "fileLines", scope: f, value: readText(path.join(ctx.cwd, f)).split(LINE_BREAK).length });
     }
     if (cfg.complexity.on && cfg.complexity.command) {
         const re = new RegExp(cfg.complexity.pattern ?? DEFAULT_HEALTH.metrics.complexity.pattern, "g");

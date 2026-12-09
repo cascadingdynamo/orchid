@@ -1,9 +1,12 @@
 import { withViaOrchid } from "../attribution/attribution.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
+import { sameTree } from "../git/gate-read.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
+import { shellGit } from "../update/update.js";
 import { settleProposal } from "./propose.js";
 import { inReleaseTree } from "./tree.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 const KEY = "release.pending";
 export function pendingReleases(ledger) {
     try {
@@ -37,15 +40,26 @@ export function inFlightProblem(ledger) {
     const busy = releaseInFlight(ledger);
     return busy && `Release ${busy.tag} is still waiting on PR #${busy.pr} (${busy.url}); it is tagged once it merges. Close that PR to cancel it, then rerun.`;
 }
+/** A git step (a fetch, a push): whether it worked, and why not (#364: through the one checked shell git). */
 function run(shell, cwd, args) {
-    const r = shell.run("git", args, cwd);
-    return { ok: r.code === 0, out: r.stdout.trim(), err: (r.stderr || r.stdout).trim() };
+    const r = shellGit(shell, args, cwd, { what: `git ${args.join(" ")}` });
+    return { ok: r.ok, err: r.ok ? "" : r.detail || r.why };
 }
 function must(shell, cwd, args) {
-    const r = run(shell, cwd, args);
+    const r = shellGit(shell, args, cwd, { what: `git ${args.join(" ")}` });
     if (!r.ok)
-        throw new Error(`git ${args.join(" ")} failed: ${r.err.split("\n")[0]}`);
-    return r.out;
+        throw new Error(r.why);
+    return r.out.trim();
+}
+/**
+ * Whether `git <args>` said yes (0) or its named no (`no`, with nothing on stderr). Any other end
+ * throws: a git that failed is never "not an ancestor" or "no such tag" (#364).
+ */
+function yes(shell, cwd, args, no = 1) {
+    const r = shellGit(shell, args, cwd, { answers: [no], what: `git ${args.join(" ")}` });
+    if (!r.ok)
+        throw new Error(r.why);
+    return { yes: r.status === 0, out: r.out.trim() };
 }
 /**
  * Commit the release on `release/<tag>` from the green commit at HEAD, in a release tree
@@ -67,7 +81,7 @@ export async function openReleasePr(o) {
     const real = await verifiedBase(root, { github: o.github, forge: o.forge, merge: { base }, release: { remote: config.remote, branch: base } }, pulls, ledger);
     if ("problem" in real)
         throw new Error(real.problem);
-    if (from !== real.sha && !run(shell, root, ["merge-base", "--is-ancestor", from, real.sha]).ok)
+    if (from !== real.sha && !yes(shell, root, ["merge-base", "--is-ancestor", from, real.sha]).yes)
         throw new Error(`HEAD is at ${from.slice(0, 7)}, which is not on the forge's ${base} (${real.sha.slice(0, 7)}). Release from ${base} as it is on the forge.`);
     const found = await pulls.find(branch);
     let pr = found?.state === "open" && found.base === base && found.headSha ? found : undefined;
@@ -77,23 +91,30 @@ export async function openReleasePr(o) {
     let headSha = built;
     if (pr) {
         // An open PR left by a run that stopped before recording it is taken over, not opened twice.
-        if (!sameRelease(o, branch, built, pr.headSha, from))
-            throw new Error(`${branch} holds a commit Orchid didn't make; close the PR and delete the branch, then rerun.`);
+        const differs = releaseDifference(o, branch, built, pr.headSha, from);
+        if (differs === UNFETCHED || differs === UNREAD)
+            throw new Error(unreadable(o, branch, differs, `PR #${pr.number}'s head, ${pr.headSha.slice(0, 7)}`));
+        if (differs)
+            throw new Error(`PR #${pr.number} from ${branch} can't be taken over: its head, ${pr.headSha.slice(0, 7)}, ${differs}. Close the PR and delete the branch, then rerun.`);
         headSha = pr.headSha;
     }
     else {
-        const tip = run(shell, root, ["ls-remote", config.remote, `refs/heads/${branch}`]).out.split(/\s/)[0];
+        // A list git can't give is not "no such branch": that would push over whatever is there.
+        const tip = must(shell, root, ["ls-remote", config.remote, `refs/heads/${branch}`]).split(/\s/)[0];
         if (tip && tip !== built) {
             // Left by a run that pushed and stopped before opening the PR: the same release commit is
             // reused; anything else is not Orchid's to overwrite.
-            if (!sameRelease(o, branch, built, tip, from))
-                throw new Error(`${config.remote} already has a branch ${branch} with other commits. Delete it on the forge, then rerun.`);
+            const differs = releaseDifference(o, branch, built, tip, from);
+            if (differs === UNFETCHED || differs === UNREAD)
+                throw new Error(unreadable(o, branch, differs, `the branch's head, ${tip.slice(0, 7)}`));
+            if (differs)
+                throw new Error(`${config.remote} already has a branch ${branch} with no PR, and Orchid won't reuse it: the branch's head, ${tip.slice(0, 7)}, ${differs}. Delete the branch on the forge, then rerun.`);
             headSha = tip;
         }
         else if (!tip) {
             const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
             if (!pushed.ok)
-                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split("\n").at(-1)}`);
+                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_OUTPUT).at(-1)}`);
         }
         const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
         pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
@@ -104,12 +125,55 @@ export async function openReleasePr(o) {
     ledger.logEvent("release.pr_opened", { tag: plan.tag, pr: pr.number, url: pr.url, sha: headSha, milestone: o.milestone ?? null }, "supervisor");
     return { ...pr, headSha };
 }
-/** Whether `candidate`, on the remote's `branch`, is the release commit `built`: the same tree on `from` as its only parent. */
-function sameRelease(o, branch, built, candidate, from) {
+/** Orchid could not fetch the release branch to compare it. */
+const UNFETCHED = Symbol("unfetched");
+/** Orchid fetched the release branch but could not read the commit the PR or remote names. */
+const UNREAD = Symbol("unread");
+/** A comparison that could not be made: nothing is wrong with the branch yet, so nothing is to be deleted. */
+function unreadable(o, branch, why, what) {
+    const remote = o.config.remote;
+    if (why === UNFETCHED)
+        return `Orchid could not fetch ${branch} from ${remote} to compare ${what}, with the release commit it would make. Rerun once ${remote} is reachable.`;
+    return `Orchid fetched ${branch} from ${remote} but could not read ${what}, to compare it with the release commit it would make. The branch may have moved since the head was read: rerun to compare again.`;
+}
+/**
+ * How `candidate`, on the remote's `branch`, differs from the release commit `built` (the same
+ * tree on `from` as its only parent), as a phrase that follows "its head, <sha>,"; undefined when
+ * it is that commit; UNFETCHED when the branch could not be fetched, UNREAD when the commit could not be read. The
+ * parent is checked before the tree: when main has moved on since the PR was opened, the tree
+ * differs too, and the older base is the cause to name (#195).
+ */
+function releaseDifference(o, branch, built, candidate, from) {
     const { root, shell, config } = o;
     if (candidate === built)
-        return true;
-    return run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok && run(shell, root, ["diff", "--quiet", built, candidate]).ok && run(shell, root, ["rev-parse", `${candidate}^@`]).out === from;
+        return undefined;
+    const short = (sha) => sha.slice(0, 7);
+    const base = config.branch;
+    if (!run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok)
+        return UNFETCHED;
+    const listed = shellGit(shell, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`], root);
+    if (!listed.ok)
+        return UNREAD;
+    const parents = shellGit(shell, ["rev-parse", `${candidate}^@`], root);
+    if (!parents.ok)
+        return UNREAD;
+    const list = parents.out.split(GIT_OUTPUT).filter(Boolean);
+    if (list.length !== 1)
+        return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
+    const parent = list[0];
+    if (parent !== from) {
+        if (yes(shell, root, ["merge-base", "--is-ancestor", parent, from]).yes)
+            return `is built on an older ${base} (${short(parent)}); ${base} has moved on to ${short(from)} since`;
+        return `is built on ${short(parent)}, which is not on ${base} (${short(from)})`;
+    }
+    // By tree ids, never `git diff --quiet`: Orchid's diff skips submodule links, so a branch adding
+    // one at .claude would compare equal and be merged unheld (#317).
+    const same = sameTree(root, built, candidate);
+    if (!same.ok)
+        return UNREAD;
+    if (!same.out)
+        return `has different files from the release commit Orchid would make now on ${base} (${short(from)})`;
+    return undefined;
 }
 function commitOnScratch(o, from) {
     const { root, shell } = o;
@@ -142,7 +206,7 @@ export async function completeReleases(env) {
             line = await advance(env, p, () => save(env.ledger, list));
         }
         catch (err) {
-            line = `Release ${p.tag} (PR #${p.pr}) stopped: ${err.message.split("\n")[0]} Orchid tries again on the next pass.`;
+            line = `Release ${p.tag} (PR #${p.pr}) stopped: ${err.message.split(LINE_BREAK)[0]} Orchid tries again on the next pass.`;
         }
         if (line !== p.said) {
             p.said = line;
@@ -192,10 +256,10 @@ async function advance(env, p, persist) {
  */
 async function releaseCommitOnMain(env, p, mainRef) {
     const { shell, root } = env;
-    if (run(shell, root, ["merge-base", "--is-ancestor", p.headSha, mainRef]).ok)
+    if (yes(shell, root, ["merge-base", "--is-ancestor", p.headSha, mainRef]).yes)
         return p.headSha;
     const merged = (await env.pulls.get(p.pr))?.mergeCommitSha;
-    return merged && run(shell, root, ["merge-base", "--is-ancestor", merged, mainRef]).ok ? merged : undefined;
+    return merged && yes(shell, root, ["merge-base", "--is-ancestor", merged, mainRef]).yes ? merged : undefined;
 }
 async function tagAndPublish(env, p) {
     const { shell, root, config, ledger } = env;
@@ -211,14 +275,15 @@ async function tagAndPublish(env, p) {
     const target = await releaseCommitOnMain(env, p, real.sha);
     if (!target)
         return `Release ${p.tag}: PR #${p.pr} is merged, but its release commit is not on ${remote}/${base} yet. Orchid looks again on the next pass.`;
-    const existing = run(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
+    // 1: no such tag. A tag git can't read is not "none": the run stops before tagging over it.
+    const existing = yes(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
     if (existing && existing !== target)
         throw new Error(`The tag ${p.tag} already exists at ${existing.slice(0, 7)}, not at the release commit ${target.slice(0, 7)}.`);
     if (!existing)
         must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
     const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);
     if (!pushed.ok)
-        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split("\n").at(-1)}).`);
+        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_OUTPUT).at(-1)}).`);
     let url;
     let note = "";
     if (config.release.publish && env.publisher) {
@@ -226,7 +291,7 @@ async function tagAndPublish(env, p) {
             url = (await env.publisher.create({ tag: p.tag, name: p.tag, notes: p.notes, prerelease: p.prerelease, target })).url;
         }
         catch (err) {
-            note = ` The forge release could not be created (${err.message.split("\n")[0]}); create it from the tag.`;
+            note = ` The forge release could not be created (${err.message.split(LINE_BREAK)[0]}); create it from the tag.`;
         }
     }
     p.status = "released";

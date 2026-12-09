@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { programPath } from "../fs/program.js";
 
 /**
  * Claude Code CLI versions. A running session keeps the CLI it started with, so a CLI update
@@ -45,7 +46,7 @@ export function claudeVersionProblem(version: string | undefined, config: Claude
 /** `claude --version`, or undefined when it cannot run. */
 export function readClaudeVersion(claudePath = "claude"): string | undefined {
   try {
-    return parseClaudeVersion(execFileSync(claudePath, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }));
+    return parseClaudeVersion(execFileSync(programPath(claudePath), ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }));
   } catch {
     return undefined;
   }

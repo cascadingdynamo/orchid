@@ -1,7 +1,7 @@
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
 import { fixesAllowed, isFixWork, isIdle } from "../actors/index.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -9,6 +9,8 @@ import { type Budget, usageBudget } from "./usage.js";
 import { holdReason, slotsReason } from "./usage-hold.js";
 import { accountAllows, accountFromEnv, type Account, type ProjectClaim } from "./account.js";
 import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
+import { readText } from "../text/lines.js";
+import { taskOrder } from "../ledger/rank.js";
 
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
@@ -25,7 +27,7 @@ const HOLDS_SLOT = new Set(["open", "review"]);
  */
 export function holdsSlot(ledger: Ledger, stream: Stream): boolean {
   if (!HOLDS_SLOT.has(stream.status)) return false;
-  const tasks = ledger.listTasks().filter((t) => t.stream_id === stream.id);
+  const tasks = ledger.streamTasks(stream.id);
   if (!tasks.length) return true; // just opened
   return tasks.some((t) => t.status !== "done" && t.status !== "dropped") || !!activeEditor(ledger, stream.id);
 }
@@ -47,26 +49,7 @@ export function takesNewWork(ledger: Ledger, stream: Stream): boolean {
 
 export { usageBudget, type Budget, type UsageLevel } from "./usage.js";
 
-/**
- * Priority inheritance: a task that other unfinished tasks depend on ranks at least as
- * high as the highest of them.
- */
-export function effectivePriorities(tasks: Task[]): Map<string, number> {
-  const open = tasks.filter((t) => t.status !== "done" && t.status !== "dropped");
-  const eff = new Map(open.map((t) => [t.id, t.priority]));
-  for (let changed = true, rounds = 0; changed && rounds < open.length + 1; rounds++) {
-    changed = false;
-    for (const t of open) {
-      for (const dep of t.depends_on) {
-        if (eff.has(dep) && eff.get(dep)! < eff.get(t.id)!) {
-          eff.set(dep, eff.get(t.id)!);
-          changed = true;
-        }
-      }
-    }
-  }
-  return eff;
-}
+export { effectivePriorities } from "../ledger/rank.js";
 
 export type NextResult =
   | { action: "continue"; stream: Stream; task: Task; resumed: boolean; notes: string; /** An unstreamed task in the stream's area, to attach to it first. */ adopt?: boolean }
@@ -83,9 +66,7 @@ export function streamNotesPath(orchidDir: string, streamId: string): string {
 
 /** The stream's one editor, if it has one working now. */
 export function activeEditor(ledger: Ledger, streamId: string, except?: string): Agent | undefined {
-  return ledger
-    .listAgents()
-    .find((a) => a.stream_id === streamId && a.kind === "implementer" && a.status === "running" && a.id !== except);
+  return ledger.runningEditor(streamId, except);
 }
 
 /** Whether a new stream may open in `lane` now, and why not. */
@@ -155,7 +136,7 @@ export function planFiles(task: Task): string[] {
   if (!task.plan_path) return [];
   let text: string;
   try {
-    text = readFileSync(task.plan_path, "utf8");
+    text = readText(task.plan_path);
   } catch {
     return [];
   }
@@ -169,7 +150,7 @@ function depsDone(ledger: Ledger, t: Task): boolean {
 }
 
 function unstreamedReady(ledger: Ledger): Task[] {
-  return ledger.listTasks().filter((t) => !t.stream_id && t.status === "ready" && depsDone(ledger, t));
+  return ledger.tasksWithStatus(["ready"]).filter((t) => !t.stream_id && depsDone(ledger, t));
 }
 
 const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
@@ -232,19 +213,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   if (isIdle(ledger) && !fixOnly) return { action: "wait", reason: `Orchid is idle: no new development until the owner resumes. File what the owner asks for with \`${config.hookCommand} task add\`; it goes to the inbox.` };
   const allowed = (t: Task) => !fixOnly || isFixWork(t);
   const tasks = ledger.listTasks();
-  const eff = effectivePriorities(tasks);
-  const rank = (t: Task) => [
-    t.status === "paused" ? 0 : 1, // interrupted work first (usage limit, stalls)
-    t.severity === "critical" ? 0 : 1,
-    -(eff.get(t.id) ?? t.priority),
-    t.seq,
-  ];
-  const byRank = (a: Task, b: Task) => {
-    const ra = rank(a);
-    const rb = rank(b);
-    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i]! - rb[i]!;
-    return 0;
-  };
+  const byRank = taskOrder(tasks);
 
   // 1. An open stream without a working editor continues with its best task.
   const open = ledger.listStreams().filter((s) => s.status === "open");
@@ -306,7 +275,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     const file = path.resolve(root, config.roadmap);
     let text: string | undefined;
     try {
-      text = readFileSync(file, "utf8");
+      text = readText(file);
     } catch {
       text = undefined;
     }

@@ -1,5 +1,6 @@
 import { gateMode, WARN_BY_DEFAULT, type Enforcement, type OrchidConfig } from "../config.js";
 import type { Ledger, LedgerEvent } from "./ledger.js";
+import { isGateName, type GateName } from "./gate-names.js";
 import { ALL, streamMode } from "./modes.js";
 
 /**
@@ -22,9 +23,9 @@ const NEVER_OFFER_WHY: Record<NeverOffer, string> = {
  * Each gate the report always lists, with what it guards against, for the quiet-guard review
  * (#103 rule 5). A quiet guard is reviewed with what it protects, never retired for being quiet,
  * and one marked `neverOffer` is never offered for turning off at all: the only question is
- * whether its threat is gone. Every gate the code names has a row (test/ledger/modes.test.ts).
+ * whether its threat is gone. Keyed by GateName, so every gate the code names has a row (#191).
  */
-export const GATES: Record<string, { protects: string; neverOffer?: NeverOffer }> = {
+export const GATES: Record<GateName, { protects: string; neverOffer?: NeverOffer }> = {
   promote: { protects: "work starting on a task the owner never promoted from the inbox", neverOffer: "security" },
   approval: { protects: "high-risk plans and planned regressions going ahead without the owner's yes", neverOffer: "security" },
   editor: { protects: "two agents editing one worktree at once", neverOffer: "security" },
@@ -36,6 +37,7 @@ export const GATES: Record<string, { protects: string; neverOffer?: NeverOffer }
   selfcheck: { protects: "work called done before each Done when line is mapped to a test", neverOffer: "verification" },
   close_verify: { protects: "an issue closed with points the verifier has not checked", neverOffer: "verification" },
   evidence: { protects: "work called done without a passing test run on its final commit", neverOffer: "verification" },
+  evidence_command: { protects: "evidence from a passing command that isn't the project's test command, such as `true`" },
   repro: { protects: "a bug reported without a reproduced failure", neverOffer: "verification" },
   docs: { protects: "code changing while the docs that describe it go stale" },
   doc_read: { protects: "an agent reading a whole long doc instead of the section it needs" },
@@ -137,7 +139,9 @@ export function gatesReport(ledger: Ledger, config: OrchidConfig, days: number, 
       if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
     }
     const top = [...counts].sort((a, c) => c[1] - a[1]).slice(0, 3).map(([k, n]) => ({ what: k, count: n }));
-    const mode = gateMode(config, gate);
+    // A name from the config or an old event that is no gate (a typo, a retired gate) has only its own setting.
+    const known = isGateName(gate) ? gate : undefined;
+    const mode = known ? gateMode(config, known) : (config.gates?.[gate] ?? config.enforcement);
     const advice =
       mode === "off"
         ? "off"
@@ -146,11 +150,11 @@ export function gatesReport(ledger: Ledger, config: OrchidConfig, days: number, 
             ? `forced past ${f.length} times: check the rule still fits`
             : "in block mode"
           : w.length === 0
-            ? WARN_BY_DEFAULT.has(gate) && !config.gates?.[gate]
+            ? known && WARN_BY_DEFAULT.has(known) && !config.gates?.[gate]
               ? `quiet for ${days} days; it warns by default, a mechanism that informs, so it is not suggested for block (#140)`
               : `ready for block: nothing would have been refused in ${days} days (set "gates": { "${gate}": "block" })`
             : `keep warning: block mode would have refused ${w.length} time${w.length === 1 ? "" : "s"}`;
-    const { protects = "", neverOffer } = GATES[gate] ?? {};
+    const { protects = "", neverOffer }: { protects?: string; neverOffer?: NeverOffer } = known ? GATES[known] : {};
     const last = lastEver.get(gate);
     const quiet = w.length + b.length + f.length === 0 && (mode === "block" || mode === "strict");
     const review = quiet

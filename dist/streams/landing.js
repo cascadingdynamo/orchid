@@ -1,20 +1,13 @@
-import { execGit } from "../git/daemon-git.js";
+import { agentConfig as readConfig, agentConfigValues as readConfigValues, agentGitOut, agentGitWhere, agentGitWords } from "../git/agent-git.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseShell } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
-function gitOut(g, args) {
-    if (g.dir === UNKNOWN || g.unknown)
-        return undefined;
-    try {
-        return execGit(["-C", g.dir, ...g.options, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...g.env } }).trim();
-    }
-    catch {
-        return undefined;
-    }
-}
+import { GIT_OUTPUT } from "../text/lines.js";
+import { urlAccepted } from "../git/remote-url.js";
+const gitOut = agentGitOut;
 /** git's own subcommands: never aliases, so no config lookup is needed for them. */
 const BUILTIN = new Set("add am apply bisect blame branch bundle checkout cherry-pick clean clone commit config describe diff fetch format-patch grep init log ls-files ls-remote merge merge-base mv notes pull push range-diff rebase reflog remote reset restore revert rev-list rev-parse rm shortlog show show-ref stash status submodule switch symbolic-ref tag update-ref worktree".split(" "));
 /** The positional words, read as git reads the subcommand's options (git-args.ts): a value is not read as a branch. */
@@ -67,11 +60,28 @@ function remoteKey(url) {
         return key("ssh", scp[1], undefined, scp[2]);
     return u;
 }
+/** A git setting the landing check needs but can't read: the command is refused with why (#322 review). */
+class ConfigUnreadable extends Error {
+}
+/** The setting `key` as the command's git reads it, undefined when not set; throws ConfigUnreadable when the read fails. */
+function agentConfig(g, key) {
+    const r = readConfig(g, key);
+    if (!r.ok)
+        throw new ConfigUnreadable(r.why);
+    return r.out;
+}
+/** Every value of `key` as the command's git reads them; throws ConfigUnreadable when the read fails. */
+function agentConfigValues(g, key) {
+    const r = readConfigValues(g, key);
+    if (!r.ok)
+        throw new ConfigUnreadable(r.why);
+    return r.out;
+}
 /** FETCH_HEAD holds only main's branch from the remote, so merging it brings main up to date. */
 function fetchHeadIsUpstream(g, base, remote) {
     const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
-    const url = gitOut(g, ["config", "--get", `remote.${remote}.url`]);
-    if (!file || !url)
+    const url = agentConfig(g, `remote.${remote}.url`);
+    if (!file || !url || !urlAccepted(url) || g.dir === undefined)
         return false;
     let text;
     try {
@@ -80,76 +90,75 @@ function fetchHeadIsUpstream(g, base, remote) {
     catch {
         return false;
     }
-    const forMerge = text.split("\n").filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
+    const forMerge = text.split(GIT_OUTPUT).filter((l) => l.trim() && !l.includes("\tnot-for-merge\t"));
     return (forMerge.length > 0 &&
         forMerge.every((l) => {
-            const m = /\tbranch '(.+)' of (.+)$/.exec(l);
+            const m = /\tbranch '(.+)' of (.+)$/s.exec(l);
             return !!m && m[1] === base && remoteKey(m[2]) === remoteKey(url);
         }));
 }
 /** Whether one git call (the words after `git`) would land work on `base`; a string is the reason when it can't tell. */
 function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
+    try {
+        return gitLandingRead(words, where, base, remote, depth, walk, dynamic);
+    }
+    catch (err) {
+        // A setting git can't read is never "not set": the command can't be judged, so it is refused.
+        if (err instanceof ConfigUnreadable)
+            return `git ${words.join(" ").slice(0, 120)} (${err.message})`;
+        throw err;
+    }
+}
+function gitLandingRead(words, where, base, remote, depth, walk, dynamic) {
     if (depth >= LIMIT)
         return tooDeep(`git ${words.join(" ")}`);
-    const g = { dir: where.dir, options: [], env: Object.fromEntries(Object.entries(where.env).filter(([k]) => k.startsWith("GIT_"))), unknown: false };
-    if (Object.values(g.env).some((v) => expandPath(g.dir, v) === UNKNOWN))
-        g.unknown = true;
-    const aliases = new Map();
+    const gitEnv = Object.fromEntries(Object.entries(where.env).filter(([k]) => /^GIT_/i.test(k)));
     // Git's own options, read as git reads them (git-args.ts): one that takes a value takes the next
     // word (`--attr-source HEAD`), and git applies every -C before it reads a relative --git-dir or
     // --work-tree, from the last directory (#164 review).
     const head = parseGitArgs(words);
     const end = head.end;
-    // A value only known when it runs (`-c "$kv"`) could name anything.
-    if (dynamic.slice(0, end).some(Boolean))
+    const resolvePath = (from, p) => {
+        const r = expandPath(from ?? UNKNOWN, p);
+        return r === UNKNOWN ? undefined : r;
+    };
+    const g = agentGitWhere(where.dir === UNKNOWN ? undefined : where.dir, head.options, gitEnv, resolvePath);
+    // A value only known when it runs (`-c "$kv"`, a variable's) could name anything.
+    if (dynamic.slice(0, end).some(Boolean) || Object.values(gitEnv).some((v) => expandPath(where.dir, v) === UNKNOWN))
         g.unknown = true;
-    const places = [];
-    for (const o of head.options) {
-        const value = o.value ?? "";
-        if (o.name === "-C")
-            g.dir = expandPath(g.dir, value);
-        else if (o.name === "-c") {
-            const m = /^alias\.([^=]+)=(.*)$/s.exec(value);
-            if (m)
-                aliases.set(m[1], m[2]);
-            g.options.push("-c", value);
-        }
-        else if (o.name === "--git-dir" || o.name === "--work-tree")
-            places.push([o.name, value]);
-        else if (o.name !== "--namespace")
-            g.options.push(o.value === undefined ? o.name : `${o.name}=${o.value}`);
-    }
-    // Git refuses an option it does not know; passed on, git refuses it here too.
-    g.options.push(...head.unknown);
-    for (const [flag, value] of places) {
-        const p = expandPath(g.dir, value);
-        if (p === UNKNOWN)
-            g.unknown = true;
-        else
-            g.options.push(`${flag}=${p}`);
-    }
+    const aliases = new Map();
+    for (const [k, v] of g.config)
+        if (k.startsWith("alias."))
+            aliases.set(k.slice("alias.".length), v);
     const sub = words[end];
     if (!sub)
         return false;
-    const resolved = g.dir !== UNKNOWN && !g.unknown;
+    const resolved = g.dir !== undefined && !g.unknown;
     // Only the project's own repository and its worktrees are checked; a scratch repo is not.
-    if (walk.repo && resolved && commonDir(g) !== walk.repo)
-        return false;
+    // A repository git can't name is judged as the project's own (#322 review): never "another repository".
+    if (walk.repo && resolved) {
+        const common = commonDir(g);
+        if (common !== undefined && common !== walk.repo)
+            return false;
+    }
     const args = words.slice(end + 1);
     const argsDynamic = dynamic.slice(end + 1);
     const unknownValue = `git ${words.join(" ")} ${UNKNOWN_VALUE}`;
     if (dynamic[end])
         return unknownValue;
-    const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : gitOut(g, ["config", "--get", `alias.${sub}`]));
+    const alias = aliases.get(sub) ?? (BUILTIN.has(sub) ? undefined : agentConfig(g, `alias.${sub}`));
     if (alias !== undefined) {
         // Re-read as shell, an argument that held an expansion still does (its text keeps the $ or the braces).
         if (alias.startsWith("!"))
-            return landing(`${alias.slice(1)} ${args.join(" ")}`, g.dir === UNKNOWN ? where.dir : g.dir, base, remote, depth + 1, walk) ?? false;
+            return landing(`${alias.slice(1)} ${args.join(" ")}`, g.dir ?? where.dir, base, remote, depth + 1, walk) ?? false;
         const parsed = parseShell(alias);
         const aliasWords = parsed.ok ? parsed.script.list.pipelines[0]?.items[0]?.words : undefined;
         if (!aliasWords)
             return tooDeep(`git ${words.join(" ")}`);
-        return gitLanding([...g.options, ...aliasWords.map((w) => w.text), ...args], { ...where, dir: g.dir }, base, remote, depth + 1, walk, [...g.options.map(() => false), ...aliasWords.map((w) => w.expands || w.braces), ...argsDynamic]);
+        // Where and what this call set stand in front of the alias's words, as git reads them; an
+        // unknown place stays unknown.
+        const prefix = agentGitWords(g);
+        return gitLanding([...prefix, ...aliasWords.map((w) => w.text), ...args], { ...where, dir: g.dir ?? where.dir, env: {} }, base, remote, depth + 1, walk, [...prefix.map(() => g.unknown), ...aliasWords.map((w) => w.expands || w.braces), ...argsDynamic]);
     }
     // A ref only known when it runs could be main: fail closed (`git push origin HEAD:$B`, `xargs git push`).
     if (argsDynamic.some(Boolean) && (LANDING.has(sub) || (MOVING[sub] ?? []).some((f) => args.includes(f))))
@@ -163,8 +172,10 @@ function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
 function decide(g, sub, args, base, remote, walk) {
     const plain = positional(sub, args);
     const has = (...flags) => args.some((a) => flags.includes(a));
-    // Where the walker can't tell, it assumes main is checked out.
-    const current = () => (g.dir === UNKNOWN || g.unknown ? base : gitOut(g, ["symbolic-ref", "--short", "-q", "HEAD"]));
+    // Where the walker can't tell, it assumes main is checked out; so does a HEAD git can't read
+    // (#322): a failed read is never "not on main". By the full name, which a tag or a remote
+    // branch named like it can't make ambiguous; a detached HEAD reads as "HEAD".
+    const current = () => (g.dir === undefined || g.unknown ? base : (gitOut(g, ["rev-parse", "--symbolic-full-name", "HEAD"])?.replace(/^refs\/heads\//, "") ?? base));
     // FETCH_HEAD counts as main's upstream only after a fetch of exactly that branch.
     const fetchHead = () => (walk.fetched ? walk.fetched === "upstream" : fetchHeadIsUpstream(g, base, remote));
     const upstreamish = (a) => a === `${remote}/${base}` || a === `refs/remotes/${remote}/${base}` || a === "@{u}" || a === "@{upstream}" || (a === "FETCH_HEAD" && fetchHead());
@@ -231,15 +242,15 @@ function pushLands(g, plain, has, current, base, remote) {
         return false;
     if (head === base)
         return true;
-    const to = plain[0] ?? (head ? gitOut(g, ["config", "--get", `branch.${head}.pushRemote`]) || gitOut(g, ["config", "--get", "remote.pushDefault"]) || gitOut(g, ["config", "--get", `branch.${head}.remote`]) : undefined) ?? remote;
-    const configured = (gitOut(g, ["config", "--get-all", `remote.${to}.push`]) ?? "").split("\n").filter(Boolean);
+    const to = plain[0] ?? (head ? agentConfig(g, `branch.${head}.pushRemote`) || agentConfig(g, "remote.pushDefault") || agentConfig(g, `branch.${head}.remote`) : undefined) ?? remote;
+    const configured = agentConfigValues(g, `remote.${to}.push`).filter(Boolean);
     if (configured.length)
         return configured.some((s) => s.replace(/^\+/, "") === ":" || isBase(destination(s, head), base));
-    const mode = gitOut(g, ["config", "--get", "push.default"]) || "simple";
+    const mode = agentConfig(g, "push.default") || "simple";
     if (mode === "matching")
         return true;
     if ((mode === "upstream" || mode === "tracking") && head)
-        return isBase(gitOut(g, ["config", "--get", `branch.${head}.merge`]), base);
+        return isBase(agentConfig(g, `branch.${head}.merge`), base);
     return false;
 }
 /**
@@ -250,7 +261,7 @@ function pushLands(g, plain, has, current, base, remote) {
  * git calls in other repositories are not checked.
  */
 export function landsOnBase(command, cwd, base, remote, opts = {}) {
-    const repo = opts.repo ? commonDir({ dir: opts.repo, options: [], env: {}, unknown: false }) : undefined;
+    const repo = opts.repo ? commonDir(agentGitWhere(opts.repo, [], {})) : undefined;
     return landing(command, cwd, base, remote, 0, { repo });
 }
 /** The text with quotes and backslashes taken out, for a last look at shell the reader could not parse. */

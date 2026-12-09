@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.5.3 - 2026-12-09
+
+### Fixed
+
+- **streams:** One place and branch rule for every stream write; diagnostics only read (#332) (#372) (c431c1e)
+
+## 0.5.2 - 2026-12-09
+
+### Fixed
+
+- **tests:** Host- and load-independent tests, with a time budget guard (#354, #218, #336, #344, #320, #193) (#356) (06473db)
+- **git:** A failed git read is a failure, never 'nothing changed' (#322, #307) (#359) (ff7736a)
+- **tests:** Hook timeouts follow the time budget (#373) (4c6d5fe)
+
+## 0.5.1 - 2026-12-09
+
+### Fixed
+
+- **git:** Keep agent-controlled git config out of Orchid's git (#228, #239, #240) (#283) (9a2b0d5)
+- **review:** Every area that feeds a security decision is held before merge (#340) (#349) (636a2b2)
+- **authority:** Identity and lane come from Orchid's records, not the caller (#318, #309, #315) (#351) (407e044)
+- **git:** The daemon never acts through what agents control (#201, #237, #273, #306, #333, #341) (#352) (7279dd6)
+- **tests:** The isolation guard covers the main checkout from any worktree (#358) (af96e57)
+
+## 0.5.0 - 2026-12-09
+
+### Added
+
+- **context:** Bounded initial context for fresh sessions (#277) (0350dc2)
+- **supervisor:** One session per worker with its own sandbox and socket (#234) (1621efd)
+- Approve once: goal with its tasks, fix follow-ups, one high-risk approval, high risk defined (D1–D4) (#301) (27bd449)
+
+### Fixed
+
+- **adopt:** Draft only what the project's evidence supports (#262) (3c74c08)
+- Worker starts, release takeover messages, plan pieces and bug-report lanes (#282) (f15f8e0)
+- I/O robustness: CRLF project text, share scanning, closed output pipes (#288) (0aa75df)
+- Ledger and harness batch: shared opener for the lock copy, typed gate names, no per-stream scans, defensive row parse (#323) (5d50769)
+- **skills:** Skills work in supervised sessions without wider powers (#296) (cb4c30f)
+- Merge holds and done gates fail closed on a failed diff; place the reviewer claim (#308) (e8ac06e)
+- Dashboard private files, wrong-key holds on shutdown, release-tree sweep race (#303) (8da8312)
+- Exact file identity and per-worker test temp folders (Windows red on main) (#338) (201753a)
+
+### Performance
+
+- **backup:** Fewer git processes per judged command and per launch (#312) (252f78f)
+
 ## 0.4.0 - 2026-12-08
 
 ### Breaking

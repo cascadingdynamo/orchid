@@ -1,11 +1,11 @@
 import path from "node:path";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import type { Command } from "commander";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
 import { applyIntent } from "../direction/intent.js";
-import { applyPieces, askPieces, PIECE_BATCH, planView, proposeGoal, proposeTask, type Piece } from "../direction/plan-pieces.js";
+import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, proposeGoal, proposeTask, type Piece } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
@@ -22,7 +22,7 @@ interface Ctx {
 /** `orchid purpose` and `orchid goal` (owner only), `orchid plan` (pieces), `orchid roadmap` (the view), and `orchid stream not-now`. */
 export function registerDirectionCommands(program: Command, stream: Command, roadmap: Command, ctx: Ctx): void {
   const { deps } = ctx;
-  const who = () => ({ owner: callerOf(deps.env).kind === "owner", actor: callerOf(deps.env).id });
+  const who = () => ({ owner: callerOf(deps).kind === "owner", actor: callerOf(deps).id });
   const roadmapFile = (p: Project) => path.join(p.paths.root, loadConfig(p.paths.root).roadmap);
 
   const purpose = program.command("purpose").description("The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.");
@@ -83,16 +83,20 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     });
 
   // The first plan, piece by piece (#97): anyone drafts a piece; only the owner's answer accepts it.
-  const plan = program.command("plan").description("The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner on its own.");
+  const plan = program.command("plan").description("The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.");
   const asked = (ledger: Project["ledger"], p: Piece, what: string): string => {
     const now = askPieces(ledger).find((x) => x.id === p.id);
     if (now) return `Drafted ${what}. Asked the owner to accept, change or drop it (question #${now.question}).`;
-    if (p.kind === "task") return `Drafted ${what}. It is asked once the goal "${p.goal}" is accepted and fewer than ${PIECE_BATCH} plan questions are open.`;
+    if (p.kind === "task") {
+      const goal = getPiece(ledger, goalPieceId(p.goal!));
+      if (goal?.status === "asked" && goal.listed?.some((t) => t.task === p.task && t.title === p.name)) return `Drafted ${what}. It is listed on the goal's question (#${goal.question}): accepting the goal accepts it.`;
+      return `Drafted ${what}. It is asked once the goal "${p.goal}" is accepted and fewer than ${PIECE_BATCH} plan questions are open.`;
+    }
     return `Drafted ${what}. It is asked once fewer than ${PIECE_BATCH} plan questions are open.`;
   };
   /** The orchestrator drafts the plan (and the owner may); workers file tasks, never plan pieces. */
   const drafter = () => {
-    const kind = callerOf(deps.env).kind;
+    const kind = callerOf(deps).kind;
     if (kind !== "owner" && kind !== "orchestrator") throw new Error("Only the orchestrator drafts plan pieces. File what you found with orchid task add; it waits for the owner.");
   };
   plan
@@ -119,10 +123,13 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .requiredOption("--goal <name>", "the goal it serves")
     .option("--text <text>", "what it does, in a line")
     .option("--why <line>", "why you recommend accepting it, in a line")
-    .action((id: string, title: string, opts: { goal: string; text?: string; why?: string }) => {
-      const ledger = ctx.open().ledger;
+    .option("--lane <lane>", "fix or feature (default: fix when its own wording is a bug report, else feature)")
+    .action((id: string, title: string, opts: { goal: string; text?: string; why?: string; lane?: string }) => {
+      const project = ctx.open();
+      const ledger = project.ledger;
       drafter();
-      const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why }, who().actor);
+      const lanes = opts.lane ? loadConfig(project.paths.root).lanes : undefined;
+      const p = proposeTask(ledger, { task: id, title, goal: opts.goal, text: opts.text, why: opts.why, lane: opts.lane, lanes }, who().actor);
       const out = asked(ledger, p, `the task ${id} "${p.name}" for the goal "${p.goal}"`);
       ctx.refresh();
       deps.out(out);
@@ -141,7 +148,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
       ctx.refresh();
       const lines = [
         ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question}).`),
-        ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome === "unclear" ? "asked again: the answer was not Accept, Change or Drop" : o.outcome}${o.reason ? ` (${o.reason})` : ""}.`),
+        ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome === "unclear" ? "asked again: the answer was not Accept, Change or Drop" : o.outcome}${o.tasks?.length ? `, with ${o.tasks.join(", ")}` : ""}${o.reason ? ` (${o.reason})` : ""}.`),
         ...(asked.length ? [`Asked about ${asked.length} more piece(s): ${asked.map((x) => `#${x.question}`).join(", ")}.`] : []),
       ];
       deps.out(lines.length ? lines.join("\n") : "Nothing answered to apply.");
@@ -151,7 +158,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .command("not-now <name>")
     .description(`Owner only: the stream can wait. Its open tasks go back to the inbox under ${NEXT_RELEASE}, the stream stops, and its branch is kept and archived as refs/archive/<branch>.`)
     .action((name: string) => {
-      requireOwner(callerOf(deps.env), "stream.not-now");
+      requireOwner(callerOf(deps), "stream.not-now");
       const p = ctx.open();
       const r = notNow(p.ledger, loadConfig(p.paths.root), p.paths.root, name, who().actor);
       ctx.refresh();

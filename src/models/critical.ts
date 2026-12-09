@@ -5,8 +5,8 @@ import { MAP_FILE, mappedAreas } from "../docs/hits.js";
 import type { Stream, Task } from "../ledger/ledger.js";
 import { taskFiles } from "../ledger/plans.js";
 import { ownsPath } from "../streams/next.js";
-import { spawnGit } from "../git/daemon-git.js";
-import { changedAgainstBase } from "../streams/pre-merge.js";
+import { commitAt } from "../git/gate-read.js";
+import { changedAgainstBase, unknownChanges } from "../streams/pre-merge.js";
 import type { ModelRole } from "./config.js";
 
 /**
@@ -72,16 +72,15 @@ function criticalAreas(w: CriticalInput): string[] | undefined {
 }
 
 /**
- * The files the stream's branch changed: none while the branch doesn't exist yet, undefined when
- * that can't be told (the root isn't a repository git can read) or when git can't read its base,
- * where it left the base, or the diff.
+ * The files the stream's branch changed: none while the branch doesn't exist yet (git proves it
+ * absent), undefined when that can't be told (the root isn't a repository git can read) or when git
+ * can't read its base, where it left the base, or the diff. Git is read through src/git/gate-read.ts,
+ * so a failed read is "unknown", never "no changes".
  */
 function branchFiles(root: string, config: OrchidConfig, branch: string): string[] | undefined {
-  const ref = `refs/heads/${branch}`;
-  // Exit 1 is git's "no such ref"; anything else (not a repository, git missing) is unknown.
-  const status = spawnGit(["-C", root, "show-ref", "--verify", "--quiet", ref], { stdio: "ignore" }).status;
-  if (status === 1) return [];
-  if (status !== 0) return undefined;
-  const { from, names, diffFailed } = changedAgainstBase(root, config, ref);
-  return !from || diffFailed ? undefined : names;
+  const at = commitAt(root, `refs/heads/${branch}`);
+  if (!at.ok) return undefined;
+  if (at.out === undefined) return [];
+  const changed = changedAgainstBase(root, config, at.out);
+  return unknownChanges(config, at.out, changed) ? undefined : changed.names;
 }

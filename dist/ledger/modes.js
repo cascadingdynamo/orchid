@@ -74,7 +74,7 @@ function layered(ledger, config, g, task, streamId) {
     if (mode === "off" || !task)
         return mode;
     // Risk tiers tighten the gates that guard behaviour; the advisory ones (warn by default) stay advisory.
-    if (!WARN_BY_DEFAULT.has(g)) {
+    if (g === ALL || !WARN_BY_DEFAULT.has(g)) {
         if (task.risk === "medium")
             mode = tighter(mode, "block");
         if (task.risk === "high")

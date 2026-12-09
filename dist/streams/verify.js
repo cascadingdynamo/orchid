@@ -1,6 +1,7 @@
 import { servesOf } from "../direction/record.js";
 import { uncovered } from "./checklist.js";
 import { verification, workState } from "./work-state.js";
+import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
  * Issue verification by a fresh agent (the orchid:verifier subagent, never the task's implementer):
@@ -53,7 +54,7 @@ export function needsReproduction(ledger, task) {
 export function independenceProblem(ledger, task, who) {
     // A worker is judged by the agent the ledger names for its session, never by where it runs: one it cannot name could be anyone.
     if (who.kind === "worker" && !who.agent)
-        return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify from a registered agent spawned with [orchid:<id>].`;
+        return `Orchid cannot tell which agent you are (no ledger agent has session ${who.session ?? "?"}), so it cannot check you did not work on ${task.id}. Verify as a registered agent the orchestrator started (orchid agent start).`;
     const workers = ledger
         .listAgents()
         .filter((a) => a.id === task.owner_agent || a.task_id === task.id || (!!task.stream_id && a.stream_id === task.stream_id && a.kind === "implementer"));
@@ -90,9 +91,10 @@ export function recordCantReproduce(ledger, task, why, actor, ownerFiled) {
             agent_id: reproTag(task.id),
             kind: "choose",
             text: `The verifier could not reproduce issue #${task.issue} (${task.title}): ${why}`,
-            options: ["Work on it anyway", "Drop it", "I'll add detail to the issue"],
-            recommend: "I'll add detail to the issue",
-            why: "A fresh agent could not see the problem from the issue, so more detail is the likeliest way to a real fix.",
+            // An outcome Orchid carries out is recommended; adding detail stays the owner's option (#285 F4).
+            options: ["Re-plan from the finding", "Work on it anyway", "Drop it", "I'll add detail to the issue"],
+            recommend: "Re-plan from the finding",
+            why: "The verifier's finding says what it saw; a plan built on it either finds the problem or shows it is already fixed, without waiting on you.",
         });
         ledger.updateTask(task.id, { status: "blocked" });
         return { dropped: false, question: q.id };
@@ -155,7 +157,7 @@ export function parseVerification(text) {
     let section = "";
     let proof = "";
     const points = [];
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of text.split(LINE_BREAK)) {
         const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
         if (h) {
             section = h[1].toLowerCase();

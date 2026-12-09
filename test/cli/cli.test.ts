@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -223,6 +223,41 @@ describe("orchid CLI", () => {
     const outside = addWorktree(repo, "wt-outside");
     expect((await orchid(repo, "stream", "update", "s2", "--worktree", outside)).code).toBe(0);
     expect((await orchid(repo, "stream", "update", "s1", "--worktree", path.join(places, "s1"))).code).toBe(0);
+  });
+
+  it("a refused stream open makes nothing on disk, and a retry gets a fresh clone on its own branch (#317)", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "orchid/s1", "--worktree", "s1")).code).toBe(0);
+    const taken = await orchid(repo, "stream", "open", "s9", "--branch", "orchid/s1", "--worktree", "s9");
+    expect(taken.code).toBe(1);
+    expect(taken.err).toMatch(/stream s1's/);
+    expect(existsSync(path.join(places, "s9"))).toBe(false);
+    // The same check, case and refs/heads/ aside.
+    const upper = await orchid(repo, "stream", "open", "s9", "--branch", "refs/heads/Orchid/S1", "--worktree", "s9");
+    expect(upper.code).toBe(1);
+    expect(existsSync(path.join(places, "s9"))).toBe(false);
+    // An existing stream name is refused before its place is made too.
+    const again = await orchid(repo, "stream", "open", "s1", "--branch", "orchid/other", "--worktree", "s1b");
+    expect(again.code).not.toBe(0);
+    expect(existsSync(path.join(places, "s1b"))).toBe(false);
+    const retry = await orchid(repo, "stream", "open", "s9", "--branch", "orchid/s9", "--worktree", "s9");
+    expect(retry.code, retry.err).toBe(0);
+    expect(execFileSync("git", ["-C", path.join(places, "s9"), "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim()).toBe("orchid/s9");
+  });
+  it("stream open refuses to reuse a place that has another branch checked out (#317)", async () => {
+    const repo = tempRepo();
+    const places = `${repo}-worktrees`;
+    expect((await orchid(repo, "stream", "open", "s1", "--branch", "orchid/s1", "--worktree", "s1")).code).toBe(0);
+    expect((await orchid(repo, "stream", "update", "s1", "--status", "dropped")).code).toBe(0);
+    const mismatched = await orchid(repo, "stream", "open", "s2", "--branch", "orchid/s2", "--worktree", "s1");
+    expect(mismatched.code).toBe(1);
+    expect(mismatched.err).toContain(path.join(places, "s1"));
+    expect(mismatched.err).toMatch(/orchid\/s1/);
+    expect(JSON.parse((await orchid(repo, "stream", "list", "--json")).out).map((s: { id: string }) => s.id)).toEqual(["s1"]);
+    // The place's own branch is fine to reuse.
+    const same = await orchid(repo, "stream", "open", "s3", "--branch", "orchid/s1", "--worktree", "s1");
+    expect(same.code, same.err).toBe(0);
   });
 
   it("says this month's API spend in status for API billing only (#142)", async () => {

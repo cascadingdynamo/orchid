@@ -1,4 +1,5 @@
-import { branchChanges, commentText, TEST_FILE, type FileChange } from "./diff.js";
+import { branchChanges, commentText, TEST_FILE, unreadableFinding, type FileChange } from "./diff.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Comment hygiene (Marc, 2026-12-05). Agents read stale comments and add their own, and each
@@ -14,7 +15,7 @@ import { branchChanges, commentText, TEST_FILE, type FileChange } from "./diff.j
  */
 
 export interface CommentFinding {
-  kind: "changelog" | "commented-code" | "todo" | "stale" | "growth";
+  kind: "changelog" | "commented-code" | "todo" | "stale" | "growth" | "unreadable";
   file: string;
   line: number;
   message: string;
@@ -55,7 +56,7 @@ export function commentProblem(text: string): Omit<CommentFinding, "file" | "lin
 /** Comment problems in text about to be written (an Edit's new_string, a Write's content). */
 export function commentsInText(file: string, text: string, firstLine = 1): CommentFinding[] {
   const out: CommentFinding[] = [];
-  text.split("\n").forEach((line, i) => {
+  text.split(LINE_BREAK).forEach((line, i) => {
     const c = commentText(line, file);
     const p = c !== undefined ? commentProblem(c) : undefined;
     if (p) out.push({ ...p, file, line: firstLine + i, spot: line.trim() });
@@ -139,8 +140,9 @@ export function commentGrowth(c: FileChange, maxRatio: number): CommentFinding |
 export function commentFindings(cwd: string, maxRatio: number, base?: string): CommentFinding[] {
   const changes = branchChanges(cwd, base);
   if (!changes) return [];
+  if (!changes.ok) return [unreadableFinding("Orchid can't check this branch's comments", changes)];
   const out: CommentFinding[] = [];
-  for (const c of changes) {
+  for (const c of changes.out) {
     for (const l of [...c.lines].sort((a, b) => a - b)) {
       const text = commentText(c.text[l - 1] ?? "", c.file);
       const p = text !== undefined ? commentProblem(text) : undefined;

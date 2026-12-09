@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { actor as callerOf, agentPath } from "../authority/index.js";
+import { callerOf, agentPath } from "../authority/index.js";
 import path from "node:path";
 import { loadConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
@@ -9,15 +8,16 @@ import { kindMix, requireKindChange } from "../streams/spike.js";
 import { commitMessageProblem, runStandards } from "../maintenance/standards.js";
 import { formatSweep, runSweep, sweepCandidates } from "../maintenance/sweep.js";
 import { runLocation } from "./app.js";
+import { readText } from "../text/lines.js";
 /** `orchid health`, `orchid ratchet`, `orchid task spike`, `orchid sweep` and `orchid standards`. */
 export function registerMaintenanceCommands(program, ctx) {
     const { deps } = ctx;
-    const actor = () => callerOf(deps.env).id;
+    const actor = () => callerOf(deps).id;
     const health = program.command("health").description("Code health: budgets per metric, and ratchets where code is already outside them.");
     health
         .command("check", { isDefault: true })
         .description("Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.")
-        .option("--task <id>", "the task (default: ORCHID_TASK_ID); runs in its worktree")
+        .option("--task <id>", "the task (default: the task you work on); runs in its worktree")
         .option("--stream <id>", "run in this stream's worktree")
         .option("--base <ref>", "compare with this ref (default: main or master)")
         .option("--write", "tighten improved bars and keep granted exceptions in the baseline file (commit it)")
@@ -26,7 +26,7 @@ export function registerMaintenanceCommands(program, ctx) {
         .action(async (opts) => {
         const p = ctx.open();
         const config = loadConfig(p.paths.root);
-        const taskId = opts.task ?? (deps.env.ORCHID_TASK_ID || undefined);
+        const taskId = opts.task ?? callerOf(deps).task;
         const task = taskId ? p.ledger.getTask(taskId) : undefined;
         if (taskId && !task)
             throw new Error(`No task with id ${taskId}`);
@@ -86,7 +86,7 @@ export function registerMaintenanceCommands(program, ctx) {
         if (!task)
             throw new Error(`No task with id ${opts.task}`);
         const strict = effectiveMode(p.ledger, config, "ratchet", task) === "strict";
-        const r = requestException(p.ledger, { metric: metric, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric) }, { owner: callerOf(deps.env).kind === "owner", actor: actor() });
+        const r = requestException(p.ledger, { metric: metric, scope, task: task.id, reason: opts.reason, until: opts.until, strict, blocks: metricBlocks(config, metric) }, { owner: callerOf(deps).kind === "owner", actor: actor() });
         ctx.refresh();
         deps.out(r.message);
         if (!r.granted && !r.question)
@@ -123,14 +123,17 @@ export function registerMaintenanceCommands(program, ctx) {
         .option("--off", "make it a normal task again")
         .action((id, opts) => {
         const p = ctx.open();
-        const t = p.ledger.getTask(id);
-        if (!t)
-            throw new Error(`No task with id ${id}`);
-        requireKindChange(p.ledger, callerOf(deps.env), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
-        const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
-        if (mixed)
-            throw new Error(`Refused: ${mixed}`);
-        setSpike(p.ledger, id, !opts.off);
+        // The lock is read in the write's own transaction, so an admission cannot land between them (#317).
+        p.ledger.transaction(() => {
+            const t = p.ledger.getTask(id);
+            if (!t)
+                throw new Error(`No task with id ${id}`);
+            requireKindChange(p.ledger, callerOf(deps), t, isSpike(p.ledger, id) ? "spike" : "other", opts.off ? "other" : "spike");
+            const mixed = t.stream_id ? kindMix(p.ledger, t.stream_id, [{ task: id, spike: !opts.off }]) : undefined;
+            if (mixed)
+                throw new Error(`Refused: ${mixed}`);
+            setSpike(p.ledger, id, !opts.off);
+        });
         ctx.refresh();
         deps.out(opts.off ? `${id} is a normal task again.` : `${id} is a spike: no ratchets, and its stream never lands on main.`);
     });
@@ -168,7 +171,7 @@ export function registerMaintenanceCommands(program, ctx) {
         .command("commit-msg <file>")
         .description("Check one commit message file; call it from a commit-msg hook.")
         .action((file) => {
-        const problem = commitMessageProblem(readFileSync(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file), "utf8"));
+        const problem = commitMessageProblem(readText(agentPath(deps.env, ctx.open().paths.root, deps.cwd, file)));
         if (problem) {
             deps.err(problem);
             ctx.setExit(1);

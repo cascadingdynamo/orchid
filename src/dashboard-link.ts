@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
-import { orchidUserDir, writePrivateFile } from "./setup/env.js";
+import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
 import { appMenuDir } from "./setup/user-paths.js";
+import { windowsProgram } from "./shell/system-program.js";
+import { tryProgramPath } from "./fs/program.js";
 
 /**
  * The dashboard's one-time link lives in one file only you can read, never in a terminal or a log
@@ -18,9 +20,13 @@ import { appMenuDir } from "./setup/user-paths.js";
 /** How long a one-time link works. */
 export const LINK_MS = 10 * 60_000;
 
-/** Where the running dashboard keeps its one-time link: ~/.config/orchid/dashboard-link. */
-export function dashboardLinkFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(orchidUserDir(env), "dashboard-link");
+/**
+ * Where the running dashboard keeps its one-time link: ~/.config/orchid/dashboard-link. The owner's
+ * commands pass the folder the running Orchid recorded (ownerUserDir), so a shell with another
+ * XDG_CONFIG_HOME still meets it there (#188).
+ */
+export function dashboardLinkFile(env: NodeJS.ProcessEnv = process.env, dir: string = orchidUserDir(env)): string {
+  return path.join(dir, "dashboard-link");
 }
 
 /** Where `orchid dashboard --open` asks the running dashboard for a new link: the link file's name plus `.request`. */
@@ -46,7 +52,9 @@ export function removeFile(file: string): void {
 export function readLiveLink(file: string, now = Date.now()): string | undefined {
   try {
     if (now - statSync(file).mtimeMs >= LINK_MS) return undefined;
-    const link = readFileSync(file, "utf8").trim();
+    const read = readPrivateFile(file);
+    if (read.state !== "ok") return undefined;
+    const link = read.text.trim();
     // Only ever a page on this machine: whatever else the file says is not opened.
     return /^http:\/\/(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost|\[::1\]):\d{1,5}\/\?t=[\w-]+$/.test(link) ? link : undefined;
   } catch {
@@ -87,9 +95,14 @@ export async function openDashboard(o: OpenOptions): Promise<boolean> {
   return true;
 }
 
-/** The program that opens a file in the default browser, and its arguments: xdg-open, open, or start. */
+/**
+ * The program that opens a file in the default browser, and its arguments: xdg-open, open, or
+ * explorer.exe, by its absolute path in the Windows folder (a bare name is looked for in the working
+ * folder first, #237). Never cmd.exe's start: cmd reads a `&` in the path (a profile folder named
+ * A&B) as a second command (#188).
+ */
 export function browserCommand(target: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
-  return platform === "darwin" ? ["open", [target]] : platform === "win32" ? ["cmd", ["/c", "start", "", target]] : ["xdg-open", [target]];
+  return platform === "darwin" ? ["open", [target]] : platform === "win32" ? [windowsProgram("explorer.exe", "win32"), [target]] : ["xdg-open", [target]];
 }
 
 /** The page `--open` hands the browser: it forwards to the link at once, by meta refresh and by script, with a plain link if a browser blocks both. */
@@ -141,7 +154,10 @@ export async function openInBrowser(url: string, dir: string, o: BrowserOptions 
 
 function launch(target: string): void {
   const [cmd, args] = browserCommand(target);
-  const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+  // By its absolute path (src/fs/program.ts): never an opener found in the working folder (#237).
+  const program = tryProgramPath(cmd);
+  if (!program) return;
+  const child = spawn(program, args, { detached: true, stdio: "ignore", windowsHide: true });
   child.on("error", () => {});
   child.unref();
 }

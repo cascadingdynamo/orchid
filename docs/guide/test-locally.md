@@ -6,6 +6,30 @@ Every part of Orchid is tested offline against fakes. The checks below need the 
 numbers are the phases of the first roadmap (PRs 1 to 8); [ROADMAP.md](../../ROADMAP.md) phase 11
 turns items 1 to 5 into tasks, and phase 13 holds item 6's GitLab and Codeberg runs.
 
+`npm test` needs 256 MB free in the temp folder (`/tmp`, or `%TEMP%` on Windows) and stops
+before any test runs when there is less. A full run uses about 12 MB at its peak; the rest is
+headroom. If `/tmp` is a small tmpfs, point the suite at a folder with room and a short path:
+`mkdir -p ~/tmp-orchid && TMPDIR=~/tmp-orchid npm test` (set `TEMP` and `TMP` on Windows). Tests
+make Unix sockets below that folder, and a socket's path holds at most 103 bytes on macOS (107 on
+Linux), so a TMPDIR whose real path is longer than 44 characters on macOS (48 on Linux) is passed
+over for `/tmp`. macOS's own TMPDIR is longer, so there the suite uses `/tmp`. Each run keeps its files in
+one `orchid-t-*` folder and removes it at the end. Inside it, each vitest worker has a temp folder
+of its own (`t1`, `t2`, ...), so Orchid's sweep of the temp folder in one test file (a killed
+release run's tree) never reaches a file running at the same time in another worker. A run that includes `test/env/isolation.test.ts`
+starts a second, smaller run of the suite, so a second `orchid-t-*` folder appears beside the first
+for a few seconds. Each worker also has a machine of its own (`h1`, `h2`, ...: the home folder, the
+job queue, the account database and the user config), emptied before each test file, so no file
+sees what another left there.
+
+Every test has a time budget: 15 s (60 s on Windows), or the one it states with
+`budget(ms, reason)`, all in `test/time-budget.ts`. A test that uses more than 75% of its budget
+fails with its numbers and what to do (on CI it is a warning), so a slow test is made cheaper
+before it times out on a busier machine. Tests that run
+many git and node processes slow down when the machine is busy, so the suite starts one worker per
+core free when it starts (at least a quarter of the cores; `--maxWorkers` overrides it). On CI each
+job also fails when it uses more than 75% of its `timeout-minutes`, and Windows runs the suite in
+two parts.
+
 1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
 2. **Hooks (phase 3).** Run `orchid init` in a real repo, start Claude Code there, and

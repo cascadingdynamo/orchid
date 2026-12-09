@@ -15,8 +15,8 @@ export const OWNER_NOTE = "agent.owner_note";
 /** Owner notes handed over: to the agent (the bot marks them ✅) or, when it stopped first, to the orchestrator. */
 export const OWNER_NOTE_DELIVERED = "agent.owner_note_delivered";
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
-/** Folders that hold keys and tokens: a picture in one is never shown, whatever it is. */
-const CREDENTIAL_DIR = /^(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.password-store|\.azure|\.gcloud|secrets?|credentials?|private|keys?|tokens?|\.env.*)$/i;
+/** Folders that hold keys and tokens: a picture in one is never shown, whatever it is. `s`: a CR in a name is part of it (`.env\rx`, #317 class 5). */
+const CREDENTIAL_DIR = /^(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.password-store|\.azure|\.gcloud|secrets?|credentials?|private|keys?|tokens?|\.env.*)$/is;
 const CREDENTIAL_NAME = /secret|credential|passw(or)?d|token|api[-_]?key|private[-_]?key/i;
 /** Whether a path inside a worktree looks like it holds secrets (a credential folder, or a file named for one). */
 export function credentialPath(rel) {
@@ -138,7 +138,7 @@ const POST_PREFIX = "image.post:";
 export const IMAGE_MEMORY_MS = 30 * 86_400_000;
 /** Forget pictures seen and posts made more than `IMAGE_MEMORY_MS` ago, so the settings do not grow for ever. */
 export function pruneAgentImages(ledger, now = Date.now()) {
-    const rows = ledger.db.prepare("SELECT key, value FROM kv WHERE key LIKE ? OR key LIKE ?").all(`${SEEN_PREFIX}%`, `${POST_PREFIX}%`);
+    const rows = [...ledger.settingsWithPrefix(SEEN_PREFIX), ...ledger.settingsWithPrefix(POST_PREFIX)];
     let gone = 0;
     for (const { key, value } of rows) {
         let at = Number(value);

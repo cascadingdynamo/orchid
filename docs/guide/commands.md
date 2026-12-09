@@ -13,6 +13,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid agent register`: Add an agent to the ledger and print its id.
 - `orchid agent update <id>`: Change an agent's fields. Only the options you pass change.
 - `orchid agent show <id>`: Print one agent as JSON.
+- `orchid agent start <id>`: Start a registered worker in a Claude Code session of its own, with its own sandbox (the orchestrator; needs orchid supervise). Its result comes back to you as a message.
 - `orchid task`: Add and update tasks.
 - `orchid task add <id> <title>`
 - `orchid task kind <id> <kind>`: Set a task's kind: feature or foundation (both need a spec in the plan; a foundation also says what it unblocks and may go over new-code budgets), spike, or normal.
@@ -24,6 +25,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
+- `orchid task list`: List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
 - `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it.
@@ -56,9 +58,9 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid adr amend <ref>`: Add to an open decision record instead of filing a new one: a comment on ADR issue <ref>, or a dated line in decision file <ref> (by name) without GitHub.
 - `orchid adr list`: Decision records on GitHub.
 - `orchid stream`: Streams: one branch in one worktree, one editing agent at a time.
-- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.
+- `orchid stream open <name>`: Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.
 - `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
-- `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused.
+- `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused, and so is a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.
 - `orchid stream pr <name>`: Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.
 - `orchid stream merge <name>`: Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.
 - `orchid stream revert <name>`: Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.
@@ -117,7 +119,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal set <name>`: Set or change a release goal (a milestone or roadmap phase). From an agent, this asks the owner with a button that sets it.
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
-- `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner on its own.
+- `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
 - `orchid plan propose-task <id> <title>`: Draft a task under a drafted or set goal. It is asked once its goal is accepted, and becomes a planned task only when the owner accepts it.
@@ -179,7 +181,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid actors`: What acts on its own: every autonomous part, its switch in orchid.config.json, and whether it runs now.
 - `orchid undo <id>`: Put back what an approved destructive command changed: the files of its agent's place and the branches and tags it moved. The id is the approval question's number.
 - `orchid restore`: Put a worktree's files back as they were in the latest snapshot at or before a time; with --ref, a branch or tag too.
-- `orchid skills`: Skills Orchid's agents can use (Orchid's, the project's, the user's and enabled plugins'), and the plugins, flagging missing required ones.
+- `orchid skills`: Skills Orchid's agents can use, as the last supervised session loaded them (else read from disk, as a guess), and the plugins, flagging missing required ones.
 - `orchid dashboard`: Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.
 - `orchid dashboard on`: Serve the dashboard whenever Orchid runs (off by default). This computer only, unless --network.
 - `orchid dashboard off`: Serve no dashboard: a running Orchid closes it, open tabs included.
@@ -196,14 +198,19 @@ orchid reconcile
 orchid agent register --role worker --task T1 --worktree ../wt-a --branch feat/a [--pid N]
 orchid agent update <id> --status done --summary "merged"
 orchid task add T1 "Build the parser" --ref "Phase 2" [--lane fix] [--severity critical] [--area src/parser]
+                           # no --lane: fix for a bug report ("Bug: ...", "fix the crash"), else feature;
+                           # an agent's --lane must match that, only the owner chooses (#315)
 orchid task promote T1     # owner: inbox -> planned (files a GitHub issue if github is set)
 orchid task ready T1       # planned -> ready: checks .orchid/plans/T1.md
 orchid task done T1        # verifying -> done: needs a passing orchid run on the head commit
 orchid task drop|merge|priority ...
+orchid task list [--all] [--status done] [--milestone M2] [--limit 100] [--offset 100]  # every task, a page at a time
 orchid run test --task T1 -- npm test    # through the machine-wide queue, recorded as evidence
 orchid run --queue
 orchid next                # what to work on: continue a stream, open one, or wait
 orchid stream open parser --lane feature --task T1 --owns "src/parser/**" --branch feat/parser --worktree ../wt-parser
+                           # with --task, the lane is the tasks' own; a different --lane is refused, and an
+                           # agent's --lane needs --task (#315); the owner may choose any lane
 orchid stream list|update|note ...
 orchid issues sync         # GitHub both ways: issues in, tasks, phases and progress out (also: orchid github sync)
 orchid github doctor       # what the gh login may do, and which parts of the sync will run

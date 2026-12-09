@@ -61,14 +61,16 @@ export function requestArchive(ledger, root, input) {
     const shown = paths.slice(0, 15).join(", ") + (paths.length > 15 ? `, and ${paths.length - 15} more` : "");
     // Before asking: what points at the paths breaks when they move, so the card lists it (#98).
     const referrers = findReferrers(root, paths);
+    const why = referrers.total
+        ? `Nothing is deleted and the files can be moved back, but the ${referrers.total === 1 ? "reference" : `${referrers.total} references`} listed need updating after the move.`
+        : "Nothing is deleted, and the files can be moved back.";
     const q = ledger.askQuestion({
         agent_id: archiveTag(id),
         kind: "confirm",
         text: `Archive ${shown}? Reason: ${input.reason.trim()}${input.detail ? `\n${input.detail}` : ""}\n${referrersText(referrers, paths.length > 1)}\nNothing is deleted: the files move to ${ARCHIVE_DIR}/ with a note of why.`,
-        recommend: "approve",
-        why: referrers.total
-            ? `Nothing is deleted and the files can be moved back, but the ${referrers.total === 1 ? "reference" : `${referrers.total} references`} listed need updating after the move.`
-            : "Nothing is deleted, and the files can be moved back.",
+        // Approve by default; the asker can say otherwise (Orchid's own retire suggestions, #269).
+        recommend: input.recommend?.answer ?? "approve",
+        why: input.recommend?.why ?? why,
     });
     const r = { id, paths, reason: input.reason.trim(), by: input.by, kind: input.kind ?? "file", after: input.after, question: q.id, status: "asked", referrers };
     saveRequest(ledger, r);
@@ -110,7 +112,7 @@ export function moveToArchive(root, paths, note, now = new Date()) {
         mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
         if (tracked(index, rel)) {
             try {
-                execGit(["-C", root, "mv", "-k", rel, target], { stdio: "ignore" });
+                execGit(["-C", root, "mv", "-k", rel, target], { cwd: root, stdio: "ignore" });
             }
             catch {
                 // git refused (a partly tracked folder, say): move it on disk instead.

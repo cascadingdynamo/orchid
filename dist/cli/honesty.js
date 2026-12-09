@@ -1,32 +1,32 @@
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
-import { readFileSync } from "node:fs";
-import { actor, agentPath } from "../authority/index.js";
-import { changedSinceBase } from "../bugs/bugs.js";
+import { agentPath, callerOf } from "../authority/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
-import { gitState } from "../git/worktrees.js";
+import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
-import { isPromiseDoc, parseSelfCheck, recordSelfCheck, selfCheckProblems, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
+import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
 import { baseHead, baseOf } from "../streams/landed.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, independenceProblem, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { recordVerification, statusLabel } from "../streams/work-state.js";
-/** Who runs the command: a worker is named by its session or worktree, so independence holds. */
-const callerHere = (deps, p) => actor(deps.env, p ? { agents: () => p.ledger.listAgents(), root: p.paths.root, cwd: deps.cwd } : {});
+import { readText } from "../text/lines.js";
+/** Who runs the command (callerOf): a worker is named by its binding, its session record or its worktree, so independence holds. */
+const callerHere = (deps, _p) => callerOf(deps);
+/** The label the command's records carry: the caller's id, or "cli" for the owner's own terminal. */
 const actorOf = (deps, p) => {
     const who = callerHere(deps, p);
-    return who.kind === "owner" && !deps.env.ORCHID_ACTOR ? "cli" : who.id;
+    return who.kind === "owner" && who.id === "owner" ? "cli" : who.id;
 };
 /** Work for fresh agents that `orchid next` mentions beside its answer: verifiers and blind reviewers. */
 export function freshAgentWork(p, cmd) {
     const out = [];
     const toVerify = awaitingVerification(p.ledger);
     if (toVerify.length) {
-        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and spawn the orchid:verifier subagent there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
+        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
     }
     const pending = pendingBlindReviews(p.ledger);
-    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and spawn a fresh orchid:blind-reviewer subagent there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
+    const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
     const pre = pending.filter((r) => r.when === "before-merge");
     if (pre.length)
         out.push(`Also: ${pre.length} stream PR(s) touch critical areas and wait for a blind review before they can merge: ${pre.slice(0, 3).map((r) => r.stream).join(", ")}. ${spawn}`);
@@ -53,13 +53,14 @@ export function registerHonestyCommands(program, task, ctx) {
         const config = loadConfig(p.paths.root);
         const t = taskOf(p, id);
         const cwd = taskWorktree({ ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root }, t);
-        const docs = (changedSinceBase(cwd, baseOf(config)) ?? []).filter(isPromiseDoc);
+        // The same reading as the done gate: a diff git can't list is "can't tell", never "no docs" (#308).
+        const changed = changedPromiseDocs(cwd, baseOf(config));
         const doneWhen = taskDoneWhen(p.ledger, t);
         if (opts.template || !opts.file)
-            return deps.out(selfCheckTemplate(doneWhen, docs));
-        const check = { ...parseSelfCheck(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8")), commit: gitState(cwd).commit ?? undefined };
+            return deps.out(selfCheckTemplate(doneWhen, changed.docs));
+        const check = { ...parseSelfCheck(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file))), commit: gitState(cwd).commit ?? undefined };
         recordSelfCheck(p.ledger, id, check, actorOf(deps));
-        const problems = selfCheckProblems(check, doneWhen, docs);
+        const problems = selfCheckProblemsAt(check, doneWhen, changed);
         ctx.refresh();
         deps.out(problems.length ? `${id}: self-check recorded, still incomplete: ${problems.join("; ")}.` : `${id}: self-check recorded, complete.`);
         if (problems.length)
@@ -119,7 +120,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const problem = independenceProblem(p.ledger, t, callerHere(deps, p));
         if (problem)
             throw new Error(problem);
-        const report = parseVerification(readFileSync(agentPath(deps.env, p.paths.root, deps.cwd, opts.file), "utf8"));
+        const report = parseVerification(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file)));
         if (!report.proof)
             throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
         const commit = opts.commit ?? baseHead(p.paths.root, config);
@@ -140,7 +141,9 @@ export function registerHonestyCommands(program, task, ctx) {
         const p = ctx.open();
         const dir = checkWorktreePath(p.paths.root, `review-${stream}`);
         const config = loadConfig(p.paths.root);
-        const around = reachLines(p.paths.root, config.docs, reviewedFiles(p.ledger, stream, p.paths.root), "review");
+        const files = reviewedFiles(p.ledger, stream, p.paths.root);
+        // A diff git can't list is said, not shown as one that reaches no doc area.
+        const around = files.ok ? reachLines(p.paths.root, config.docs, files.out, "review") : [`Orchid could not list the files this diff changes (${files.why}), so the doc areas it reaches are not shown. ${files.fix}`];
         deps.out(blindBrief(p.ledger, stream, config.hookCommand, existsSync(dir) ? dir : undefined, around));
     });
     review

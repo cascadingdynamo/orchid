@@ -6,6 +6,7 @@ import { osProcessProbe, type ProcessProbe } from "../jobs/queue.js";
 import { runJob, type RunJobOptions } from "../jobs/run.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { everyTick } from "../db/ticks.js";
+import { inodeText } from "../fs/identity.js";
 
 /**
  * Preparing a fresh stream worktree (bug #1). `git worktree add` leaves no node_modules, so the
@@ -78,10 +79,10 @@ export function worktreeIdentity(worktree: string): string {
   const dotgit = path.join(worktree, ".git");
   try {
     const s = statSync(dotgit, { bigint: true });
-    return s.isDirectory() ? `dir:${s.ino}:${s.birthtimeNs}` : `file:${s.ino}:${s.mtimeNs}`;
+    return s.isDirectory() ? `dir:${inodeText(s)}:${s.birthtimeNs}` : `file:${inodeText(s)}:${s.mtimeNs}`;
   } catch {
     const s = statSync(worktree, { bigint: true });
-    return `none:${s.ino}:${s.birthtimeNs}`;
+    return `none:${inodeText(s)}:${s.birthtimeNs}`;
   }
 }
 

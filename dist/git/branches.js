@@ -1,14 +1,27 @@
 import { spawnGit } from "./daemon-git.js";
-import { GitWorktreeSource, gitState, placeKey } from "./worktrees.js";
+import { GitWorktreeSource, placeKey } from "./worktrees.js";
+import { gitState } from "./git-state.js";
+import { commitAt, hasObject, isAncestor, remoteUrl } from "./gate-read.js";
+import { GIT_OUTPUT } from "../text/lines.js";
 const short = (tip) => tip.slice(0, 7);
 function git(root, args) {
-    const r = spawnGit(["-C", root, ...args], { encoding: "utf8", timeout: 120_000 });
+    const r = spawnGit(["-C", root, ...args], { cwd: root, encoding: "utf8", timeout: 120_000 });
     return { ok: r.status === 0, out: (r.stdout ?? "").trim(), status: r.status };
 }
-const sha = (root, ref) => {
-    const r = git(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
-    return r.ok ? r.out : undefined;
+/**
+ * A read upkeep decides on (#322 review): a ref, whether a commit is on the base, whether there is
+ * a remote. One git fails is not "absent" or "not on it": the upkeep stops and keeps what it would
+ * have deleted, saying why (BranchReadError, caught at each entry point).
+ */
+class BranchReadError extends Error {
+}
+const must = (r) => {
+    if (!r.ok)
+        throw new BranchReadError(r.why);
+    return r.out;
 };
+/** The commit `ref` names; a full id this repository hasn't fetched is undefined, as an absent ref is. */
+const sha = (root, ref) => (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(ref) && !must(hasObject(root, ref)) ? undefined : must(commitAt(root, ref)));
 /** The base the remote holds (after a fetch), else the local one. */
 function baseRef(p) {
     const remote = `refs/remotes/${p.remote}/${p.base}`;
@@ -17,8 +30,19 @@ function baseRef(p) {
     return sha(p.root, `refs/heads/${p.base}`) ? `refs/heads/${p.base}` : undefined;
 }
 /** Whether `commit` is in `ref`'s history. */
-const contains = (p, ref, commit) => git(p.root, ["merge-base", "--is-ancestor", commit, ref]).status === 0;
-const hasRemote = (p) => git(p.root, ["remote", "get-url", p.remote]).ok;
+const contains = (p, ref, commit) => must(isAncestor(p.root, commit, ref));
+const hasRemote = (p) => must(remoteUrl(p.root, p.remote)) !== undefined;
+/** `run`, or what upkeep left when git could not read what it decides on. */
+function orKept(run, what) {
+    try {
+        return run();
+    }
+    catch (err) {
+        if (!(err instanceof BranchReadError))
+            throw err;
+        return { done: [], left: [`${what}: kept, because ${err.message}.`], removed: [] };
+    }
+}
 /** The branch's tip on the remote, from `ls-remote` (fresh, unlike the remote-tracking ref). */
 function remoteTip(p, branch) {
     if (!hasRemote(p))
@@ -39,6 +63,9 @@ function worktreeOf(root, branch) {
  * remote branch, each only if its tip is on the base. Anything else is left and reported.
  */
 export function cleanupMerged(p, branch, record) {
+    return orKept(() => cleanup(p, branch, record), branch);
+}
+function cleanup(p, branch, record) {
     const report = { done: [], left: [], removed: [] };
     if (branch === p.base)
         return report;
@@ -71,8 +98,12 @@ export function cleanupMerged(p, branch, record) {
     if (wt && (wt.main || (placeKey(wt.path) ?? wt.path) === placeKey(p.root))) {
         report.left.push(`${branch}: kept the local branch, because the main checkout has it checked out.`);
     }
-    else if (wt && gitState(wt.path).clean === false) {
-        report.left.push(`${branch}: kept its worktree ${wt.path} and the local branch, because the worktree has uncommitted changes. Commit or move them, then remove it.`);
+    else if (wt && gitState(wt.path).clean !== true) {
+        // A tree git can't read may hold uncommitted work: kept, never removed as clean (#322 review).
+        const state = gitState(wt.path);
+        report.left.push(state.clean === false
+            ? `${branch}: kept its worktree ${wt.path} and the local branch, because the worktree has uncommitted changes. Commit or move them, then remove it.`
+            : `${branch}: kept its worktree ${wt.path} and the local branch, because git can't tell whether it has uncommitted changes${state.problem ? ` (${state.problem})` : ""}. Check it with \`git status\`, then remove it.`);
     }
     else {
         if (wt) {
@@ -143,6 +174,9 @@ export async function openPrBranches(pulls, names) {
  * checked out in a worktree, with an open PR, of live streams, and the base are left alone.
  */
 export function tidyBranches(p, o) {
+    return orKept(() => tidy(p, o), "Every branch");
+}
+function tidy(p, o) {
     const report = { done: [], left: [], removed: [] };
     const remote = hasRemote(p);
     if (remote)
@@ -150,11 +184,16 @@ export function tidyBranches(p, o) {
     const base = baseRef(p);
     if (!base)
         return { done: [], left: [`Nothing tidied: ${p.base} could not be read.`], removed: [] };
-    const list = (prefix) => git(p.root, ["for-each-ref", "--format=%(refname)", prefix])
-        .out.split("\n")
-        .filter(Boolean)
-        .map((r) => r.slice(prefix.length))
-        .filter((n) => n && n !== "HEAD");
+    const list = (prefix) => {
+        const r = git(p.root, ["for-each-ref", "--format=%(refname)", prefix]);
+        if (!r.ok)
+            throw new BranchReadError(`git could not list ${prefix}`);
+        return r.out
+            .split(GIT_OUTPUT)
+            .filter(Boolean)
+            .map((r) => r.slice(prefix.length))
+            .filter((n) => n && n !== "HEAD");
+    };
     const names = new Set([...list("refs/heads/"), ...(remote ? list(`refs/remotes/${p.remote}/`) : [])]);
     let checkedOut;
     try {

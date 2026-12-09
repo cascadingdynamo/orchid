@@ -1,10 +1,10 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
 import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 import { sizeTier } from "../maintenance/file-size.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * The spots of a codebase Orchid adopts where a foundation task looks justified. Size is one
@@ -30,7 +30,7 @@ export interface Hotspot {
 
 const git = (root: string, ...args: string[]) => {
   try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
+    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
   } catch {
     return "";
   }
@@ -46,18 +46,18 @@ const forSize = (h: Hotspot) => sizeAlone(h.lines) || largeHotUntested(h.lines, 
 const norm = (l: string) => l.trim().replace(/\s+/g, " ");
 
 export function hotspots(root: string, max = 5): Hotspot[] {
-  const files = git(root, "ls-files").split("\n").filter((f) => CODE_FILE.test(f));
+  const files = git(root, "ls-files").split(GIT_OUTPUT).filter((f) => CODE_FILE.test(f));
   const tests = files.filter((f) => TEST_FILE.test(f));
   const code = files.filter((f) => !TEST_FILE.test(f) && !/(^|\/)(vendor|third_party|generated|dist|build)\//.test(f)).slice(0, 5000);
   const churn = new Map<string, number>();
-  for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split("\n")) if (f) churn.set(f, (churn.get(f) ?? 0) + 1);
+  for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split(GIT_OUTPUT)) if (f) churn.set(f, (churn.get(f) ?? 0) + 1);
 
   const texts = new Map<string, string[]>();
   const owners = new Map<string, Set<string>>();
   for (const f of code) {
     const full = path.join(root, f);
     if (!existsSync(full) || statSync(full).size > 600_000) continue;
-    const lines = readFileSync(full, "utf8").split("\n");
+    const lines = readText(full).split(LINE_BREAK);
     texts.set(f, lines);
     const m = lines.map(norm).filter((l, i) => l.length > 3 && !/^[{}()[\];,]+$/.test(l) && commentText(lines[i]!, f) === undefined && !/^(import|from|export \{|#include|using|package)\b/.test(l));
     for (let i = 0; i + WINDOW <= m.length; i += 2) {
@@ -92,7 +92,7 @@ export function hotspots(root: string, max = 5): Hotspot[] {
 function importedByTests(root: string, tests: string[], files: Set<string>): Set<string> {
   const read = (f: string) => {
     const full = path.join(root, f);
-    return existsSync(full) && statSync(full).size <= 600_000 ? readFileSync(full, "utf8") : "";
+    return existsSync(full) && statSync(full).size <= 600_000 ? readText(full) : "";
   };
   const has = (f: string) => files.has(f);
   const out = new Set<string>();

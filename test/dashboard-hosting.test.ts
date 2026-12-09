@@ -1,18 +1,18 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli/app.js";
 import { startDashboard, type DashboardOptions } from "../src/dashboard.js";
 import { keyMatches, MAX_SESSIONS, newAccessKey, Sessions, WRONG_KEY_ADDRESSES, WRONG_KEY_HELD, WRONG_KEY_STEPS, WRONG_KEY_WINDOW_MS, WrongKeys, type StoredKey } from "../src/dashboard-access.js";
-import { followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
+import { closeNow, followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
 import { LOGIN_TEXT } from "../src/dashboard-login.js";
 import { DEFAULT_SETTINGS, HOSTS_NEED_KEY, listenAddress, NO_KEY_REFUSAL, readDashboardSettings, servedHosts, whoCanSee, writeDashboardSettings } from "../src/dashboard-settings.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { dashboardCheck } from "../src/setup/doctor.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { tempDir, tempRepo } from "./helpers.js";
+import { expectMode, tempDir, tempRepo } from "./helpers.js";
 
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -173,22 +173,33 @@ describe("hosted dashboard: through a proxy", () => {
     expect(r.headers["set-cookie"]![0]).toMatch(/HttpOnly/);
   });
 
+  // Counted, not timed (#218): at a load of about 40 the flood took longer to send than any fixed
+  // time allowed, and "answered within 400 ms" failed with 7 of 18. The held answers are held for
+  // a minute, so anything answered before they are let go was answered unheld.
   it("during a flood of parallel wrong keys, holds at most 32 answers and lets the right key in at once", async () => {
-    const base = 400;
-    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: base });
-    const t0 = Date.now();
-    const flood = Array.from({ length: WRONG_KEY_HELD + 18 }, () => signIn("127.0.0.1", port, "nope", proxied(port)).then((r) => ({ r, ms: Date.now() - t0 })));
-    // Let the flood reach the server, then sign in while its answers are held.
-    await new Promise((r) => setTimeout(r, 100));
-    const t1 = Date.now();
+    const wrongKeys = new WrongKeys(Date.now, 60_000);
+    const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeys });
+    let answered = 0;
+    const flood = Array.from({ length: WRONG_KEY_HELD + 18 }, () =>
+      signIn("127.0.0.1", port, "nope", proxied(port)).then((r) => {
+        answered++;
+        return r;
+      }),
+    );
+    // Every request past the cap comes back unheld while the 32 stay held (the test's timeout is the deadline).
+    while (answered < 18 || wrongKeys.holding < WRONG_KEY_HELD) await new Promise((r) => setTimeout(r, 10));
+    expect(answered).toBe(18);
+    expect(wrongKeys.holding).toBe(WRONG_KEY_HELD);
+    // The right key is answered while all 32 are still held: it waits behind none of them.
     const right = await signIn("127.0.0.1", port, KEY, proxied(port));
     expect(right.headers.location).toBe("/");
-    expect(Date.now() - t1).toBeLessThan(base);
+    expect(wrongKeys.holding).toBe(WRONG_KEY_HELD);
+    expect(answered).toBe(18);
+    // Ending the holds (as closing the page does) lets them go: every one was a wrong key's answer.
+    wrongKeys.stop();
     const done = await Promise.all(flood);
-    expect(done.every((d) => d.r.headers.location === "/login?n=wrong")).toBe(true);
-    // The ones past the cap came back unheld, before any held one could.
-    expect(done.filter((d) => d.ms < base).length).toBeGreaterThanOrEqual(18);
-  }, 30_000);
+    expect(done.every((r) => r.headers.location === "/login?n=wrong")).toBe(true);
+  });
 
   it("holds a wrong key's answer, longer each time; a right key's is not held", async () => {
     const { port } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeyDelayMs: 200 });
@@ -202,6 +213,25 @@ describe("hosted dashboard: through a proxy", () => {
     const right = await timed(KEY);
     expect(right.r.headers.location).toBe("/");
     expect(right.ms).toBeLessThan(390);
+  });
+
+  // #261: a held wrong key must not hold up stopping Orchid: closing the page ends the hold at once.
+  it("closing the page ends every held wrong-key answer at once", async () => {
+    const wrongKeys = new WrongKeys(Date.now, 5000);
+    const { port, server } = await serve("127.0.0.1", { accessKey: STORED, allowHosts: ["orchid.tail1234.ts.net"], wrongKeys });
+    const held = signIn("127.0.0.1", port, "nope", proxied(port)).then(
+      () => Date.now(),
+      () => Date.now(),
+    );
+    for (let i = 0; i < 200 && wrongKeys.holding === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(wrongKeys.holding).toBe(1);
+    const t = Date.now();
+    await closeNow(server);
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect((await held) - t).toBeLessThan(1000);
+    for (let i = 0; i < 100 && wrongKeys.holding > 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(wrongKeys.holding).toBe(0);
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 
   it("signing out ends the session", async () => {
@@ -326,6 +356,37 @@ describe("access key", () => {
     expect(w.fail("flood")).toBeGreaterThan(0);
   });
 
+  it("holds for the time fail() gave on a timer that never keeps Orchid running, gives the slot back, and stop() ends every hold at once", async () => {
+    const w = new WrongKeys(Date.now, 60_000);
+    const made: NodeJS.Timeout[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      const timer = real(fn, ms);
+      made.push(timer);
+      return timer;
+    }) as typeof setTimeout);
+    const holds = [w.hold(w.fail("a")), w.hold(w.fail("b"))];
+    spy.mockRestore();
+    expect(made).toHaveLength(2);
+    expect(made.every((timer) => !timer.hasRef())).toBe(true);
+    expect(w.holding).toBe(2);
+    const t = Date.now();
+    w.stop();
+    await Promise.all(holds);
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(w.holding).toBe(0);
+    // Once stopped, nothing more is held.
+    const t2 = Date.now();
+    await w.hold(w.fail("c"));
+    expect(Date.now() - t2).toBeLessThan(500);
+    expect(w.holding).toBe(0);
+    const short = new WrongKeys(Date.now, 50);
+    const t3 = Date.now();
+    await short.hold(short.fail("a"));
+    expect(Date.now() - t3).toBeGreaterThanOrEqual(45);
+    expect(short.holding).toBe(0);
+  });
+
   it("caps sessions per kind: many key sign-ins never end the owner's link session", () => {
     const s = new Sessions();
     const link = s.open("link").value;
@@ -351,7 +412,7 @@ describe("dashboard setting", () => {
     expect(listenAddress(keyed)).toEqual({ host: "0.0.0.0" });
     expect(whoCanSee(keyed)).toContain("shared on your network");
     expect(dashboardCheck({ XDG_CONFIG_HOME: path.dirname(path.dirname(f)) })).toMatchObject({ level: "ok", detail: whoCanSee(keyed) });
-    if (process.platform !== "win32") expect(statSync(f).mode & 0o777).toBe(0o600);
+    expectMode(f, 0o600);
   });
 
   it("a running Orchid follows it: on starts the page, off closes it", async () => {
@@ -369,6 +430,66 @@ describe("dashboard setting", () => {
     writeDashboardSettings(f, { on: false });
     await waitFor(async () => (await call("127.0.0.1", port).catch(() => undefined)) === undefined);
     expect(log).toContain("Dashboard off.");
+  });
+
+  // #303 review (round 3): the setting is rewritten in place, so a read during a write can see it cut
+  // off. A file that is there but does not parse keeps the page as it was, and is read again.
+  it("keeps the page running when the setting is there but does not parse", async () => {
+    const f = file();
+    const log: string[] = [];
+    let starts = 0;
+    writeDashboardSettings(f, { on: true, port: 7421 });
+    const follower = followDashboardSetting({
+      settingsFile: f,
+      log: (l) => log.push(l),
+      pollMs: 60_000,
+      start: async () => {
+        starts++;
+        const s = createServer();
+        await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+        return s;
+      },
+    });
+    cleanup.push(() => follower.stop());
+    await follower.check();
+    expect(starts).toBe(1);
+    const whole = readFileSync(f, "utf8");
+    writeFileSync(f, whole.slice(0, whole.length >> 1));
+    await follower.check();
+    expect(log).not.toContain("Dashboard off.");
+    expect(starts).toBe(1);
+    // The same setting again, whole: nothing restarts.
+    writeFileSync(f, whole);
+    await follower.check();
+    expect(starts).toBe(1);
+    writeDashboardSettings(f, { on: false });
+    await follower.check();
+    expect(log).toContain("Dashboard off.");
+  });
+
+  // #303 review, round 4 (N4): a setting that stays unreadable is said once, with why.
+  it("says once that it ignores a setting that stays unreadable, and why", async () => {
+    const f = file();
+    const log: string[] = [];
+    writeDashboardSettings(f, { on: false });
+    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 60_000, start: async () => createServer() });
+    cleanup.push(() => follower.stop());
+    await follower.check();
+    const ignored = () => log.filter((l) => l.startsWith("Orchid is ignoring the dashboard setting"));
+    const whole = readFileSync(f, "utf8");
+    writeFileSync(f, whole.slice(0, whole.length >> 1));
+    // One look that does not parse is most often a read during a write: nothing is said.
+    await follower.check();
+    expect(ignored()).toEqual([]);
+    for (let i = 0; i < 5; i++) await follower.check();
+    expect(ignored()).toHaveLength(1);
+    expect(ignored()[0]).toContain(`${f} is not a setting Orchid wrote`);
+    // Readable again, then unreadable again: said again, once.
+    writeFileSync(f, whole);
+    await follower.check();
+    writeFileSync(f, "{");
+    for (let i = 0; i < 5; i++) await follower.check();
+    expect(ignored()).toHaveLength(2);
   });
 
   it("answers at proxy names only with a key, and warns about Tailscale Funnel", () => {

@@ -1,12 +1,13 @@
 import { execGit } from "../git/daemon-git.js";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { CODE_FILE, commentText, TEST_FILE } from "../maintenance/diff.js";
 import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 import { sizeTier } from "../maintenance/file-size.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 const git = (root, ...args) => {
     try {
-        return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
+        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 100 * 1024 * 1024 });
     }
     catch {
         return "";
@@ -21,11 +22,11 @@ const copied = (shared) => shared >= 3;
 const forSize = (h) => sizeAlone(h.lines) || largeHotUntested(h.lines, h.churn, h.tested);
 const norm = (l) => l.trim().replace(/\s+/g, " ");
 export function hotspots(root, max = 5) {
-    const files = git(root, "ls-files").split("\n").filter((f) => CODE_FILE.test(f));
+    const files = git(root, "ls-files").split(GIT_OUTPUT).filter((f) => CODE_FILE.test(f));
     const tests = files.filter((f) => TEST_FILE.test(f));
     const code = files.filter((f) => !TEST_FILE.test(f) && !/(^|\/)(vendor|third_party|generated|dist|build)\//.test(f)).slice(0, 5000);
     const churn = new Map();
-    for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split("\n"))
+    for (const f of git(root, "log", "-n", "500", "--format=", "--name-only").split(GIT_OUTPUT))
         if (f)
             churn.set(f, (churn.get(f) ?? 0) + 1);
     const texts = new Map();
@@ -34,7 +35,7 @@ export function hotspots(root, max = 5) {
         const full = path.join(root, f);
         if (!existsSync(full) || statSync(full).size > 600_000)
             continue;
-        const lines = readFileSync(full, "utf8").split("\n");
+        const lines = readText(full).split(LINE_BREAK);
         texts.set(f, lines);
         const m = lines.map(norm).filter((l, i) => l.length > 3 && !/^[{}()[\];,]+$/.test(l) && commentText(lines[i], f) === undefined && !/^(import|from|export \{|#include|using|package)\b/.test(l));
         for (let i = 0; i + WINDOW <= m.length; i += 2) {
@@ -71,7 +72,7 @@ export function hotspots(root, max = 5) {
 function importedByTests(root, tests, files) {
     const read = (f) => {
         const full = path.join(root, f);
-        return existsSync(full) && statSync(full).size <= 600_000 ? readFileSync(full, "utf8") : "";
+        return existsSync(full) && statSync(full).size <= 600_000 ? readText(full) : "";
     };
     const has = (f) => files.has(f);
     const out = new Set();

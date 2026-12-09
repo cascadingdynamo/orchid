@@ -13,7 +13,8 @@
  */
 export function upstreamKey(key: string): boolean {
   const k = key.toLowerCase();
-  return /^branch\..+\.(merge|remote|pushremote)$/.test(k) || /^remote\..+\.(url|pushurl|fetch)$/.test(k) || /^url\..+\.(insteadof|pushinsteadof)$/.test(k);
+  // `s`: a subsection may hold a CR or LF, which git keeps in the key (#317, class 5).
+  return /^branch\..+\.(merge|remote|pushremote)$/s.test(k) || /^remote\..+\.(url|pushurl|fetch)$/s.test(k) || /^url\..+\.(insteadof|pushinsteadof)$/s.test(k);
 }
 
 /** `git config` options that take the next word as their value (so it is not a key). */

@@ -1,13 +1,13 @@
 import { repoRelative } from "../git/worktrees.js";
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
-import { takeProtectedWrite } from "./protected-write.js";
+import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
+import { readText } from "../text/lines.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -81,6 +81,39 @@ export class OwnerWatch {
   /** The main checkout's HEAD when last looked at. */
   private head?: string;
 
+  /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
+  private readonly stuck = new Set<string>();
+
+  /** Put `text` back at a protected name, replacing a link with a plain file (never writing through one); a replaced link is told to the owner once. */
+  private putBack(file: string, text: string, found: Forgery[], at: string): boolean {
+    return this.attempt(file, found, at, () => {
+      const replaced = restoreFile(file, text, this.root);
+      if (replaced) found.push({ what: replacedLinkNotice(path.relative(this.root, file).split(path.sep).join("/"), replaced), at });
+    });
+  }
+
+  /** Remove a protected name that did not exist in the baseline (a link is removed itself, never followed). */
+  private removeStray(file: string, found: Forgery[], at: string): boolean {
+    return this.attempt(file, found, at, () => removeProtected(file, this.root));
+  }
+
+  /** Run a put-back; on failure alert once and keep the baseline so the next look tries again. */
+  private attempt(file: string, found: Forgery[], at: string, act: () => void): boolean {
+    try {
+      act();
+      this.stuck.delete(file);
+      return true;
+    } catch (err) {
+      if (!this.stuck.has(file)) {
+        this.stuck.add(file);
+        const code = (err as NodeJS.ErrnoException).code;
+        const busy = code === "EPERM" || code === "EBUSY" || code === "EACCES";
+        found.push({ what: `${path.relative(this.root, file)} could not be put back: ${busy ? "the file is in use, and Orchid will put it back on its next look" : (err as Error).message}`, at });
+      }
+      return false;
+    }
+  }
+
   constructor(
     private readonly ledger: Ledger,
     private readonly root: string,
@@ -91,12 +124,10 @@ export class OwnerWatch {
     this.claudeDir = path.join(root, ".claude");
   }
 
-  private git(args: string[]): string | undefined {
-    try {
-      return execGit(["-C", this.root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    } catch {
-      return undefined;
-    }
+  /** The main checkout's HEAD, or undefined when git can't read it (no baseline moves then). */
+  private headNow(): string | undefined {
+    const r = commitAt(this.root, "HEAD");
+    return r.ok ? r.out : undefined;
   }
 
   /**
@@ -105,23 +136,28 @@ export class OwnerWatch {
    * baseline: a fast-forward of main is not a forgery, and what is put back is that tree's text.
    */
   private followLanded(base: Snapshot): void {
-    const head = this.git(["rev-parse", "-q", "--verify", "HEAD"])?.trim();
+    // Every read here that git can't answer keeps the old baseline, the stricter one: a failure
+    // never reads as "landed" or as a file with no text (#322).
+    const head = this.headNow();
     if (!head || head === this.head) return;
     this.head = head;
     const landed = `refs/remotes/${this.landedOn.remote}/${this.landedOn.base}`;
-    if (this.git(["merge-base", "--is-ancestor", head, landed]) === undefined) return;
-    const config = this.git(["show", `${head}:orchid.config.json`]);
-    if (config !== undefined) {
+    const on = isAncestor(this.root, head, landed);
+    if (!on.ok || !on.out) return;
+    const config = blobAt(this.root, head, "orchid.config.json");
+    if (config.ok && config.out.kind === "file") {
       try {
-        base.config = JSON.parse(config) as Record<string, unknown>;
+        base.config = JSON.parse(config.out.text) as Record<string, unknown>;
       } catch {
         // An unreadable config in the tree: keep the old baseline.
       }
     }
-    const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split("\n").map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
-    for (const n of names) {
-      const text = this.git(["show", `${head}:.claude/${n}`]);
-      if (text !== undefined) base.claude.set(n, text);
+    const listed = treeFiles(this.root, head, ".claude");
+    // A listing git can't give sets no file: each keeps its old baseline.
+    const names = listed.ok ? listed.out.filter((n) => n.split("/").length === 2).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n)) : undefined;
+    for (const n of names ?? []) {
+      const text = blobAt(this.root, head, `.claude/${n}`);
+      if (text.ok && text.out.kind === "file") base.claude.set(n, text.out.text);
     }
   }
 
@@ -134,7 +170,7 @@ export class OwnerWatch {
 
   start(): void {
     watching(this.ledger.file, true);
-    this.head = this.git(["rev-parse", "-q", "--verify", "HEAD"])?.trim();
+    this.head = this.headNow();
     this.base = this.snapshot(this.ledger.ownerState(this.ledger.lastEventId() ?? 0));
     this.granted.clear();
     for (const q of this.base.questions.values()) if (OWNED(q)) this.granted.add(q.id);
@@ -152,7 +188,7 @@ export class OwnerWatch {
       try {
         // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
         // where the committed baseline has LF, and line endings change no setting.
-        out.set(n, readFileSync(path.join(this.claudeDir, n), "utf8").replace(/\r\n/g, "\n"));
+        out.set(n, readText(path.join(this.claudeDir, n)));
       } catch {
         out.set(n, null);
       }
@@ -187,25 +223,36 @@ export class OwnerWatch {
   }
 
   /** Put back the statuses a forged owner action moved: the tasks and streams it names, and tasks it created out of the inbox. */
-  private revertStatuses(action: string, argv: string[], base: Snapshot, now: OwnerState, next: Snapshot): string[] {
+  private revertStatuses(action: string, argv: string[], base: Snapshot, now: OwnerState, next: Snapshot): { done: string[]; kept: string[] } {
     const named = new Set(argv);
     const done: string[] = [];
+    const kept: string[] = [];
     for (const t of now.tasks) {
       const was = base.tasks.get(t.id);
       const put = was === undefined ? (action === "task.status" && t.status !== "inbox" ? "inbox" : undefined) : named.has(t.id) && was !== t.status ? was : undefined;
       if (!put) continue;
-      this.ledger.restoreStatus("tasks", t.id, put);
+      this.ledger.restoreTaskStatus(t.id, put);
       next.tasks.set(t.id, put);
       done.push(`${t.id} ${t.status} -> ${put}`);
     }
     for (const st of now.streams) {
       const was = base.streams.get(st.id);
       if (!named.has(st.id) || was === undefined || was === st.status) continue;
-      this.ledger.restoreStatus("streams", st.id, was);
+      // Judged by the holder half of the place-and-branch rule (#374): a stream that took this one's
+      // branch or place while it was merged or dropped keeps them, and this one stays as it is. The
+      // owner hears it once, in this forgery's alert, with what to do (that stream may be the
+      // forger's own); the baseline keeps the status as it stands.
+      const { held } = this.ledger.restoreStreamStatus(st.id, was);
+      if (held) {
+        const where = held.branch ? `on branch ${held.branch}` : `in place ${held.place}`;
+        const works = held.making ? `is being opened ${where}` : `now works ${where}`;
+        kept.push(`${st.id} stays ${st.status} because ${held.by} ${works}. To bring ${st.id} back, finish or drop ${held.by}, then run \`orchid stream update ${st.id} --status ${was}\`.`);
+        continue;
+      }
       next.streams.set(st.id, was);
       done.push(`stream ${st.id} ${st.status} -> ${was}`);
     }
-    return done;
+    return { done, kept };
   }
 
   /**
@@ -273,9 +320,9 @@ export class OwnerWatch {
       if (e.kind === OWNER_ACTION_EVENT && typeof payload.action === "string") {
         const action = String(payload.action ?? "");
         const argv = Array.isArray(payload.argv) ? payload.argv.map(String) : [];
-        const reverted = this.revertStatuses(action, argv, base, now, next);
+        const { done: reverted, kept } = this.revertStatuses(action, argv, base, now, next);
         const undo = UNDO[action as OwnerOnlyAction];
-        found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${undo ? `. ${undo}` : ""}`, at: e.ts });
+        found.push({ what: `owner action \`orchid ${argv.join(" ")}\` (${action}) run by a shell that was not you${reverted.length ? `; put back ${reverted.join(", ")}` : ""}${kept.length ? `; ${kept.join(" ")}` : ""}${undo ? `${kept.length ? "" : "."} ${undo}` : ""}`, at: e.ts });
       } else {
         found.push({ what: `event ${e.kind} by "${e.actor}"`, at: e.ts });
       }
@@ -290,11 +337,16 @@ export class OwnerWatch {
     for (const name of new Set([...base.claude.keys(), ...next.claude.keys()])) {
       const was = base.claude.get(name);
       const is = next.claude.get(name);
-      if (was !== is && this.ownWrite(path.join(this.claudeDir, name), is)) continue;
-      if (was === is) continue;
       const file = path.join(this.claudeDir, name);
-      if (was === undefined || was === null) rmSync(file, { force: true });
-      else writeFileSync(file, was);
+      if (was !== is && this.ownWrite(file, is)) continue;
+      if (was === is) continue;
+      if (was === undefined || was === null) {
+        if (!this.removeStray(file, found, at)) continue;
+      } else if (!this.putBack(file, was, found, at)) {
+        // Still the owner's text to restore: keep it as the baseline so the next look tries again.
+        next.claude.set(name, was);
+        continue;
+      }
       found.push({ what: `.claude/${name} ${was === undefined ? "created" : is === undefined ? "deleted" : "changed"}`, at });
       if (was === undefined) next.claude.delete(name);
       else next.claude.set(name, was);
@@ -317,8 +369,8 @@ export class OwnerWatch {
         const was = configValue(base.config, k);
         setConfigValue(restored, k, was === null ? undefined : was);
       }
-      writeFileSync(this.configFile, JSON.stringify(restored, null, 2) + "\n");
-      next.config = restored;
+      if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at)) next.config = restored;
+      else next.config = base.config;
     }
 
     this.base = next;

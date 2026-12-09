@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathKey, real, UnresolvablePath } from "./real-path.js";
+import { projectPlaces } from "./places.js";
+import { pathKey, real, UnresolvablePath, type Fold } from "./real-path.js";
+import { toLf } from "../text/lines.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
@@ -13,8 +15,20 @@ type AgentKind = "orchestrator" | "worker";
 
 /** Files no agent edits in the main checkout. */
 export const PROTECTED_FILES = ["orchid.config.json", ".claude/settings.json", ".claude/settings.local.json"] as const;
-/** Settings files match by name anywhere (`.claude/settings*.json`), in any checkout. */
-const SETTINGS = /(^|\/)\.claude\/settings[^/]*\.json$/;
+/** The settings files' name, a pattern: `.claude/settings*.json` matches by name anywhere, in any checkout. */
+export const SETTINGS_NAME = "settings*.json";
+/** The settings rule, made from SETTINGS_NAME (round 13): a written glob is judged against the same pattern (PROTECTED_NAMES). */
+const SETTINGS = new RegExp(`(^|/)\\.claude/${SETTINGS_NAME.replace(".", "\\.").replace("*", "[^/]*")}$`);
+/** The ledger's name, a pattern: `orchid.db`, `orchid.db-wal` and the like. */
+const LEDGER_NAME = "orchid.db*";
+
+/**
+ * Every name a protected path below is made of (round 13), as a name pattern (`*` is any text): the
+ * folders the rules name, the settings and ledger patterns the rules are made from, and the files
+ * matched by name. A shell word bash may still rewrite is judged as each of these its pattern may
+ * meet (src/authority/bash.ts writtenProblem). A rule that names a new name adds it here.
+ */
+export const PROTECTED_NAMES: readonly string[] = [".git", ".gitconfig", ".config", "git", ".claude", SETTINGS_NAME, ".orchid", LEDGER_NAME, "supervisor.json", "orchid.config.json", "ROADMAP.md"];
 /** The config keys only the owner changes, in any checkout (a worktree's config lands on main). */
 export const OWNER_CONFIG_KEYS = [
   "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
@@ -83,21 +97,114 @@ export interface EditRequest {
   worktree?: string;
 }
 
-/** The file as it would be after the edit, or undefined when Orchid cannot tell. */
-export function contentAfter(tool: string, input: Record<string, unknown>, current: string): string | undefined {
-  if (tool === "Write") return typeof input.content === "string" ? input.content : undefined;
-  const apply = (text: string, e: Record<string, unknown>) => {
+/**
+ * What an edit does to a text: the text after it, or why it does not apply (`missing`: an old_string
+ * is not there; `ambiguous`: one is there more than once and replace_all is off; `breaks`: a
+ * replace_all deletion whose matches are followed by a line break in some places and not in others).
+ */
+type Applied = { after: string } | { missing: true } | { ambiguous: true } | { breaks: true };
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function applyEdit(tool: string, input: Record<string, unknown>, current: string): Applied {
+  if (tool === "Write") return typeof input.content === "string" ? { after: input.content } : { missing: true };
+  const apply = (at: Applied, e: Record<string, unknown>): Applied => {
+    if (!("after" in at)) return at;
+    const text = at.after;
     const from = String(e.old_string ?? "");
     const to = String(e.new_string ?? "");
-    if (!from) return to + text;
-    return e.replace_all ? text.split(from).join(to) : text.replace(from, () => to);
+    if (!from) return { after: to + text };
+    const count = text.split(from).length - 1;
+    if (count === 0) return { missing: true };
+    // Claude Code's Edit refuses an old_string that is not unique; Orchid cannot tell which one lands.
+    if (count > 1 && !e.replace_all) return { ambiguous: true };
+    // With an empty new_string and an old_string that does not end in a line break, Claude Code's Edit
+    // removes the line break after the match too, when the file has `old_string + "\n"` (seen on
+    // 2.1.339): deleting `QZQ` from `purpQZQ\nose` joins the two lines. With replace_all it removes
+    // every `old_string + "\n"` and leaves the matches with no line break after them; Orchid refuses
+    // that mix rather than rely on the detail (the after-edit check in after-edit.ts backs this up).
+    // The break is LF, or CRLF where the text still has one (the file as it is on disk, read raw):
+    // there the tool's LF is the file's CRLF, so deleting ` (done)` at a line end of a Windows
+    // roadmap takes the CRLF in that reading as it takes the LF in the tool's.
+    const withBreak = new RegExp(escapeRegExp(from) + "\\r?\\n", "g");
+    const eatsBreak = to === "" && !from.endsWith("\n") && new RegExp(withBreak.source).test(text);
+    if (eatsBreak) {
+      if (e.replace_all && (text.match(withBreak)?.length ?? 0) !== count) return { breaks: true };
+      return { after: e.replace_all ? text.replace(withBreak, () => "") : text.replace(new RegExp(withBreak.source), () => "") };
+    }
+    if (e.replace_all) return { after: text.split(from).join(to) };
+    return { after: text.replace(from, () => to) };
   };
-  if (tool === "Edit") return apply(current, input);
-  if (tool === "MultiEdit" && Array.isArray(input.edits)) return (input.edits as Record<string, unknown>[]).reduce(apply, current);
-  return undefined;
+  if (tool === "Edit") return apply({ after: current }, input);
+  if (tool === "MultiEdit" && Array.isArray(input.edits)) return (input.edits as Record<string, unknown>[]).reduce(apply, { after: current });
+  return { missing: true };
 }
 
-function purposeOf(text: string): string {
+/**
+ * The file as it would be after the edit, or undefined when Orchid cannot tell: an unknown tool, an
+ * edit whose old_string is not in the text (the edit then matches text Orchid did not see), or one
+ * whose old_string is in it more than once without replace_all.
+ */
+export function contentAfter(tool: string, input: Record<string, unknown>, current: string): string | undefined {
+  const a = applyEdit(tool, input, current);
+  return "after" in a ? a.after : undefined;
+}
+
+/** CRLF turned into LF and nothing else: a lone CR stays, as Claude Code's Edit reads a file. */
+const crlfToLf = (text: string) => text.replace(/\r\n/g, "\n");
+
+/** The edit's strings read through `eol`, like the file. */
+function inputThrough(input: Record<string, unknown>, eol: (t: string) => string): Record<string, unknown> {
+  const one = (e: Record<string, unknown>) => ({ ...e, ...(typeof e.old_string === "string" ? { old_string: eol(e.old_string) } : {}), ...(typeof e.new_string === "string" ? { new_string: eol(e.new_string) } : {}) });
+  return Array.isArray(input.edits) ? { ...input, edits: (input.edits as Record<string, unknown>[]).map(one) } : one(input);
+}
+
+/** The edit's old and new strings, run together (to look for a lone CR in them). */
+function editStrings(input: Record<string, unknown>): string {
+  const all = Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [input];
+  // Joined with NUL: a separator that could complete a CR at a string's end into a CRLF would hide it.
+  return all.map((e) => `${typeof e.old_string === "string" ? e.old_string : ""}\0${typeof e.new_string === "string" ? e.new_string : ""}`).join("\0");
+}
+
+/**
+ * Every way an edit may land on `current`, as before and after, or why Orchid cannot tell. Three
+ * readings, the file and the edit's strings read alike: as they are; as Claude Code's Edit reads them
+ * (CRLF turned into LF, a lone CR kept: verified on 2.1.339); and with every ending in LF (a lone CR
+ * too). Claude's own reading must match, or the edit changes text Orchid did not see (`missing`).
+ * An old_string found more than once in any reading is `ambiguous`. The readings that match must
+ * agree on the result (`disagree`): a lone CR can make one old_string match a different place in
+ * each reading, and Orchid would check one place while Claude edits another.
+ */
+function readingsOf(tool: string, input: Record<string, unknown>, current: string): { before: string; after: string }[] | CannotTell {
+  if (tool === "Write") {
+    const a = applyEdit(tool, input, current);
+    return "after" in a ? [{ before: current, after: a.after }] : "missing";
+  }
+  // With no lone CR in the file or the edit, the raw reading is the tool's with CRLF put back: it
+  // adds nothing, and an old_string starting or ending inside a CRLF would only split it there.
+  const loneCr = /\r(?!\n)/.test(current) || /\r(?!\n)/.test(editStrings(input));
+  const views = [...(loneCr ? [(t: string) => t] : []), crlfToLf, toLf].map((eol) => ({ before: eol(current), applied: applyEdit(tool, inputThrough(input, eol), eol(current)) }));
+  if (views.some((v) => "ambiguous" in v.applied)) return "ambiguous";
+  if (views.some((v) => "breaks" in v.applied)) return "breaks";
+  if (!("after" in views[loneCr ? 1 : 0]!.applied)) return "missing";
+  const out = views.flatMap((v) => ("after" in v.applied ? [{ before: v.before, after: v.applied.after }] : []));
+  if (new Set(out.map((r) => toLf(r.after))).size === 1) return out;
+  // Name the cause: a lone CR read two ways, or (with none) the line endings of the file and the edit.
+  return loneCr ? "disagree" : "disagreeEndings";
+}
+
+type CannotTell = "missing" | "ambiguous" | "disagree" | "disagreeEndings" | "breaks";
+const cannotTell: Record<CannotTell, (rel: string) => string> = {
+  missing: (rel) => `Orchid can't find this edit's old_string in ${rel} as the Edit tool reads it (CRLF as LF, a lone CR kept), so it can't tell what the edit changes. Read the file again and edit text that is in it.`,
+  ambiguous: (rel) => `This edit's old_string is in ${rel} more than once (as the file is, with CRLF read as LF, or with every line ending read as LF), so Orchid can't tell which one the edit changes. Include more of the surrounding text so it matches once.`,
+  breaks: (rel) => `This edit deletes every match of its old_string in ${rel}, and some matches are followed by a line break and some are not; the Edit tool then removes some line breaks too, so Orchid can't tell exactly what changes. Put the line break in old_string, or delete the matches one at a time.`,
+  disagree: (rel) => `This edit's old_string matches different text in ${rel} depending on how a lone CR in it is read, so Orchid can't tell which text the edit changes. Include more of the surrounding text so it matches the same place either way.`,
+  disagreeEndings: (rel) => `This edit changes different text in ${rel} depending on whether its line endings are read as CRLF or LF, so Orchid can't tell which text the edit changes. Include the whole line, with its line break, in old_string.`,
+};
+
+function purposeOf(raw: string): string {
+  // A CRLF roadmap and an LF edit of it hold the same purpose (#165).
+  const text = toLf(raw);
   const a = text.indexOf(PURPOSE_START);
   const b = text.indexOf(PURPOSE_END);
   return a >= 0 && b > a ? text.slice(a, b) : a >= 0 ? text.slice(a) : "";
@@ -105,7 +212,8 @@ function purposeOf(text: string): string {
 
 function ownerKeys(text: string): string | undefined {
   try {
-    const raw = JSON.parse(text) as Record<string, unknown>;
+    // A UTF-8 BOM is not JSON; a config saved with one is read without it, not refused.
+    const raw = JSON.parse(text.replace(/^\uFEFF/, "")) as Record<string, unknown>;
     return JSON.stringify(OWNER_CONFIG_KEYS.map((k) => configValue(raw, k)));
   } catch {
     return undefined;
@@ -121,37 +229,45 @@ function ownerKeys(text: string): string | undefined {
  * shell those are refused whole. Paths are relative to a checkout (the main one or a worktree).
  */
 interface Protected {
-  match: (rel: string, kind: AgentKind, mainCheckout: boolean) => boolean;
+  /** `rel` comes folded (protectedHit); a rule folds its own names with the same `key` (#164, #180). */
+  match: (rel: string, kind: AgentKind, mainCheckout: boolean, key: (name: string) => string) => boolean;
   why: (rel: string) => string;
   partial?: "config" | "purpose";
+  /**
+   * Names a protected path of this rule can have below a folder, for protectedUnder(): what a
+   * symlink or submodule link at that folder would put out of Orchid's sight.
+   */
+  under?: readonly string[];
 }
 
 const segments = (rel: string) => rel.split("/");
 
 /**
- * A path component as the file system compares it, for matching the protected list (#164, #180):
- * pathKey() on one name, the one place names are folded (see real-path.ts).
+ * The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the
+ * file system compares them: this host's for an edit (the default), every OS's at once for a name
+ * in a git tree that lands (`fold` "any", #308). `outside`: the path is in no checkout and no place of
+ * the project, so the project's own files matched by name (ROADMAP.md, orchid.config.json: the
+ * `partial` rules) are not it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
+ * `partialAt` "top": those are the checkout's own only at its top (round 16).
  */
-export const foldName = (name: string): string => pathKey(name);
-
-const foldPath = (rel: string) => pathKey(rel);
-
-/** The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the file system compares them. */
-function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean): Protected | undefined {
-  const folded = foldPath(rel);
-  return PROTECTED.find((p) => p.match(folded, kind, mainCheckout));
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, outside = false, partialAt: "top" | "any" = "any", fold: Fold = "host"): Protected | undefined {
+  const key = (name: string) => pathKey(name, fold);
+  const folded = key(rel);
+  return PROTECTED.find((p) => !(outside && p.partial) && !(partialAt === "top" && p.partial && folded.includes("/")) && p.match(folded, kind, mainCheckout, key));
 }
 
 /** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
-const isTop = (rel: string, name: string) => foldPath(rel) === foldName(name);
+const isTop = (rel: string, name: string, fold: Fold = "host") => pathKey(rel, fold) === pathKey(name, fold);
 
 export const PROTECTED: readonly Protected[] = [
-  { match: (rel) => segments(rel).includes(".git"), why: () => "Agents do not edit .git." },
+  // `.git ` and `.git.` too (PR #283 review): Windows opens them as `.git`, and elsewhere they are a
+  // repository a `.git` file can name (`gitdir: ../.git `) whose config would then be the agent's.
+  { match: (rel) => segments(rel).some((s) => /^\.git[. ]*$/.test(s)), why: () => "Agents do not edit .git.", under: ["config"] },
   // Git's own config can name programs git runs (aliases with !, pagers, hooks).
-  { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it." },
-  { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.` },
+  { match: (rel) => /(^|\/)\.gitconfig$|(^|\/)\.config\/git\//.test(rel), why: () => "Git's config can run programs; only the owner changes it.", under: ["config", "git/config"] },
+  { match: (rel) => SETTINGS.test(rel), why: (rel) => `${rel} holds Claude Code's permissions; only the owner changes it.`, under: ["settings.json"] },
   // The ledger and the supervisor's lock are written only through Orchid, by every agent.
-  { match: (rel) => /^\.orchid\/(orchid\.db.*|supervisor\.json)$/.test(rel), why: () => "Orchid's ledger and lock change only through `orchid` commands." },
+  { match: (rel) => /^\.orchid\/(orchid\.db.*|supervisor\.json)$/.test(rel), why: () => "Orchid's ledger and lock change only through `orchid` commands.", under: ["orchid.db"] },
   // The rest of the daemon's state (backup.git, run/, staging/, mirrors ...), by every agent.
   {
     match: (rel) => segments(rel)[0] === ".orchid" && !AGENT_STATE.some((p) => rel.startsWith(p)),
@@ -159,12 +275,12 @@ export const PROTECTED: readonly Protected[] = [
   },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
-    match: (rel) => path.posix.basename(rel) === foldName("orchid.config.json"),
+    match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("orchid.config.json"),
     why: () =>
       `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget) and the models it runs on (model, models) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
-  { match: (rel) => path.posix.basename(rel) === foldName("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+  { match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
 ];
 
 /**
@@ -180,13 +296,21 @@ function deviceProblem(file: string): string | undefined {
     : undefined;
 }
 
-/** A path relative to the main checkout or the worktree, or as written when it is in neither. */
-function relativeTo(file: string, root: string, worktree?: string): { rel: string; mainCheckout: boolean } {
+/**
+ * A path relative to the main checkout or the worktree; else relative to another place of the project
+ * (a stream's worktree or clone, src/authority/places.ts); else as written, `outside` all of them.
+ * The places are asked only for a path in neither tree.
+ */
+function relativeTo(file: string, root: string, worktree?: string): { rel: string; mainCheckout: boolean; outside?: boolean } {
   const inTree = worktree ? inside(worktree, file) : undefined;
   if (inTree !== undefined) return { rel: inTree, mainCheckout: false };
   const inRoot = inside(root, file);
   if (inRoot !== undefined) return { rel: inRoot, mainCheckout: true };
-  return { rel: file.split(path.sep).join("/"), mainCheckout: false };
+  for (const place of projectPlaces(root)) {
+    const rel = inside(place, file);
+    if (rel !== undefined) return { rel, mainCheckout: false };
+  }
+  return { rel: file.split(path.sep).join("/"), mainCheckout: false, outside: true };
 }
 
 /**
@@ -195,8 +319,8 @@ function relativeTo(file: string, root: string, worktree?: string): { rel: strin
  * whole here. `file` is absolute, or relative when Orchid cannot tell where the command runs: it
  * is then judged by its name.
  */
-export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
-  return refuseUnresolvable(() => shellWriteProblemIn(file, scope));
+export function shellWriteProblem(file: string, scope: { kind: AgentKind; root: string; worktree?: string }, relative: "unplaced" | "checkout" = "unplaced"): string | undefined {
+  return refuseUnresolvable(() => shellWriteProblemIn(file, scope, relative));
 }
 
 /** `judge()`, with a path that cannot be resolved (a symlink loop) refused rather than judged as written. */
@@ -209,13 +333,49 @@ function refuseUnresolvable(judge: () => string | undefined): string | undefined
   }
 }
 
-function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }): string | undefined {
+function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: string; worktree?: string }, relative: "unplaced" | "checkout"): string | undefined {
   const device = deviceProblem(file);
   if (device) return device;
-  const { rel, mainCheckout } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false };
-  const hit = protectedHit(rel, scope.kind, mainCheckout);
+  const placed = path.isAbsolute(file) || relative === "checkout";
+  const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
+  // The checkout's own ROADMAP.md and orchid.config.json are at its top (round 16), as editProblem and
+  // protectedChange read them: docs/ROADMAP.md is the project's own file. A path Orchid can't place
+  // (relative to an unknown folder) may be the top one.
+  const hit = protectedHit(rel, scope.kind, mainCheckout, outside, placed ? "top" : "any");
   return hit ? hit.why(rel) : undefined;
 }
+
+/**
+ * The rule a branch's change to `rel` falls under as seen from the main checkout once merged: the
+ * one rule protectedChange() applies. A git tree is checked out on Windows and macOS too, so its
+ * names are folded as every OS folds them, whatever OS Orchid runs on (#308): on Linux
+ * `roadmap.md` and `.claude/settings.json.` are files of their own, but not where the owner checks out.
+ */
+const landingHit = (rel: string) => protectedHit(rel, "orchestrator", true, false, "any", "any");
+
+/**
+ * A protected path that could lie under `rel`, as the landing rule folds names, or undefined: the
+ * path that a symlink or a submodule link at `rel` would make whatever its target holds
+ * (`.claude` -> `.claude/settings.json`). The name `rel` itself must be what makes it protected,
+ * so a link at `docs/x` puts nothing out of sight: what it points to is in the tree under its own
+ * name, and judged there. Shared by every check of a link at a folder (#326).
+ */
+export function protectedUnder(rel: string): string | undefined {
+  for (const rule of PROTECTED) {
+    for (const name of rule.under ?? []) {
+      // Met by the rule that names it, so the example is that rule's own file.
+      const below = `${rel}/${name}`;
+      if (protectedHit(below, "orchestrator", true, false, "any", "any") === rule) return below;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether a branch's change to `rel` can need the owner before it lands, by its path alone: the
+ * paths protectedChange() may hold, so a reader of what a branch changes reads only these (#308).
+ */
+export const isProtectedPath = (rel: string): boolean => landingHit(rel) !== undefined;
 
 /**
  * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
@@ -224,19 +384,63 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
  * `before`/`after` are the file's text on the base and the branch (undefined: absent).
  */
 export function protectedChange(rel: string, before: string | undefined, after: string | undefined): string | undefined {
-  const hit = protectedHit(rel, "orchestrator", true);
+  const hit = landingHit(rel);
   if (!hit) return undefined;
+  // Another spelling of the owner's file (ORCHID.CONFIG.JSON, ROADMAP.md.) is a file of its own
+  // here, so its own before and after say nothing: on Windows or macOS it replaces the owner's.
+  for (const name of ["orchid.config.json", "ROADMAP.md"]) {
+    if (rel !== name && isTop(rel, name, "any")) return `${rel} is ${name} on Windows and macOS, so it would replace the owner's ${name} there.`;
+  }
   if (hit.partial === "config") {
-    if (!isTop(rel, "orchid.config.json")) return undefined;
+    if (!isTop(rel, "orchid.config.json", "any")) return undefined;
     const a = ownerKeys(before ?? "{}");
     const b = ownerKeys(after ?? "{}");
     return a !== undefined && a === b ? undefined : hit.why(rel);
   }
   if (hit.partial === "purpose") {
-    if (!isTop(rel, "ROADMAP.md")) return undefined;
+    if (!isTop(rel, "ROADMAP.md", "any")) return undefined;
     return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
   }
   return hit.why(rel);
+}
+
+/**
+ * What of the file an edit names is protected, for checking the file after the edit lands
+ * (after-edit.ts): the whole file, or for the checkout's orchid.config.json and ROADMAP.md the part
+ * that is the owner's, read from a text (undefined: the file is absent). Undefined when the file is
+ * not on the protected list for this agent, or Orchid cannot tell where it is. The same reading of the
+ * path as editProblem, so the two never disagree on which file is meant.
+ */
+export interface GuardedFile {
+  /** The file, absolute. */
+  file: string;
+  /** Relative to `checkout`, with `/`. */
+  rel: string;
+  /** The checkout it is in: the main one or the worktree. */
+  checkout: string;
+  kind: "whole" | "config" | "purpose";
+  part: (text: string | undefined) => string | undefined;
+}
+
+export function guardedFile(req: EditRequest): GuardedFile | undefined {
+  try {
+    const file = String(req.input.file_path ?? req.input.notebook_path ?? "");
+    if (!file) return undefined;
+    const abs = path.resolve(path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file);
+    const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
+    const rel = inTree ?? inside(req.root, abs);
+    if (rel === undefined) return undefined;
+    const checkout = inTree !== undefined ? req.worktree! : req.root;
+    const hit = protectedHit(rel, req.kind, inTree === undefined);
+    if (!hit) return undefined;
+    if (hit.partial === "config" && isTop(rel, "orchid.config.json")) return { file: real(abs), rel, checkout, kind: "config", part: (t) => ownerKeys(t ?? "{}") };
+    if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) return { file: real(abs), rel, checkout, kind: "purpose", part: (t) => purposeOf(t ?? "") };
+    if (hit.partial) return undefined;
+    return { file: real(abs), rel, checkout, kind: "whole", part: (t) => t };
+  } catch (e) {
+    if (e instanceof UnresolvablePath) return undefined;
+    throw e;
+  }
 }
 
 /** Why an agent may not make this edit, or undefined when it may. */
@@ -258,16 +462,19 @@ function editProblemIn(req: EditRequest): string | undefined {
   const hit = protectedHit(rel, req.kind, mainCheckout);
   if (!hit) return undefined;
   if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
-    if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. Ask with `orchid question ask`.";
+    if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. If your work needs a change, ask with `orchid question ask`.";
+    // Every reading of the edit (readingsOf) must keep the owner's keys.
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
-    const after = contentAfter(req.tool, req.input, current);
-    if (after === undefined || ownerKeys(after) === undefined || ownerKeys(after) !== ownerKeys(current)) return hit.why(rel);
+    const readings = readingsOf(req.tool, req.input, current);
+    if (typeof readings === "string") return cannotTell[readings](rel);
+    if (readings.some((r) => ownerKeys(r.after) === undefined || ownerKeys(r.after) !== ownerKeys(r.before))) return hit.why(rel);
     return undefined;
   }
   if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
     const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
-    const after = contentAfter(req.tool, req.input, current);
-    if (after === undefined || purposeOf(after) !== purposeOf(current)) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";
+    const readings = readingsOf(req.tool, req.input, current);
+    if (typeof readings === "string") return cannotTell[readings](rel);
+    if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before))) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";
     return undefined;
   }
   // A config or roadmap deeper in the tree is the project's own file, not Orchid's.

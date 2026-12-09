@@ -288,11 +288,11 @@ describe("PreCompact hook", () => {
     const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     ledger.startSession("s1", "startup");
     ledger.close();
-    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
+    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/Keep the summary short/);
     // The supervisor counts compactions itself; PostCompact must not add to it.
-    await hook(repo, "post-compact", { session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
+    await hook(repo, "post-compact", { session_id: "s1" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     const after = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(after.getSession("s1")!.compactions).toBe(0);
     after.close();
@@ -304,10 +304,10 @@ describe("PreCompact hook", () => {
     ledger.startSession("s1", "startup");
     ledger.recordCompaction("s1");
     ledger.close();
-    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_SUPERVISED: "1" });
+    const r = await hook(repo, "pre-compact", { trigger: "auto", session_id: "s1" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/supervisor will checkpoint and clear/);
-    const manual = await hook(repo, "pre-compact", { trigger: "manual" }, { ORCHID_SUPERVISED: "1" });
+    const manual = await hook(repo, "pre-compact", { trigger: "manual" }, { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" });
     expect(manual.code).toBe(0);
   });
 
@@ -387,10 +387,53 @@ describe("hook binary", () => {
     const r = spawnSync(node, args, {
       cwd: repo,
       input: JSON.stringify({ trigger: "auto", session_id: "s1", cwd: repo }),
-      env: { ...process.env, ORCHID_SUPERVISED: "1" },
+      env: { ...process.env, ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" },
       encoding: "utf8",
     });
     expect(r.status).toBe(2);
     expect(r.stderr).toMatch(/compaction blocked/);
+  });
+});
+
+describe("hooks in a worker's own session (#106)", () => {
+  it("under the supervisor, refuse tagged and worker spawns from the orchestrator, every spawn from a worker, and claim no row", async () => {
+    const repo = tempRepo();
+    const id = (await orchid(repo, ["agent", "register", "--role", "worker", "--task", "T1"])).out;
+    const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SUPERVISED: "1" };
+    for (const tool_input of [{ prompt: `[orchid:${id}] go` }, { subagent_type: "general-purpose", prompt: `[orchid:${id}] go` }, { subagent_type: "orchid:implementer", prompt: "go" }, { subagent_type: "Explore", prompt: `[orchid:${id}] go` }]) {
+      const r = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input }, orch);
+      expect(decision(r.out)).toBe("deny");
+      expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toMatch(/sessions of their own/);
+    }
+    expect(decision((await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "find the parser" } }, orch)).out)).toBeUndefined();
+    const worker = { ORCHID_ROLE: "worker", ORCHID_SUPERVISED: "1" };
+    const w = await hook(repo, "pre-tool-use", { session_id: "w-s", tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "x" } }, worker);
+    expect(JSON.parse(w.out).hookSpecificOutput.permissionDecisionReason).toMatch(/Workers do not start subagents/);
+    // A subagent that starts anyway runs nobody's row.
+    await hook(repo, "subagent-start", { agent_id: "sub-x", agent_type: "orchid:implementer" }, orch);
+    expect(JSON.parse((await orchid(repo, ["agent", "show", id])).out)).toMatchObject({ status: "queued", session_id: null });
+  });
+
+  it("know the worker by its session: its heartbeat and its compactions count", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["init"]);
+    const ledger = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    try {
+      ledger.registerAgent({ id: "w1", role: "worker", session_id: "w1-session", status: "running" });
+    } finally {
+      ledger.close();
+    }
+    const env = { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "w1-session", ORCHID_AGENT_ID: "w1", ORCHID_SUPERVISED: "1" };
+    await hook(repo, "pre-tool-use", { session_id: "w1-session", tool_name: "Read", tool_input: { file_path: path.join(repo, "README.md"), offset: 1 } }, env);
+    await hook(repo, "pre-compact", { session_id: "w1-session", trigger: "auto" }, env);
+    // The orchestrator's session is no worker's.
+    await hook(repo, "pre-tool-use", { session_id: "w1-session", tool_name: "Read", tool_input: { file_path: path.join(repo, "README.md"), offset: 1 } }, { ...env, ORCHID_ROLE: "orchestrator" });
+    const after = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    try {
+      expect(after.getSetting("heartbeat:w1")).toBeDefined();
+      expect(after.getSetting("compactions:w1")).toBe("1");
+    } finally {
+      after.close();
+    }
   });
 });

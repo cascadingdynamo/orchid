@@ -1,8 +1,14 @@
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { orchidUserDir } from "./user-paths.js";
+import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
+import { orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
+import { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
+import { SetupProblem } from "./setup-problem.js";
+
+/** The one writer and reader of Orchid's private files: src/setup/private-file.ts. */
+export { makePrivateFolder, readPrivateFile, writePrivateFile, type CommandResult, type PrivateFileOptions, type PrivateRead } from "./private-file.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Orchid's own secrets file, outside every repository: ~/.config/orchid/.env (XDG_CONFIG_HOME,
@@ -30,13 +36,38 @@ export const ENV_KEYS = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID"
 /** Orchid's user-level folder: defined in src/setup/user-paths.ts, which the deny side uses too. */
 export { orchidUserDir };
 
-export function orchidEnvFile(env: NodeJS.ProcessEnv = process.env): string {
-  return env.ORCHID_ENV_FILE || path.join(orchidUserDir(env), ".env");
+/** The secrets file: defined in src/setup/user-paths.ts, which the deny side uses too. */
+export { orchidEnvFile };
+
+/**
+ * Record the private folder this Orchid uses, for the owner's commands to use too
+ * (ownerUserDir in src/setup/user-paths.ts). `orchid supervise` calls it before it starts anything.
+ * The folder is made, private, first: the record is trusted only when it is (readRunningRecord).
+ * With it go this process's pid and start token, so a record a dead Orchid left is ignored.
+ */
+export function recordRunningUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir(), probe: Pick<ProcessProbe, "startToken"> = osProcessProbe): void {
+  const dir = orchidUserDir(env, platform, home);
+  makePrivateFolder(dir, platform);
+  const record: RunningRecord = { dir, pid: process.pid, token: probe.startToken(process.pid) ?? null };
+  writePrivateFile(runningUserDirRecord(home), `${JSON.stringify(record)}\n`, { platform, again: "start Orchid again" });
+}
+
+/** Remove the record on a clean stop, when this process wrote it: another Orchid's stays. */
+export function clearRunningUserDir(home: string = os.homedir()): void {
+  const file = runningUserDirRecord(home);
+  try {
+    const read = readPrivateFile(file);
+    if (read.state !== "ok") return;
+    const rec = JSON.parse(read.text) as Partial<RunningRecord>;
+    if (rec.pid === process.pid) rmSync(file, { force: true });
+  } catch {
+    // No record, or not one we wrote.
+  }
 }
 
 export function parseEnv(text: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(LINE_BREAK)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
     if (!m || line.trim().startsWith("#")) continue;
     let v = m[2]!;
@@ -46,12 +77,49 @@ export function parseEnv(text: string): Record<string, string> {
   return out;
 }
 
+/**
+ * The secrets file's variables, or none when it is not there. Read through the one reader
+ * (readPrivateFile): never through a link, never waiting on a named pipe. Something there that is
+ * not a regular file is an error that says what to do, never read as "no secrets".
+ */
 export function readEnvFile(file: string): Record<string, string> {
-  return existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {};
+  const read = readPrivateFile(file);
+  if (read.state === "none") return {};
+  if (read.state === "bad") throw new SetupProblem(`${read.reason}. Orchid reads its secrets only from a regular file of yours. Move it out of the way, then run \`orchid setup\` to save them again.`);
+  // Never a torn mix of two bodies: this read fails, and the next one (the next forge call, the next start) reads it again.
+  if (read.state === "changing") throw new Error(`${read.reason}; Orchid did not use it. Try again in a moment.`);
+  return parseEnv(read.text);
+}
+
+/**
+ * How the writer treats the secrets file's folder (#303 review, N3): Orchid's own folders
+ * (orchidPrivateDirs) are made 0700; any other folder that is there is left as it is, since it may
+ * be the owner's (an extraWrite folder, a folder of notes), and one that is not there is made, private.
+ */
+function secretsFolder(file: string, env: NodeJS.ProcessEnv, home: string): "private" | "as-is" {
+  const dir = path.dirname(path.resolve(file));
+  return orchidPrivateDirs(env, home).some((d) => path.resolve(d) === dir) ? "private" : "as-is";
+}
+
+/**
+ * Make the secrets file, empty, when it is not there (#303 review, B3): `orchid supervise` calls it
+ * before every session and every command (prepareSandbox and the per-command refresh in
+ * src/supervisor/). On Linux the sandbox hides a single file by mounting /dev/null over it when it
+ * starts, and for a read-deny path that is not there it mounts nothing: a file first saved there
+ * later is readable in every sandbox already running (#328 has the wider class). A file that is
+ * there when the sandbox starts is masked, and Orchid rewrites it in place, so it stays hidden. The file's folder is
+ * made only when it is Orchid's (secretsFolderIsOrchids, with the project's `places`); otherwise
+ * the file is left for `orchid setup` and the doctor says why. Returns whether the file is there now.
+ */
+export function prepareSecretsFile(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir(), places: string[] = []): boolean {
+  const file = orchidEnvFile(env, process.platform, home);
+  if (!existsSync(path.dirname(file)) && !secretsFolderIsOrchids(file, env, home, places)) return false;
+  writePrivateFile(file, "", { folder: secretsFolder(file, env, home), ifAbsent: true, again: "start Orchid again" });
+  return true;
 }
 
 /** Merge values into the file (empty values remove a key), readable only by you. */
-export function writeEnvFile(file: string, values: Record<string, string | undefined>): void {
+export function writeEnvFile(file: string, values: Record<string, string | undefined>, env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): void {
   const merged: Record<string, string | undefined> = { ...readEnvFile(file), ...values };
   const body = [
     "# Orchid's secrets. Written by `orchid setup`; never commit or paste this file.",
@@ -60,96 +128,7 @@ export function writeEnvFile(file: string, values: Record<string, string | undef
       .map(([k, v]) => `${k}=${v}`),
     "",
   ].join("\n");
-  writePrivateFile(file, body);
-}
-
-/** What a program run without a shell left: its exit code and output. */
-export interface CommandResult {
-  status: number | null;
-  stdout: string;
-  stderr: string;
-}
-
-export interface PrivateFileOptions {
-  /** Default process.platform. */
-  platform?: NodeJS.Platform;
-  /** Runs a program without a shell (Windows: whoami, icacls). */
-  run?: (cmd: string, args: string[]) => CommandResult;
-  /** For %USERNAME% when whoami cannot say who you are. */
-  env?: NodeJS.ProcessEnv;
-}
-
-function runFile(cmd: string, args: string[]): CommandResult {
-  try {
-    const stdout = execFileSync(cmd, args, { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    return { status: 0, stdout, stderr: "" };
-  } catch (e) {
-    const err = e as { status?: number | null; stdout?: string; stderr?: string; message?: string };
-    return { status: err.status ?? null, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? err.message ?? "") };
-  }
-}
-
-/** Who you are to Windows' ACLs: your SID from `whoami /user`, else %USERNAME%. */
-function windowsUser(o: PrivateFileOptions): string {
-  const r = (o.run ?? runFile)("whoami", ["/user", "/fo", "csv", "/nh"]);
-  const sid = r.status === 0 ? /S-1-[0-9-]+/.exec(r.stdout)?.[0] : undefined;
-  if (sid) return `*${sid}`;
-  const name = (o.env ?? process.env).USERNAME;
-  if (name) return name;
-  throw new Error(`Orchid could not tell who you are to make a file private (whoami /user: ${(r.stderr || r.stdout).trim() || `exit ${r.status}`}).`);
-}
-
-/**
- * Windows: make a file, or a folder and what it will hold, readable only by you. icacls removes
- * the inherited entries and grants you alone full control. It stops other accounts, not programs
- * running as you, agents included (docs/guide/authority.md#on-native-windows).
- */
-function restrictToYou(target: string, folder: boolean, user: string, o: PrivateFileOptions): void {
-  const r = (o.run ?? runFile)("icacls", [target, "/inheritance:r", "/grant:r", `${user}:${folder ? "(OI)(CI)F" : "F"}`]);
-  if (r.status !== 0) throw new Error(`icacls could not make ${target} private to you (exit ${r.status}): ${(r.stderr || r.stdout).trim()}`);
-}
-
-/** The folder must be a real folder of yours, not a link to somewhere else; on Linux and macOS it is made 0700. */
-function checkPrivateFolder(dir: string, platform: NodeJS.Platform): void {
-  const st = lstatSync(dir);
-  if (st.isSymbolicLink()) throw new Error(`${dir} is a symlink; Orchid writes private files only into a real folder. Replace it with a folder.`);
-  if (!st.isDirectory()) throw new Error(`${dir} is not a folder.`);
-  if (platform === "win32") return;
-  if (process.getuid && st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user; Orchid writes private files only into a folder of yours.`);
-  chmodSync(dir, 0o700);
-}
-
-/**
- * Write a file only you can read, replaced whole: written under a random name opened exclusively
- * (so a link planted beside it is never followed), made private, then renamed over the file (a
- * link at the file itself is replaced, not written through). The folder must be a real folder of
- * yours. On Linux and macOS the file is 0600 and the folder 0700, even a folder that was there.
- * On Windows icacls restricts the file, and the folder when this makes it, to you; a failure
- * there is an error, never ignored. The secrets file and the dashboard's one-time link
- * (src/dashboard-link.ts) are written this way.
- */
-export function writePrivateFile(file: string, body: string, o: PrivateFileOptions = {}): void {
-  const platform = o.platform ?? process.platform;
-  const dir = path.dirname(file);
-  const made = mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined;
-  checkPrivateFolder(dir, platform);
-  const user = platform === "win32" ? windowsUser(o) : "";
-  if (made && platform === "win32") restrictToYou(dir, true, user, o);
-  const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(12).toString("hex")}.tmp`);
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    try {
-      writeSync(fd, body);
-    } finally {
-      closeSync(fd);
-    }
-    if (platform === "win32") restrictToYou(tmp, false, user, o);
-    else chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
+  writePrivateFile(file, body, { folder: secretsFolder(file, env, home) });
 }
 
 /** The environment with Orchid's file filling what is unset. The process environment wins. */

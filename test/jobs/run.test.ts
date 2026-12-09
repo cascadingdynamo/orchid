@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { joinCommand, runJob } from "../../src/jobs/run.js";
-import { unwrappedKind } from "../../src/jobs/kinds.js";
+import { hasShellControl, shellParts, unwrappedKind } from "../../src/jobs/kinds.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 
 import { git, selfChecked, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
@@ -94,6 +94,18 @@ describe("orchid run", () => {
     ledger.close();
   });
 
+  it("skips the queue on CI only: CI is true or 1, or GitHub Actions runs it; a leftover CI=false or CI=0 waits (#402)", async () => {
+    const t = setup();
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ jobKinds: { slow: { pool: "heavy", patterns: [], maxWaitMinutes: 0.001 } } }));
+    git(t.repo, "add", ".");
+    git(t.repo, "commit", "-q", "-m", "config");
+    const holder = t.jobs.enqueue({ pool: "heavy", slots: 1, kind: "build", project: "/other", command: "make", cwd: "/other" });
+    expect(t.jobs.tryAcquire(holder)).toBe(true);
+    const exitWith = async (env: NodeJS.ProcessEnv) => (await orchid(t.repo, t.jobs, env, "run", "slow", "--", "true")).code;
+    for (const env of [{ CI: "false" }, { CI: "0" }, { CI: "" }, { CI: "no" }]) expect(await exitWith(env), JSON.stringify(env)).toBe(75);
+    for (const env of [{ CI: "true" }, { CI: "TRUE" }, { CI: "1" }, { GITHUB_ACTIONS: "true" }, { CI: "false", GITHUB_ACTIONS: "true" }]) expect(await exitWith(env), JSON.stringify(env)).toBe(0);
+  });
+
   it("lists holders and waiters with --queue, and refuses an unknown kind", async () => {
     const t = setup();
     t.jobs.tryAcquire(t.jobs.enqueue({ pool: "test", slots: 1, kind: "test", project: "/p", command: "npm test", cwd: "/p", task_id: "T9" }));
@@ -158,6 +170,33 @@ describe("unwrapped test commands", () => {
     expect(unwrappedKind('echo "a && npm test"', config)).toBeUndefined();
     expect(unwrappedKind("orchid run test -- npm test", config)).toBeUndefined();
   });
+
+  it("split at unquoted operators only, by one shared reading of the shell line (#250)", () => {
+    expect(shellParts("a && b || c; d | e & f\ng")).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(shellParts("npm test -- --grep 'a|b' \"c && d\" e\\;f")).toHaveLength(1);
+    for (const t of [" || true", " && true", "; true", " | cat", " &", "\ntrue", " (x)", " `x`", ' "$(x)"', " &> out.log", " |& cat"]) expect(hasShellControl(t), t).toBe(true);
+    for (const t of [" -- --grep 'a|b'", ' -- "x && y"', " -- 'a (b)'", " -- a\\;b", " 2>&1", " >&2", " >| out.log"]) expect(hasShellControl(t), t).toBe(false);
+  });
+
+  it("an ANSI-C quote or a quote inside a comment hides no operator (#250)", () => {
+    // bash reads `$'\''` as one quoted quote, so `|| true` is unquoted; any `$'` counts as control.
+    for (const t of [" $'\\'' || true #'", " $'a'", " #'\ntrue #'", " # a\ntrue"]) expect(hasShellControl(t), t).toBe(true);
+    // An unquoted comment counts as control: whether the shell reads a `#` as one turns on escapes,
+    // blanks and expansions (`x\\ #; evil`, `${x:-a #}; evil` run `evil`), so it is never trusted.
+    for (const t of [" # comment", " # a && b", " -- 'a #b' # c | d", " x\\ #; evil", " x\r#; evil", " ${x:-a #}; evil", " ${x}"]) expect(hasShellControl(t), t).toBe(true);
+    for (const t of [" -- 'a #b'", " -- a#b", " -- \\#x"]) expect(hasShellControl(t), t).toBe(false);
+    expect(shellParts("npm test # a; b")).toEqual(["npm test"]);
+    expect(shellParts("npm test -- $'a;b' && make")).toEqual(["npm test -- $'a b'", "make"]);
+    expect(shellParts("echo a#b; c")).toEqual(["echo a#b", "c"]);
+  });
+
+  it("finds a command the shell runs even where the line reads as a comment (#250)", () => {
+    // The shell does not read these `#` as a comment, so `npm test` runs.
+    for (const c of ["echo x\\ #; npm test", "echo x\r#; npm test", "echo ${x:-a #}; npm test", "echo '' #'; npm test"]) expect(unwrappedKind(c, config), JSON.stringify(c)).toBe("test");
+    // And a real comment ends at its line's end, whatever quotes it holds.
+    expect(unwrappedKind("ls #'\nnpm test #'", config)).toBe("test");
+    expect(unwrappedKind("git log # a note", config)).toBeUndefined();
+  });
 });
 
 describe("orchid run and memory (#150)", () => {
@@ -179,7 +218,7 @@ describe("orchid run and memory (#150)", () => {
     const r = await runJob({
       kind: "test", command: `node -e "setTimeout(() => {}, 300)"`, cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"),
       config: DEFAULT_CONFIG, ledger, queue: jobs, env: { PATH: process.env.PATH }, echo: false, log: () => {}, sampleMs: 20,
-      git: () => ({ branch: "main", commit: "abc", clean: true }),
+      git: () => ({ ok: true, out: { branch: "main", commit: "abc", clean: true } }),
     });
     expect(r.exitCode).toBe(0);
     expect(jobs.peakMb("test")).toBe(1800);
@@ -200,7 +239,7 @@ describe("orchid run and memory (#150)", () => {
     const run = runJob({
       kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"), task_id: "T7",
       config: DEFAULT_CONFIG, ledger: testLedger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
-      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
+      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ ok: true, out: { branch: "main", commit: "abc", clean: true } }),
     });
     await new Promise((r) => setTimeout(r, 100));
     expect(lines.filter((l) => l.includes("waiting for 1.8 GB free"))).toHaveLength(1);
@@ -227,7 +266,7 @@ describe("orchid run and memory (#150)", () => {
     const r = await runJob({
       kind: "test", command: "true", cwd: repo, project: repo, logDir: path.join(tempDir(), "runs"),
       config, ledger: testLedger(path.join(repo, ".orchid", "orchid.db")), queue: jobs, env: { PATH: process.env.PATH },
-      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ branch: "main", commit: "abc", clean: true }),
+      echo: false, log: (l) => lines.push(l), pollMs: 10, git: () => ({ ok: true, out: { branch: "main", commit: "abc", clean: true } }),
     });
     expect(r.exitCode).toBe(75);
     expect(lines.at(-1)).toMatch(/no memory for a test run after 0\.001 minutes: needed 1\.8 GB free; giving up \(exit 75\)/);

@@ -1,18 +1,20 @@
 import { execGit } from "../git/daemon-git.js";
-import { actor as callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
-import { withOrchidEnv } from "../setup/env.js";
+import { lastLoaded } from "../skills/last-loaded.js";
+import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
 import { runWizard } from "../setup/wizard.js";
-import { orchidRoot, realShell } from "../update/update.js";
+import { orchidRoot, realShell, shellGit } from "../update/update.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 import { loadConfig } from "../config.js";
 import { askIntent, foundInRepo } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
+import { fromGit } from "../git/reported-path.js";
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk = (question, options) => new Promise((resolve) => {
     let muted = false;
@@ -46,7 +48,7 @@ function askOwnerIntent(root, deps, input) {
             return undefined;
         const what = r.asked.map((q) => INTENT_ASKED[q.agent_id.slice("intent:".length)]);
         const list = what.length > 1 ? `${what.slice(0, -1).join(", ")}, and ${what.at(-1)}` : what[0];
-        return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal and task on its own. Nothing is set until you answer.`;
+        return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`;
     }
     finally {
         p.close();
@@ -54,7 +56,7 @@ function askOwnerIntent(root, deps, input) {
 }
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     }
     catch {
         return undefined;
@@ -66,15 +68,18 @@ function gitRoot(cwd) {
  * user.name and user.email the commit is left for the user, with the commands to set them.
  */
 export function initRepository(shell, dir) {
-    const git = (...args) => shell.run("git", args, dir);
-    if (git("--version").code !== 0)
-        return { message: "", error: `git is not installed. ${GIT_INSTALL}` };
+    const git = (...args) => shellGit(shell, args, dir);
+    const version = git("--version");
+    if (!version.ok)
+        return { message: "", error: version.kind === "missing" || version.kind === "error" ? `git is not installed. ${GIT_INSTALL}` : `${version.why}. ${version.fix}` };
     const init = git("init", "-q", "-b", "main");
-    if (init.code !== 0)
-        return { message: "", error: `git init failed: ${(init.stderr || init.stdout).trim()}` };
-    git("add", "-A");
+    if (!init.ok)
+        return { message: "", error: init.why };
+    const added = git("add", "-A");
+    if (!added.ok)
+        return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
     const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
-    if (commit.code !== 0) {
+    if (!commit.ok) {
         return {
             message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
         };
@@ -82,6 +87,29 @@ export function initRepository(shell, dir) {
     return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
 }
 export function registerSetupCommands(program, deps, setExit) {
+    /**
+     * `orchid setup --clear`: remove values from the secrets file. It is rewritten in place
+     * (writeEnvFile), so every running sandbox keeps it hidden; deleting the file instead would leave
+     * the next one Orchid makes readable to sandboxes already running (docs/guide/sandbox.md).
+     */
+    const clearSecrets = (list) => {
+        const names = list.split(",").map((n) => n.trim()).filter(Boolean);
+        const bad = names.find((n) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+        if (bad || !names.length) {
+            deps.err(`${bad ? `"${bad}" is not a variable name` : "No names given"}. Name the values to clear, comma-separated, such as --clear ORCHID_GITHUB_TOKEN.`);
+            setExit(1);
+            return;
+        }
+        const file = orchidEnvFile(deps.env);
+        const saved = readEnvFile(file);
+        const set = names.filter((n) => n in saved);
+        if (set.length)
+            writeEnvFile(file, Object.fromEntries(set.map((n) => [n, undefined])), deps.env);
+        if (set.length)
+            deps.out(`Cleared ${set.join(", ")} in ${file}.`);
+        for (const n of names.filter((n) => !set.includes(n)))
+            deps.out(`${n} was not set in ${file}.`);
+    };
     program
         .command("setup")
         .description("Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.")
@@ -90,7 +118,10 @@ export function registerSetupCommands(program, deps, setExit) {
         .option("--no-discord", "skip Discord (use the terminal)")
         .option("--no-plugin-install", "do not install Orchid's Claude Code plugin with the claude CLI")
         .option("-y, --yes", "take every default without asking")
+        .option("--clear <names>", "only remove these values from Orchid's secrets file, comma-separated (such as ORCHID_GITHUB_TOKEN); the file is rewritten in place, never deleted")
         .action(async (opts) => {
+        if (opts.clear !== undefined)
+            return clearSecrets(opts.clear);
         let root = gitRoot(deps.cwd);
         if (!root) {
             const shell = deps.shell ?? realShell;
@@ -153,7 +184,7 @@ export function registerSetupCommands(program, deps, setExit) {
             return;
         }
         if (opts.apply) {
-            requireOwner(callerOf(deps.env), "adopt.apply");
+            requireOwner(callerOf(deps), "adopt.apply");
             const r = applyAdopt(root);
             if (r.copied.length)
                 deps.out(`Applied: ${r.copied.join(", ")}.`);
@@ -189,7 +220,16 @@ export function registerSetupCommands(program, deps, setExit) {
         .description("Check everything Orchid needs on this machine and in this project, with how to fix each problem.")
         .option("--json", "print JSON")
         .action((opts) => {
-        const checks = runDoctor({ root: gitRoot(deps.cwd), env: withOrchidEnv(deps.env), shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin") });
+        // A secrets file Orchid cannot read is one of the doctor's findings, not a crash.
+        let env = deps.env;
+        try {
+            env = withOrchidEnv(deps.env);
+        }
+        catch {
+            // runDoctor reports it (the "Secrets file" check).
+        }
+        const root = gitRoot(deps.cwd);
+        const checks = runDoctor({ root, env, shell: deps.shell ?? realShell, orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"), loaded: root ? lastLoaded(root, deps.env) : undefined });
         deps.out(opts.json ? JSON.stringify(checks, null, 2) : formatChecks(checks));
         if (checks.some((c) => c.level === "fail"))
             setExit(1);

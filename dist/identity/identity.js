@@ -1,8 +1,9 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import { addedLines, blobAt, changes, mergeBase } from "../git/gate-read.js";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
+import { fileLines } from "../text/lines.js";
 export { DEFAULT_IDENTITY, identityConfig } from "./identity-config.js";
 /**
  * Keeping a project's look consistent (Marc: "the identity belongs to the project; Orchid
@@ -139,36 +140,27 @@ export function writePreview(orchidDir, root, catalog, query) {
 }
 // ---------------------------------------------------------------------------------------------
 // The done gate
-function git(cwd, ...args) {
-    try {
-        return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-    }
-    catch {
-        return undefined;
-    }
-}
-function mergeBase(cwd) {
-    for (const b of baseRefs()) {
-        const sha = git(cwd, "merge-base", "HEAD", b)?.trim();
-        if (sha)
-            return sha;
-    }
-    return undefined;
-}
 /** The search note's key, as `orchid reuse justify` writes it (src/reuse/guard.ts). */
 const justifyKey = (rel) => `reuse.justified:${rel}`;
 const TOKEN_FILE = /\.(css|scss|less|sass|pcss)$/i;
 /** What a branch adds to the project's identity, compared with where it left main. */
 export function identityFindings(ledger, config, cwd) {
-    const base = mergeBase(cwd);
     const out = { newFiles: [], newTokens: [], ui: false };
+    const from = mergeBase(cwd, baseRefs());
+    // A base git can't read is not "no main line" (#322): the gate fails closed on the problem.
+    if (!from.ok)
+        return { ...out, problem: from.why };
+    const base = from.out;
     if (!base)
         return out;
-    const status = (git(cwd, "diff", "--name-status", "--no-renames", `${base}..HEAD`) ?? "").split("\n").filter(Boolean);
-    const changed = status.map((l) => {
-        const [s, f] = l.split("\t");
-        return { status: s, file: f };
-    });
+    // Every changed tree entry, by kind: diff-tree, not Orchid's porcelain diff.
+    const changed = [];
+    for (const status of ["A", "M", "D", "T"]) {
+        const listed = changes(cwd, base, "HEAD", status);
+        if (!listed.ok)
+            return { ...out, problem: listed.why };
+        changed.push(...listed.out.map((file) => ({ status, file })));
+    }
     out.ui = changed.some((c) => ownsPath(config.identity.ui, c.file));
     const protectedAreas = config.reuse.protected;
     if (!protectedAreas.length)
@@ -180,9 +172,15 @@ export function identityFindings(ledger, config, cwd) {
             out.newFiles.push(c.file);
         // A new file is covered by its own note (or listed above); tokens count in files that existed.
         if (c.status === "M" && TOKEN_FILE.test(c.file)) {
-            const before = git(cwd, "show", `${base}:${c.file}`) ?? "";
-            const had = new Set([...before.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
-            const added = (git(cwd, "diff", "-U0", `${base}..HEAD`, "--", c.file) ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+            const before = blobAt(cwd, base, c.file, "base");
+            const diff = addedLines(cwd, base, "HEAD", [c.file]);
+            if (!before.ok || !diff.ok) {
+                out.problem ??= (!before.ok ? before : diff.ok ? undefined : diff)?.why ?? `git could not show what this branch changes in ${c.file}`;
+                continue;
+            }
+            const was = before.out.kind === "file" ? before.out.text : "";
+            const had = new Set([...was.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+            const added = (diff.out.get(c.file) ?? []).flatMap((l) => fileLines(l.raw));
             for (const l of added) {
                 for (const m of l.matchAll(/(--[\w-]+)\s*:/g)) {
                     const key = `${c.file}#${m[1]}`;
@@ -208,6 +206,8 @@ export function identityGate(ledger, config, task, cwd, commit, strict) {
     const f = identityFindings(ledger, config, cwd);
     const cmd = config.hookCommand;
     const problems = [];
+    if (f.problem)
+        problems.push(`Orchid can't check ${task.id}'s new assets and tokens: ${f.problem}.`);
     if (f.newFiles.length) {
         problems.push(`New file(s) in shared areas with no search note: ${f.newFiles.join(", ")}. Look first (\`${cmd} catalog --query <words>\`, or \`${cmd} catalog --preview\` for icons and images), then record it: \`${cmd} reuse justify <file> --checked "<names>" --reason "<why none fits>"\`.`);
     }

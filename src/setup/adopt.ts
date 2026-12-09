@@ -1,6 +1,5 @@
 import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
 import { refuseCaseCollisions } from "../archive/case-collision.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -8,13 +7,16 @@ import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
 import { DEFAULT_ATTRIBUTION, syncClaudeAttribution } from "../attribution/attribution.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
+import { oneUrl } from "../git/remote-url.js";
 import type { Issue, Milestone } from "../github/issues.js";
 import { RELEASE_PRESETS } from "../release/config.js";
+import { readFileVersion, versionFiles } from "../release/release.js";
 import { parseVersion, SCHEMES } from "../release/version.js";
 import { foundationSections, hotspots, type Hotspot } from "./hotspots.js";
-import { setupFromLockfile } from "./lockfile.js";
+import { lockfileConflict, lockfileIn, lockfileList, setupFromLockfile } from "./lockfile.js";
 import { PRINCIPLES, PRINCIPLES_FILE } from "./principles.js";
 import { detectTemplate } from "./wizard.js";
+import { GIT_OUTPUT, PARAGRAPH_BREAK, readText } from "../text/lines.js";
 
 /**
  * `orchid adopt`: Orchid on a project that already exists, without the hand-written conversion
@@ -46,14 +48,25 @@ export interface ProjectSurvey {
   /** Spots where the signals together justify a foundation task, ranked by how much they block future work. */
   hotspots: Hotspot[];
   worktreeSetup?: string[];
+  /** Lockfiles that install differently (package-lock.json beside yarn.lock); the first one wins. */
+  lockfileConflict?: string[];
 }
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", ".orchid", "coverage", ".next", ".turbo", "vendor", "target", ".venv", "venv", "__pycache__"]);
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|rb|cs|cpp|c|h|vue|svelte|php|dart|lua|ex|exs|scala)$/;
 
+/** The origin's URL as git prints it, one line and judged (git/remote-url.ts); none when git has none or the judge refuses it. */
+function originUrl(root: string): string | undefined {
+  try {
+    return oneUrl(execGit(["-C", root, "remote", "get-url", "origin"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function git(root: string, ...args: string[]): string | undefined {
   try {
-    return execGit(["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }
@@ -92,12 +105,45 @@ const subdirs = (dir: string) => {
 
 export { parseRemote };
 
+/** A Python file in tests/ (test_x.py, conftest.py): a tests/ folder alone says nothing about the language. */
+function pythonTests(dir: string, depth = 0): boolean {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return false;
+  }
+  return names.some((n) => n.endsWith(".py")) || (depth < 3 && subdirs(dir).some((d) => pythonTests(path.join(dir, d), depth + 1)));
+}
+
+/**
+ * The test command the project's own files support, or undefined: "none found" beats a wrong
+ * guess, which PLAN.md would tell the owner to run and release checks would hold releases on (#250).
+ * A package's test script runs with the package manager its lockfile names.
+ */
+function testCommandFor(root: string): string | undefined {
+  const pkg = path.join(root, "package.json");
+  if (existsSync(pkg)) {
+    try {
+      const j = JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, string> };
+      if (j.scripts?.test && !/no test specified/.test(j.scripts.test)) return lockfileIn(root)?.testScript ?? "npm test";
+    } catch {
+      // Not valid JSON: leave it.
+    }
+    return undefined;
+  }
+  if (["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"].some((f) => existsSync(path.join(root, f))) || pythonTests(path.join(root, "tests"))) return "pytest";
+  if (existsSync(path.join(root, "Cargo.toml"))) return "cargo test";
+  if (existsSync(path.join(root, "go.mod"))) return "go test ./...";
+  return undefined;
+}
+
 export function surveyProject(root: string, extra: { milestones?: Milestone[]; issues?: Issue[] } = {}): ProjectSurvey {
   const readme = ["README.md", "README", "readme.md"].map((f) => path.join(root, f)).find(existsSync);
-  const text = readme ? readFileSync(readme, "utf8") : "";
+  const text = readme ? readText(readme) : "";
   const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
   const description = text
-    .split(/\n\s*\n/)
+    .split(PARAGRAPH_BREAK)
     .map((p) => p.trim())
     .find((p) => p && !p.startsWith("#") && !p.startsWith("[!") && !p.startsWith("<") && !p.startsWith("```"))
     ?.replace(/\s+/g, " ")
@@ -133,30 +179,16 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
   };
   if (existsSync(docsDir)) walkDocs(docsDir, "docs/", 0);
 
-  let testCommand: string | undefined;
-  let fileVersion: string | undefined;
-  const pkg = path.join(root, "package.json");
-  if (existsSync(pkg)) {
-    try {
-      const j = JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, string>; version?: string };
-      if (j.scripts?.test && !/no test specified/.test(j.scripts.test)) testCommand = "npm test";
-      fileVersion = j.version;
-    } catch {
-      // Not valid JSON: leave it.
-    }
-  } else if (["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"].some((f) => existsSync(path.join(root, f))) || existsSync(path.join(root, "tests"))) {
-    testCommand = "pytest";
-    const toml = path.join(root, "pyproject.toml");
-    if (existsSync(toml)) fileVersion = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(toml, "utf8"))?.[1];
-  } else if (existsSync(path.join(root, "Cargo.toml"))) testCommand = "cargo test";
-  else if (existsSync(path.join(root, "go.mod"))) testCommand = "go test ./...";
+  const testCommand = testCommandFor(root);
+  // The version where `orchid release` reads it, so adopt and release agree on what files carry.
+  const fileVersion = versionFiles(root, { files: "auto" }).map((f) => readFileVersion(root, f).version).find(Boolean);
 
   const ci = [
     ...subdirs(path.join(root, ".github")).includes("workflows") ? readdirSync(path.join(root, ".github", "workflows")).map((f) => `.github/workflows/${f}`) : [],
     ...[".gitlab-ci.yml", ".woodpecker.yml", "Jenkinsfile", ".circleci/config.yml"].filter((f) => existsSync(path.join(root, f))),
   ];
-  const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split("\n").filter(Boolean);
-  const remoteUrl = git(root, "remote", "get-url", "origin");
+  const tags = (git(root, "tag", "--list", "--sort=v:refname") ?? "").split(GIT_OUTPUT).filter(Boolean);
+  const remoteUrl = originUrl(root);
   const issues = extra.issues ?? [];
   return {
     name: title ?? path.basename(root),
@@ -174,6 +206,7 @@ export function surveyProject(root: string, extra: { milestones?: Milestone[]; i
     openIssues: extra.issues ? issues.filter((i) => i.state === "open").length : undefined,
     hotspots: hotspots(root),
     worktreeSetup: setupFromLockfile(root),
+    lockfileConflict: lockfileConflict(root),
   };
 }
 
@@ -279,7 +312,7 @@ then run \`orchid adopt --apply\`. Nothing is copied over a file you already hav
 ## Drafts
 
 - **orchid.config.json**: warn mode (gates log and warn, nothing is refused), ${ADOPT_STREAMS} streams${s.remote && kindOfHost(s.remote.host) ? `, the issue sync with ${s.remote.host} on dry run (preview it with \`orchid issues sync\`, then set github.dryRun to false)` : s.remote ? `. Orchid can't tell what ${s.remote.host} runs: add "forge": {"kind": "gitlab"} (or github, gitea) to turn on issues and releases there` : ""}.
-- **Stream setup**: ${s.worktreeSetup?.length ? `each new stream worktree runs \`${s.worktreeSetup.join("`, then `")}\` once, from your lockfile, before its first build or test` : "no lockfile found, so new stream worktrees run no install; add `worktreeSetup` (such as [\"npm ci\"]) if they need one"}.
+- **Stream setup**: ${s.worktreeSetup?.length ? `each new stream worktree runs \`${s.worktreeSetup.join("`, then `")}\` once, from your lockfile, before its first build or test` : "no lockfile found, so new stream worktrees run no install; add `worktreeSetup` (such as [\"npm ci\"]) if they need one"}.${s.lockfileConflict ? ` **Two lockfiles:** ${lockfileList(s.lockfileConflict)} install differently, and Orchid picked the first. Delete the one you don't use, or set \`worktreeSetup\` yourself.` : ""}
 - **Versioning: off.** Orchid won't cut releases or propose them at milestones; your project keeps releasing its own way. To hand releases to Orchid, set \`release.enabled\` to true. The preset is ready: \`${release.preset}\`${release.tagPrefix !== undefined ? ` with tag prefix "${release.tagPrefix}"` : ""}, because ${release.reason}. Preview with \`orchid release next\` first.
 - **ROADMAP.md**: a header and no phases. The plan comes from your answers to three questions (the purpose, what the next release should do, and what is out of scope); Orchid drafts goals and tasks from them and asks you to accept, change or drop each one.
 - **docs/principles.md**: "how we build here" (small modules, clear interfaces, comments that say why), tagged for every area. Edit it to fit; the modularity and comment checks follow it.
@@ -351,7 +384,7 @@ export function applyAdopt(root: string): { copied: string[]; kept: string[]; se
       kept.push(rel);
       continue;
     }
-    if (rel === CONFIG_FILE) writeProtected(to, readFileSync(from, "utf8"));
+    if (rel === CONFIG_FILE) writeProtected(to, readFileSync(from, "utf8"), root);
     else {
       mkdirSync(path.dirname(to), { recursive: true });
       copyFileSync(from, to);

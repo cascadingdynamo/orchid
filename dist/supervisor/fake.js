@@ -12,19 +12,17 @@ export class FakeSession {
     /** What reloadPlugins does: apply, hold for the prompt cache, or refuse as busy. */
     reloadResult = "ok";
     reloads = [];
-    /** The model a session started without one runs on. */
-    static defaultModel = "claude-default-1";
     /** The Claude Code version the init event reports. */
     static claudeVersion;
+    /** What the init event says the session loaded (#266). */
+    static loaded;
     inbox = [];
     busy = false;
     turnEnded = false;
     constructor(options, script) {
         this.options = options;
         this.script = script;
-        this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}) });
-        // As Claude Code does at init: the model it runs on, the one asked for or its default.
-        options.onModel?.({ type: "running", model: options.model ?? FakeSession.defaultModel });
+        this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}), ...(FakeSession.loaded ? { loaded: FakeSession.loaded } : {}) });
         this.inbox.push(options.firstMessage);
         queueMicrotask(() => void this.pump());
     }
@@ -43,14 +41,18 @@ export class FakeSession {
     setUsage(fraction) {
         this.usage = { fraction, totalTokens: Math.round(fraction * 200_000), maxTokens: 200_000 };
     }
-    /** The model declined a request: with `to`, Claude Code went on with it there, as its refusal fallback does. */
-    decline(from, to, category = "cyber") {
-        this.options.onModel?.({ type: "declined", from, ...(to ? { to } : {}), category });
-    }
     /** End the current turn now (for scripts that want to fail it or end it early). */
     endTurn(ok = true, error) {
         this.turnEnded = true;
         this.emit({ type: "turn_end", ok, error, ...this.costField() });
+    }
+    /** Claude Code running the Skill tool: its PreToolUse hook fires, canUseTool is not asked (#263). */
+    useSkill(name, agentId) {
+        this.options.onSkill?.(name, agentId ? { agentId } : {});
+    }
+    /** A Bash call finished with this output (`failed`: it failed): what Orchid's PostToolUse hook adds to the agent's context. */
+    bashResult(command, output, agentId, failed = true) {
+        return this.options.afterBash?.(command, output, agentId ? { agentId, failed } : { failed });
     }
     /** Simulate the process dying. */
     crash(error = "process exited with code 1") {

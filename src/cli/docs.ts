@@ -1,6 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
@@ -13,6 +12,8 @@ import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { ACTORS, switchKey } from "../actors/index.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { fromGit } from "../git/reported-path.js";
 
 /** `orchid <path>` for every visible command, with its description. */
 export function commandPaths(program: Command): { path: string; usage: string; description: string }[] {
@@ -22,7 +23,7 @@ export function commandPaths(program: Command): { path: string; usage: string; d
       if ((sub as unknown as { _hidden?: boolean })._hidden) continue;
       const p = [...prefix, sub.name()];
       const args = sub.registeredArguments.map((a) => (a.required ? `<${a.name()}>` : `[${a.name()}]`)).join(" ");
-      out.push({ path: p.join(" "), usage: `orchid ${p.join(" ")}${args ? ` ${args}` : ""}`, description: sub.description().split("\n")[0] ?? "" });
+      out.push({ path: p.join(" "), usage: `orchid ${p.join(" ")}${args ? ` ${args}` : ""}`, description: sub.description().split(LINE_BREAK)[0] ?? "" });
       walk(sub, p);
     }
   };
@@ -59,7 +60,7 @@ function bundledSkills(): string {
   return readdirSync(dir)
     .sort()
     .map((name) => {
-      const text = readFileSync(path.join(dir, name, "SKILL.md"), "utf8");
+      const text = readText(path.join(dir, name, "SKILL.md"));
       const description = /^description:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? "";
       return `- \`orchid:${name}\`: ${description}`;
     })
@@ -89,7 +90,7 @@ export function generators(program: Command, root: () => string = () => process.
 
 function gitRoot(cwd: string): string {
   try {
-    return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     return cwd;
   }

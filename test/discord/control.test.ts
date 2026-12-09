@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DISCORD_OWNER_LABEL, watching } from "../../src/authority/applied.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { recordDecline, recordRunning, recordSelection } from "../../src/models/record.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
@@ -305,6 +306,7 @@ describe("ControlBot", () => {
     t.ledger.updateAgent("w1", { status: "stalled" });
     t.ledger.updateAgent("w1", { status: "failed", last_summary: "tests red" });
     t.ledger.logEvent("worktree.orphan", { path: "/r/wt-x", branch: "feat/x" }, "reconcile");
+    t.ledger.logEvent("authority.edit_restored", { file: "/r/ROADMAP.md", rel: "ROADMAP.md", kind: "purpose", tool: "Edit", agent: "w1", restored: "before the edit", saved: "/r/.orchid/restored/x-ROADMAP.md" }, "hook");
     await t.bot.sync();
     const text = (c: string) => t.client.inChannel(c).map((m) => m.content).join("\n");
     expect(text("activity")).toContain("w1 (worker) registered");
@@ -313,6 +315,34 @@ describe("ControlBot", () => {
     expect(text("inbox")).toContain("w1 is stalled");
     expect(text("alerts")).toContain("w1 failed: tests red");
     expect(text("alerts")).toContain("Orphan worktree: /r/wt-x (feat/x)");
+    expect(text("alerts")).toContain("An agent's Edit (w1) changed the purpose in ROADMAP.md at /r/ROADMAP.md. Orchid put the file back as it was before the edit");
+  });
+
+  it("posts an escalation once, as its question card: no #alerts post, feed line or thread status line repeats it (#285 F6)", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "parser", display_name: "Parser", lane: "fix", branch: "fix/parser" });
+    t.ledger.addTask({ id: "T1", title: "Parse", status: "running", stream_id: "parser" });
+    t.ledger.addTask({ id: "T2", title: "Lex", status: "running", stream_id: "parser" });
+    t.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", stream_id: "parser", status: "running" });
+    await t.bot.sync();
+    const before = t.client.sent.length;
+    // w1 fails past the budget: T1 is blocked and its heal card asks what next.
+    t.ledger.updateAgent("w1", { status: "failed", last_summary: "tests red" });
+    t.ledger.updateTask("T1", { status: "blocked" });
+    t.ledger.askQuestion({ text: "T1 (Parse) has failed 3 times. It is paused. What next?", agent_id: "heal:T1", subject: "heal:T1", options: ["Re-plan the task", "Drop it"], recommend: "Re-plan the task", why: "Test reason." });
+    // T2 is blocked with no question about it: its feed line still says so.
+    t.ledger.updateTask("T2", { status: "blocked" });
+    await t.bot.sync();
+    const after = t.client.sent.slice(before).map((m) => m.content);
+    expect(after.filter((c) => c.includes("Question #"))).toHaveLength(1);
+    expect(t.client.inChannel("alerts").map((m) => m.content).join("\n")).not.toContain("w1 failed");
+    expect(after.some((c) => c.includes("Blocked: **Parse**"))).toBe(false);
+    expect(after.some((c) => c.includes("Blocked: **Lex**"))).toBe(true);
+    // The stream's thread keeps its record of w1's failure, but adds no second notice that T1 is blocked.
+    const thread = t.client.posts.find((p) => p.title === "Parser" || p.title === "parser")!.messages;
+    expect(thread.some((m) => m.includes("w1 failed"))).toBe(true);
+    expect(thread.some((m) => m.startsWith("T1:") && /blocked/.test(m))).toBe(false);
+    expect(thread.some((m) => m.startsWith("T2:") && /blocked/.test(m))).toBe(true);
   });
 
   it("does not repost old events after a restart", async () => {
@@ -480,6 +510,44 @@ describe("ControlBot", () => {
     expect(cards[1]!.content).toMatch(/✅ Promoted$/);
     // Only the stranger got a reply; the owner's presses are confirmed by the cards' badges.
     expect(t.client.replies.map((r) => r.text)).toEqual(["Orchid only takes answers from its owner."]);
+  });
+
+  it("records an inbox click like a question answer: the owner's event, tied to the Discord interaction (#285 F7)", async () => {
+    const t = await setup();
+    watching(t.ledger.file, true);
+    try {
+      t.ledger.addTask({ id: "T3", title: "Rename a variable", status: "inbox" });
+      t.ledger.addTask({ id: "T4", title: "Fix a typo", status: "inbox" });
+      await t.bot.sync();
+      const cards = t.client.inChannel("inbox").filter((m) => m.content.startsWith("**Inbox"));
+      await t.client.press(cards[0]!.id, "t:T3:promote", OWNER);
+      await t.client.press(cards[1]!.id, "t:T4:drop", OWNER);
+      expect(t.ledger.listEvents({ kind: "task.promoted" })[0]).toMatchObject({ actor: DISCORD_OWNER_LABEL, payload: { task: "T3", via: "discord" } });
+      expect(t.ledger.listEvents({ kind: "task.dropped" })[0]).toMatchObject({ actor: DISCORD_OWNER_LABEL });
+      const applied = t.ledger.listEvents({ kind: "authority.owner_applied" }).map((e) => e.payload);
+      expect(applied).toEqual(expect.arrayContaining([expect.objectContaining({ what: "inbox:T3:promote", via: "button" }), expect.objectContaining({ what: "inbox:T4:drop", via: "button" })]));
+    } finally {
+      watching(t.ledger.file, false);
+    }
+  });
+
+  it("records one event per Discord post and per push (#285 F7)", async () => {
+    const t = await setup();
+    const posted = () => t.ledger.listEvents({ kind: "discord.posted", limit: 10_000 }).length;
+    const before = posted();
+    const sentBefore = t.client.sent.length;
+    t.ledger.askQuestion({ text: "Ship it?", recommend: "approve", why: "Test reason." });
+    await t.bot.sync();
+    expect(t.client.sent.length).toBeGreaterThan(sentBefore);
+    expect(posted() - before).toBe(t.client.sent.length - sentBefore);
+    expect(t.ledger.listEvents({ kind: "discord.posted", limit: 10_000 }).at(-1)!.payload).toMatchObject({ via: expect.any(String) });
+    // Discord is down: urgent posts go out as pushes, one event each.
+    t.client.failSends = true;
+    t.ledger.registerAgent({ role: "worker", id: "w1" });
+    t.ledger.updateAgent("w1", { status: "failed", last_summary: "boom" });
+    await t.bot.sync();
+    expect(t.notifier.pushed.length).toBeGreaterThan(0);
+    expect(t.ledger.listEvents({ kind: "push.sent" })).toHaveLength(t.notifier.pushed.length);
   });
 
   it("links a stream's PR and issues in its forum thread when GitHub sync finds them", async () => {

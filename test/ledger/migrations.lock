@@ -1,0 +1,15 @@
+# Every ledger migration: number (PRAGMA user_version), stable name, sha256 of its SQL (16 hex).
+# Append-only. test/ledger/migrations.test.ts checks it. Two branches adding the same number
+# conflict here: the one that merges second renumbers its migration on purpose.
+1 initial-tables 74f957f287dc1876
+2 checkpoints-kv fb349db9d533b8ea
+3 scheduling 4875de3d9ea5c2f3
+4 bugs e7b4af464b96b086
+5 question-kinds 6beaab1f567f6384
+6 question-subjects b74b605dae1a56e2
+7 question-recommendations 342ec8a963e911c3
+8 question-answered-by c2893937772e3ae0
+9 bounded-context-indexes 88f3020d1e1c849c
+10 history-lookup-indexes 9423f61e636295a0
+11 runs-commit-index cf0a8bc077306861
+12 session-models 8c0be18cd238cba2

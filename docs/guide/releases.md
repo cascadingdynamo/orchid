@@ -23,13 +23,16 @@ override any key.
   3. computes the version;
   4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command.
      The checks run on the tree as the release commit will hold it, in a temporary worktree of
-     the commit being released (an `orchid-release-*` folder in the system temp folder) with the
+     the commit being released (an `orchid-release-*` folder in Orchid's own scratch folder, which agents cannot reach) with the
      new version and changelog written in. Your checkout is never changed by the checks, so a
      running Orchid never sees an unreleased version. A test that compares two version files
      therefore fails here, before any commit, tag or PR. The worktree gets your checkout's
      `node_modules` as a link; a project without one runs its `worktreeSetup` commands there
      first. A release through a PR runs the checks in the worktree it makes the release commit
-     in. If a run is killed, the next run removes the worktree it left behind;
+     in. If a run is killed, the next release of the same project removes the worktree it left
+     behind (another project's is left for that project's next release). A killed run's folder
+     with no worktree in it yet goes once it is an hour old, and a link in the temp folder named
+     like one is never followed;
   5. where streams land through PRs, refuses unless the required CI checks all passed on the
      forge for this exact commit, naming the failed, running or unreported ones (see
      [Landing streams on main](merging.md));
@@ -64,6 +67,13 @@ daemon's land pass (every 5 minutes) moves the release PR on:
   ([Where main really is](authority.md#where-main-really-is)).
 - Closed without merging: the release is cancelled, said once. Run `orchid release` again to
   start over.
+- Left by a run that stopped (an open PR, or a pushed `release/<tag>` branch with no PR): the
+  next `orchid release` takes it over only when its head is the release commit Orchid would make,
+  the same files on the same main, with that one parent. Otherwise it says how the head differs
+  (an older main, a parent not on main, other files) and to close the PR or delete the branch. A
+  head with no parent or more than one parent is refused the same way. If it could not fetch the
+  branch to compare, it says to rerun once the remote is reachable; if it fetched the branch but
+  could not read the head, it says so and to rerun, since the branch may have moved.
 
 The pending release is kept in the ledger, so a restart picks up where it stopped. Only one
 release waits at a time. Running `orchid release` while one waits moves that one on now

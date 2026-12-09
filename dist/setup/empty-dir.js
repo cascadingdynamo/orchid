@@ -15,7 +15,7 @@ import { orchidEmptyDir } from "./user-paths.js";
  * not give a folder that passes, the call throws rather than run a tool there.
  */
 /** Why `st` is not a folder this process can trust, or undefined. `ownerOnly`: no group or other bits at all. */
-function untrusted(st, ownerOnly) {
+export function untrusted(st, ownerOnly) {
     if (st.isSymbolicLink())
         return "a link";
     if (!st.isDirectory())

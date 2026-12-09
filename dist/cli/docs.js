@@ -1,5 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
 import { agentPath } from "../authority/index.js";
@@ -10,6 +10,8 @@ import { walkReport } from "../docs/walk.js";
 import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
 import { ACTORS, switchKey } from "../actors/index.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { fromGit } from "../git/reported-path.js";
 /** `orchid <path>` for every visible command, with its description. */
 export function commandPaths(program) {
     const out = [];
@@ -19,7 +21,7 @@ export function commandPaths(program) {
                 continue;
             const p = [...prefix, sub.name()];
             const args = sub.registeredArguments.map((a) => (a.required ? `<${a.name()}>` : `[${a.name()}]`)).join(" ");
-            out.push({ path: p.join(" "), usage: `orchid ${p.join(" ")}${args ? ` ${args}` : ""}`, description: sub.description().split("\n")[0] ?? "" });
+            out.push({ path: p.join(" "), usage: `orchid ${p.join(" ")}${args ? ` ${args}` : ""}`, description: sub.description().split(LINE_BREAK)[0] ?? "" });
             walk(sub, p);
         }
     };
@@ -58,7 +60,7 @@ function bundledSkills() {
     return readdirSync(dir)
         .sort()
         .map((name) => {
-        const text = readFileSync(path.join(dir, name, "SKILL.md"), "utf8");
+        const text = readText(path.join(dir, name, "SKILL.md"));
         const description = /^description:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? "";
         return `- \`orchid:${name}\`: ${description}`;
     })
@@ -84,7 +86,7 @@ export function generators(program, root = () => process.cwd()) {
 }
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     }
     catch {
         return cwd;

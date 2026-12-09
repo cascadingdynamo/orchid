@@ -1,11 +1,11 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
+import { changes, mergeBase } from "../git/gate-read.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
+import { LINE_BREAK } from "../text/lines.js";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -75,7 +75,7 @@ export function normalizeLine(line: string): string {
  * frames of the first stack trace, normalised. Undefined when nothing looks like an error.
  */
 export function bugFingerprint(text: string): { fingerprint: string; title: string } | undefined {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(LINE_BREAK);
   const errors: string[] = [];
   const frames: string[] = [];
   let title: string | undefined;
@@ -109,7 +109,7 @@ export function bugFingerprint(text: string): { fingerprint: string; title: stri
  * the text is empty.
  */
 export function reportFingerprint(text: string): { fingerprint: string; title: string } | undefined {
-  const lines = text.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
+  const lines = text.split(LINE_BREAK).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean);
   if (!lines.length) return undefined;
   if (lines.some((l) => /^at\s/.test(l) || ERROR_HEAD.test(l))) {
     const fp = bugFingerprint(text);
@@ -191,7 +191,7 @@ export function recordBug(ledger: Ledger, config: OrchidConfig, input: RecordInp
   const stream = input.stream_id ?? task?.stream_id ?? null;
   return ledger.transaction(() => {
     let bug = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint) as Bug | undefined;
-    const sample = input.text.split(/\r?\n/).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
+    const sample = input.text.split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
     let fresh = false;
     if (!bug) {
       const id = ledger.db
@@ -258,32 +258,27 @@ function rootCauseTask(ledger: Ledger, bug: Bug, seenIn: string[], why: string):
   return id;
 }
 
-/** Files changed on the task's branch since it left the main line. */
-export function changedSinceBase(cwd: string, base = "main"): string[] | undefined {
-  const git = (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  let mergeBase: string | undefined;
-  for (const b of baseRefs(base === "main" ? undefined : base)) {
-    try {
-      mergeBase = git("merge-base", "HEAD", b);
-      break;
-    } catch {
-      // Try the next name.
-    }
-  }
-  if (!mergeBase) return undefined;
-  try {
-    const out = git("diff", "--name-only", mergeBase, "HEAD");
-    return out ? out.split("\n") : [];
-  } catch {
-    return undefined;
-  }
+/**
+ * Files changed on the task's branch since it left the main line: none known (no `files`) when
+ * there is no main line, and a `problem` when git found the branch point but could not list the
+ * files (#293), which a gate reading them fails closed on.
+ */
+export function branchFiles(cwd: string, base = "main"): { files?: string[]; problem?: string } {
+  const from = mergeBase(cwd, baseRefs(base === "main" ? undefined : base));
+  // A base git can't read is not "no main line": the gate reading this fails closed on it (#322).
+  if (!from.ok) return { problem: from.why };
+  if (!from.out) return {};
+  // Every changed tree entry, a submodule link included: diff-tree, not Orchid's porcelain diff.
+  const listed = changes(cwd, from.out, "HEAD");
+  return listed.ok ? { files: listed.out } : { problem: listed.why };
 }
 
 /** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
 export function regressionTestCheck(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string): string | undefined {
   const bug = bugForTask(ledger, task.id);
   if (!bug) return undefined;
-  const changed = changedSinceBase(cwd);
+  const { files: changed, problem } = branchFiles(cwd);
+  if (problem) return `${task.id} fixes bug #${bug.id} (${bug.title.slice(0, 80)}) and needs a regression test, but Orchid can't tell whether one changed: ${problem}.`;
   if (!changed) return undefined; // No main line to compare with; the evidence rule still applies.
   const pattern = new RegExp(config.bugs.testPattern);
   if (changed.some((f) => pattern.test(f))) return undefined;

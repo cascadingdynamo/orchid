@@ -3,12 +3,13 @@ import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { isFlaky, recordBug } from "../bugs/bugs.js";
 import type { OrchidConfig } from "../config.js";
-import { gitState, type GitState } from "../git/worktrees.js";
+import { readGitState, type GitState, type GitStateReader } from "../git/git-state.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";
 import type { JobQueue, JobRank } from "./queue.js";
 import { projectExec } from "./exec.js";
+import { onCI } from "../env/ci.js";
 
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
@@ -37,7 +38,7 @@ export interface RunJobOptions {
   log?: (line: string) => void;
   /** Where the command's output goes besides the log file. Default: this process's stdout and stderr. */
   echo?: boolean;
-  git?: (cwd: string) => GitState;
+  git?: GitStateReader;
   /** Run the command in the stream's sandbox (the ledger keeps the command as typed). */
   sandbox?: { name: string; sandbox: SandboxConfig; worktree: string; repo: string };
 }
@@ -65,8 +66,8 @@ export function rankFor(ledger: Ledger, taskId?: string): JobRank {
 
 /**
  * Wait for a slot in the kind's pool, run the command, record it in the ledger.
- * Inside another `orchid run` (ORCHID_JOB_HELD) or in CI the queue is skipped, but the
- * run is still recorded.
+ * Inside another `orchid run` (ORCHID_JOB_HELD) or on CI (src/env/ci.ts) the queue is skipped, but
+ * the run is still recorded.
  */
 export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   const env = options.env ?? process.env;
@@ -76,7 +77,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     throw new Error(`Unknown job kind "${options.kind}". Configured kinds: ${Object.keys(options.config.jobKinds).join(", ")}.`);
   }
   const slots = options.config.pools[kind.pool] ?? 1;
-  const skipQueue = env.ORCHID_JOB_HELD === "1" || Boolean(env.CI);
+  const skipQueue = env.ORCHID_JOB_HELD === "1" || onCI(env);
   const start = Date.now();
   let jobId: number | undefined;
 
@@ -121,7 +122,9 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   // daemon the job's pid is the daemon's, which the queue's reaper never sees die.
   try {
 
-    const git = (options.git ?? gitState)(options.cwd);
+    // A state git can't read records no commit, so the run is not evidence (#322 review).
+    const read = (options.git ?? readGitState)(options.cwd);
+    const git: GitState = read.ok ? read.out : {};
     mkdirSync(options.logDir, { recursive: true });
     const run = options.ledger.startRun({
       task_id: options.task_id,
@@ -177,7 +180,8 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     // A commit whose hook ran the checks (a pre-commit that runs check:fast, say): the evidence is
     // for the commit it made, not the one before it.
     if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
-      const after = (options.git ?? gitState)(options.cwd);
+      const reread = (options.git ?? readGitState)(options.cwd);
+      const after: GitState = reread.ok ? reread.out : {};
       if (after.commit && after.commit !== git.commit) {
         options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ? WHERE id = ?").run(after.commit, after.branch ?? null, after.clean === undefined ? null : after.clean ? 1 : 0, run.id);
       }

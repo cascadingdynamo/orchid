@@ -1,14 +1,15 @@
 import { baseRefs } from "../git/refs.js";
-import { execGit } from "../git/daemon-git.js";
+import type { GateName } from "../ledger/gate-names.js";
+import { blobAt, changes, commitAt, firstParentOnly, mergeBase, topLevel, WORKTREE, type Checked } from "../git/gate-read.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
 import { taskKind } from "../ledger/spec.js";
 import { isSpikeTask } from "../streams/spike.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import type { Ledger, Task } from "../ledger/ledger.js";
+import type { Ledger, Question, Task } from "../ledger/ledger.js";
+import { ownerAnswered } from "../authority/index.js";
 import {
   areaOf,
   emptyBaseline,
@@ -27,6 +28,7 @@ import {
   type MetricName,
 } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
+import { readText } from "../text/lines.js";
 
 /** What `orchid health` recorded for a task: the done gate reads it. */
 export interface HealthRecord {
@@ -65,59 +67,53 @@ interface Touched {
   deletedOnly: Set<string>;
 }
 
-const gitIn = (cwd: string) => (...args: string[]) => execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 50 * 1024 * 1024 });
+/**
+ * A gate read that failed, as the one-line error the health check stops with (#307): never git's
+ * raw "Command failed", and never an empty answer that lets the ratchet pass.
+ */
+export class HealthReadError extends Error {}
+const must = <T>(r: Checked<T>, what: string): T => {
+  if (!r.ok) throw new HealthReadError(`Orchid can't ${what}: ${r.why}. ${r.fix}`);
+  return r.out;
+};
 
 /** Where the branch at `cwd` left `base` (main or master by default). */
-export function branchPoint(cwd: string, base?: string): string | undefined {
-  const git = gitIn(cwd);
-  for (const b of baseRefs(base)) {
-    try {
-      return git("merge-base", "HEAD", b).trim();
-    } catch {
-      // Next.
-    }
-  }
-  return undefined;
+export function branchPoint(cwd: string, base?: string): Checked<string | undefined> {
+  return mergeBase(cwd, baseRefs(base));
 }
 
 /**
  * The commit the branch at `cwd` started from: the parent of its oldest own commit on its
  * first-parent line. Unlike the merge base, it stays put when main is merged into the branch,
  * which Orchid does to every open stream after each merge. Undefined on main itself or before
- * the branch has a commit of its own.
+ * the branch has a commit of its own; not ok when git can't say.
  */
-export function branchStart(cwd: string, base?: string): string | undefined {
-  const git = gitIn(cwd);
+export function branchStart(cwd: string, base?: string): Checked<string | undefined> {
   for (const b of baseRefs(base)) {
-    try {
-      git("rev-parse", "--verify", "-q", `${b}^{commit}`);
-    } catch {
-      continue;
-    }
-    try {
-      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split("\n").filter(Boolean);
-      return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
-    } catch {
-      return undefined;
-    }
+    const at = commitAt(cwd, b);
+    if (!at.ok) return at;
+    if (!at.out) continue;
+    const own = firstParentOnly(cwd, "HEAD", at.out);
+    if (!own.ok) return own;
+    return own.out.length ? commitAt(cwd, `${own.out.at(-1)}^1`) : { ok: true, out: undefined };
   }
-  return undefined;
+  return { ok: true, out: undefined };
 }
 
-/** Files and areas a branch changed since it left `base` (main or master by default). */
+/**
+ * Files and areas a branch changed since it left `base` (main or master by default), against the
+ * checkout as it is. Throws HealthReadError, one plain line, when git can't say (#307).
+ */
 export function touchedScopes(cwd: string, areas: Record<string, string[]>, base?: string): Touched | undefined {
-  const git = gitIn(cwd);
-  const mergeBase = branchPoint(cwd, base);
-  if (!mergeBase) return undefined;
-  const files = new Set<string>();
+  const point = must(branchPoint(cwd, base), "tell where this branch left the base");
+  if (!point) return undefined;
+  const what = "tell which files this branch changes";
+  const deleted = must(changes(cwd, point, WORKTREE, "D"), what);
+  const kept = must(changes(cwd, point, WORKTREE, "d"), what);
+  const files = new Set<string>(kept);
   const changed = new Map<string, boolean>(); // area → any change other than a deletion
-  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split("\n")) {
-    const [status, file] = line.split("\t");
-    if (!status || !file) continue;
-    const area = areaOf(file, areas);
-    if (status !== "D") files.add(file);
-    changed.set(area, (changed.get(area) ?? false) || status !== "D");
-  }
+  for (const file of deleted) changed.set(areaOf(file, areas), changed.get(areaOf(file, areas)) ?? false);
+  for (const file of kept) changed.set(areaOf(file, areas), true);
   return { files, areas: new Set(changed.keys()), deletedOnly: new Set([...changed].filter(([, any]) => !any).map(([a]) => a)) };
 }
 
@@ -133,11 +129,69 @@ interface PendingException {
   until?: string;
   /** Who approved it, when no question was asked: the owner, or a note that it was only recorded. */
   approved?: string;
+  /**
+   * The ratchet escalation whose "Grant an exception" covers it (#285 F3). Re-read like `question`:
+   * if the owner changes that answer within the change window, the exception is withdrawn.
+   */
+  grant?: number;
 }
 
 /** Whether a metric can block a merge: type and lint errors, or every metric with health.blockVanity. */
 export function metricBlocks(config: OrchidConfig, metric: MetricName): boolean {
   return BEHAVIOURAL.has(metric) || config.health.blockVanity;
+}
+
+const ESCALATION = (task: string) => `ratchet.escalation:${task}`;
+export const escalationTag = (task: string) => `ratchet-escalation:${task}`;
+export const GRANT = "Grant an exception";
+
+/** What a ratchet escalation's "Grant an exception" authorizes: the findings its question named. */
+interface EscalationScope {
+  question: number;
+  findings: { metric: MetricName; scope: string; value: number }[];
+}
+
+/**
+ * A task failed its ratchets `failures` times: block it and ask the owner to re-plan, grant an
+ * exception, or drop it. The question names exactly what "Grant an exception" authorizes (the
+ * open findings of the task's last health check, at no worse than their values), so that answer
+ * covers the worker's `ratchet allow` for them afterwards (#285 F3). With no open finding to
+ * name, it authorizes nothing, and each exception asks as before.
+ */
+export function escalateRatchet(ledger: Ledger, task: Task, failures: number, reason: string): Question {
+  const named = (healthRecord(ledger, task.id)?.findings ?? []).filter((f) => !f.allowedBy);
+  const covers = named.length
+    ? ` "${GRANT}" records an exception, with the worker's reason, for: ${named.map(formatFinding).join("; ")}, at no worse than these values.`
+    : "";
+  const q = ledger.askQuestion({
+    agent_id: escalationTag(task.id),
+    kind: "choose",
+    text: `${task.id} failed its code-health ratchets ${failures} times: ${reason}${covers}`,
+    // No "Make it a spike": a spike explores an open question; it is not a way past production checks (#136).
+    options: ["Re-plan the task", GRANT, "Drop it"],
+    recommend: "Re-plan the task",
+    why: `It failed the same checks ${failures} times; a new approach is likelier to pass than another try.`,
+  });
+  const scope: EscalationScope = { question: q.id, findings: named.map((f) => ({ metric: f.metric, scope: f.scope, value: f.value })) };
+  ledger.setSetting(ESCALATION(task.id), named.length ? JSON.stringify(scope) : undefined);
+  return q;
+}
+
+/**
+ * The owner's "Grant an exception" on the task's escalation, when its question named this finding
+ * at this value or better: the question that authorizes the exception, else undefined.
+ */
+function grantedByEscalation(ledger: Ledger, task: string, finding: Finding): number | undefined {
+  const raw = ledger.getSetting(ESCALATION(task));
+  if (!raw) return undefined;
+  const scope = JSON.parse(raw) as EscalationScope;
+  const q = ledger.getQuestion(scope.question);
+  if (!q || !ownerAnswered(q) || q.answer !== GRANT) return undefined;
+  const noWorse = (named: number) => (finding.metric === "coverage" ? finding.value >= named : finding.value <= named);
+  const named = scope.findings.find((f) => f.metric === finding.metric && f.scope === finding.scope);
+  if (!named || !noWorse(named.value)) return undefined;
+  consumeAnswer(ledger, q);
+  return q.id;
 }
 
 function pending(ledger: Ledger): PendingException[] {
@@ -170,6 +224,14 @@ export function requestException(
     ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
     return { granted: true, message: `Recorded the exception for ${input.metric} ${input.scope} with its reason (a warn-only metric, so the owner is not asked).` };
   }
+  const escalation = who.owner ? undefined : grantedByEscalation(ledger, input.task, finding);
+  if (escalation !== undefined) {
+    entry.grant = escalation;
+    list.push(entry);
+    ledger.setSetting(EXCEPTIONS, JSON.stringify(list));
+    ledger.logEvent("ratchet.exception", { ...entry, granted: true }, who.actor);
+    return { granted: true, message: `Recorded the exception for ${input.metric} ${input.scope}: the owner granted it in question #${escalation}, which named it.` };
+  }
   if (!who.owner) {
     const q = ledger.askQuestion({
       agent_id: exceptionTag(input.task, input.metric, input.scope),
@@ -194,7 +256,10 @@ function grantedNotes(ledger: Ledger): Baseline["notes"] {
   const keep: PendingException[] = [];
   for (const e of pending(ledger)) {
     let approved: string | undefined;
-    if (e.question === undefined) approved = e.approved ?? "owner";
+    if (e.grant !== undefined) {
+      const q = consumeAnswer(ledger, e.grant);
+      if (q && ownerAnswered(q) && q.answer === GRANT) approved = `owner, question #${e.grant} (${GRANT})`;
+    } else if (e.question === undefined) approved = e.approved ?? "owner";
     else {
       const q = consumeAnswer(ledger, e.question);
       if (!q || q.status === "open") {
@@ -243,15 +308,18 @@ export interface HealthCheckResult {
  */
 export function branchBaseline(cwd: string, file: string, base?: string): Baseline | undefined {
   const own = readBaseline(file);
-  const point = branchStart(cwd, base);
+  const point = must(branchStart(cwd, base), "tell where this branch started");
   if (!point) return own;
-  let atPoint: Baseline | undefined;
+  const rel = path.relative(must(topLevel(cwd), "find this checkout's top folder"), file).split(path.sep).join("/");
+  const entry = must(blobAt(cwd, point, rel, "base"), `read the health baseline where this branch started`);
+  // Main had no baseline when the branch started: the branch's own (a first baseline) applies.
+  if (entry.kind !== "file") return own;
+  let atPoint: Baseline;
   try {
-    const rel = path.relative(gitIn(cwd)("rev-parse", "--show-toplevel").trim(), file).split(path.sep).join("/");
-    const raw = JSON.parse(gitIn(cwd)("show", `${point}:${rel}`)) as Partial<Baseline>;
+    const raw = JSON.parse(entry.text) as Partial<Baseline>;
     atPoint = { version: 1, bars: raw.bars ?? {}, notes: raw.notes ?? [] };
   } catch {
-    // Main had no baseline when the branch started: the branch's own (a first baseline) applies.
+    // A baseline main had but that doesn't parse sets no bars: the branch's own applies, as before.
     return own;
   }
   const notes = [...atPoint.notes, ...(own?.notes ?? []).filter((n) => !atPoint!.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))];
@@ -272,7 +340,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   baseline = { ...baseline, notes: [...baseline.notes, ...grantedNotes(ledger).filter((n) => !baseline!.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))] };
   const measured = measure({ cwd: input.cwd, config: config.health, areas, run: input.run }, { duplicateMinLines: config.checks.duplicateMinLines });
   const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base);
-  const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readFileSync(input.task.plan_path, "utf8") : "";
+  const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readText(input.task.plan_path) : "";
   const planned = planText && plannedApproved(ledger, input.task!) ? plannedRegressions(planText) : [];
   const judgement = judge(measured, baseline, config.health, { touched, planned });
   const open = judgement.findings.filter((f) => !f.allowedBy);
@@ -283,12 +351,9 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
     if (createdBaseline || changed.length || next.baseline.notes.length !== (readBaseline(file)?.notes.length ?? 0)) writeBaseline(file, next.baseline);
   }
   if (input.task) {
-    let commit: string | null = null;
-    try {
-      commit = execGit(["-C", input.cwd, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch {
-      commit = null;
-    }
+    // No commit when git can't read HEAD: the record then matches no commit, so the ratchet gate asks for a new run.
+    const head = commitAt(input.cwd, "HEAD");
+    const commit: string | null = head.ok ? head.out ?? null : null;
     const record: HealthRecord = { commit, at: new Date().toISOString(), findings: judgement.findings, improved: judgement.improved.length };
     ledger.setSetting(recordKey(input.task.id), JSON.stringify(record));
     ledger.logEvent("health.checked", { task: input.task.id, commit, open: open.length, allowed: judgement.findings.length - open.length, improved: judgement.improved.length });
@@ -318,7 +383,7 @@ export function ratchetFailures(ledger: Ledger, taskId: string): number {
  * The done gate's ratchet check: a health record for the task's head commit, with nothing open.
  * Behavioural findings use the "ratchet" gate; vanity ones "ratchet_vanity" (warn by default).
  */
-export function ratchetGate(ledger: Ledger, config: OrchidConfig, task: Task, head: string): { ok: false; reason: string; gate: string } | undefined {
+export function ratchetGate(ledger: Ledger, config: OrchidConfig, task: Task, head: string): { ok: false; reason: string; gate: GateName } | undefined {
   if (!healthOn(config) || isSpike(ledger, task.id)) return undefined;
   const behaviouralOn = (["lintErrors", "typeErrors"] as MetricName[]).some((m) => config.health.metrics[m].on);
   const record = healthRecord(ledger, task.id);

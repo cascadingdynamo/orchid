@@ -11,13 +11,41 @@
    minutes.
 
 `orchid update --check` shows what would change; `--status` shows the last update. A change
-to the ledger schema needs `--allow-migration`, and the ledger is backed up first (migration 9
-adds each session's model and why, [Models per role](models.md)). An update
+to the ledger schema needs `--allow-migration`, and the ledger is backed up first (the
+`bounded-context-indexes`, `history-lookup-indexes` and `runs-commit-index` migrations, which only
+add indexes, are such changes; `session-models` adds each session's model and why,
+[Models per role](models.md)). An update
 that only touches the plugin reloads plugins in idle sessions without a restart
 (`updates.pluginReload`).
 
 Claude Code's version is logged at every launch. `claudeCode.minVersion` or
 `claudeCode.pinVersion` stop the supervisor on a version you have not tested.
+
+## Crashes and setup problems
+
+When the daemon exits with an error and no update is in flight, the keeper starts it again, up
+to five times in a row. A setup problem that only you can fix is different: a secrets file Orchid
+must not read (a symlink, a named pipe or a folder where the file should be), a config that does
+not load, or missing Discord values. The daemon prints what is wrong and exits with code 78
+(`EX_CONFIG`), and the keeper stops instead of restarting it. Fix it, then start Orchid again.
+
+### Running Orchid as a service
+
+A service manager restarts on its own rules. For a systemd unit with `Restart=on-failure`, add
+`RestartPreventExitStatus=78` under `[Service]`, so systemd doesn't restart Orchid on a setup
+problem every `RestartSec`:
+
+```ini
+[Service]
+ExecStart=/path/to/orchid supervise
+Restart=on-failure
+RestartPreventExitStatus=78
+```
+
+`systemctl --user status orchid` then shows the unit as failed with status 78, and
+`journalctl --user -u orchid` has the message. On macOS, a launchd job with
+`KeepAlive` set to `SuccessfulExit: false` restarts on every non-zero exit, 78 included, with no
+way to exclude one code; leave `KeepAlive` off, or check the log when it keeps restarting.
 
 ## Which version, and how you hear about it
 
@@ -27,7 +55,8 @@ fetches the tag and fast-forwards; an npm install (`npm install -g github:cascad
 reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fails.
 
 While `orchid supervise` runs, it checks for a new tag once a day (cached in
-`update-check.json` next to the machine-wide job queue, `~/.local/state/orchid/` on Linux). A new one is posted to Discord as a question with an Update
+`update-check.json` next to the machine-wide job queue, `~/.local/state/orchid/` on Linux, or
+wherever `ORCHID_JOBS_DB` puts it; agents cannot read it there either). A new one is posted to Discord as a question with an Update
 button, recommended because the update waits for a task boundary and rolls back if the new
 version fails to start. Nothing updates until you press it.
 

@@ -2,39 +2,28 @@ import { repoRelative } from "./git/worktrees.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from "./config.js";
-import { HOOK_EVENTS } from "./hooks/handlers.js";
+import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution } from "./attribution/attribution.js";
+import { GIT_LINE, rewriteText } from "./text/lines.js";
+/**
+ * Whether a .gitignore's text ignores Orchid's folder, read the way git reads it: lines split at LF
+ * (a CR right before it dropped, a lone CR kept inside the line) and trailing spaces trimmed.
+ */
+export function ignoresOrchid(gitignore) {
+    return gitignore.split(GIT_LINE).some((l) => /^\/?\.orchid\/?$/.test(l.replace(/[ \t]+$/, "")));
+}
 /** Claude Code's TypeScript language server plugin, from the official marketplace. */
 export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
 export const ORCHID_REPO = "cascadingdynamo/orchid";
-const MATCHERS = {
-    // Every tool: each call is a stream agent's heartbeat, and Bash needs the `orchid run` rule.
-    "pre-tool-use": "*",
-    // Read only: it is how agents open pictures (look checks save files that agents then Read). The
-    // owner's replies ride on pre-tool-use, which already runs for every tool.
-    "post-tool-use": "Read",
-};
-/** Picture file endings the post-tool-use hook looks at (src/ledger/agent-images.ts). */
-// Lower case only: Claude Code matches `if` rules without regard to case, so PNG matches too, and a second rule would start a second hook.
-const PICTURES = ["png", "jpg", "jpeg", "gif", "webp"];
-/**
- * Claude Code's `if` rules (permission rule syntax, one rule per handler) that keep a hook's
- * process from starting at all when they do not match: Node would start for every file read
- * otherwise. `//**` anchors at the filesystem root, so worktrees beside the project match too,
- * and Claude Code matches Windows paths in the same POSIX form. Exported for the plugin's copy.
- */
-export const HOOK_CONDITIONS = {
-    "post-tool-use": PICTURES.map((e) => `Read(//**/*.${e})`),
-};
 function isOrchidHandler(h) {
-    return h.type === "command" && typeof h.command === "string" && / hook (session-start|session-end|pre-compact|post-compact|subagent-start|subagent-stop|pre-tool-use|post-tool-use)\b/.test(h.command);
+    return h.type === "command" && typeof h.command === "string" && new RegExp(` hook (${Object.keys(HOOK_EVENTS).join("|")})\\b`).test(h.command);
 }
 /**
  * Merge Orchid's hooks into a Claude Code settings object. Existing non-Orchid
@@ -51,15 +40,11 @@ export function mergeHooks(settings, command, add = true) {
         else
             delete hooks[event];
     }
-    for (const [name, event] of Object.entries(HOOK_EVENTS)) {
-        if (!add)
-            break;
-        const handler = { type: "command", command: `${command} hook ${name}` };
-        const conditions = HOOK_CONDITIONS[name];
-        const group = { hooks: conditions ? conditions.map((c) => ({ ...handler, if: c })) : [handler] };
-        if (MATCHERS[name])
-            group.matcher = MATCHERS[name];
-        hooks[event] = [...(hooks[event] ?? []), group];
+    // Every required group (src/hooks/hook-set.ts), the one definition doctor and the plugin read too.
+    for (const g of add ? REQUIRED_HOOKS : []) {
+        const handler = { type: "command", command: `${command} hook ${g.name}` };
+        const group = { ...(g.matcher ? { matcher: g.matcher } : {}), hooks: g.conditions ? g.conditions.map((c) => ({ ...handler, if: c })) : [handler] };
+        hooks[g.event] = [...(hooks[g.event] ?? []), group];
     }
     const out = { ...settings, hooks };
     if (!Object.keys(hooks).length)
@@ -96,7 +81,7 @@ function writeSettings(root, file, before, after, report) {
         report.unchanged.push(rel);
         return;
     }
-    writeProtected(file, JSON.stringify(after, null, 2) + "\n");
+    writeProtected(file, JSON.stringify(after, null, 2) + "\n", root);
     (JSON.stringify(before) === "{}" ? report.created : report.updated).push(rel);
 }
 function writeIfMissing(file, content, report, root, write = writeFileSync) {
@@ -128,7 +113,7 @@ export function initProject(options) {
         worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),
         attribution: options.attribution ?? defaults.attribution,
     };
-    writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, writeProtected);
+    writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, (file, text) => writeProtected(file, text, root));
     writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);
     for (const [file, content] of Object.entries(template.files ?? {})) {
         writeIfMissing(path.join(root, file), content, report, root);
@@ -139,9 +124,13 @@ export function initProject(options) {
     writeIfMissing(path.join(root, ".github", "pull_request_template.md"), PR_TEMPLATE, report, root);
     // .gitignore: the ledger is local state, never committed.
     const gitignore = path.join(root, ".gitignore");
+    // Read as git reads it: a lone CR is inside a line, not a break, so a pattern after one is not seen by git either.
     const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
-    if (!existing.split("\n").some((l) => l.trim() === ".orchid/" || l.trim() === ".orchid")) {
-        writeFileSync(gitignore, existing + (existing && !existing.endsWith("\n") ? "\n" : "") + ".orchid/\n");
+    if (!ignoresOrchid(existing)) {
+        rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
+        // A file with only lone CRs (an old Mac file) is one line to git: give the pattern a line of its own.
+        if (!ignoresOrchid(readFileSync(gitignore, "utf8")))
+            appendFileSync(gitignore, "\n.orchid/\n");
         (existing ? report.updated : report.created).push(".gitignore");
     }
     else {

@@ -1,7 +1,7 @@
 import { execGit } from "../git/daemon-git.js";
+import { commitAt, currentBranch, isAncestor, remoteUrl, symbolicTarget, topLevel, trackedClean } from "../git/gate-read.js";
 import { isMainPlace } from "../git/admin.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
@@ -16,8 +16,9 @@ import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
-import { isAgentEnv } from "../authority/actor.js";
+import type { Actor } from "../authority/actor.js";
 import { verifiedBase } from "../authority/real-base.js";
+import { GIT_OUTPUT, readText } from "../text/lines.js";
 
 /**
  * How a stream lands on main (issue #45, ADRs #46 and #47): only as a PR on the forge, merged
@@ -32,11 +33,16 @@ type Config = LandingConfig & Pick<OrchidConfig, "enforcement" | "gates"> & Part
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 
-function git(cwd: string, args: string[]): string | undefined {
+/**
+ * A git write (fetch, update-ref, a fast-forward): whether it worked. Reads go through
+ * src/git/gate-read.ts, where a failure is never an answer (#322).
+ */
+function gitDo(cwd: string, args: string[]): boolean {
   try {
-    return execGit(["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    execGit(["-C", cwd, ...args], { cwd: cwd, stdio: ["ignore", "ignore", "ignore"] });
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -60,7 +66,10 @@ export function prRequired(root: string, config: LandingConfig): { on: boolean; 
   const set = config.merge?.requirePr;
   if (typeof set === "boolean") return { on: set, why: `merge.requirePr is ${set}` };
   const remote = remoteOf(config);
-  if (!git(root, ["remote", "get-url", remote])) return { on: false, why: `no ${remote} remote` };
+  const url = remoteUrl(root, remote);
+  // A remote git can't read is not "no remote": that would land work without the CI a PR runs (#322).
+  if (!url.ok) return { on: true, why: `${url.why}, so Orchid can't tell whether it runs CI` };
+  if (!url.out) return { on: false, why: `no ${remote} remote` };
   if (!config.github?.repo && !config.forge) return { on: false, why: "no forge (github.repo is not set)" };
   const ci = ciFiles(root);
   if (!ci) return { on: false, why: "no CI files" };
@@ -75,7 +84,7 @@ export interface PrLinks {
 
 /** The stream's tasks that still count (dropped ones don't). */
 export function streamTasks(ledger: Ledger, stream: string): Task[] {
-  return ledger.listTasks().filter((t) => t.stream_id === stream && t.status !== "dropped");
+  return ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
 }
 
 /**
@@ -96,7 +105,7 @@ export function prLinks(ledger: Ledger, root: string, orchidDir: string, stream:
     const file = path.join(orchidDir, "plans", `${t.id}.md`);
     if (!existsSync(file)) continue;
     plans.push(path.relative(root, file).split(path.sep).join("/"));
-    for (const m of readFileSync(file, "utf8").matchAll(/\bADR #(\d+)\b/g)) decisions.add(Number(m[1]));
+    for (const m of readText(file).matchAll(/\bADR #(\d+)\b/g)) decisions.add(Number(m[1]));
   }
   const carried = tasksInBranch(ledger, stream, gitWorkProbe(root, remoteOf(config), baseOf(config)));
   const closes = [...new Set(carried.filter((t) => t.issue).map((t) => t.issue!))];
@@ -182,10 +191,10 @@ export async function openStreamPr(env: MergeEnv, stream: string): Promise<{ pr:
   if (s.branch === base) throw new Error(`Stream ${stream} is on ${base} itself; a PR needs a branch of its own.`);
   const remote = remoteOf(config);
   try {
-    execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    execGit(["-C", root, "push", remote, `refs/heads/${s.branch}:refs/heads/${s.branch}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     const text = String((err as { stderr?: string }).stderr || (err as Error).message);
-    const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split("\n").slice(-3).join(" ");
+    const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split(GIT_OUTPUT).slice(-3).join(" ");
     throw new Error(`Could not push ${s.branch} to ${remote}: ${why}`);
   }
   const tasks = streamTasks(ledger, stream);
@@ -224,14 +233,22 @@ export function landedProblem(root: string, config: LandingConfig, branch: strin
   const base = baseOf(config);
   if (pr.base !== base) return `PR #${pr.number} goes into ${pr.base}, not ${base}`;
   if (!pr.merged) return `PR #${pr.number} is not merged`;
-  const head = git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+  const at = commitAt(root, `refs/heads/${branch}`);
+  if (!at.ok) return `${branch} can't be read (${at.why})`;
+  const head = at.out;
   if (!head) return `${branch} does not exist in this checkout`;
   if (head === pr.headSha) return undefined;
   // With the base's real head from the forge (src/authority/real-base.ts), that decides.
-  if (real) return git(root, ["merge-base", "--is-ancestor", head, real]) !== undefined ? undefined : `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on the forge's ${base} (${real.slice(0, 7)})`;
+  if (real) {
+    const on = isAncestor(root, head, real);
+    if (!on.ok) return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, and Orchid can't tell whether that is on the forge's ${base}: ${on.why}`;
+    return on.out ? undefined : `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on the forge's ${base} (${real.slice(0, 7)})`;
+  }
   const remote = remoteOf(config);
-  const fetched = git(root, ["fetch", "-q", remote, base]) !== undefined;
-  if (git(root, ["merge-base", "--is-ancestor", head, `refs/remotes/${remote}/${base}`]) !== undefined) return undefined;
+  const fetched = gitDo(root, ["fetch", "-q", remote, base]);
+  const on = isAncestor(root, head, `refs/remotes/${remote}/${base}`);
+  if (on.ok && on.out) return undefined;
+  if (!on.ok && fetched) return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, and Orchid can't tell whether that is on ${remote}/${base}: ${on.why}`;
   if (!fetched) return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, and fetching ${remote}/${base} to check whether it is on ${base} failed`;
   return `PR #${pr.number} merged ${pr.headSha?.slice(0, 7) ?? "an unknown commit"}, but ${branch} is at ${head.slice(0, 7)}, which is not on ${remote}/${base}`;
 }
@@ -244,13 +261,19 @@ export function landedProblem(root: string, config: LandingConfig, branch: strin
  */
 export function branchOffBase(root: string, config: LandingConfig, branch: string): string | undefined {
   const base = baseOf(config);
-  const head = git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+  const at = commitAt(root, `refs/heads/${branch}`);
+  if (!at.ok) return `${branch} can't be read (${at.why})`;
+  const head = at.out;
   if (!head) return `${branch} does not exist in this checkout`;
   const remote = remoteOf(config);
-  git(root, ["fetch", "-q", remote, base]);
+  gitDo(root, ["fetch", "-q", remote, base]);
   for (const ref of [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`]) {
-    if (!git(root, ["rev-parse", "--verify", "-q", ref])) continue;
-    return git(root, ["merge-base", "--is-ancestor", head, ref]) !== undefined ? undefined : `${branch} is at ${head.slice(0, 7)}, which is not on ${base}`;
+    const there = commitAt(root, ref);
+    if (!there.ok) return `${ref} can't be read (${there.why})`;
+    if (!there.out) continue;
+    const on = isAncestor(root, head, there.out);
+    if (!on.ok) return `Orchid can't tell whether ${branch} (${head.slice(0, 7)}) is on ${base}: ${on.why}`;
+    return on.out ? undefined : `${branch} is at ${head.slice(0, 7)}, which is not on ${base}`;
   }
   return `there is no ${base} branch here to check against`;
 }
@@ -341,7 +364,10 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   if (pr.state !== "open") out.problems.push(`PR #${pr.number} is closed without being merged. Reopen it, or open a new one with orchid stream pr ${stream}.`);
   const unfinished = streamTasks(ledger, stream).filter((t) => t.status !== "done");
   if (unfinished.length) out.problems.push(`Tasks not done: ${unfinished.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
-  const local = s.branch ? git(root, ["rev-parse", `refs/heads/${s.branch}`]) : undefined;
+  const localRead = s.branch ? commitAt(root, `refs/heads/${s.branch}`) : undefined;
+  // A branch git can't read is a problem, not a branch that matches the PR (#322).
+  if (localRead && !localRead.ok) out.problems.push(`${s.branch} can't be read (${localRead.why}). ${localRead.fix}`);
+  const local = localRead?.ok ? localRead.out : undefined;
   if (!pr.headSha) out.problems.push(`The forge did not say which commit PR #${pr.number} is at.`);
   else if (local && local !== pr.headSha) out.problems.push(`${s.branch} is at ${local.slice(0, 7)} but PR #${pr.number} is at ${pr.headSha.slice(0, 7)}. Push it with orchid stream pr ${stream}, and wait for CI on the new commit.`);
   const warned = streamTasks(ledger, stream).flatMap((t) => openWarnings(ledger, t.id).map((w) => `${t.id} (${w.rule})`));
@@ -374,17 +400,17 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
 
 /**
  * Why this caller may not merge a stream, or undefined. Merging waits for the owner, and the
- * orchestrator runs it from the main checkout. ORCHID_ROLE alone is not enough (a worker can
- * unset it, and subagents inherit the orchestrator's), so the ledger and the place count too;
- * the pre-tool-use hook refuses it for subagents as well.
+ * orchestrator runs it from the main checkout. Who calls comes from the one authority function
+ * (callerOf: the socket's binding or the session record, never ORCHID_ROLE alone, #318); the place
+ * counts too, and the pre-tool-use hook refuses it for subagents as well.
  */
-export function mergeCallerProblem(ledger: Ledger, root: string, env: NodeJS.ProcessEnv, cwd: string): string | undefined {
-  // An agent that does not name the orchestrator is a worker here, whatever else it names (#105).
-  if (isAgentEnv(env) && env.ORCHID_ROLE !== "orchestrator") return "workers do not merge streams";
-  if (env.ORCHID_JOB_HELD === "1") return "a merge is not a job: run it directly, not inside orchid run";
-  const session = env.ORCHID_SESSION_ID;
-  if (session && ledger.listAgents().some((a) => a.role === "worker" && (a.session_id === session || a.id === session))) return "workers do not merge streams";
-  const raw = git(cwd, ["rev-parse", "--show-toplevel"]);
+export function mergeCallerProblem(root: string, who: Actor, jobHeld: boolean, cwd: string): string | undefined {
+  if (who.kind === "worker") return "workers do not merge streams";
+  if (jobHeld) return "a merge is not a job: run it directly, not inside orchid run";
+  const read = topLevel(cwd);
+  // Outside any checkout it runs from no other checkout; any other failure can't be told apart from one (#322).
+  if (!read.ok && read.kind !== "no-repo") return `Orchid can't tell which checkout it runs from: ${read.why}`;
+  const raw = read.ok ? read.out : undefined;
   const top = raw ? (tryReal(raw) ?? raw) : raw;
   if (top && !samePlace(top, root) && !isMainPlace(top, root)) return `it runs from ${top}, not the main checkout ${root}`;
   return undefined;
@@ -406,15 +432,25 @@ export async function syncBase(root: string, config: LandingConfig, pulls: PullR
   const tracking = `refs/remotes/${remote}/${base}`;
   // A symbolic ref would carry the write to whatever it points at (main under a checkout, say):
   // Orchid writes neither through one, and says so.
-  const symbolic = [tracking, `refs/heads/${base}`].filter((r) => git(root, ["symbolic-ref", "-q", r]) !== undefined);
-  if (symbolic.length) return `${base} was not synced: ${symbolic.join(" and ")} ${symbolic.length > 1 ? "are symbolic refs" : "is a symbolic ref"} (to ${symbolic.map((r) => git(root, ["symbolic-ref", "-q", r])).join(", ")}). Make ${symbolic.length > 1 ? "them plain refs" : "it a plain ref"} again; Orchid doesn't change ${symbolic.length > 1 ? "them" : "it"} itself.`;
-  const was = git(root, ["rev-parse", "--verify", "-q", tracking]) ?? "";
-  if (was !== real.sha) git(root, ["update-ref", "--no-deref", "-m", "orchid: the forge's head", tracking, real.sha, was]);
+  const targets: [string, string][] = [];
+  for (const r of [tracking, `refs/heads/${base}`]) {
+    const t = symbolicTarget(root, r);
+    if (!t.ok) return `${base} was not synced: ${t.why}. ${t.fix}`;
+    if (t.out) targets.push([r, t.out]);
+  }
+  const symbolic = targets.map(([r]) => r);
+  if (symbolic.length) return `${base} was not synced: ${symbolic.join(" and ")} ${symbolic.length > 1 ? "are symbolic refs" : "is a symbolic ref"} (to ${targets.map(([, t]) => t).join(", ")}). Make ${symbolic.length > 1 ? "them plain refs" : "it a plain ref"} again; Orchid doesn't change ${symbolic.length > 1 ? "them" : "it"} itself.`;
+  const wasRead = commitAt(root, tracking);
+  if (!wasRead.ok) return `${base} was not synced: ${wasRead.why}. ${wasRead.fix}`;
+  const was = wasRead.out ?? "";
+  if (was !== real.sha) gitDo(root, ["update-ref", "--no-deref", "-m", "orchid: the forge's head", tracking, real.sha, was]);
   // The orchestrator's place is its session's cwd and agent-writable: Orchid neither remakes it
   // mid-session nor runs git in it. It is made afresh before each session; the orchestrator can
   // fetch the base into it itself.
-  if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) !== base || git(root, ["status", "--porcelain", "--untracked-files=no"])) return `Fetched ${remote}/${base}; this checkout is not a clean ${base}, so it was left as it is.`;
-  return git(root, ["merge", "-q", "--ff-only", real.sha]) === undefined ? `Fetched ${remote}/${base} but could not fast-forward ${base}.` : `${base} is now at ${remote}/${base}.`;
+  const on = currentBranch(root);
+  const clean = trackedClean(root);
+  if (!on.ok || !clean.ok || on.out !== `refs/heads/${base}` || !clean.out) return `Fetched ${remote}/${base}; this checkout is not a clean ${base}${!on.ok || !clean.ok ? ` as far as git can tell (${(!on.ok ? on : clean.ok ? undefined : clean)?.why})` : ""}, so it was left as it is.`;
+  return gitDo(root, ["merge", "-q", "--ff-only", real.sha]) ? `${base} is now at ${remote}/${base}.` : `Fetched ${remote}/${base} but could not fast-forward ${base}.`;
 }
 
 /** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */

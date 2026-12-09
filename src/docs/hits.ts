@@ -1,9 +1,10 @@
-import { execGit } from "../git/daemon-git.js";
+import { trackedFiles } from "../git/gate-read.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import type { DocFinding } from "./docs.js";
 import type { DocArea, DocsConfig, DocHit } from "./docs-config.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * What a change in an area reaches, and what it doesn't (#100). An area of docs/doc-map.json (or
@@ -66,8 +67,8 @@ export function cleanArea(raw: unknown): DocArea | undefined {
 /** The line in `file` where the area is named, for the finding. */
 function areaLine(root: string, file: string, name: string): number | undefined {
   try {
-    const i = readFileSync(path.join(root, file), "utf8")
-      .split("\n")
+    const i = readText(path.join(root, file))
+      .split(LINE_BREAK)
       .findIndex((l) => l.includes(`"name": "${name}"`) || l.includes(`"name":"${name}"`));
     return i < 0 ? undefined : i + 1;
   } catch {
@@ -91,12 +92,10 @@ function pathExists(root: string, tracked: string[], p: string): boolean {
 export function checkHits(root: string, config: DocsConfig, names?: Set<string>): DocFinding[] {
   const mapped = mappedAreas(root, config);
   const known = names ?? new Set(mapped.flatMap((m) => cleanArea(m.area)?.name ?? []));
-  let tracked: string[] = [];
-  try {
-    tracked = execGit(["-C", root, "ls-files"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split("\n").filter(Boolean);
-  } catch {
-    tracked = [];
-  }
+  // None outside a git checkout; in one, a list git can't give stops the check (#322).
+  const listed = trackedFiles(root);
+  if (!listed.ok && existsSync(path.join(root, ".git"))) throw new Error(`Orchid can't check the doc map: ${listed.why}. ${listed.fix}`);
+  const tracked = listed.ok ? listed.out : [];
   const out: DocFinding[] = [];
   const silent = new Map<string, string[]>();
   for (const { area, file } of mapped) {
