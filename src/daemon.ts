@@ -33,7 +33,7 @@ import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { WorkerStart } from "./supervisor/workers.js";
 import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, writeUpdateState, type Shell } from "./update/update.js";
+import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
 import { accountFor } from "./streams/account.js";
@@ -519,7 +519,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       try {
         const cfg = loadConfig(r.project.paths.root);
         if (!cfg.idle.after || !actorRuns(r.project.ledger, cfg, "idleTrigger")) continue;
-        const tag = idleAfter(r.project.ledger, cfg.idle.after, (t) => shell.run("git", ["rev-parse", "-q", "--verify", `refs/tags/${t}`], r.project.paths.root).code === 0, now);
+        // 1: no such tag yet. A tag git can't read throws, and this project is tried again next pass.
+        const tag = idleAfter(r.project.ledger, cfg.idle.after, (t) => tagExists(shell, r.project.paths.root, t), now);
         if (tag) {
           act(r, "idleTrigger", `${tag} exists, so Orchid is idle now (idle.after)`);
           r.supervisor?.noticeIdle();
@@ -821,6 +822,13 @@ function lockTampered(project: Project, bot: ControlBot | undefined, log: (text:
 }
 
 /** The owner's yes behind an action: the question and when they answered it. */
+/** Whether the tag `tag` exists: rev-parse's quiet 1 is "no"; a tag git can't read throws, never "no" (#364). */
+function tagExists(shell: Shell, root: string, tag: string): boolean {
+  const r = shellGit(shell, ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], root, { answers: [1] });
+  if (!r.ok) throw new Error(r.why);
+  return r.status === 0;
+}
+
 function yesTo(ledger: Ledger, question: number | undefined): OwnerYes | undefined {
   if (question === undefined) return undefined;
   return { question, at: ledger.getQuestion(question)?.answered_at ?? null };

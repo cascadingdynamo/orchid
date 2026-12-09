@@ -8,7 +8,7 @@ import type { CiSource } from "../github/ci.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
-import type { Shell } from "../update/update.js";
+import { shellGit, type Shell } from "../update/update.js";
 import type { ReleaseConfig } from "./config.js";
 import { settleProposal } from "./propose.js";
 import type { ReleasePublisher } from "./publisher.js";
@@ -83,15 +83,26 @@ export function inFlightProblem(ledger: Ledger): string | undefined {
   return busy && `Release ${busy.tag} is still waiting on PR #${busy.pr} (${busy.url}); it is tagged once it merges. Close that PR to cancel it, then rerun.`;
 }
 
-function run(shell: Shell, cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
-  const r = shell.run("git", args, cwd);
-  return { ok: r.code === 0, out: r.stdout.trim(), err: (r.stderr || r.stdout).trim() };
+/** A git step (a fetch, a push): whether it worked, and why not (#364: through the one checked shell git). */
+function run(shell: Shell, cwd: string, args: string[]): { ok: boolean; err: string } {
+  const r = shellGit(shell, args, cwd, { what: `git ${args.join(" ")}` });
+  return { ok: r.ok, err: r.ok ? "" : r.detail || r.why };
 }
 
 function must(shell: Shell, cwd: string, args: string[]): string {
-  const r = run(shell, cwd, args);
-  if (!r.ok) throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_OUTPUT)[0]}`);
-  return r.out;
+  const r = shellGit(shell, args, cwd, { what: `git ${args.join(" ")}` });
+  if (!r.ok) throw new Error(r.why);
+  return r.out.trim();
+}
+
+/**
+ * Whether `git <args>` said yes (0) or its named no (`no`, with nothing on stderr). Any other end
+ * throws: a git that failed is never "not an ancestor" or "no such tag" (#364).
+ */
+function yes(shell: Shell, cwd: string, args: string[], no = 1): { yes: boolean; out: string } {
+  const r = shellGit(shell, args, cwd, { answers: [no], what: `git ${args.join(" ")}` });
+  if (!r.ok) throw new Error(r.why);
+  return { yes: r.status === 0, out: r.out.trim() };
 }
 
 export interface OpenReleasePr {
@@ -133,7 +144,7 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
   // it, and main here not past it, so a release PR never carries work that has not landed.
   const real = await verifiedBase(root, { github: o.github, forge: o.forge, merge: { base }, release: { remote: config.remote, branch: base } }, pulls, ledger);
   if ("problem" in real) throw new Error(real.problem);
-  if (from !== real.sha && !run(shell, root, ["merge-base", "--is-ancestor", from, real.sha]).ok) throw new Error(`HEAD is at ${from.slice(0, 7)}, which is not on the forge's ${base} (${real.sha.slice(0, 7)}). Release from ${base} as it is on the forge.`);
+  if (from !== real.sha && !yes(shell, root, ["merge-base", "--is-ancestor", from, real.sha]).yes) throw new Error(`HEAD is at ${from.slice(0, 7)}, which is not on the forge's ${base} (${real.sha.slice(0, 7)}). Release from ${base} as it is on the forge.`);
   const found = await pulls.find(branch);
   let pr: PullRequestInfo | undefined = found?.state === "open" && found.base === base && found.headSha ? found : undefined;
   // The release commit as Orchid makes it, the checks run on it. Whatever is already on the
@@ -147,7 +158,8 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
     if (differs) throw new Error(`PR #${pr.number} from ${branch} can't be taken over: its head, ${pr.headSha!.slice(0, 7)}, ${differs}. Close the PR and delete the branch, then rerun.`);
     headSha = pr.headSha!;
   } else {
-    const tip = run(shell, root, ["ls-remote", config.remote, `refs/heads/${branch}`]).out.split(/\s/)[0];
+    // A list git can't give is not "no such branch": that would push over whatever is there.
+    const tip = must(shell, root, ["ls-remote", config.remote, `refs/heads/${branch}`]).split(/\s/)[0];
     if (tip && tip !== built) {
       // Left by a run that pushed and stopped before opening the PR: the same release commit is
       // reused; anything else is not Orchid's to overwrite.
@@ -194,15 +206,15 @@ function releaseDifference(o: OpenReleasePr, branch: string, built: string, cand
   const short = (sha: string) => sha.slice(0, 7);
   const base = config.branch;
   if (!run(shell, root, ["fetch", "-q", config.remote, `refs/heads/${branch}`]).ok) return UNFETCHED;
-  const listed = run(shell, root, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]);
+  const listed = shellGit(shell, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`], root);
   if (!listed.ok) return UNREAD;
-  const parents = run(shell, root, ["rev-parse", `${candidate}^@`]);
+  const parents = shellGit(shell, ["rev-parse", `${candidate}^@`], root);
   if (!parents.ok) return UNREAD;
   const list = parents.out.split(GIT_OUTPUT).filter(Boolean);
   if (list.length !== 1) return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
   const parent = list[0]!;
   if (parent !== from) {
-    if (run(shell, root, ["merge-base", "--is-ancestor", parent, from]).ok) return `is built on an older ${base} (${short(parent)}); ${base} has moved on to ${short(from)} since`;
+    if (yes(shell, root, ["merge-base", "--is-ancestor", parent, from]).yes) return `is built on an older ${base} (${short(parent)}); ${base} has moved on to ${short(from)} since`;
     return `is built on ${short(parent)}, which is not on ${base} (${short(from)})`;
   }
   // By tree ids, never `git diff --quiet`: Orchid's diff skips submodule links, so a branch adding
@@ -298,9 +310,9 @@ async function advance(env: CompleteEnv, p: PendingRelease, persist: () => void)
  */
 async function releaseCommitOnMain(env: CompleteEnv, p: PendingRelease, mainRef: string): Promise<string | undefined> {
   const { shell, root } = env;
-  if (run(shell, root, ["merge-base", "--is-ancestor", p.headSha, mainRef]).ok) return p.headSha;
+  if (yes(shell, root, ["merge-base", "--is-ancestor", p.headSha, mainRef]).yes) return p.headSha;
   const merged = (await env.pulls.get(p.pr))?.mergeCommitSha;
-  return merged && run(shell, root, ["merge-base", "--is-ancestor", merged, mainRef]).ok ? merged : undefined;
+  return merged && yes(shell, root, ["merge-base", "--is-ancestor", merged, mainRef]).yes ? merged : undefined;
 }
 
 async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<string> {
@@ -314,7 +326,8 @@ async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<strin
   if ("problem" in real) return `Release ${p.tag} waits: ${real.problem}`;
   const target = await releaseCommitOnMain(env, p, real.sha);
   if (!target) return `Release ${p.tag}: PR #${p.pr} is merged, but its release commit is not on ${remote}/${base} yet. Orchid looks again on the next pass.`;
-  const existing = run(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
+  // 1: no such tag. A tag git can't read is not "none": the run stops before tagging over it.
+  const existing = yes(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
   if (existing && existing !== target) throw new Error(`The tag ${p.tag} already exists at ${existing.slice(0, 7)}, not at the release commit ${target.slice(0, 7)}.`);
   if (!existing) must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
   const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);

@@ -1,4 +1,5 @@
 import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
+import { readRegularFile } from "../fs/regular-file.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -90,12 +91,13 @@ export function worktreeHead(root, worktree) {
         if (lstatSync(dot).isDirectory())
             gitdir = dot;
         else {
-            const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"));
+            const m = /^gitdir:\s*(.+)$/m.exec(readRegularFile(dot, 4096));
             if (!m)
                 return undefined;
             gitdir = path.resolve(worktree, m[1].trim());
         }
-        const head = readFileSync(path.join(gitdir, "HEAD"), "utf8").trim();
+        // Read without waiting: an agent can put a FIFO where HEAD is (#375).
+        const head = readRegularFile(path.join(gitdir, "HEAD"), 4096).trim();
         if (/^[0-9a-f]{40,64}$/.test(head))
             return head;
         const ref = /^ref:\s*(refs\/\S+)$/.exec(head)?.[1];
@@ -573,8 +575,8 @@ export function snapshotChanges(root, commit) {
 export function worktreeBranch(worktree) {
     try {
         const dot = path.join(worktree, ".git");
-        const gitdir = lstatSync(dot).isDirectory() ? dot : path.resolve(worktree, /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"))[1].trim());
-        return /^ref:\s*refs\/heads\/(\S+)$/.exec(readFileSync(path.join(gitdir, "HEAD"), "utf8").trim())?.[1];
+        const gitdir = lstatSync(dot).isDirectory() ? dot : path.resolve(worktree, /^gitdir:\s*(.+)$/m.exec(readRegularFile(dot, 4096))[1].trim());
+        return /^ref:\s*refs\/heads\/(\S+)$/.exec(readRegularFile(path.join(gitdir, "HEAD"), 4096).trim())?.[1];
     }
     catch {
         return undefined;

@@ -3,7 +3,8 @@ import path from "node:path";
 import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } from "../git/scratch.js";
 import { localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
-import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
+import { shellGit } from "../update/update.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * The release tree: a detached worktree in Orchid's scratch folder (src/git/scratch.ts, #239) at the commit being released, with the
  * release's version files and changelog written in. release.checks run there and the release PR's
@@ -138,9 +139,10 @@ function leftEmpty(parent) {
  * all goes once it is over an hour old (leftEmpty), whichever repository's it was.
  */
 export function sweepReleaseTrees(shell, root) {
-    const common = shell.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
-    if (common.code === 0 && common.stdout.trim()) {
-        const commonDir = canonical(common.stdout.trim());
+    // Upkeep: a repository git can't name sweeps nothing (no tree is matched to it), and the release goes on.
+    const common = shellGit(shell, ["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
+    if (common.ok && common.out.trim()) {
+        const commonDir = canonical(common.out.trim());
         const scratch = scratchRoot();
         for (const name of readdirSync(scratch)) {
             const pid = Number(SHAPE.exec(name)?.[1] ?? 0);
@@ -151,7 +153,7 @@ export function sweepReleaseTrees(shell, root) {
                 removeReleaseTree(parent);
         }
     }
-    shell.run("git", ["worktree", "prune"], root);
+    shellGit(shell, ["worktree", "prune"], root);
 }
 /** Run `use` in a release tree at `from`, `write` having put the release in; the tree is removed afterwards whatever happens. */
 export function inReleaseTree(o, use) {
@@ -159,16 +161,16 @@ export function inReleaseTree(o, use) {
     const parent = scratchDir(`${PREFIX}${process.pid}-`);
     const dir = path.join(parent, "wt");
     try {
-        const added = o.shell.run("git", ["worktree", "add", "-q", "--detach", dir, o.from], o.root);
-        if (added.code !== 0)
-            throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split(GIT_OUTPUT)[0]}`);
+        const added = shellGit(o.shell, ["worktree", "add", "-q", "--detach", dir, o.from], o.root);
+        if (!added.ok)
+            throw new Error(`Could not make the release tree: ${added.why}`);
         pinScratchWorktree(o.root, dir);
         return use(dir, o.write(dir));
     }
     finally {
         unpinScratchWorktree(dir);
         removeReleaseTree(parent);
-        o.shell.run("git", ["worktree", "prune"], o.root);
+        shellGit(o.shell, ["worktree", "prune"], o.root);
     }
 }
 /**

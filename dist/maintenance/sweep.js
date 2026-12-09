@@ -39,9 +39,10 @@ export function sweepCandidates(ledger, config, root, now = Date.now()) {
     const churn = new Map();
     // Suggestions only: a log git can't read suggests no hotspots rather than holding anything.
     const log = commits(root, undefined, "HEAD", { since, files: true });
-    for (const f of log.ok ? log.out.flatMap((c) => c.files) : [])
-        if (lines.has(f))
-            churn.set(f, (churn.get(f) ?? 0) + 1);
+    if (log.ok)
+        for (const f of log.out.flatMap((c) => c.files))
+            if (lines.has(f))
+                churn.set(f, (churn.get(f) ?? 0) + 1);
     const hot = [...churn].filter(([f, c]) => c >= 5 && (lines.get(f) ?? 0) >= budget / 2).sort((a, b) => b[1] * (lines.get(b[0]) ?? 0) - a[1] * (lines.get(a[0]) ?? 0)).slice(0, 3);
     for (const [file, c] of hot) {
         out.push({ key: `hotspot:${file}`, title: `Simplify ${file}, a hotspot`, why: `changed ${c} times in 90 days and ${lines.get(file)} lines long`, cost: "a task", benefit: "fewer bugs where work keeps landing", area: areaOf(file, areas) });

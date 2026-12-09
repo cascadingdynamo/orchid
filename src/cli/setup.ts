@@ -9,7 +9,7 @@ import { lastLoaded } from "../skills/last-loaded.js";
 import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
 import { runWizard, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
-import { orchidRoot, realShell, type Shell } from "../update/update.js";
+import { orchidRoot, realShell, shellGit, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
@@ -72,13 +72,15 @@ function gitRoot(cwd: string): string | undefined {
  * user.name and user.email the commit is left for the user, with the commands to set them.
  */
 export function initRepository(shell: Shell, dir: string): { message: string; error?: string } {
-  const git = (...args: string[]) => shell.run("git", args, dir);
-  if (git("--version").code !== 0) return { message: "", error: `git is not installed. ${GIT_INSTALL}` };
+  const git = (...args: string[]) => shellGit(shell, args, dir);
+  const version = git("--version");
+  if (!version.ok) return { message: "", error: version.kind === "missing" || version.kind === "error" ? `git is not installed. ${GIT_INSTALL}` : `${version.why}. ${version.fix}` };
   const init = git("init", "-q", "-b", "main");
-  if (init.code !== 0) return { message: "", error: `git init failed: ${(init.stderr || init.stdout).trim()}` };
-  git("add", "-A");
+  if (!init.ok) return { message: "", error: init.why };
+  const added = git("add", "-A");
+  if (!added.ok) return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
   const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
-  if (commit.code !== 0) {
+  if (!commit.ok) {
     return {
       message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
     };

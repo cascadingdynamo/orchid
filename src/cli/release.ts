@@ -11,7 +11,7 @@ import { checkVersioning, planRelease, runRelease, type IssueRef, type ReleaseOv
 import { completeReleases, pendingByPr, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
-import { realShell, type Shell } from "../update/update.js";
+import { realShell, shellGit, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
 import { commandPaths, configKeys, generators } from "./docs.js";
 import { userOmitList } from "../release/omit.js";
@@ -34,9 +34,12 @@ function gitRoot(cwd: string): string {
 
 /** Issues of tasks finished since the last release (the ledger knows their titles). */
 function finishedIssues(ctx: Ctx, shell: Shell, root: string, since?: string): IssueRef[] {
+  // A date git can't give stops the release, never "every done task" in its notes (#364).
+  const date = since ? shellGit(shell, ["log", "-1", "--format=%cI", since], root) : undefined;
+  if (date?.ok === false) throw new Error(`Orchid could not read when ${since} was made, so it can't tell which issues this release closes: ${date.why}`);
+  const after = date?.out.trim() ?? "";
   try {
     const p = ctx.open();
-    const after = since ? shell.run("git", ["log", "-1", "--format=%cI", since], root).stdout.trim() : "";
     return p.ledger
       .listTasks()
       .filter((t) => t.issue && t.status === "done" && (!after || t.updated_at > new Date(after).toISOString()))
