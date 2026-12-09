@@ -124,7 +124,7 @@ describe("a line that runs git takes only literal words and plain commands (#164
     "let n=1; git status",
     "IFS= read -r f; git add f",
     'while IFS= read -r f; do git add "$f"; done',
-    "find . -exec git add {} \;",
+    "find . -exec git add {} \\;",
     "find . -name x; git status",
     "timeout 5 git status",
     "env foo=1 git status",

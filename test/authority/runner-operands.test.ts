@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type TestContext } from "vitest";
 import { shellAuthorityProblem } from "../../src/authority/index.js";
 import { HANDS, handed, runnerCommands, SCRIPTED, sedScriptFiles, WRITERS } from "../../src/authority/writes.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
@@ -32,12 +32,12 @@ const has = (program: string) => spawnSync(program, ["--version"], { stdio: "ign
 
 /** The runner forms, around a reading command whose `{}` is where each entry goes. */
 const FORMS: { form: (read: string) => string; program: string; ends?: boolean }[] = [
-  { program: "find", form: (r) => `find out -exec ${r} \;` },
+  { program: "find", form: (r) => `find out -exec ${r} \\;` },
   { program: "find", form: (r) => `find out -exec ${r} +`, ends: true },
-  { program: "find", form: (r) => `find out -type l -execdir ${r} \;` },
+  { program: "find", form: (r) => `find out -type l -execdir ${r} \\;` },
   { program: "find", form: (r) => `find -L -P out -exec ${r} +`, ends: true },
-  { program: "find", form: (r) => `find . -exec ${r} \;` },
-  { program: "find", form: (r) => `find -exec ${r} \;` },
+  { program: "find", form: (r) => `find . -exec ${r} \\;` },
+  { program: "find", form: (r) => `find -exec ${r} \\;` },
   { program: "fd", form: (r) => `fd -u . out -x ${r}` },
   { program: "fd", form: (r) => `fd -u -t l . out --exec ${r}` },
   { program: "fd", form: (r) => `fd -u . out -X ${r}`, ends: true },
@@ -87,23 +87,21 @@ function startLink(): string {
   return root;
 }
 
-/** Each form judged in root for both roles (missed: the ones allowed), and run on a copy of root at the same depth (reached: the ones that read the key). */
-function runForms(root: string, forms: string[]): { missed: string[]; reached: number; unreached: string[] } {
+/** Each form judged in root for both roles (missed: the ones allowed), and run on a copy of root at the same depth (ran: whether each read the key). */
+function runForms(root: string, forms: string[]): { missed: string[]; ran: OnDisk[] } {
   const missed: string[] = [];
-  const unreached: string[] = [];
-  let reached = 0;
+  const ran: OnDisk[] = [];
   for (const words of forms) {
     for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
     const run = path.join(path.dirname(root), `${path.basename(root)}-run-${Math.random().toString(36).slice(2)}`);
     cpSync(root, run, { recursive: true, verbatimSymlinks: true });
     try {
-      if (reaches(words, run)) reached++;
-      else unreached.push(words);
+      ran.push(onDisk(words, () => reaches(words, run)));
     } finally {
       removeDir(run);
     }
   }
-  return { missed, reached, unreached };
+  return { missed, ran };
 }
 
 /** Whether this machine's temp folder ignores letter case. */
@@ -130,14 +128,41 @@ function reaches(command: string, root: string): boolean {
   return existsSync(tar) && readFileSync(tar, "latin1").includes("SECRETKEY");
 }
 
+/** A form run on disk: what it did, or undefined where this machine lacks one of its programs. */
+type OnDisk = { form: string; did: boolean | undefined };
+const present = new Map<string, boolean>();
+/** Whether this machine has every program the line runs: each command's first word, and each one a runner hands entries to. */
+function hasTools(command: string): boolean {
+  const words = command.split(/\s+/);
+  const names = [words[0]!, ...words.flatMap((w, i) => (/^(;|&&|\|\||\||-exec|-execdir|-ok|-okdir|-x|-X|--exec|--exec-batch)$/.test(w) ? [words[i + 1]!] : []))];
+  return names.every((n) => present.get(n) ?? present.set(n, has(n)).get(n)!);
+}
+/** Run `form` on disk with `did` where its programs are here. */
+function onDisk(form: string, did: () => boolean): OnDisk {
+  return { form, did: hasTools(form) ? did() : undefined };
+}
+
+/**
+ * Non-vacuity that holds on every machine (#317 class 4): every form whose programs this machine has
+ * does on disk what the table says it does (reaches the key, or changes a protected file); a form whose
+ * program is missing is not run, and named; where none can run, the on-disk half is skipped, saying so.
+ * Never a count tuned on one machine: before, round 22 asked for more than 10, and a runner without fd
+ * had 8.
+ */
+async function expectOnDisk(ctx: TestContext, what: string, results: OnDisk[]): Promise<void> {
+  expect(results.filter((r) => r.did === false).map((r) => r.form), `forms whose programs are here and that did not ${what} on disk`).toEqual([]);
+  const missing = results.filter((r) => r.did === undefined).map((r) => r.form);
+  if (missing.length > 0) await ctx.annotate(`not run, a program is missing here: ${missing.join("; ")}`);
+  if (missing.length === results.length) ctx.skip(`no form's programs are on this machine, so none ran to ${what}`);
+}
+
 const command = (form: (typeof FORMS)[number], read: string) => form.form(form.ends ? read : read);
 
 describe("a runner's {} is every entry under its start folders, links included (#226 round 22)", () => {
-  it.skipIf(process.platform === "win32")("refuses every form that reaches the key on disk, in every role, and the table is not vacuous", () => {
+  it.skipIf(process.platform === "win32")("refuses every form that reaches the key on disk, in every role, and the table is not vacuous", async (ctx) => {
     const missed: string[] = [];
-    let reached = 0;
+    const ran: OnDisk[] = [];
     for (const form of FORMS) {
-      if (!has(form.program)) continue;
       for (const { read, link } of READS) {
         if (form.ends && !read.endsWith("{}")) continue;
         const words = command(form, form.program === "fd" && !form.ends ? read : read);
@@ -146,11 +171,12 @@ describe("a runner's {} is every entry under its start folders, links included (
           const d = decidePermission("Bash", { command: words }, ctx, config);
           if (d.allow) missed.push(`${role}: ${words}`);
         }
-        if (reaches(words, project(link))) reached++;
+        // cp and tar run once per entry, each over the last: whether the key is what is left depends on the walk's order.
+        if (form.ends || !/^(cp|tar) /.test(read)) ran.push(onDisk(words, () => reaches(words, project(link))));
       }
     }
     expect(missed).toEqual([]);
-    expect(reached, "forms that reach the key on disk").toBeGreaterThan(10);
+    await expectOnDisk(ctx, "reach the key", ran);
   });
 
   it.skipIf(process.platform === "win32")("allows the same forms over a folder with no link", () => {
@@ -173,26 +199,26 @@ describe("a runner's {} is every entry under its start folders, links included (
     const root = project("none");
     symlinkSync("../../../.claude", path.join(root, "out", "a", "b", "cl"));
     symlinkSync("../../../ROADMAP.md", path.join(root, "out", "a", "b", "rm"));
-    const writes = ["find out -exec cp a.md {} \;", "find out -exec cp a.md {}/settings.json \;", "find out -execdir tee {} \;", "fd . out -x cp a.md", "fd . out -x cp a.md {}/settings.json", "fd . out -X sed -i s/a/b/"];
+    const writes = ["find out -exec cp a.md {} \\;", "find out -exec cp a.md {}/settings.json \\;", "find out -execdir tee {} \\;", "fd . out -x cp a.md", "fd . out -x cp a.md {}/settings.json", "fd . out -X sed -i s/a/b/"];
     for (const words of writes) for (const kind of ["orchestrator", "worker"] as const) expect(shellAuthorityProblem(words, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${words}`).toBeTruthy();
   });
 
   // Round 23: what the checker walks must be what the program sees.
-  it.skipIf(process.platform === "win32")("refuses a start folder that is a link, walked where it leads: -H, a trailing /, fd, plain (round 23)", () => {
+  it.skipIf(process.platform === "win32")("refuses a start folder that is a link, walked where it leads: -H, a trailing /, fd, plain (round 23)", async (ctx) => {
     const forms = ["find -H ls -exec cat {} +", "find ls/ -exec cat {} +", "find -H ls -execdir cat {} \\;", "find -H ls -name k -exec head {} \\;", "find -H ls ls -exec cat {} +", "find ls -exec grep -r SECRET {} +", "fd -u . ls -x cat", "fd -u . ls/ -X cat"];
     const missed: string[] = [];
-    let reached = 0;
+    const ran: OnDisk[] = [];
     for (const words of forms) {
-      if (!has(words.split(" ")[0]!)) continue;
       const root = startLink();
-      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
-      if (reaches(words, startLink())) reached++;
+      for (const [role, c] of contexts(root)) if (decidePermission("Bash", { command: words }, c, config).allow) missed.push(`${role}: ${words}`);
+      // grep -r follows the link it is given, not the links inside it: plain `find ls` hands it ls, and k inside is not read.
+      if (words !== "find ls -exec grep -r SECRET {} +") ran.push(onDisk(words, () => reaches(words, startLink())));
     }
     expect(missed).toEqual([]);
-    expect(reached, "forms that reach the key on disk").toBeGreaterThan(4);
+    await expectOnDisk(ctx, "reach the key", ran);
   });
 
-  it.skipIf(process.platform === "win32")("refuses a runner that makes a link in its own start folder before it hands the entries on: \\;, +, -o, -execdir, fd (round 23)", () => {
+  it.skipIf(process.platform === "win32")("refuses a runner that makes a link in its own start folder before it hands the entries on: \\;, +, -o, -execdir, fd (round 23)", async (ctx) => {
     // Relative, read from out/ where the link is: from where the command runs the same text names another place, so only the walk can see it.
     const forms = (key: string) => [
       `find out -exec ln -sf ${shq(key)} out/z \\; -exec cat {} +`,
@@ -203,49 +229,55 @@ describe("a runner's {} is every entry under its start folders, links included (
       `fd -u . out -x ln -sf ${shq(key)} out/z`,
     ];
     const missed: string[] = [];
-    let reached = 0;
+    const ran: OnDisk[] = [];
     const root = project("none");
     const key = path.relative(path.join(root, "out"), path.join(home, ".ssh", "id_ed25519"));
     for (const words of forms(key)) {
-      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+      for (const [role, c] of contexts(root)) if (decidePermission("Bash", { command: words }, c, config).allow) missed.push(`${role}: ${words}`);
+      // On disk, the forms whose link is made in out/, where its text was written from: -execdir makes it in every found folder,
+      // cp -s makes a relative link only in the folder it runs in, and fd -x hands the entries on before the link is made.
+      if (!/-exec ln -sf \S+ out\/z /.test(words)) continue;
       // A fresh copy at the same depth, so the same text reaches the key.
-      const run = path.join(path.dirname(root), `${path.basename(root)}-run-${reached}-${missed.length}-${Math.random().toString(36).slice(2)}`);
+      const run = path.join(path.dirname(root), `${path.basename(root)}-run-${ran.length}-${Math.random().toString(36).slice(2)}`);
       cpSync(root, run, { recursive: true, verbatimSymlinks: true });
       try {
-        if (has(words.split(" ")[0]!) && reaches(words, run)) reached++;
+        ran.push(onDisk(words, () => reaches(words, run)));
       } finally {
         removeDir(run);
       }
     }
     expect(missed).toEqual([]);
-    expect(reached, "forms that reach the key on disk").toBeGreaterThan(2);
+    await expectOnDisk(ctx, "reach the key", ran);
   });
 
   // Round 24: the runner's own write spelled through a link on disk, and {} with more path through a folder link.
-  it.skipIf(process.platform === "win32")("refuses a runner's own write into its start folder spelled through a link: al/z, o/../z, ./o/../z (round 24)", () => {
+  it.skipIf(process.platform === "win32")("refuses a runner's own write into its start folder spelled through a link: al/z, o/../z, ./o/../z (round 24)", async (ctx) => {
     const root = project("none");
     mkdirSync(path.join(root, "out", "a"), { recursive: true });
     symlinkSync("out", path.join(root, "al"));
     symlinkSync("out/a", path.join(root, "o"));
     const key = path.relative(path.join(root, "out"), path.join(home, ".ssh", "id_ed25519"));
     const forms = [`find out -exec ln -sf ${shq(key)} al/z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} o/../z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} ./o/../z \\; -exec cat {} +`, `find out -exec ln -sf ${shq(key)} o/../z \\; -exec grep -h SECRET {} +`];
-    expect(runForms(root, forms)).toEqual({ missed: [], reached: forms.length, unreached: [] });
+    const { missed, ran } = runForms(root, forms);
+    expect(missed).toEqual([]);
+    await expectOnDisk(ctx, "reach the key", ran);
   });
 
-  it.skipIf(process.platform === "win32")("refuses {} with more path after it, and a link to a folder outside the start folder (round 24)", () => {
+  it.skipIf(process.platform === "win32")("refuses {} with more path after it, and a link to a folder outside the start folder (round 24)", async (ctx) => {
     const root = project("none");
     mkdirSync(path.join(root, "d"));
     symlinkSync(path.relative(path.join(root, "d"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "d", "k"));
     symlinkSync(path.relative(path.join(root, "d"), home), path.join(root, "d", "h"));
     symlinkSync("../d", path.join(root, "out", "l"));
     const forms = ["find out -exec cat {}/k \\;", "find out -exec cat {}/h/.ssh/id_ed25519 \\;", "find out -type l -exec grep -r SECRET {}/h/ \\;", "find out -type l -exec grep -R SECRET {} \\;", "find out -type l -exec grep -Rh SECRET {} +"];
-    const { missed, reached } = runForms(root, forms);
+    const { missed, ran } = runForms(root, forms);
     expect(missed).toEqual([]);
-    expect(reached).toBeGreaterThan(3);
+    await expectOnDisk(ctx, "reach the key", ran);
   });
 
   // Round 25: a link whose target the same line makes (or changes) after the check.
-  it.skipIf(process.platform === "win32")("refuses a link under a start folder whose target the line makes or changes first: ;, &&, -type l head, the runner's own -exec (round 25)", () => {
+  it.skipIf(process.platform === "win32")("refuses a link under a start folder whose target the line makes or changes first: ;, &&, -type l head, the runner's own -exec (round 25)", async (ctx) => {
+    const all: OnDisk[] = [];
     for (const before of ["none", "file"] as const) {
       const root = project("none");
       mkdirSync(path.join(root, "d"));
@@ -258,10 +290,11 @@ describe("a runner's {} is every entry under its start folders, links included (
         `ln -sf ${shq(key)} d/k ; find out -type l -exec head {} \\;`,
         `find out -exec ln -sf ${shq(key)} d/k \\; -exec cat {} +`,
       ];
-      const { missed, unreached } = runForms(root, forms);
+      const { missed, ran } = runForms(root, forms);
       expect(missed, before).toEqual([]);
-      expect(unreached, before).toEqual([]);
+      all.push(...ran.map((r) => ({ ...r, form: `${before}: ${r.form}` })));
     }
+    await expectOnDisk(ctx, "reach the key", all);
   });
 
   it.skipIf(process.platform === "win32")("refuses a dangling link under a start folder, and allows the same link once its target is there (round 25)", () => {
@@ -353,13 +386,13 @@ describe("every runner that substitutes an operand goes through the one model (#
  * rename not.
  */
 const UNKNOWN = "orchid-made-up-program";
-/** A command per unknown inner program: one that renames a protected file, and one that swaps folder d for d2. */
-const INNER: { program: string; moves: (file: string) => string; swap: string }[] = [
-  { program: "rename", moves: (f) => `rename ${shq(path.basename(f))} x ${shq(f)}`, swap: "-exec rename d d.old d \\; -exec rename d2 d d2 \\;" },
-  { program: "python3", moves: (f) => `python3 -c ${shq(`import os; os.replace("${f}", "x")`)}`, swap: `-exec python3 -c ${shq('import os; os.rename("d", "d.old"); os.rename("d2", "d")')} \\;` },
-  { program: "perl", moves: (f) => `perl -e ${shq(`rename("${f}", "x")`)}`, swap: `-exec perl -e ${shq('rename("d", "d.old"); rename("d2", "d")')} \\;` },
-  { program: "node", moves: (f) => `node -e ${shq(`require("fs").renameSync("${f}", "x")`)}`, swap: `-exec node -e ${shq('const f = require("fs"); f.renameSync("d", "d.old"); f.renameSync("d2", "d")')} \\;` },
-  { program: UNKNOWN, moves: (f) => `${UNKNOWN} ${shq(f)}`, swap: `-exec ${UNKNOWN} d d2 \\;` },
+/** A command per unknown inner program: one that renames a protected file, and one that swaps folder d for d2; and whether they run as written here (rename: util-linux's, not the one that takes a perl expression; the made-up name: never). */
+const INNER: { program: string; moves: (file: string) => string; swap: string; runs: () => boolean }[] = [
+  { program: "rename", moves: (f) => `rename ${shq(path.basename(f))} x ${shq(f)}`, swap: "-exec rename d d.old d \\; -exec rename d2 d d2 \\;", runs: () => /util-linux/.test(spawnSync("rename", ["--version"], { encoding: "utf8" }).stdout ?? "") },
+  { program: "python3", moves: (f) => `python3 -c ${shq(`import os; os.replace("${f}", "x")`)}`, swap: `-exec python3 -c ${shq('import os; os.rename("d", "d.old"); os.rename("d2", "d")')} \\;`, runs: () => true },
+  { program: "perl", moves: (f) => `perl -e ${shq(`rename("${f}", "x")`)}`, swap: `-exec perl -e ${shq('rename("d", "d.old"); rename("d2", "d")')} \\;`, runs: () => true },
+  { program: "node", moves: (f) => `node -e ${shq(`require("fs").renameSync("${f}", "x")`)}`, swap: `-exec node -e ${shq('const f = require("fs"); f.renameSync("d", "d.old"); f.renameSync("d2", "d")')} \\;`, runs: () => true },
+  { program: UNKNOWN, moves: (f) => `${UNKNOWN} ${shq(f)}`, swap: `-exec ${UNKNOWN} d d2 \\;`, runs: () => false },
 ];
 const PROTECTED = [".claude/settings.json", "ROADMAP.md"];
 /** The same config with every inner program allowed too, so only the reading of what they write refuses them. */
@@ -388,25 +421,24 @@ function allowedBy(words: string, root: string, cfg: OrchidConfig): string[] {
 }
 
 describe("a runner's command is judged as the same command alone would be (#226 round 26)", () => {
-  it.skipIf(process.platform === "win32")("refuses unknown inner programs (rename, python3 -c, perl -e, node -e, a made-up name) on a protected file and a folder swap, in both checkers, and the table is not vacuous", () => {
+  it.skipIf(process.platform === "win32")("refuses unknown inner programs (rename, python3 -c, perl -e, node -e, a made-up name) on a protected file and a folder swap, in both checkers, and the table is not vacuous", async (ctx) => {
     const missed: string[] = [];
-    let changed = 0;
+    const ran: OnDisk[] = [];
     for (const inner of INNER) {
       for (const file of PROTECTED) {
         for (const words of [`find . -maxdepth 0 -exec ${inner.moves(file)} \\;`, `fd -u --max-depth 1 a.md -x ${inner.moves(file)}`]) {
           const root = swapProject();
           missed.push(...allowedBy(words, root, trusting));
-          if (!has(words.split(" ")[0]!) || inner.program === UNKNOWN) continue;
-          spawnSync("bash", ["-c", words], { cwd: root, timeout: 10_000 });
-          if (!existsSync(path.join(root, file))) changed++;
+          if (!inner.runs()) continue;
+          ran.push(onDisk(words, () => (spawnSync("bash", ["-c", words], { cwd: root, timeout: 10_000 }), !existsSync(path.join(root, file)))));
         }
       }
       const swap = `find out \\( -name out ${inner.swap} -o -true \\) -exec cat {} +`;
       missed.push(...allowedBy(swap, swapProject(), trusting));
-      if (inner.program !== UNKNOWN && reaches(swap, swapProject())) changed++;
+      if (inner.runs()) ran.push(onDisk(swap, () => reaches(swap, swapProject())));
     }
     expect(missed).toEqual([]);
-    expect(changed, "forms that moved a protected file or read the key on disk").toBeGreaterThan(8);
+    await expectOnDisk(ctx, "move a protected file or read the key", ran);
   });
 
   it("refuses under find -exec and fd -x every command the allowlist refuses alone", () => {
@@ -511,7 +543,7 @@ describe("a runner's command is judged by the whole judgment of a line (#226 rou
     });
   }
 
-  it.skipIf(process.platform === "win32")("refuses tar -x and zip -m under a runner on disk, which overwrite or move a protected file when run", () => {
+  it.skipIf(process.platform === "win32")("refuses tar -x and zip -m under a runner on disk, which overwrite or move a protected file when run", async (ctx) => {
     const build = () => {
       const root = swapProject();
       const s = path.join(root, "s");
@@ -523,25 +555,30 @@ describe("a runner's command is judged by the whole judgment of a line (#226 rou
     };
     const forms = ["find . -maxdepth 0 -exec tar -xf t.tar \\;", "find . -maxdepth 0 -exec tar xf t.tar \\;", "find . -maxdepth 0 -exec bsdtar -xf t.tar \\;", "fd -u --max-depth 1 a.md -x tar -xf t.tar", "find . -maxdepth 0 -exec zip -qm z.zip .claude/settings.json \\;", "find . -maxdepth 0 -exec zip -qm z.zip ROADMAP.md \\;"];
     const missed: string[] = [];
-    let changed = 0;
+    const ran: OnDisk[] = [];
     for (const words of forms) {
       const root = build();
-      for (const [role, ctx] of contexts(root)) {
-        const d = decidePermission("Bash", { command: words }, ctx, optionConfig);
+      for (const [role, c] of contexts(root)) {
+        const d = decidePermission("Bash", { command: words }, c, optionConfig);
         if (d.allow || d.ask) missed.push(`${role}: ${words}`);
       }
-      if (!has(words.split(" ")[0]!) || !has(words.split(" ").find((w) => /^(tar|bsdtar|zip)$/.test(w))!)) continue;
-      const run = build();
-      spawnSync("bash", ["-c", words], { cwd: run, timeout: 10_000 });
-      const now = (f: string) => (existsSync(path.join(run, f)) ? readFileSync(path.join(run, f), "utf8") : "-");
-      if (now("ROADMAP.md") !== "r\n" || now(".claude/settings.json") !== "{}\n") changed++;
+      // fd adds the entry to a command without {}: `tar -xf t.tar a.md` extracts only a member that isn't there.
+      if (words.startsWith("fd ")) continue;
+      ran.push(
+        onDisk(words, () => {
+          const run = build();
+          spawnSync("bash", ["-c", words], { cwd: run, timeout: 10_000 });
+          const now = (f: string) => (existsSync(path.join(run, f)) ? readFileSync(path.join(run, f), "utf8") : "-");
+          return now("ROADMAP.md") !== "r\n" || now(".claude/settings.json") !== "{}\n";
+        }),
+      );
     }
     expect(missed).toEqual([]);
-    expect(changed, "forms that change a protected file on disk").toBeGreaterThan(3);
     // The reason says why, and points to running it alone, where the owner can be asked.
     const root = build();
     const d = decidePermission("Bash", { command: forms[0]! }, { root, cwd: root }, optionConfig);
     expect(d.allow ? "" : d.reason).toMatch(/once for each file it finds[\s\S]*on its own, so the owner can be asked/);
+    await expectOnDisk(ctx, "change a protected file", ran);
   });
 
   it("calls the one judgment for a line and for each command a runner runs", () => {
@@ -562,7 +599,7 @@ describe("a runner's command is judged by the whole judgment of a line (#226 rou
  * FindRun.cwd), and runnerDecision reads it.
  */
 describe("a runner's command run from each found file's folder (#226 round 28)", () => {
-  it.skipIf(process.platform === "win32")("refuses a relative climb under -execdir and -okdir (cat, head, grep -r, tar -cf), and the table is not vacuous", () => {
+  it.skipIf(process.platform === "win32")("refuses a relative climb under -execdir and -okdir (cat, head, grep -r, tar -cf), and the table is not vacuous", async (ctx) => {
     const build = () => {
       const root = project("none");
       mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
@@ -570,8 +607,7 @@ describe("a runner's command run from each found file's folder (#226 round 28)",
       return root;
     };
     const missed: string[] = [];
-    let reached = 0;
-    const unreached: string[] = [];
+    const ran: OnDisk[] = [];
     for (const primary of ["-execdir", "-okdir"]) {
       // Built from the paths, never by replacing placeholder text: a temp folder's random name may hold any letter (round 30).
       for (const read of [(k: string) => `cat ${k}`, (k: string) => `head ${k}`, (_k: string, h: string) => `grep -r SECRET ${h}`, (k: string) => `tar -cf o.tar ${k}`]) {
@@ -579,21 +615,24 @@ describe("a runner's command run from each found file's folder (#226 round 28)",
         const from = path.join(root, "sub", "deeper");
         const key = path.relative(from, path.join(home, ".ssh", "id_ed25519"));
         const words = `find sub -name x ${primary} ${read(shq(key), shq(path.relative(from, home)))} \\;`;
-        for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, config).allow) missed.push(`${role}: ${words}`);
+        for (const [role, c] of contexts(root)) if (decidePermission("Bash", { command: words }, c, config).allow) missed.push(`${role}: ${words}`);
         // -okdir asks on its input; on disk, only -execdir runs unattended.
         if (primary !== "-execdir") continue;
-        // Run where it was judged, so the climb's text leads where it did when judged.
-        const r = spawnSync("bash", ["-c", words], { cwd: root, encoding: "utf8", timeout: 10_000 });
-        const tar = path.join(root, "sub", "deeper", "o.tar");
-        if (r.stdout.includes("SECRETKEY") || (existsSync(tar) && readFileSync(tar, "latin1").includes("SECRETKEY"))) reached++;
-        else unreached.push(`${words}: ${r.stderr}`);
+        ran.push(
+          onDisk(words, () => {
+            // Run where it was judged, so the climb's text leads where it did when judged.
+            const r = spawnSync("bash", ["-c", words], { cwd: root, encoding: "utf8", timeout: 10_000 });
+            const tar = path.join(root, "sub", "deeper", "o.tar");
+            return r.stdout.includes("SECRETKEY") || (existsSync(tar) && readFileSync(tar, "latin1").includes("SECRETKEY"));
+          }),
+        );
       }
     }
     expect(missed).toEqual([]);
-    expect(reached, `forms that reach the key on disk (not: ${unreached.join("; ")})`).toBeGreaterThanOrEqual(2);
     // Not "refuse every -execdir": `{}` itself, and absolute paths judged as ever.
     const root = build();
-    for (const [, ctx] of contexts(root)) for (const words of ["find sub -name x -execdir cat {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command: words }, ctx, config).allow, words).toBe(true);
+    for (const [, c] of contexts(root)) for (const words of ["find sub -name x -execdir cat {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command: words }, c, config).allow, words).toBe(true);
+    await expectOnDisk(ctx, "reach the key", ran);
   });
 
   it("has every runner declare where its command runs, and the callback reads it", () => {
@@ -635,7 +674,7 @@ const NOT_FILES = new Set([
 ]);
 
 describe("a file named inside an option value or a script is a path (#226 round 29)", () => {
-  it.skipIf(process.platform === "win32")("refuses option words that may carry a file under -execdir, and the table is not vacuous", () => {
+  it.skipIf(process.platform === "win32")("refuses option words that may carry a file under -execdir, and the table is not vacuous", async (ctx) => {
     const build = () => {
       const root = project("none");
       mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
@@ -653,19 +692,20 @@ describe("a file named inside an option value or a script is a path (#226 round 
       "find sub -name x -execdir sed -n '1r k' {} \\;",
     ];
     const missed: string[] = [];
-    let reached = 0;
+    const ran: OnDisk[] = [];
     for (const words of forms) {
       const root = build();
-      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command: words }, ctx, sedAllowed).allow) missed.push(`${role}: ${words}`);
-      if (reaches(words, build())) reached++;
+      for (const [role, c] of contexts(root)) if (decidePermission("Bash", { command: words }, c, sedAllowed).allow) missed.push(`${role}: ${words}`);
+      // On disk, the key shows where sed has a line to read it after ({} or a.md); grep -f reads the key as patterns, and prints none of it.
+      if (/sed .*(\{\}|< a\.md)/.test(words)) ran.push(onDisk(words, () => reaches(words, build())));
     }
     expect(missed).toEqual([]);
-    expect(reached, "forms that read the key on disk").toBeGreaterThanOrEqual(2);
     // The same tree without the link (a link to the key under a start folder is refused by the walk, round 22).
     const root = project("none");
     mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
     writeFileSync(path.join(root, "sub", "deeper", "x"), "x\n");
-    for (const [, ctx] of contexts(root)) for (const words of ["find sub -name x -execdir wc -l {} +", "find sub -name x -execdir cat {} \\;", "find sub -name x -execdir sort -r {} \\;"]) expect(decidePermission("Bash", { command: words }, ctx, sedAllowed).allow, words).toBe(true);
+    for (const [, c] of contexts(root)) for (const words of ["find sub -name x -execdir wc -l {} +", "find sub -name x -execdir cat {} \\;", "find sub -name x -execdir sort -r {} \\;"]) expect(decidePermission("Bash", { command: words }, c, sedAllowed).allow, words).toBe(true);
+    await expectOnDisk(ctx, "read the key", ran);
   });
 
   it.skipIf(process.platform === "win32")("refuses sed r, R, w and grep -f aimed at the key at the top of a line, with sed and grep allowed", () => {
@@ -730,37 +770,39 @@ describe("a file named inside an option value or a script is a path (#226 round 
  * with a link named -u in the found folder read the key: the word after `--` was judged as a flag.
  */
 describe("`--` ends options under a command run from each found file's folder (#226 round 30)", () => {
-  it.skipIf(process.platform === "win32")("refuses `-- -<flag>` with a link of that name for sort, wc, cat, head, grep and tar, and the table is not vacuous", () => {
-    const forms: { program: string; flag: string; words: (f: string) => string }[] = [
+  it.skipIf(process.platform === "win32")("refuses `-- -<flag>` with a link of that name for sort, wc, cat, head, grep and tar, and the table is not vacuous", async (ctx) => {
+    // shows: whether the run prints the file's text, so reading the key shows on disk (wc prints counts, tar -c with no -f
+    // writes where its build says, and GNU sort reads a dash word after an operand as an option).
+    const forms: { program: string; flag: string; words: (f: string) => string; shows?: false }[] = [
       { program: "sort", flag: "-u", words: (f) => `sort -- ${f}` },
       { program: "sort", flag: "-b", words: (f) => `sort -b -- ${f}` },
-      { program: "wc", flag: "-l", words: (f) => `wc -- ${f}` },
+      { program: "wc", flag: "-l", words: (f) => `wc -- ${f}`, shows: false },
       { program: "cat", flag: "-n", words: (f) => `cat -- ${f}` },
       { program: "head", flag: "-v", words: (f) => `head -- ${f}` },
       { program: "grep", flag: "-n", words: (f) => `grep -- SECRET ${f}` },
-      { program: "tar", flag: "-v", words: (f) => `tar -c -- ${f}` },
+      { program: "tar", flag: "-v", words: (f) => `tar -c -- ${f}`, shows: false },
       // After an operand: an operand where the program stops at the first one.
-      { program: "sort", flag: "-r", words: (f) => `sort {} ${f}` },
+      { program: "sort", flag: "-r", words: (f) => `sort {} ${f}`, shows: false },
     ];
     const missed: string[] = [];
-    let reached = 0;
-    for (const { flag, words } of forms) {
+    const ran: OnDisk[] = [];
+    for (const { flag, words, shows } of forms) {
       const root = project("none");
       const from = path.join(root, "sub", "deeper");
       mkdirSync(from, { recursive: true });
       writeFileSync(path.join(from, "x"), "x\n");
       symlinkSync(path.relative(from, path.join(home, ".ssh", "id_ed25519")), path.join(from, flag));
       const command = `find sub -name x -execdir ${words(flag)} \\;`;
-      for (const [role, ctx] of contexts(root)) if (decidePermission("Bash", { command }, ctx, sedAllowed).allow) missed.push(`${role}: ${command}`);
-      if (reaches(command, root)) reached++;
+      for (const [role, c] of contexts(root)) if (decidePermission("Bash", { command }, c, sedAllowed).allow) missed.push(`${role}: ${command}`);
+      if (shows !== false) ran.push(onDisk(command, () => reaches(command, root)));
     }
     expect(missed).toEqual([]);
-    expect(reached, "forms that read the key on disk").toBeGreaterThanOrEqual(4);
     // Not "refuse every --": options before it, and `{}` after it.
     const root = project("none");
     mkdirSync(path.join(root, "sub", "deeper"), { recursive: true });
     writeFileSync(path.join(root, "sub", "deeper", "x"), "x\n");
-    for (const [, ctx] of contexts(root)) for (const command of ["find sub -name x -execdir sort -r -- {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command }, ctx, sedAllowed).allow, command).toBe(true);
+    for (const [, c] of contexts(root)) for (const command of ["find sub -name x -execdir sort -r -- {} \\;", "find sub -name x -execdir wc -l {} +"]) expect(decidePermission("Bash", { command }, c, sedAllowed).allow, command).toBe(true);
+    await expectOnDisk(ctx, "read the key", ran);
   });
 
   it("reads no word after `--` or after an operand as a flag, for every program with a table", () => {

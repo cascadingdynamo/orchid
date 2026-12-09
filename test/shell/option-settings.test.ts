@@ -21,8 +21,12 @@ import { tempDir } from "../helpers.js";
 const has = (program: string) => spawnSync(program, ["--version"], { stdio: "ignore" }).status === 0;
 const arg = (text: string): Arg => ({ text, source: text });
 
-/** d/rl -> ../f, f a file: run `words` in a fresh folder, and say what happened. */
-function run(words: string[]): string {
+/**
+ * d/rl -> ../f, f a file: run `words` in a fresh folder, and say what happened; or, where the tool
+ * refused the words (exit status not 0, e.g. a coreutils that rejects `-L --logical` as one option given
+ * twice), say that, with its first line of error: a refusal is no choice, so never a disagreement (#317 class 4).
+ */
+function run(words: string[]): string | { refused: string } {
   const dir = tempDir();
   mkdirSync(path.join(dir, "d"));
   mkdirSync(path.join(dir, "out"));
@@ -30,6 +34,7 @@ function run(words: string[]): string {
   symlinkSync("../f", path.join(dir, "d", "rl"));
   const r = spawnSync(words[0]!, words.slice(1), { cwd: dir, encoding: "utf8", timeout: 10_000, env: { ...process.env, RSYNC_RSH: "false" } });
   const at = path.join(dir, "out", "r");
+  if (r.status !== 0) return { refused: `exit ${r.status ?? r.signal}: ${(r.stderr || r.error?.message || "").trim().split("\n")[0]}` };
   if (words[0] === "find") return r.stdout.trim() === "" ? "followed" : "link";
   if (words[0]!.endsWith("tar")) return /->/.test(spawnSync(words[0]!, ["-tvf", path.join(dir, "x.tar")], { encoding: "utf8" }).stdout) ? "link" : "followed";
   try {
@@ -66,11 +71,19 @@ describe("options that set one thing, read by the table (#226 round 21)", () => 
   for (const { program, name, setting } of declared) {
     const how = RUNS[program];
     if (how === undefined) continue;
-    it.skipIf(process.platform === "win32" || !has(program))(`${program} ${name}: every order of every two is read as it runs, on disk`, () => {
+    it.skipIf(process.platform === "win32" || !has(program))(`${program} ${name}: every order of every two is read as it runs, on disk`, async ({ annotate }) => {
       const wrong: string[] = [];
+      const refused: string[] = [];
+      let ran = 0;
       for (const options of orders(setting)) {
         const words = how.words(options);
         const seen = run(words);
+        // The tool refused these words here: skipped, with its reason, never counted as what it chose.
+        if (typeof seen !== "string") {
+          refused.push(`${words.join(" ")}: ${seen.refused}`);
+          continue;
+        }
+        ran++;
         const values = settingValues(program, words.slice(1), name)!;
         // Two options given plainly: Orchid is sure, and right (`tar` may be GNU tar or bsdtar: right in one reading, the other's answer kept too).
         if ((values.size !== 1 && program !== "tar") || ![...values].some((v) => how.means[v] === seen)) wrong.push(`${words.join(" ")}: did "${seen}", read as ${[...values].join("|")}`);
@@ -85,7 +98,10 @@ describe("options that set one thing, read by the table (#226 round 21)", () => 
           if (writes.some((w) => w.link?.target?.from === "relocate")) wrong.push(`${words.join(" ")}: read as the link moved`);
         }
       }
+      if (refused.length > 0) await annotate(`skipped, refused by this machine's ${program}: ${refused.join("; ")}`);
       expect(wrong).toEqual([]);
+      // Not vacuous: the tool ran some orders here.
+      expect(ran, `${program} ran none of the orders: ${refused.join("; ")}`).toBeGreaterThan(0);
     });
   }
 
