@@ -25,7 +25,8 @@ import { checkWorktree } from "../git/check-worktree.js";
 import { activeReview, bindReviewer, evidenceLines } from "../streams/blind-review.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
-import { gitState, normalizePath, repoRelative } from "../git/worktrees.js";
+import { normalizePath, repoRelative } from "../git/worktrees.js";
+import { gitState } from "../git/git-state.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES } from "../ledger/schema.js";
@@ -2212,9 +2213,14 @@ export async function runCli(argv, deps) {
             clean: state.clean ?? undefined,
         });
         noteRunBase(p.ledger, run.id, state.commit, p.paths.root, config);
-        p.ledger.finishRun(run.id, blocked ? 1 : 0, Date.now() - started);
+        // A check git couldn't run is a failed run, never a clean one (#307).
+        const failedRead = result.problem;
+        p.ledger.finishRun(run.id, blocked || failedRead ? 1 : 0, Date.now() - started);
         if (opts.json) {
             json({ ...result, blocked, modes, run: run.id });
+        }
+        else if (failedRead) {
+            deps.err(`Orchid can't check what this branch adds: ${failedRead.why}. ${failedRead.fix}`);
         }
         else {
             if (!result.base)
@@ -2232,7 +2238,7 @@ export async function runCli(argv, deps) {
             if (blocked)
                 deps.err("Blocked: fix the findings above, or add an opt-out with a reason to the rule in orchid.config.json.");
         }
-        if (blocked)
+        if (blocked || failedRead)
             taskExit = 1;
     });
     program

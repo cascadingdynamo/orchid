@@ -1,6 +1,5 @@
 import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { writeProtected } from "../authority/protected-write.js";
 import { refuseCaseCollisions } from "../archive/case-collision.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

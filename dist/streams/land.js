@@ -1,8 +1,7 @@
-import { execGit } from "../git/daemon-git.js";
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
 import { isProtectedPath, protectedChange, protectedUnder } from "../authority/index.js";
-import { blobAt } from "../git/gate-read.js";
+import { blobAt, treeDiff } from "../git/gate-read.js";
 import { actorRuns, trace } from "../actors/index.js";
 import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
@@ -60,14 +59,6 @@ export function ownerHold(ledger, checks, stream, pr, risky) {
         return { hold: `It has high-risk work and waits for the owner's yes (question #${saved.question}).`, question: saved.question };
     return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.` };
 }
-function gitOut(root, args) {
-    try {
-        return execGit(["-C", root, ...args], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
-    }
-    catch {
-        return undefined;
-    }
-}
 /**
  * The protected files (src/authority/paths.ts) a branch changes against its base, with why each
  * is protected, and a digest of those changes. Empty when it changes none; `problem` says why
@@ -119,11 +110,13 @@ export function protectedFilesChanged(root, config, headSha, baseSha) {
     // so a gitlink's new commit would digest as nothing and one yes would cover any later target.
     // --full-index --binary: a binary file's change binds its full blob ids and contents, not
     // "Binary files differ" between abbreviated ids.
-    const diff = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "-p", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", from, headSha, "--", ...paths]);
-    const stat = gitOut(root, ["--literal-pathspecs", "diff-tree", "-r", "--stat", "--no-renames", from, headSha, "--", ...paths]);
-    if (diff === undefined || stat === undefined)
-        return cantShow(paths);
-    return { files, stat: stat.trim(), digest: createHash("sha256").update(diff).digest("hex").slice(0, 16) };
+    const diff = treeDiff(root, from, headSha, paths, "patch");
+    if (!diff.ok)
+        return { ...cantShow(paths), problem: diff.why, fix: diff.fix };
+    const stat = treeDiff(root, from, headSha, paths, "stat");
+    if (!stat.ok)
+        return { ...cantShow(paths), problem: stat.why, fix: stat.fix };
+    return { files, stat: stat.out.trim(), digest: createHash("sha256").update(diff.out).digest("hex").slice(0, 16) };
 }
 /**
  * Whether a branch seems to change protected files, against the local base refs: for a notice

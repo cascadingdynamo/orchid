@@ -1,6 +1,11 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
 import { fromGit } from "./reported-path.js";
+import { GIT_OUTPUT } from "../text/lines.js";
+import type { Checked } from "./gate-read.js";
+
+/** How much a config read may print: past it the read fails, never "unset" (#322 review). */
+const CONFIG_LIMIT = 16 * 1024 * 1024;
 
 /**
  * Git Orchid runs to read what an agent's git command would do (#240): the landing check
@@ -148,10 +153,13 @@ function gitDirOf(w: AgentGitWhere): string | undefined {
  * repository's, else the owner's global config's. Orchid's git reads each as data: the repository's
  * through the hardened entry, which reads no global config (#317), so the global value is read on
  * its own (globalConfigValues), with the files it includes and the `includeIf` conditions that
- * match in the command's git folder.
+ * match in the command's git folder. `out` undefined is "not set", proven by git's own exit 1; a
+ * read git fails (a broken config file, a timeout, more output than CONFIG_LIMIT) or a place Orchid
+ * can't tell is not ok, never "not set" (#322 review).
  */
-export function agentConfig(w: AgentGitWhere, key: string): string | undefined {
-  return agentConfigValues(w, key, false).at(-1);
+export function agentConfig(w: AgentGitWhere, key: string): Checked<string | undefined> {
+  const r = agentConfigValues(w, key, false);
+  return r.ok ? { ok: true, out: r.out.at(-1) } : r;
 }
 
 /**
@@ -160,14 +168,31 @@ export function agentConfig(w: AgentGitWhere, key: string): string | undefined {
  * holds it: a CR or LF in it is data, never a break or trimmed (#317, class 5). `all` false: only
  * the value agentConfig reads, when there is one.
  */
-export function agentConfigValues(w: AgentGitWhere, key: string, all = true): string[] {
+export function agentConfigValues(w: AgentGitWhere, key: string, all = true): Checked<string[]> {
   const k = configKey(key);
   const set = w.config.filter(([ck]) => ck === k).map(([, v]) => v);
-  if (!all && set.length) return [set.at(-1)!];
-  if (w.unknown || w.dir === undefined) return [];
-  const raw = agentGitRaw(w, ["config", "--null", all ? "--get-all" : "--get", key]);
-  const stored = raw ? raw.split("\0").slice(0, -1) : [];
-  const global = globalConfigValues(key, gitDirOf(w));
-  if (!all) return [stored.at(-1) ?? global.at(-1)].filter((v) => v !== undefined);
-  return [...global, ...stored, ...set];
+  if (!all && set.length) return { ok: true, out: [set.at(-1)!] };
+  if (w.unknown || w.dir === undefined) return unreadable(key, "it works where Orchid can't tell");
+  let raw: string;
+  try {
+    raw = agentRepoGit([...w.args, "config", "--null", all ? "--get-all" : "--get", key], { cwd: w.dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: CONFIG_LIMIT });
+  } catch (err) {
+    const e = err as { status?: number | null; signal?: string | null; code?: string; stdout?: string; stderr?: string };
+    // 1: the key is not set; anything else, or 1 with a warning, is a failed read.
+    if (e.status !== 1 || e.signal || e.code || String(e.stderr ?? "").trim() || String(e.stdout ?? "")) return unreadable(key, String(e.stderr ?? e.code ?? e.signal ?? (err as Error).message).trim().split(GIT_OUTPUT)[0]!);
+    raw = "";
+  }
+  const stored = raw.split("\0").slice(0, -1);
+  const dir = gitDirOf(w);
+  if (dir === undefined) return unreadable(key, "git could not name its git folder");
+  const global = globalConfigValues(key, dir);
+  if (global === undefined) return unreadable(key, "git could not read the global config");
+  if (!all) return { ok: true, out: [stored.at(-1) ?? global.at(-1)].filter((v) => v !== undefined) };
+  return { ok: true, out: [...global, ...stored, ...set] };
 }
+
+const unreadable = (key: string, why: string): Checked<never> => ({
+  ok: false,
+  why: `Orchid could not read the git setting ${key} the command would use (${why})`,
+  fix: "Check the repository's git config (`git config --list --show-origin`), then run the command again.",
+});

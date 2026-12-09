@@ -3,6 +3,7 @@ import path from "node:path";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
 import { docAreas } from "../docs/docs.js";
 import { commentFindings } from "../maintenance/comments.js";
+import { unreadableFinding } from "../maintenance/diff.js";
 import { modularityFindings } from "../maintenance/modularity.js";
 import { effectiveMode } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId } from "./warnings.js";
@@ -46,7 +47,11 @@ const REVIEWED = (task) => `review.head:${task}`;
  * the commit's subject and the line, not its hash, so an amended commit keeps the warning's id.
  */
 function attributionFindings(cwd, config) {
-    return branchCreditLines(cwd, config.attribution, config.merge?.base).map((c) => ({
+    const lines = branchCreditLines(cwd, config.attribution, config.merge?.base);
+    // Not "no credit lines": the gate can't tell, and says so in its own mode (#307).
+    if (!lines.ok)
+        return [unreadableFinding("Orchid can't read this branch's commit messages", lines)];
+    return lines.out.map((c) => ({
         file: "(commit message)",
         line: c.line,
         message: `"${c.text.slice(0, 80)}" is a ${c.switch === "claude" ? "Claude Code" : "Orchid"} credit line in commit ${c.commit.slice(0, 7)} ("${c.subject.slice(0, 60)}").`,

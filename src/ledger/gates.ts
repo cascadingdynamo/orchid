@@ -19,7 +19,7 @@ import path from "node:path";
 import { regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import type { Enforcement, OrchidConfig } from "../config.js";
-import { gitState, type GitState } from "../git/worktrees.js";
+import { readGitState, type GitStateReader } from "../git/git-state.js";
 import { UNREADABLE_DEPENDENCY, type Ledger, type Task } from "./ledger.js";
 import type { Risk, TaskStatus } from "./schema.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -102,7 +102,7 @@ export interface GateContext {
   orchidDir: string;
   /** The main worktree, used when the task has no worktree of its own. */
   root: string;
-  git?: (cwd: string) => GitState;
+  git?: GitStateReader;
   /** For rules that read the config, such as the regression-test rule for bug fixes. */
   config?: OrchidConfig;
 }
@@ -251,7 +251,10 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         return { ok: false, reason: `${task.id} is a spike: record what it taught first: orchid task done ${task.id} --finding "<what you learned>"${where}.`, gate: "evidence" };
       }
       const cwd = taskWorktree(ctx, task);
-      const state = (ctx.git ?? gitState)(cwd);
+      const read = (ctx.git ?? readGitState)(cwd);
+      // A tree git can't read is not a clean one (#322 review): a damaged index hides uncommitted changes.
+      if (!read.ok) return { ok: false, reason: `Orchid can't tell the state of ${cwd}: ${read.why}. Fix the checkout (\`git status\` shows what git says), then try again.`, gate: "evidence" };
+      const state = read.out;
       if (!state.commit) return { ok: false, reason: `Could not read the git head in ${cwd}, so ${task.id} has no evidence.`, gate: "evidence" };
       const run = ctx.ledger.passingRun(task.id, state.commit);
       if (!run) {
@@ -264,6 +267,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         };
       }
       if (state.clean === false) return { ok: false, reason: `${cwd} has uncommitted changes. Commit them and run the tests again.`, gate: "evidence" };
+      if (state.clean !== true) return { ok: false, reason: `Orchid can't tell whether ${cwd} has uncommitted changes. Fix the checkout (\`git status\` shows what git says), then try again.`, gate: "evidence" };
       const kinds = ctx.config?.checks?.requiredKinds ?? [];
       const lacking = kinds.filter((k) => !ctx.ledger.passingRun(task.id, state.commit!, k));
       if (lacking.length) {

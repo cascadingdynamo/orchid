@@ -1,6 +1,5 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { pinScratchWorktree, scratchDir, unpinScratchWorktree } from "../git/scratch.js";
-import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import type { PullRequestInfo } from "../forge/pulls.js";

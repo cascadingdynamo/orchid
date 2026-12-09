@@ -1,4 +1,4 @@
-import { branchChanges, commentText, TEST_FILE } from "./diff.js";
+import { branchChanges, commentText, TEST_FILE, unreadableFinding } from "./diff.js";
 import { LINE_BREAK } from "../text/lines.js";
 const CHANGELOG = [
     /\b(updated|changed|modified|fixed|tweaked|refactored|rewrote|moved|renamed)\b.{0,40}\b(to|so|for|because|since|from)\b/i,
@@ -119,8 +119,10 @@ export function commentFindings(cwd, maxRatio, base) {
     const changes = branchChanges(cwd, base);
     if (!changes)
         return [];
+    if (!changes.ok)
+        return [unreadableFinding("Orchid can't check this branch's comments", changes)];
     const out = [];
-    for (const c of changes) {
+    for (const c of changes.out) {
         for (const l of [...c.lines].sort((a, b) => a - b)) {
             const text = commentText(c.text[l - 1] ?? "", c.file);
             const p = text !== undefined ? commentProblem(text) : undefined;

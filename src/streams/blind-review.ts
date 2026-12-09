@@ -1,5 +1,4 @@
-import { spawnGit } from "../git/daemon-git.js";
-import { changedFiles } from "../git/gate-read.js";
+import { changedFiles, commitAt } from "../git/gate-read.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { runsIn, type Actor } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
@@ -205,7 +204,9 @@ export function requestBlindReview(ledger: Ledger, stream: string, root?: string
   const existing = blindReview(ledger, stream);
   if (existing) return existing;
   const branch = ledger.getStream(stream)?.branch;
-  const head = root && branch ? spawnGit(["-C", root, "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: root, encoding: "utf8" }).stdout?.trim() || undefined : undefined;
+  // Unpinned when git can't read the branch: the review then reads the branch by name.
+  const read = root && branch ? commitAt(root, `refs/heads/${branch}`) : undefined;
+  const head = read?.ok ? read.out : undefined;
   const r: BlindReview = { stream, start: streamStart(ledger, stream), head, status: "pending", findings: [] };
   save(ledger, r);
   ledger.logEvent("stream.blind_review_requested", { stream, start: r.start ?? null, head: r.head ?? null });

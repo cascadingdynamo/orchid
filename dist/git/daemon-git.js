@@ -435,8 +435,9 @@ export function ownerGlobalConfig(env = process.env, at) {
  * agent's command works in, so an `includeIf` matches as it would for the agent's git.
  */
 export function globalConfigValues(key, gitDir, env = process.env) {
-    const out = (gitDir ? readOwnerGlobal(["--get-all", key], env, { gitDir }) : undefined) ?? readOwnerGlobal(["--get-all", key], env) ?? "";
-    return out.split("\0").slice(0, -1);
+    // Undefined when git can't read the global config: never "not set" (#322 review).
+    const out = gitDir ? readOwnerGlobal(["--get-all", key], env, { gitDir }) : readOwnerGlobal(["--get-all", key], env);
+    return out?.split("\0").slice(0, -1);
 }
 /**
  * The keys a config file sets, as git reads them (section and name lower case, a subsection as
@@ -895,8 +896,11 @@ function hardenedTransport(inv, cwd) {
         // rewritten URL is not among those asked (PR #283 round 4). Rather than model git's rewrite, a
         // push with any pushInsteadOf that does not provably lead to another machine is refused
         // (reachedUrls has judged every rewrite rule's characters already).
-        const r = spawnSync(gitProgram(), [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-        for (const entry of (r.stdout ?? "").split("\0").filter(Boolean)) {
+        const r = spawnSync(gitProgram(), [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        // 1 with nothing said: no such rule. Any other end is a read that failed, never "no rule" (#322 review).
+        if (r.status !== 0 && !(r.status === 1 && !r.stdout && !r.stderr?.trim()))
+            throw new Error(`Orchid could not read the push URL rewrites (url.<base>.pushInsteadOf) git would use, so it does not push (#317): ${(r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
+        for (const entry of (r.status === 0 ? r.stdout : "").split("\0").filter(Boolean)) {
             const key = entry.split(GIT_OUTPUT, 1)[0];
             const base = key.slice("url.".length, -".pushinsteadof".length);
             if (judgeUrl(base) === "local")
@@ -1217,6 +1221,19 @@ export function bringBack(root, place, branch, base) {
     }
 }
 /**
+ * The tip of the branch `branch` in the main repository, or "" when there is no such branch: git's
+ * quiet 1, with nothing on stderr. A branch git can't read throws, so a place is never made from
+ * the base while the branch's own work is there (#322 review).
+ */
+function existingTip(root, branch) {
+    const r = spawnSync(gitProgram(), hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" });
+    if (r.status === 0)
+        return r.stdout.trim();
+    if (r.status === 1 && !r.stdout.trim() && !r.stderr.trim())
+        return "";
+    throw new Error(`git could not read the branch ${branch}: ${(r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
+}
+/**
  * Make an agent's place `<project>-<area>/<name>`: a clone of the main repository, built where
  * agents cannot reach (`.orchid/staging`, unreadable in the sandbox) and moved into place. Agents
  * choose only the name; Orchid computes the path. The area is not agent-writable (each place in
@@ -1235,7 +1252,7 @@ export function makePlace(root, area, name, opts) {
         const sha = plain(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", `${opts.from}^{commit}`], root);
         // --no-local: objects are copied through git, not hard-linked to the main repository's files.
         plain([...HARDENED_FETCH, "clone", "-q", "--no-local", "--no-checkout", root, staging], root);
-        const branchTip = opts.branch ? spawnSync(gitProgram(), hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${opts.branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" }).stdout.trim() : "";
+        const branchTip = opts.branch ? existingTip(root, opts.branch) : "";
         const want = branchTip || sha;
         plain(["--git-dir", path.join(staging, ".git"), ...HARDENED_FETCH, "fetch", "-q", UPLOAD_PACK(), "--no-tags", "--no-write-fetch-head", path.join(root, ".git"), want], root);
         const wt = ["--git-dir", path.join(staging, ".git"), "--work-tree", staging];

@@ -12,18 +12,26 @@ import { describe, expect, it } from "vitest";
  * by name, with why it decides nothing (#341): a new one fails until someone looks at it.
  */
 const ROOT = path.resolve(__dirname, "../..");
-const DECIDERS = ["src/release", "src/streams/land.ts", "src/streams/pre-merge.ts", "src/streams/blind-review.ts", "src/git/gate-read.ts"];
+const DECIDERS = [
+  "src/release",
+  "src/streams/land.ts",
+  "src/streams/pre-merge.ts",
+  "src/streams/blind-review.ts",
+  "src/git/gate-read.ts",
+  // The done gates and checks that read a branch's changes through gate-read (#322).
+  "src/bugs/bugs.ts",
+  "src/checks/checks.ts",
+  "src/docs/docs.ts",
+  "src/ledger/spec.ts",
+  "src/maintenance/ratchet.ts",
+  "src/maintenance/diff.ts",
+  "src/identity/identity.ts",
+  "src/attribution",
+];
 /** `<file>` -> why its porcelain reads decide nothing. */
 const ADVISORY: Record<string, string> = {
   "src/streams/rework.ts": "measures how much of a commit later work rewrote, a number in reports",
-  "src/bugs/bugs.ts": "lists the files a branch changes as context for a bug report",
-  "src/checks/checks.ts": "the lines a branch adds, for the pattern rules' quality findings",
-  "src/docs/docs.ts": "advice that code changed without its docs, and a doc's earlier text",
-  "src/ledger/spec.ts": "the test files a branch adds, named in a spec's evidence",
-  "src/maintenance/ratchet.ts": "code-health ratchets: files a branch adds or changes, and a saved baseline",
-  "src/maintenance/diff.ts": "code-health metrics on the lines a branch adds",
   "src/update/update.ts": "Orchid's own checkout's update notes; no agent writes that repository",
-  "src/identity/identity.ts": "identity findings: new files and design tokens, shown to the owner",
 };
 /** Files that name these subcommands without running them: readers of agents' words, CLI command names, and the hardening itself. */
 const NOT_READERS = new Set(["src/authority/git-line.ts", "src/authority/bash.ts", "src/supervisor/restricted.ts", "src/git/daemon-git.ts", "src/cli/app.ts", "src/cli/direction.ts"]);
@@ -55,7 +63,7 @@ describe("decisions compare tree entries, never Orchid's porcelain git diff (#31
     expect(porcelainDiffs(`  // git diff --quiet would call these equal: "diff"`)).toEqual([]);
   });
 
-  it("runs no porcelain diff, show or log -p in release, landing, pre-merge, the blind review or the gate reader", () => {
+  it("runs no porcelain diff, show or log -p in release, landing, pre-merge, the blind review, the gate reader or the gates that read through it", () => {
     const found = DECIDERS.flatMap(files)
       .filter((f) => f.endsWith(".ts"))
       .flatMap((f) => porcelainDiffs(readFileSync(path.join(ROOT, f), "utf8")).map((l) => `${f}: ${l}`));

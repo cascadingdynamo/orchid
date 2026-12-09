@@ -86,8 +86,8 @@ describe("git Orchid runs to read an agent's command (#240)", () => {
     agentGitOut(where, ["add", "-A", "--dry-run"]);
     expect(e.ran()).toBe("");
     // What the command set is still read, as data: never handed to git.
-    expect(agentConfig(where, "remote.pushdefault")).toBe("fork");
-    expect(agentConfig(where, "core.fsmonitor")).toBe(e.script);
+    expect(agentConfig(where, "remote.pushdefault")).toEqual({ ok: true, out: "fork" });
+    expect(agentConfig(where, "core.fsmonitor")).toEqual({ ok: true, out: e.script });
     expect(where.args.join(" ")).not.toMatch(/fsmonitor|filter|exec-path|external/);
   });
 

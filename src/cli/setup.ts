@@ -1,5 +1,4 @@
 import { execGit } from "../git/daemon-git.js";
-import { execFileSync } from "node:child_process";
 import { callerOf, requireOwner } from "../authority/index.js";
 import path from "node:path";
 import { createInterface } from "node:readline";
