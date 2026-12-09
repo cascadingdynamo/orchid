@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { backupNow, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
-import { before } from "../../src/supervisor/sandboxing.js";
+import { before, SNAPSHOT_ALERT_COOLDOWN_MS, snapshotFailed, snapshotWorked } from "../../src/supervisor/sandboxing.js";
 import { git, tempDir, tempRepo, testLedger } from "../helpers.js";
 
 const agentGit = (place: string, ...args: string[]) => git(place, "-c", "user.name=a", "-c", "user.email=a@x", ...args);
@@ -91,13 +91,58 @@ describe("snapshots of agents' clones", () => {
     expect(told[0]).toContain(`Orchid could not snapshot ${a}`);
     expect(told[0]).toContain("every delete an agent makes there asks you first");
     expect(told[0]).toContain(path.join(root, ".orchid", "backup.git"));
-    // It works again: nothing more is told, and a later failure is told again.
-    rmSync(path.join(root, ".orchid"), { force: true });
-    expect(run().snapshot).toBeDefined();
+    // It works again: nothing more is told. The same failure soon after is not told again (the
+    // cooldown), and is once the cooldown is over.
+    const fail = () => {
+      rmSync(path.join(root, ".orchid"), { recursive: true, force: true });
+      writeFileSync(path.join(root, ".orchid"), "not a folder\n");
+    };
+    const work = () => {
+      rmSync(path.join(root, ".orchid"), { force: true });
+      expect(run().snapshot).toBeDefined();
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      work();
+      expect(told).toHaveLength(1);
+      fail();
+      expect(run().state.changed).toEqual([{ path: "*", status: "A" }]);
+      expect(told).toHaveLength(1);
+      vi.setSystemTime(Date.now() + SNAPSHOT_ALERT_COOLDOWN_MS + 1);
+      work();
+      fail();
+      run();
+      expect(told).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells a failure toggled on and off once per cause per cooldown, and every new cause (PR #283 round 7)", () => {
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    const root = tempDir();
+    const place = path.join(root, "place");
+    const t0 = 1_000_000_000_000;
+    const told: string[] = [];
+    const failAt = (cause: string, at: number) => {
+      const text = snapshotFailed(ledger, root, place, Object.assign(new Error("Command failed: git add"), { stderr: `fatal: ${cause}\n` }), at);
+      if (text) told.push(text);
+    };
+    // Failing, working, failing: one alert in the window, however often it toggles.
+    for (let i = 0; i < 20; i++) {
+      failAt("unable to write new index file", t0 + i * 1000);
+      snapshotWorked(ledger, place);
+    }
     expect(told).toHaveLength(1);
-    rmSync(path.join(root, ".orchid"), { recursive: true, force: true });
-    writeFileSync(path.join(root, ".orchid"), "not a folder\n");
-    run();
+    // A new cause is told at once, in the same window.
+    failAt("cannot lock ref 'refs/snapshots/x/1'", t0 + 30_000);
     expect(told).toHaveLength(2);
+    expect(told[1]).toContain("cannot lock ref");
+    // Another place keeps its own window.
+    expect(snapshotFailed(ledger, root, path.join(root, "other"), Object.assign(new Error("x"), { stderr: "fatal: unable to write new index file\n" }), t0 + 31_000)).toBeDefined();
+    // Past the window the first cause is told again.
+    snapshotWorked(ledger, place);
+    failAt("unable to write new index file", t0 + SNAPSHOT_ALERT_COOLDOWN_MS + 20_000);
+    expect(told).toHaveLength(3);
   });
 });

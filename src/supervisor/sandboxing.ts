@@ -59,14 +59,25 @@ export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdi
 
 /** Where the ledger keeps why a place's snapshots fail, so it is told once (snapshotFailed). */
 const failingKey = (place: string) => `backup.failing:${path.resolve(place)}`;
+/** Where the ledger keeps when each cause was last told for a place, for the cooldown. */
+const toldKey = (place: string) => `backup.told:${path.resolve(place)}`;
+
+/**
+ * How long a cause told for a place stays told, even when a snapshot works in between (PR #283
+ * round 7): a failure that comes and goes (a file locked now and then) would otherwise alert on
+ * every second command. A new cause is still told at once.
+ */
+export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
 
 /**
  * A failed snapshot of `place`: the text to tell the owner, once per place and cause (PR #283
- * round 5). Without it a snapshot could stop for good and no one would know. The ledger keeps the
- * cause, so every hook process and the supervisor share it; a snapshot that works again clears it
- * (snapshotWorked), so a later failure is told again. Undefined when this cause was already told.
+ * round 5), and no more than once per cause and place in SNAPSHOT_ALERT_COOLDOWN_MS. Without it a
+ * snapshot could stop for good and no one would know. The ledger keeps the cause and when it was
+ * told, so every hook process and the supervisor share them; a snapshot that works again clears
+ * the cause (snapshotWorked), so a later failure is told again once its cooldown is over.
+ * Undefined when there is nothing new to tell.
  */
-export function snapshotFailed(ledger: Ledger, root: string, place: string, err: Error): string | undefined {
+export function snapshotFailed(ledger: Ledger, root: string, place: string, err: Error, now = Date.now()): string | undefined {
   // git's own words when git failed (its last line), else the error's first line: not the command line.
   const said = String((err as { stderr?: unknown }).stderr ?? "").trim().split("\n").at(-1);
   const cause = (said || (err.message.split("\n")[0] ?? "")).trim().replace(/\.$/, "");
@@ -74,6 +85,17 @@ export function snapshotFailed(ledger: Ledger, root: string, place: string, err:
   const key = cause.replace(/\b[0-9a-f]{7,}\b|\d+/g, "#").slice(0, 500);
   if (ledger.getSetting(failingKey(place)) === key) return undefined;
   ledger.setSetting(failingKey(place), key);
+  let told: Record<string, number> = {};
+  try {
+    const raw: unknown = JSON.parse(ledger.getSetting(toldKey(place)) ?? "{}");
+    if (raw && typeof raw === "object") told = raw as Record<string, number>;
+  } catch {
+    // A damaged entry starts again.
+  }
+  const last = told[key];
+  if (typeof last === "number" && now >= last && now - last < SNAPSHOT_ALERT_COOLDOWN_MS) return undefined;
+  const kept = Object.fromEntries(Object.entries(told).filter(([, at]) => typeof at === "number" && now >= at && now - at < SNAPSHOT_ALERT_COOLDOWN_MS));
+  ledger.setSetting(toldKey(place), JSON.stringify({ ...kept, [key]: now }));
   return (
     `Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
     `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
