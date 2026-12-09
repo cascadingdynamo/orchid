@@ -53,3 +53,33 @@ describe("branch trees with exact names (#317)", () => {
     expect(readdirSync(repo).sort()).toEqual([".git", "README.md"]);
   });
 });
+
+describe("commitTree under the name protections Git for Windows and macOS turn on (#317)", () => {
+  /** Run `fn` with git forced to protect NTFS and HFS names, as Git for Windows does by default. */
+  function protectedHost<T>(fn: () => T): T {
+    const keys = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"];
+    const was = keys.map((k) => process.env[k]);
+    Object.assign(process.env, { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.protectNTFS", GIT_CONFIG_VALUE_0: "true", GIT_CONFIG_KEY_1: "core.protectHFS", GIT_CONFIG_VALUE_1: "true" });
+    try {
+      return fn();
+    } finally {
+      keys.forEach((k, i) => (was[i] === undefined ? delete process.env[k] : (process.env[k] = was[i])));
+    }
+  }
+
+  it("keeps every name NTFS and HFS protection would refuse in the index", () => {
+    const repo = tempRepo();
+    const odd = [".claude./settings.json", ".claude/settings.json ", ".claude/settings.json.", ".claude/settings.json:x", "ROADMAP.md.", 'a"b/x.json', ".orchid/supervisoré/x.json", "x/.git./y", "GIT~1/y"];
+    protectedHost(() => {
+      const head = commitTree(repo, Object.fromEntries(odd.map((n) => [n, "x"])), { parent: null, ref: "refs/heads/b" });
+      expect(treeNames(repo, head).sort()).toEqual([...odd].sort());
+    });
+  });
+
+  it("throws, naming the path, when a requested name is not in the tree", () => {
+    const repo = tempRepo();
+    // Removing a name that was never there leaves nothing to remove: asking for null must not pass silently either way.
+    expect(() => commitTree(repo, { "present.txt": "x", "never.txt": null }, { ref: "refs/heads/c" })).not.toThrow();
+    expect(() => commitTree(repo, { "a/b": "x", a: "file" }, { ref: "refs/heads/d" })).toThrow(/did not keep these names.*"a\/b"/);
+  });
+});

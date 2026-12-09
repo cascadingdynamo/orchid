@@ -161,8 +161,11 @@ export type TreeEntry = string | Buffer | { symlink: string } | { gitlink: strin
 export function commitTree(repo: string, entries: Record<string, TreeEntry>, options: { parent?: string | null; ref?: string; message?: string } = {}): string {
   const index = path.join(mkdtempSync(path.join(tmpdir(), "orchid-tree-")), "index");
   // core.ignorecase off: git must never fold one of these names into another already in the tree.
-  const plumb = (args: string[], input?: string | Buffer) =>
-    execFileSync("git", ["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", ...args], { cwd: repo, input, env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["pipe", "pipe", "pipe"] }).trim();
+  // core.protectNTFS and core.protectHFS off: Git for Windows (and macOS) default them on, and the index then
+  // refuses names like `.claude./x`, `x.json:y` or a trailing space, so the tree would silently lose them.
+  const raw = (args: string[], input?: string | Buffer) =>
+    execFileSync("git", ["-c", "core.ignorecase=false", "-c", "core.precomposeunicode=false", "-c", "core.protectNTFS=false", "-c", "core.protectHFS=false", ...args], { cwd: repo, input, env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["pipe", "pipe", "pipe"] });
+  const plumb = (args: string[], input?: string | Buffer) => raw(args, input).trim();
   try {
     const parent = options.parent === undefined ? plumb(["rev-parse", "--verify", "HEAD"]) : options.parent === null ? undefined : plumb(["rev-parse", "--verify", `${options.parent}^{commit}`]);
     if (parent) plumb(["read-tree", parent]);
@@ -176,6 +179,10 @@ export function commitTree(repo: string, entries: Record<string, TreeEntry>, opt
     });
     plumb(["update-index", "--add", "--replace", "-z", "--index-info"], lines.join(""));
     const tree = plumb(["write-tree"]);
+    // A fixture must never silently lose a name: every requested path has to be in the tree (or, for null, gone).
+    const present = new Set(raw(["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree]).split("\0").filter(Boolean));
+    const lost = Object.entries(entries).filter(([name, entry]) => (entry === null) === present.has(name)).map(([name]) => JSON.stringify(name));
+    if (lost.length) throw new Error(`commitTree: git did not keep these names as given: ${lost.join(", ")}`);
     const commit = plumb(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", options.message ?? "tree"]);
     plumb(["update-ref", options.ref ?? "HEAD", commit]);
     return commit;

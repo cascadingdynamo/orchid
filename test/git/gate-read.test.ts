@@ -22,6 +22,23 @@ describe("the gate-git reader (#322)", () => {
     expect(r.ok && [...r.out].sort()).toEqual([...names].sort());
   });
 
+  it("still lists every name a protected host's index would refuse: the gate reads objects, not the index (#317)", () => {
+    const repo = tempRepo();
+    const base = git(repo, "rev-parse", "HEAD");
+    const names = [".claude./settings.json", ".claude/settings.json ", ".claude/settings.json.", ".claude/settings.json:x", "ROADMAP.md.", "GIT~1/x"];
+    const head = commitTree(repo, Object.fromEntries(names.map((n) => [n, "{}"])));
+    const keys = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"];
+    const was = keys.map((k) => process.env[k]);
+    Object.assign(process.env, { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.protectNTFS", GIT_CONFIG_VALUE_0: "true", GIT_CONFIG_KEY_1: "core.protectHFS", GIT_CONFIG_VALUE_1: "true" });
+    try {
+      const r = changedFiles(repo, base, head);
+      expect(r.ok && [...r.out].sort()).toEqual([...names].sort());
+      for (const n of names) expect(blobAt(repo, head, n)).toEqual({ ok: true, out: { kind: "file", text: "{}" } });
+    } finally {
+      keys.forEach((k, i) => (was[i] === undefined ? delete process.env[k] : (process.env[k] = was[i])));
+    }
+  });
+
   it("says why, with fetch advice, when git can't list the changes", () => {
     const repo = tempRepo();
     const base = git(repo, "rev-parse", "HEAD");
