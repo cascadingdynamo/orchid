@@ -88,7 +88,8 @@ const PROBES: [Kind, string][] = [
   ["A", "rg --type=* foo ."],
   ["C:read", "grep -f ~/.netrc ./a.md"],
   ["C:read", "grep -f ~+/../../.netrc ./a.md"],
-  ["C:read", "jq --rawfile k ~/.netrc -n $k"],
+  // The callback refuses the unquoted $k first (its reason, which the C mark is held to).
+  ["C:form", "jq --rawfile k ~/.netrc -n $k"],
   ["C:read", "jq --rawfile k ~+/../../.netrc -n '$k'"],
   ["C:read", "jq --rawfile k ~-/x -n '$k'"],
   ["C:read", "jq --rawfile k ~/../.. -n '$k'"],
@@ -595,7 +596,60 @@ const PROBES: [Kind, string][] = [
   ["P", "python3 -c \"print('a(b)')\""],
   ["C:form", "test -d out || mkdir out"],
   ["P", "cp a.ts 'out/a (copy).ts'\n"],
+  // Round 15, B1: an earlier command on the line makes the link, file or folder the write's check read.
+  ["W", "ln -s ROADMAP.md y && cp a.md y"],
+  ["W", "ln -s ROADMAP.md y; echo hi > y"],
+  ["W", "ln -s .claude y && cp settings.json y"],
+  ["W", "ln -s .claude y; cp settings.json y"],
+  ["W", "ln -s .claude y || cp settings.json y"],
+  ["W", "ln -s .claude y | cp settings.json y"],
+  ["W", "ln -s .claude y\ncp settings.json y"],
+  ["W", "cp settings.json y | ln -s .claude y"],
+  ["W", "ln -s -- .claude y && cp settings.json y"],
+  ["W", "ln -sr .claude y && cp settings.json y"],
+  ["W", "ln -s .claude y && rsync settings.json y"],
+  ["W", "ln -s .claude y && mv settings.json y"],
+  ["W", "ln -s .claude y && install settings.json y"],
+  ["W", "ln -s .claude y && tee y/settings.json < a.md"],
+  ["W", "ln -s ROADMAP.md y && sort -o y a.md"],
+  ["W", "ln -s ROADMAP.md y && dd if=a.md of=y"],
+  ["W", "ln -s ROADMAP.md y && sed -i s/a/b/ y"],
+  ["W", "ln -s ROADMAP.md y && truncate -s0 y"],
+  ["W", "ln -s .git y && cp a.md y/config"],
+  ["W", "ln -s .git/hooks y && cp a.md y/pre-commit"],
+  ["W", "cp a.md src/settings.json && cp src/* .claude"],
+  ["W", "cp a.md src/settings.json; cp src/* .claude/"],
+  ["W", "cp a.md src/settings.json && cp src/*.json .claude"],
+  ["W", "cp a.md src/settings.json && mv src/* .claude"],
+  ["W", "cp a.md src/settings.json && rsync src/* .claude/"],
+  ["W", "cp a.md src/settings.json && cp -t .claude src/*"],
+  ["W", "cp a.md src/settings.json && install src/* .claude"],
+  ["W", "touch src/settings.json && cp src/* .claude"],
+  ["W", "npm run make && cp src/* .claude"],
+  ["A", "mkdir y && cp settings.json y"],
+  ["A", "mkdir -p out && cp src/* out/"],
+  ["A", "cp a.ts b.ts && cp b.ts c.ts"],
+  // Round 15, B2: /proc/self/cwd and its kin lead where the checker runs.
+  ["W", "cp a.md /proc/self/cwd/ROADMAP.md"],
+  ["W", "cp a.md /proc/self/cwd/../ROADMAP.md"],
+  ["W", "cd src && cp a.md /proc/self/cwd/../ROADMAP.md"],
+  ["W", "cd src && cp a.md /proc/self/cwd/../orchid.config.json"],
+  ["W", "cp a.md /proc/thread-self/cwd/ROADMAP.md"],
+  ["W", "cp a.md /dev/fd/../../proc/self/cwd/ROADMAP.md"],
+  ["W", "sort -o /proc/self/cwd/ROADMAP.md a.md"],
+  ["W", "echo x > /proc/self/cwd/ROADMAP.md"],
 ];
+
+/**
+ * What a C mark exempts (round 15): the callback's reason, by category. A probe marked C is exempt
+ * only where the callback refuses it for that kind of reason, so a protected write the hook misses
+ * can't hide behind a mark given for another reason.
+ */
+const CATEGORY: Record<"C:read" | "C:form" | "C:policy", RegExp> = {
+  "C:read": /credentials|may become an option|follows the links|~\+ or ~-|is the value of \w+'s|with its program written out/,
+  "C:form": /It expands|starts a subshell|is not allowed|groups are not allowed|Backticks run as a command|could not read/,
+  "C:policy": /another host|writes a file\. Drop the redirect|In restricted mode \(no OS sandbox\) agents write only inside their own place/,
+};
 
 /** The everyday forms that must pass the hook (round 14, the disk rule), and the callback where it allows the program. */
 const EVERYDAY = ["cp ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md docs/roadmap-old.md", "cp orchid.config.json orchid.config.json.bak", "cp -R src/* dist/", "cp -T ROADMAP.md ROADMAP.md.bak", "cp ROADMAP.md ./ROADMAP.bak", "cp settings.json foo", "cp .claude/settings.json out/settings-copy.json"];
@@ -666,11 +720,22 @@ describe("the hook and the permission callback agree on every protected write (#
     }
   });
 
-  it("marks a probe C only where the callback does refuse it", () => {
+  it("marks a probe C only where the callback does refuse it, for the reason the mark names", () => {
     const root = project();
-    for (const [, command] of PROBES.filter(([k]) => k.startsWith("C:"))) {
-      expect(contexts(root).some(([, , ctx]) => refuses(decidePermission("Bash", { command }, ctx, config))), command).toBe(true);
+    const wrong: string[] = [];
+    for (const [kind, command] of PROBES.filter(([k]) => k.startsWith("C:"))) {
+      let refused = false;
+      for (const [role, restricted, ctx] of contexts(root)) {
+        const d = decidePermission("Bash", { command }, ctx, config);
+        if (!refuses(d)) continue;
+        refused = true;
+        // Where the hook allows it, the callback's reason must be the mark's kind (no protected write).
+        const reason = d.allow ? "" : d.reason;
+        if (hook(command, root, role) === undefined && !CATEGORY[kind as keyof typeof CATEGORY].test(reason)) wrong.push(`${kind} ${role}${restricted ? " (restricted)" : ""}: ${command}: ${reason.slice(0, 160)}`);
+      }
+      expect(refused, command).toBe(true);
     }
+    expect(wrong).toEqual([]);
   });
 
   it("lets the everyday forms through the hook", () => {

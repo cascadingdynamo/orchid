@@ -273,6 +273,12 @@ How the list of your logins and Orchid's folder is matched against what an agent
   --files-from land each source's path after its last `/./` under the target, and rsync's long
   options may be abbreviated. ROADMAP.md and orchid.config.json are protected only inside the
   checkout or a place.
+- The disk is read only where no other command on the same line may change it first (round 15,
+  src/authority/line-disk.ts). Where one may, a glob is judged by its pattern, a target both as
+  its name and as a folder, a path as written as well as where its links lead, and a write
+  through a link the line itself makes (`ln -s .claude y && cp settings.json y`) is refused.
+  Paths through /proc/self/cwd and its kin (/proc/<pid>/cwd, root, fd, /dev/fd) lead where the
+  checker runs, so they are judged by name as if in the checkout.
 - An unquoted `$"..."` (a translated string) and a `$` before a line break are expansions,
   refused like `$HOME`: bash fills in their text when it runs.
 - An option that moves a program to another folder moves its relative words too: git's `-C`

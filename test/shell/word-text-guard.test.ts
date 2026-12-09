@@ -360,6 +360,16 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["authority/sandbox.ts", "const raw = file === \"~\" ? globEscape(home) : file.startsWith(\"~/\") || ("],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source: an unmarked leading ~ is the home folder" })),
+  // Round 15: the same-line disk rule and the per-process links.
+  ...([
+    ["authority/bash.ts", 'if (rel.startsWith("..") || path.isAbsolute(rel)) continue;'],
+    ["authority/real-path.ts", 'if (s[0] === "dev" && s[1] === "fd") rest = 2;'],
+    ["authority/real-path.ts", 'else if (s[0] === "proc" && s[1] !== undefined) {'],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a placed path's parts (expandPath, path.relative), not a command word" })),
+  ...([
+    ["authority/bash.ts", 'const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);'],
+    ["authority/line-disk.ts", 'if (k === 0 && !alt.startsWith("/")) {'],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source whose first part bash may rewrite: a leading / is never rewritten" })),
 ];
 
 function lines(): { file: string; n: number; text: string }[] {

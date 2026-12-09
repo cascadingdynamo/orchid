@@ -1,5 +1,5 @@
 ---
-description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers (#226 rounds 9 to 14).
+description: The programs a configured list may run over whole folders (tar, zip, tree, cp, rsync) refuse irregular or platform-dependent option forms wholesale instead of modelling them; `tar` is read as GNU tar and bsdtar both, and every program that may stop reading options at the first operand is read both ways; no option that starts another program through a shell is allowed; the folder after a cd is known only when every path ran the same cds; a check on a word's text asks what bash may expand it to, a glob may stand only where a file name does; the hook and the permission callback judge writes and unreadable lines with the same functions, a write into a folder is judged as the file that lands there, and one table (src/authority/writes.ts) says which words each program writes for both checkers; a judgment reads the disk only where no other command on the same line may change it first, and /proc/<pid>/cwd and its kin are judged by name (#226 rounds 9 to 15).
 topic: protected paths credentials tar bsdtar zip tree rsync cp cd CDPATH POSIXLY_CORRECT option allowlist option position glob expansion mayStartWith mayExpand sed jq writers owner question
 status: active
 areas: src/shell, src/supervisor, src/authority
@@ -282,11 +282,10 @@ ROADMAP.md.bak` was refused as a write of ROADMAP.md.bak/ROADMAP.md. Now a targe
 now (links followed) is judged by its own name only, and one that is a folder by `<target>/<name>`
 for each source, a glob source by the names it matches now. `cp ROADMAP.md docs/roadmap-old.md`, `cp
 orchid.config.json orchid.config.json.bak` and `cp -R src/* dist/` run again, and copying a
-protected file out to a new name is no protected write. The residual race: a folder made at the
-target name between the check and the copy is the race every path check already has (a link swapped
-in after the check), not a new one; the OS sandbox's denyWrite on the protected paths closes it on
-the main checkout, where those files are. A target that doesn't exist yet, or a word bash makes, is
-still judged both ways.
+protected file out to a new name is no protected write. A target that doesn't exist yet, or a word
+bash makes, is still judged both ways. The disk is read only where nothing else on the line may
+change it first: round 15's same-line rule, below, which replaced round 14's claim that this was
+the race every path check has.
 
 A glob is judged by the names bash may make of it. bash matches a leading dot only with dotglob,
 which the owner's shell settings may turn on (Claude Code replays them), so a dot name is still a
@@ -300,3 +299,53 @@ unzip) asks the owner. split and csplit write names they make from a prefix and 
 no protected name is. git format-patch -o, git worktree add and mkdir -p make folders or git's
 files, judged by the git rules, not this table.
 
+## The same-line rule, and per-process links (round 15)
+
+Round 14's disk rule read the disk when the line was checked, and so did glob expansion and real().
+But a line runs its commands in turn, and an earlier one can make the file, folder or link the
+check read as absent: `cp a.md src/settings.json && cp src/* .claude` wrote .claude/settings.json,
+since `src/*` matched no settings file when the check looked; `ln -s .claude y && cp settings.json
+y`, `ln -s ROADMAP.md y && dd if=a.md of=y` and `ln -s .git y && cp a.md y/config` wrote through a
+link that wasn't there yet. Joined by `;`, `||`, `&&`, a newline or `|`, every time. That is not
+the race every path check has (something else changing the disk between check and run); the line
+itself does it, and the check can see it coming.
+
+The rule (#317 class 1): a judgment may read the disk only where no other command of the same line
+may change what it reads. One reading of the line, src/authority/line-disk.ts, collects what each
+command may do to the disk: the names it may write, by the one table of writes plus mkdir and touch
+and a redirect's target, and which of those may be links (ln, mv, rsync, cp copying links). A
+command whose names Orchid can't tell may change anything: cd, every program the table doesn't
+read (npm, git, a script), a shell running a file, tar and patch. Each command is then judged
+against what the OTHER commands may do, before or after it, since a pipeline's parts and a loop's
+body run in any order:
+
+- a glob source in a folder another command may write is judged by its pattern, not by what it
+  matches now (`cp src/* .claude` is refused as `.claude/*` may be .claude/settings.json), and the
+  refusal says so, with the fix: run the copy on a line of its own;
+- a target another command may write, make or remove is judged both as its name and as
+  `<target>/<name>`;
+- a path another command may change is judged as written too, not only where its links lead now:
+  links are no proof of safety (`rm .claude && mkdir .claude && cp settings.json .claude/`, with
+  .claude a link to a safe folder before);
+- a write at or under a name another command may make a link (`ln -s .claude y && cp settings.json
+  y`) is refused outright: no check can follow a link that isn't there yet. So is a read the
+  credential check judges (`ln -s ~ y && cat y/.netrc`).
+
+Both checkers use the one reading: the hook for every write it judges, and the permission callback
+for its redirects and its credential reads. Lines whose other commands touch nothing a judgment
+read keep their disk answer: `mkdir -p out && cp src/* out/` and `echo hi > out/log && cp src/*
+docs/` run as before. A program that runs code (npm, node, python) may make a link anywhere, but it
+can as well write the protected file itself; the OS sandbox bounds those, as before. A command
+whose own effect changes its next run in a loop is not modelled.
+
+/proc/self/cwd, /proc/thread-self/cwd, /proc/<pid>/cwd, root, exe, fd/<n> and map_files, and /dev/fd
+lead where the process reading them is. Followed by the check, `/proc/self/cwd/ROADMAP.md` was the
+checker's own folder, outside both trees, so `cp a.md /proc/self/cwd/ROADMAP.md` and `cd src && cp
+a.md /proc/self/cwd/../ROADMAP.md` were allowed. Now real() never follows one (a path through one is
+unresolvable, refused), and a path that names one is never "outside both trees": every tail of what
+follows the link is judged by its name, as if it were in the checkout. The standard streams
+(/dev/stdout and its kin) stay writable.
+
+The guard test now holds each C mark to its reason: a probe marked C is exempt only where the
+callback refuses it for that kind of reason (a credential read, a shell form, a policy), so a mark
+can't hide a protected write the hook misses.

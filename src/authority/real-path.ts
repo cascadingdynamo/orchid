@@ -31,6 +31,8 @@ const parts = (p: string) => p.split(SEP).filter((s) => s !== "" && s !== ".");
  * OS reports for the folder (see longForm), whatever form it was given.
  */
 export function real(p: string): string {
+  // The standard streams are the command's own: a write there is no path through the checker's.
+  if (STREAMS.test(p)) return p;
   const out = longForm(walk(plainForm(p)));
   if (process.platform === "win32") {
     // A symlink can lead to a UNC path (or the OS can spell a mapped drive as one): refused as one given.
@@ -180,6 +182,37 @@ function driveRoot(root: string, p: string): string {
   }
 }
 
+/**
+ * Linux's per-process links (#226 round 15): /proc/<pid>/cwd, root, exe, fd/<n> and map_files/<x>,
+ * under /proc/self, /proc/thread-self (through /dev/fd too) and a task. Each leads where the process
+ * READING it is: followed here, /proc/self/cwd is the checker's folder, not the command's. So no
+ * path through one is resolved: real() refuses it, and bash.ts judges a path that names one by its
+ * name, as if it were inside the checkout (magicRest).
+ */
+const MAGIC_LINK = /^\/proc\/[^/]+(\/task\/[^/]+)?\/(cwd|root|exe|fd\/[^/]+|map_files\/[^/]+)$/;
+const MAGIC_WHY = "goes through /proc/<pid>/cwd, root or fd, which lead where the process reading them is (Orchid's own check, not the command), so Orchid cannot tell where it lands";
+/** The standard streams by their names, which real() returns as they are. */
+const STREAMS = /^\/dev\/(stdin|stdout|stderr|fd\/[012])$/;
+
+/**
+ * The part of a path after a per-process link it names as written (`/proc/self/cwd/../ROADMAP.md`
+ * is `ROADMAP.md`, `..` and `.` dropped, since where the link leads is unknown), or undefined for a
+ * path that names none. An absolute path from /proc/<pid> or /dev/fd: `/dev/fd/../../proc/self/cwd/x`
+ * is one, its rest every name after /dev/fd.
+ */
+export function magicRest(p: string): string[] | undefined {
+  if (!/^[\\/]/.test(p)) return undefined;
+  const s = p.split(/[\\/]+/).filter((x) => x !== "" && x !== ".");
+  let rest: number | undefined;
+  if (s[0] === "dev" && s[1] === "fd") rest = 2;
+  else if (s[0] === "proc" && s[1] !== undefined) {
+    const j = s[2] === "task" ? 4 : 2;
+    if (s[j] === "cwd" || s[j] === "root" || s[j] === "exe") rest = j + 1;
+    else if (s[j] === "fd" || s[j] === "map_files") rest = j + 2;
+  }
+  return rest === undefined ? undefined : s.slice(rest).filter((x) => x !== "..");
+}
+
 function walk(p: string): string {
   const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
   const root = path.parse(abs).root;
@@ -212,6 +245,7 @@ function walk(p: string): string {
       continue;
     }
     if (++links > MAX_LINKS) throw new UnresolvablePath(p);
+    if (MAGIC_LINK.test(next.split(path.sep).join("/"))) throw new UnresolvablePath(p, MAGIC_WHY);
     // A relative target is read from the link's own folder (`done`); an absolute one from its root.
     if (path.isAbsolute(target)) {
       const top = path.parse(target).root;
