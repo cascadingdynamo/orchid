@@ -273,10 +273,10 @@ exec "${realGit}" "$@"
     if (process.platform === "win32" || process.getuid?.() === 0) return;
     const locked = path.join(wt, "locked.txt");
     writeFileSync(locked, "secret\n", { mode: 0o000 });
-    const before = statSync(index);
+    const before = statSync(index, { bigint: true });
     expect(() => snapshotWorktree(repo, wt)).toThrow(/locked\.txt/);
-    const after = statSync(index);
-    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+    const after = statSync(index, { bigint: true });
+    expect([identityOf(after), after.mtimeNs]).toEqual([identityOf(before), before.mtimeNs]);
   });
 
   // PR #283 review: the listing that decided `add` came from the broken index; after the index is
