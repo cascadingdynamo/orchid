@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { localExec } from "../jobs/exec.js";
+import { prepareSocketFolder, socketFits, socketLimit } from "./socket-path.js";
 /**
  * Agents act through the daemon (docs/decisions/2026-12-05-agents-act-through-the-daemon.md).
  * Agents' shells run in an OS sandbox that cannot write the ledger or read the owner's
@@ -31,23 +31,7 @@ export const EXIT_DAEMON_DOWN = 69;
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
 /** Longest piece of output one `exec.data` line carries, before base64. */
 const CHUNK_BYTES = 64 * 1024;
-/** Where the daemon listens for a project's agents: `<root>/.orchid/run/agent.sock` (a named pipe on Windows). */
-export function agentSocketPath(root) {
-    if (process.platform === "win32")
-        return `\\\\.\\pipe\\orchid-agent-${createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 16)}`;
-    return path.join(root, ".orchid", "run", "agent.sock");
-}
-/**
- * Where the daemon listens for one worker session (#106): `<root>/.orchid/run/w-<agent>.sock`, bound
- * to that worker, and the only socket its sandbox shows. On Windows a named pipe per worker, which
- * is not a boundary: any process of the owner's user can open any pipe (docs/guide/sandbox.md).
- */
-export function workerSocketPath(root, agent) {
-    const name = agent.replace(/[^A-Za-z0-9_.-]/g, "_");
-    if (process.platform === "win32")
-        return `${agentSocketPath(root)}-${name}`;
-    return path.join(root, ".orchid", "run", `w-${name}.sock`);
-}
+export { agentSocketPath, givenSocket, workerSocketPath } from "./socket-path.js";
 /** A worker with no name: the most an unbound socket, or a bound one whose session is unknown, grants. */
 const NAMELESS_WORKER = { role: "worker" };
 /**
@@ -235,11 +219,10 @@ export async function serveAgents(socketPath, handler, options = {}) {
     };
     const unix = process.platform !== "win32";
     if (unix) {
-        // sun_path holds 107 bytes on Linux (103 on macOS): a deeper project cannot have the socket.
-        if (Buffer.byteLength(socketPath) > 103)
-            throw new Error(`The agent socket path is too long for a Unix socket (${Buffer.byteLength(socketPath)} bytes, at most 103): ${socketPath}. Move the project to a shorter path.`);
-        mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-        chmodSync(path.dirname(socketPath), 0o700);
+        // orchidSocketPath always fits; a path made another way may not (sun_path: 107 bytes on Linux, 103 on macOS).
+        if (!socketFits(socketPath))
+            throw new Error(`The agent socket path is too long for a Unix socket (${Buffer.byteLength(socketPath)} bytes, at most ${socketLimit()}): ${socketPath}.`);
+        prepareSocketFolder(socketPath);
         if (existsSync(socketPath)) {
             if (await answers(socketPath)) {
                 // A bound socket is one worker's. Within one pool a restart waits for the previous start's socket,

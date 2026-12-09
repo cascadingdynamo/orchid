@@ -375,6 +375,23 @@ describe("one session's sandbox (#106)", () => {
     expect(plan.settings!.network.allowUnixSockets).toEqual([agentSocketPath(t.root)]);
     expect(plan.env.TMPDIR).toBeUndefined();
   });
+
+  it("keeps a session's socket without probing it: on Windows a probe of a pipe is a connection to the daemon (#304)", () => {
+    // A file-system probe of a named pipe opens it as a client and takes one of the daemon's waiting
+    // pipe instances; two probes per orchestrator start made the pipe look gone on Windows CI.
+    const t = layout();
+    const a = t.session("A");
+    for (const session of [undefined, a]) {
+      const probed: string[] = [];
+      const exists = (p: string) => (probed.push(p), false);
+      const s = sandboxPlan({ root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux", support: supported, env: {}, session, exists }).settings!;
+      const own = session?.socket ?? agentSocketPath(t.root);
+      expect(s.filesystem.allowRead).toContain(own);
+      expect(s.network.allowUnixSockets).toEqual([own]);
+      expect(probed).not.toContain(own);
+      expect(probed.filter((p) => p.endsWith(".sock") || /pipe/i.test(p))).toEqual([]);
+    }
+  });
 });
 
 describe("skill and plugin folders (#264)", () => {
