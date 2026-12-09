@@ -189,7 +189,8 @@ describe("the suite's time budget (#218, #336)", () => {
    * Tests whose Windows budget alone (4 times the Linux one) is already past JOB_SHARE of the job's
    * timeout, before any room for slowdowns: the room did not put them there, and it adds at most
    * SLOWDOWN_ROOM_MS to them. Pinned so the list only shrinks: each needs a smaller budget or a
-   * cheaper test (follow-up of #412).
+   * cheaper test (#421). One entry per budget() call: a second call with the same budget in the
+   * same file is a second entry, so it cannot hide behind the first.
    */
   const OVER_BEFORE_ROOM = [
     "test/cli/parallel-writes.test.ts 120000",
@@ -202,6 +203,17 @@ describe("the suite's time budget (#218, #336)", () => {
     "test/orchestrator/prompt-size.test.ts 300000",
     "test/orchestrator/prompt-size.test.ts 3600000",
   ];
+  /** The over-share budget() calls as the pinned list names them: one key per call, duplicates kept. */
+  const pinnedKeys = (over: StatedBudget[]) => over.map((b) => `${b.file} ${b.ms}`).sort();
+  it("counts every over-share budget() call: a second one in a pinned file fails the list (#412)", () => {
+    const listed = OVER_BEFORE_ROOM.map((k) => {
+      const at = k.lastIndexOf(" ");
+      return { file: k.slice(0, at), line: 1, ms: Number(k.slice(at + 1)) };
+    });
+    expect(pinnedKeys(listed)).toEqual(OVER_BEFORE_ROOM);
+    expect(pinnedKeys([...listed, { file: "test/env/isolation.test.ts", line: 999, ms: 120_000 }])).not.toEqual(OVER_BEFORE_ROOM);
+  });
+
   it("keeps every hard timeout on Windows CI within a quarter of the Windows job's timeout, so a hang fails as a named test (#412)", () => {
     const ci = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
     const minutes = ci.match(/- os: windows-latest\r?\n(?:[ \t]+\w+: .*\r?\n)*?[ \t]+timeout: (\d+)/)?.[1];
@@ -212,7 +224,7 @@ describe("the suite's time budget (#218, #336)", () => {
     expect(stated.length).toBeGreaterThan(20);
     expect(stated.filter((b) => !Number.isFinite(b.ms))).toEqual([]);
     const over = stated.filter((b) => budget(b.ms, "a stated budget, checked here", "win32", WIN_CI) > limit);
-    expect([...new Set(over.map((b) => `${b.file} ${b.ms}`))].sort()).toEqual(OVER_BEFORE_ROOM);
+    expect(pinnedKeys(over)).toEqual(OVER_BEFORE_ROOM);
     for (const b of over) expect(b.ms * WINDOWS_FACTOR, `${b.file}:${b.line}`).toBeGreaterThan(limit);
   }, CHECK_BUDGET);
 

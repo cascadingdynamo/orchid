@@ -66,11 +66,13 @@ Linux and macOS runners showed none. The one 60 s number did two jobs: it was th
 catches a real hang, and the budget the 75% guard measures drift against. They are now split.
 
 - **On Windows CI a test gets fixed room on top of its budget.** A slowdown lasts a stretch of time,
-  not a share of the test, so the room is a fixed amount: the budget plus twice the budget, at most
-  120 s (`SLOWDOWN_ROOM_MS`). That covers every slowdown seen, the 96 s one included. A test that
-  states no budget gets 180 s. A large budget gets 120 s more, not three times more, so a hang in it
-  is still reported as that test's failure before the job's own timeout cancels the job. This hard
-  timeout is what vitest gets: `testTimeout`, `hookTimeout`, and what `budget()` returns.
+  not a share of the test, so the room is a fixed amount: twice the budget, at most 120 s
+  (`SLOWDOWN_ROOM_MS`). That covers every slowdown seen, the 96 s one included. A test that states no
+  budget gets 180 s. A large budget gets 120 s more, not three times more, so a hang in it is still
+  reported as that test's failure before the job's own timeout cancels the job, except in the nine
+  pinned budgets listed below: history-scale's 600 s is 2,520 s on Windows against a 1,800 s job, and
+  the 300 s ones (1,320 s) only fit if they start early in the job. Shrinking those is #421. This
+  hard timeout is what vitest gets: `testTimeout`, `hookTimeout`, and what `budget()` returns.
 - **The 75% guard keeps measuring the budget.** test/setup-env.ts reads it back with
   `nominalBudget(ctx.task.timeout)`, the exact inverse of the hard timeout, so a 45 s test still
   warns. Whether the run is CI is read once, when test/time-budget.ts loads, so a test that stubs `CI`
@@ -79,5 +81,5 @@ catches a real hang, and the budget the 75% guard measures drift against. They a
 - **A guard holds every hard timeout within a quarter of the Windows job's timeout** (read from
   ci.yml), so a hang fails as a named test. Nine stated budgets were already past that share on
   Windows before any room (4 times 120 s or more); they are pinned in the guard, so the list only
-  shrinks. Giving them smaller budgets or making them cheaper is a separate task, as is making the
-  heaviest Windows tests cheaper.
+  shrinks. Giving them smaller budgets or making them cheaper is #421; making the heaviest Windows
+  tests cheaper is a separate task.
