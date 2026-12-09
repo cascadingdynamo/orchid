@@ -1,19 +1,16 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { cacheLikeIn } from "./cache-scan.js";
 
 /**
  * Guard (#324; #317 class 3, caches that answer after what they describe has changed): every
  * answer about files, git or config that Orchid keeps in memory goes through StampCache
  * (src/fs/stamp-cache.ts), which keeps it only while a stamp of every input is unchanged. This
- * fails on anything in src that looks like a long-lived cache and is not one:
- *
- * - a module-level `let`, or a module-level `const` holding an empty object or array literal, or a
- *   new Map, Set, WeakMap or WeakSet (a constant table, an UPPER_CASE name built with contents, is
- *   not a cache);
- * - a class field holding a new Map, Set, WeakMap or WeakSet (it lives as long as its object);
- * - at any depth (a closure too): a variable whose name says cache or memo holding a new
- *   container or an empty literal, or one made by calling a function whose name starts so.
+ * reads all of src as syntax trees (cache-scan.ts says exactly what it reports) and fails on any
+ * state kept past one call that is not a StampCache: module-level lets, containers that are empty
+ * or changed (through imports too), objects holding containers, closures made by state-keeping
+ * factories, class statics and container fields, and anything named for a cache.
  *
  * Each one that is not a cache is in ALLOWED below with why. An entry that no longer matches
  * anything fails too, so the list stays true.
@@ -44,6 +41,10 @@ const ALLOWED: Record<string, string> = {
   "ledger/artifact-scan.ts queue": `${OWN_STATE}: the one-at-a-time queue of scans`,
   "ledger/artifact-scan.ts waiting": OWN_STATE,
   "dashboard-access.ts fails": `${OWN_STATE}: failed sign-ins, for the rate limit`,
+  "fs/daemon-write.ts raceHook": "a hook tests set to make a race happen at a fixed point; empty in Orchid itself",
+  "git/gate-read.ts settings": "the gate-read timeout, a setting tests shorten (setGateReadTimeout), not a remembered answer",
+  "supervisor/fake.ts claudeVersion": FAKE,
+  "supervisor/fake.ts loaded": FAKE,
   "dashboard-access.ts waits": OWN_STATE,
   "discord/agent-images.ts groups": OWN_STATE,
   "discord/acks.ts open": OWN_STATE,
@@ -105,157 +106,57 @@ function files(dir: string): string[] {
   });
 }
 
-type Frame = "class" | "block" | "expr" | "tpl";
-
-/**
- * `text` with comments, string and template text and regular expressions blanked (newlines kept),
- * and the brace frames open at the start of each line: what the rules below read.
- */
-export function blank(text: string): { lines: string[]; frames: Frame[][] } {
-  const out = [...text];
-  const stack: Frame[] = [];
-  const frames: Frame[][] = [[]];
-  let since = "";
-  const blankAt = (i: number) => {
-    if (out[i] !== "\n") out[i] = " ";
-  };
-  const regexAllowed = (i: number) => {
-    let j = i - 1;
-    while (j >= 0 && /\s/.test(out[j]!)) j--;
-    if (j < 0) return true;
-    const c = out[j]!;
-    if ("(,=:[!&|?{};+-*%<>~^".includes(c)) return true;
-    const word = /([A-Za-z_$][\w$]*)$/.exec(out.slice(Math.max(0, j - 10), j + 1).join(""))?.[1];
-    return !!word && ["return", "typeof", "case", "in", "of", "void", "yield", "await", "delete", "throw", "else", "do"].includes(word);
-  };
-  for (let i = 0; i < out.length; i++) {
-    const c = out[i]!;
-    if (c === "\n") frames.push([...stack]);
-    if (stack.at(-1) === "tpl") {
-      if (c === "\\") {
-        blankAt(i);
-        blankAt(++i);
-      } else if (c === "`") stack.pop();
-      else if (c === "$" && out[i + 1] === "{") {
-        stack.push("expr");
-        i++;
-      } else blankAt(i);
-      continue;
-    }
-    const next = out[i + 1];
-    if (c === "/" && next === "/") {
-      while (i < out.length && out[i] !== "\n") blankAt(i++);
-      i--;
-    } else if (c === "/" && next === "*") {
-      blankAt(i++);
-      blankAt(i++);
-      while (i < out.length && !(out[i] === "*" && out[i + 1] === "/")) {
-        if (out[i] === "\n") frames.push([...stack]);
-        blankAt(i++);
-      }
-      blankAt(i++);
-      blankAt(i);
-    } else if (c === '"' || c === "'") {
-      i++;
-      while (i < out.length && out[i] !== c && out[i] !== "\n") {
-        if (out[i] === "\\") blankAt(i++);
-        blankAt(i++);
-      }
-    } else if (c === "`") stack.push("tpl");
-    else if (c === "/" && regexAllowed(i)) {
-      i++;
-      let inClass = false;
-      while (i < out.length && out[i] !== "\n" && (inClass || out[i] !== "/")) {
-        if (out[i] === "\\") blankAt(i++);
-        else if (out[i] === "[") inClass = true;
-        else if (out[i] === "]") inClass = false;
-        blankAt(i++);
-      }
-    } else if (c === "{") {
-      stack.push(/\bclass\b/.test(since) && !/=>/.test(since) ? "class" : "block");
-      since = "";
-      continue;
-    } else if (c === "}") {
-      stack.pop();
-      since = "";
-      continue;
-    } else if (c === ";") {
-      since = "";
-      continue;
-    }
-    since += out[i] ?? "";
-  }
-  return { lines: out.join("").split("\n"), frames };
-}
-
-const CONTAINER = /^new\s+(Map|Set|WeakMap|WeakSet)\b\s*(<.*?>)?\s*\(\s*(\S)?/;
-const SAYS_CACHE = /cache|memo(?!ry)/i;
-/** A call of a function that keeps what it makes: cachedEvery(...), memoize(...), x.cache(...). */
-const MADE_BY_CACHE = /^(?:[\w$]+\.)*(?:cache|memo(?!ry))[\w$]*\s*(?:<[^(]*>)?\(/i;
-const MODIFIERS = String.raw`(?:(?:private|protected|public|readonly|static|override|declare)\s+)*`;
-
-/** The names in `text` that look like long-lived caches (see the comment at the top), with their lines. */
-export function cacheLike(text: string): { name: string; line: string }[] {
-  const { lines, frames } = blank(text);
-  const found: { name: string; line: string }[] = [];
-  const raw = text.split("\n");
-  lines.forEach((l, n) => {
-    const line = l.trim();
-    const at = frames[n] ?? [];
-    const add = (name: string) => found.push({ name, line: raw[n]!.trim() });
-    if (at.length === 0) {
-      const m = /^(?:export\s+)?(?:declare\s+)?(const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?(?:=\s*(.*))?$/.exec(line);
-      if (m) {
-        const [, kind, name, init = ""] = m;
-        const box = CONTAINER.exec(init);
-        if (kind !== "const") add(name!);
-        // A constant table: an UPPER_CASE name built with contents (on this line or the next ones).
-        else if (box && !(/^[A-Z][A-Z0-9_]*$/.test(name!) && box[3] !== ")")) add(name!);
-        else if (/^(\{\s*\}|\[\s*\])\s*(as\s.*)?;?$/.test(init)) add(name!);
-      }
-    }
-    if (at.at(-1) === "class") {
-      const m = new RegExp(String.raw`^${MODIFIERS}#?([A-Za-z_$][\w$]*)[?!]?\s*(?::[^=]+)?=\s*(.*)$`).exec(line);
-      if (m && CONTAINER.test(m[2]!)) add(m[1]!);
-    }
-    if (/new\s+StampCache\b/.test(line) || found.some((f) => f.line === raw[n]!.trim())) return;
-    for (const m of line.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(.*)$/g)) {
-      const [, name, init] = m;
-      const container = CONTAINER.test(init!) || /^new\s+Array\b/.test(init!) || /^(\{\s*\}|\[\s*\])/.test(init!);
-      if ((SAYS_CACHE.test(name!) && container) || MADE_BY_CACHE.test(init!)) add(name!);
-    }
-  });
-  return found;
-}
+const names = (src: Record<string, string> | string) => cacheLikeIn(typeof src === "string" ? { "a.ts": src } : src).map((f) => `${f.file === "a.ts" ? "" : `${f.file} `}${f.name}`);
 
 describe("every long-lived cache in src is a StampCache (#324, #317 class 3)", () => {
-  it("finds module-level, class-field, closure and object-literal caches, and skips constants, strings and comments", () => {
-    const names = (t: string) => cacheLike(t).map((f) => f.name);
-    expect(names(`const seen = new Map<string, number>();`)).toEqual(["seen"]);
-    expect(names(`let last: string | undefined;`)).toEqual(["last"]);
-    expect(names(`export const answers: Record<string, string> = {};`)).toEqual(["answers"]);
-    expect(names(`class A {\n  private readonly hits = new Map();\n  run() {\n    const local = new Map();\n  }\n}`)).toEqual(["hits"]);
-    expect(names(`function f() {\n  const memo = new Map();\n  return () => memo;\n}`)).toEqual(["memo"]);
-    expect(names(`const tables = new Map<string, Table>();\nconst SKIP = new Set(["a", "b"]);\nconst T: ReadonlySet<string> = new Set(["x"]);`)).toEqual(["tables"]);
+  it("finds module-level, class, closure and object caches however they are written", () => {
+    // Module-level lets, with or without a type.
+    expect(names(`let found;`)).toEqual(["found"]);
+    expect(names(`let last: string | undefined;\nvar n = 0;`)).toEqual(["last", "n"]);
+    // A container on the next line, or behind a type assertion.
+    expect(names(`const seen =\n  new Map<string, number>();`)).toEqual(["seen"]);
+    expect(names(`const kept = new Map() as Map<string, string>;`)).toEqual(["kept"]);
+    // An UPPER_CASE table is a constant only while nothing changes it.
+    expect(names(`const KNOWN = new Map([["a", 1]]);\nexport const lookup = (k: string) => KNOWN.get(k);`)).toEqual([]);
+    expect(names(`const KNOWN = new Map([["a", 1]]);\nexport function learn(k: string) {\n  KNOWN.set(k, 2);\n}`)).toEqual(["KNOWN"]);
+    expect(names(`const LIST = ["a"];\nexport const more = () => LIST.push("b");`)).toEqual(["LIST"]);
+    // Object.create(null), empty literals, WeakRef.
+    expect(names(`const table = Object.create(null);`)).toEqual(["table"]);
+    expect(names(`export const answers: Record<string, string> = {};\nconst list: string[] = [];`)).toEqual(["answers", "list"]);
+    expect(names(`const ref = new WeakRef({});`)).toEqual(["ref"]);
+    // A property on an exported object, changed in another file, through a re-export too.
+    const state = { "a.ts": `export const state = { last: "" };`, "index.ts": `export { state } from "./a.js";`, "b.ts": `import { state } from "./index.js";\nexport const note = (s: string) => {\n  state.last = s;\n};` };
+    expect(names(state)).toEqual(["state"]);
+    expect(names({ ...state, "b.ts": `import { state } from "./index.js";\nexport const read = () => state.last;` })).toEqual([]);
+    expect(names({ "a.ts": `export const box = { n: 0 };`, "b.ts": `import * as a from "./a.js";\nexport const bump = () => a.box.n++;` })).toEqual(["box"]);
+    // An object holding a container.
+    expect(names(`export const registry = { seen: new Set<string>() };`)).toEqual(["registry"]);
+    // A factory closure not named for a cache, here or imported.
+    const factory = `export function remember() {\n  let v: number | undefined;\n  return () => (v ??= Math.random());\n}`;
+    expect(names(`${factory}\nconst value = remember();`)).toEqual(["value"]);
+    expect(names({ "f.ts": factory, "b.ts": `import { remember } from "./f.js";\nexport const value = remember();` })).toEqual(["b.ts value"]);
+    expect(names(`const value = (() => {\n  const m = new Map();\n  return (k: string) => m.get(k);\n})();`)).toEqual(["value"]);
+    expect(names(`export function pure() {\n  return () => 1;\n}\nconst f = pure();`)).toEqual([]);
+    // Classes: container fields, and statics that are not readonly.
+    expect(names(`class A {\n  private readonly hits = new Map();\n  static count = 0;\n  static readonly MAX = 3;\n  run() {\n    const local = new Map();\n  }\n}`)).toEqual(["hits", "count"]);
+    // Closures and calls named for a cache, at any depth.
+    expect(names(`function f() {\n  const memo = new Map();\n  const view = cachedEvery(10, build);\n  const dir = agentCacheDir(root);\n  const memory = new Map();\n}`)).toEqual(["memo", "view"]);
+    // The sanctioned form, and text that only looks like code.
     expect(names(`const kept = new StampCache<string>("x");`)).toEqual([]);
-    expect(names(`const re = /[{"'\`]/;\nconst s = "{ let x";\n// let y\n/* const z = new Map() */\nconst t = \`\${1}{\`;\nlet after = 1;`)).toEqual(["after"]);
-    expect(names(`function g() {\n  const s = \`a \${{ x: 1 }.x} b\`;\n}\nlet top = 0;`)).toEqual(["top"]);
-    expect(names(`function h() {\n  const view = cachedEvery(10, build);\n  const dir = agentCacheDir(root);\n  const memory = new Map();\n}`)).toEqual(["view"]);
-    expect(names(`const BIG = new Set(\n  ["a"],\n);\nconst EMPTY = new Set();`)).toEqual(["EMPTY"]);
-    expect(names(`class B {\n  private waits = new Set<() => void>();\n}`)).toEqual(["waits"]);
+    expect(names(`const re = /[{"'\`]/;\nconst s = "let x = new Map()";\n// let y\n/* const z = new Map() */\nconst t = \`\${1}{\`;`)).toEqual([]);
+    expect(names(`const BIG = new Set(\n  ["a"],\n);\nexport const DEFAULTS = { extra: [] as string[], on: false };`)).toEqual([]);
   });
 
   it("finds none in src that is not a StampCache or allowed with a reason", () => {
+    const all: Record<string, string> = {};
+    for (const file of files(SRC)) all[path.relative(SRC, file).split(path.sep).join("/")] = readFileSync(file, "utf8");
     const seen = new Set<string>();
     const offenders: string[] = [];
-    for (const file of files(SRC)) {
-      const rel = path.relative(SRC, file).split(path.sep).join("/");
-      if (SKIP.has(rel)) continue;
-      for (const { name, line } of cacheLike(readFileSync(file, "utf8"))) {
-        const key = `${rel} ${name}`;
-        if (ALLOWED[key]) seen.add(key);
-        else offenders.push(`${key}: ${line}`);
-      }
+    for (const { file, name, line, why } of cacheLikeIn(all)) {
+      if (SKIP.has(file)) continue;
+      const key = `${file} ${name}`;
+      if (ALLOWED[key]) seen.add(key);
+      else offenders.push(`${key} (${why}): ${line}`);
     }
     expect(offenders).toEqual([]);
     // An entry that matches nothing any more is dropped from the list.

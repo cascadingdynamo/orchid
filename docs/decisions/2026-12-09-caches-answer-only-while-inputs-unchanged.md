@@ -29,12 +29,18 @@ use it. What changed in it:
 
 **Converted.**
 
+- `ownerCache` in src/git/daemon-git.ts: the owner's global git config per place, kept against its
+  own file stamp without the before-and-after check or the coarse-time rule. It now uses
+  `StampCache.getFound`, for an answer whose input files are found as it is made (the global config
+  and the files it includes); kept answers are checked against the files found when they were made.
+
 - `projectPlaces` (src/authority/places.ts): the places the daemon acts in for an agent, a gate.
   Its `git worktree list` was kept two seconds on a timer, so a worktree removed or a gitdir record
   rewritten was trusted in that window. It is now kept against the root's `.git`, the git folder,
   the common folder, its `config` and `config.worktree`, `worktrees/` and each worktree's folder and
   `gitdir` file. A config with an `[include` section is not cached (the included files are not
-  stamped). The agents' area folders are listed afresh each time (a readdir, no git).
+  stamped), nor a listing with a relative gitdir (`worktree.useRelativePaths`): git lists that by its
+  real path, which a link along it can change with no stamped file changing. The agents' area folders are listed afresh each time (a readdir, no git).
 - `programPath` (src/fs/program.ts): the program Orchid starts by name. It kept a found path while
   it stayed runnable, so a program installed earlier on PATH was not seen until a restart. Now
   kept against every name the search tries in every folder (links followed). Not found is never kept.
@@ -42,17 +48,28 @@ use it. What changed in it:
   existed, with the same gap. Now kept against each folder's git.exe and the install's `usr\bin`
   and `bin\bash.exe`.
 
-**The guard** (test/fs/cache-guard.test.ts) replaces the line regex over src/backup. It reads all
-of src with comments, strings, template text and regular expressions blanked, tracks brace frames,
-and fails on a module-level `let`; a module-level `const` holding an empty literal or a new Map,
-Set, WeakMap or WeakSet (an UPPER_CASE table built with contents is a constant); a class field
-holding one; and, at any depth, a variable named for a cache holding one or made by calling a
-function whose name starts with cache or memo. Every exception is listed with its reason: constant
-tables, the process's own records (what it wrote, started or was told), handles, fakes, things
-kept for one call, and the Discord route cache (an answer from Discord, nothing on disk to stamp;
-it decides which project answers, not what an agent may do). An entry that matches nothing fails,
-so the list stays true. An opt-out comment in the source was the other choice; the list keeps the
-reasons in one place and covers files other open pull requests are changing.
+**The guard** (test/fs/cache-guard.test.ts, with test/fs/cache-scan.ts) replaces the line regex
+over src/backup. It reads all of src as syntax trees, with the TypeScript parser the test runner's
+bundler already carries (its parseAst export: a test-only use, nothing in src depends
+on it; TypeScript 7 has no JavaScript API to parse with). It reports:
+
+- module level: any `let` or `var`; a `const` container (Map, Set, WeakMap, WeakSet, WeakRef,
+  Array, Object.create, an object or array literal) that is empty, a WeakRef, holds a Map, Set or
+  WeakRef in a property, or is changed anywhere in src (`.set`, `.push`, `x.y = ...`, `delete`,
+  `Object.assign`), followed through imports, namespace imports and re-exports; and a `const` made
+  by a function that keeps state in a closure, written in place or imported;
+- classes: a static field that is not readonly, and a field holding a Map, Set, WeakMap, WeakSet,
+  WeakRef or Object.create(...);
+- at any depth: a variable or field named for a cache holding a container, or made by a call of a
+  function whose name starts with cache or memo.
+
+An UPPER_CASE table built with contents is a constant only while nothing changes it. Every
+exception is listed with its reason: the process's own records (what it wrote, started or was
+told), handles, fakes, things kept for one call, settings tests change, and the Discord route cache
+(an answer from Discord, nothing on disk to stamp; it decides which project answers, not what an
+agent may do). An entry that matches nothing fails, so the list stays true. An opt-out comment in
+the source was the other choice; the list keeps the reasons in one place. Its own test holds a case
+for each form a reviewer found the first version missed.
 
 **orchid-tips.json under a lock.** saveTips runs in the daemon, in each hook process and in
 `orchid undo`; pruneBackups in the daemon. Both read, changed and wrote the file with no lock, so
@@ -83,8 +100,6 @@ ref on every save.
 
 **Not done here** (follow-ups):
 
-- `ownerCache` in src/git/daemon-git.ts (the owner's global git config per place) already checks
-  its own file stamp; it moves onto StampCache with #361, after #359 (#367).
 - `carried` in src/git/daemon-git.ts: on Windows the system git config settings carried into
   Orchid's git are read once per process. To stamp the system config file (#367).
 - The reuse catalog (src/reuse/guard.ts) is a file on disk rebuilt hourly, not a memory cache; it
