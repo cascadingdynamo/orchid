@@ -1,7 +1,7 @@
 import { appendFileSync, cpSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { insidePlaces, projectPlaces, worktreeLists, worktreeListStamp } from "../../src/authority/places.js";
+import { insidePlaces, listedPlaces, projectPlaces, worktreeLists, worktreeListStamp } from "../../src/authority/places.js";
 import { forgetStampCaches } from "../../src/fs/stamp-cache.js";
 import { addWorktree, git, tempDir, tempRepo } from "../helpers.js";
 
@@ -105,5 +105,26 @@ describe("the project's places are kept only while git's worktree records are un
     expect(worktreeLists.size).toBe(0);
     git(dir, "init", "-q");
     expect(projectPlaces(dir)).toEqual([dir, dir]);
+  });
+});
+
+/** `git worktree list --porcelain -z` output naming `paths`, the first the main checkout. */
+const porcelain = (paths: string[]) => paths.map((p) => `worktree ${p}\0HEAD ${"0".repeat(40)}\0branch refs/heads/main\0\0`).join("");
+
+describe("the places git lists are held in the one spelling the resolver gives", () => {
+  it.runIf(process.platform !== "win32")("resolves each listed path as real() does: links followed, `..` walked, a missing one kept as written", () => {
+    const base = tempDir();
+    mkdirSync(path.join(base, "real", "wt"), { recursive: true });
+    symlinkSync(path.join(base, "real"), path.join(base, "via"));
+    const missing = path.join(base, "gone", "wt");
+    expect(listedPlaces(porcelain([path.join(base, "via", "wt"), `${base}/real/x/../wt`, missing]))).toEqual([path.join(base, "real", "wt"), path.join(base, "real", "wt"), missing]);
+  });
+
+  it.runIf(process.platform === "win32")("gives a path git writes with forward slashes in the form every other path has", () => {
+    const dir = tempDir();
+    expect(listedPlaces(porcelain([dir.replace(/\\/g, "/")]))).toEqual([dir]);
+    const repo = tempRepo();
+    const a = addWorktree(repo, "a");
+    expect(projectPlaces(repo)).toEqual([repo, repo, a]);
   });
 });

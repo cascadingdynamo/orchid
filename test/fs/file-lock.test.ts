@@ -191,6 +191,15 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
     if (existsSync(to)) throw Object.assign(new Error("EPERM: exists"), { code: "EPERM" });
     renameSync(from, to);
   };
+  /**
+   * Windows' rename (replace if it exists) as it treats a file at the target: the file is
+   * replaced, where POSIX refuses a folder renamed onto a file (ENOTDIR). The first Windows CI run
+   * took a live holder's file lock this way.
+   */
+  const replacingRename = (from: string, to: string) => {
+    if (existsSync(to) && !statSync(to).isDirectory()) rmSync(to);
+    renameSync(from, to);
+  };
   const aged = (p: string) => {
     const old = new Date(Date.now() - 5 * 60_000);
     utimesSync(p, old, old);
@@ -210,20 +219,33 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
   });
 
   it("handles a file at the lock's name (an earlier form): judged by its holder, or by its age when it names none", () => {
-    const dir = tempDir();
-    const lock = path.join(dir, "x.lock");
-    // An earlier form's record of a live holder: waited for.
-    writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), boot: 0, start: processStart(process.pid) ?? "", token: "cd34" }));
-    aged(lock);
-    expect(() => withFileLock(lock, () => 1, { waitMs: 80 })).toThrow(/waited/);
-    // A gone one, or text that names none once old: taken.
-    writeFileSync(lock, JSON.stringify({ pid: NO_SUCH_PID, host: os.hostname(), start: "ms:1", token: "ef56" }));
-    expect(withFileLock(lock, () => 2, { waitMs: 2000 })).toBe(2);
-    writeFileSync(lock, `${process.pid} ${os.hostname()} other`);
-    expect(() => withFileLock(lock, () => 1, { waitMs: 80 })).toThrow(/waited/);
-    aged(lock);
-    expect(withFileLock(lock, () => 3, { waitMs: 2000 })).toBe(3);
-    expect(readdirSync(dir)).toEqual([]);
+    // With POSIX's rename and with one that replaces a file at its target, as Windows' does.
+    for (const rename of [renameSync, replacingRename]) {
+      const dir = tempDir();
+      const lock = path.join(dir, "x.lock");
+      // An earlier form's record of a live holder: waited for, however old.
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), boot: 0, start: processStart(process.pid) ?? "", token: "cd34" }));
+      aged(lock);
+      expect(() => withFileLock(lock, () => 1, { waitMs: 80, rename })).toThrow(/waited/);
+      // A gone one, or text that names none once old: taken.
+      writeFileSync(lock, JSON.stringify({ pid: NO_SUCH_PID, host: os.hostname(), start: "ms:1", token: "ef56" }));
+      expect(withFileLock(lock, () => 2, { waitMs: 2000, rename })).toBe(2);
+      writeFileSync(lock, `${process.pid} ${os.hostname()} other`);
+      expect(() => withFileLock(lock, () => 1, { waitMs: 80, rename })).toThrow(/waited/);
+      aged(lock);
+      expect(withFileLock(lock, () => 3, { waitMs: 2000, rename })).toBe(3);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+  });
+
+  it("judges a holder Windows records no start for by its pid alone: a live one is never gone, however old", () => {
+    const live = { pid: process.pid, host: os.hostname(), start: "", token: "ab12" };
+    // No start can be read for it (Windows), so none is compared; the process is running.
+    expect(holderGone(live, () => undefined)).toBe(false);
+    expect(holderGone(live, () => "")).toBe(false);
+    expect(holderGone({ ...live, pid: NO_SUCH_PID }, () => undefined)).toBe(true);
+    // Another host's holder is never judged here.
+    expect(holderGone({ ...live, pid: NO_SUCH_PID, host: "elsewhere" }, () => undefined)).toBe(false);
   });
 
   it("sweeps temporary and moved-aside folders a crash left, once they are a minute old", () => {

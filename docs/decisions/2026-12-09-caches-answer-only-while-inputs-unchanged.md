@@ -72,6 +72,14 @@ agent may do). An entry that matches nothing fails, so the list stays true. An o
 the source was the other choice; the list keeps the reasons in one place. Its own test holds a case
 for each form a reviewer found the first version missed.
 
+**One spelling for listed places.** `git worktree list` on Windows writes `C:/Users/...` (and may
+keep an 8.3 short name), where every other path Orchid holds is `C:\Users\...` in its long form.
+The listing is kept in the resolver's spelling (listedPlaces, through real()), so a cached answer
+and a fresh one, and the places and the paths checked against them, are spelled alike (#317 class
+4; found by the first Windows run). The stamp needs nothing Windows-specific: a worktree added or
+removed changes the set of names under `worktrees/`, which the stamp lists, whatever NTFS does with
+folder times.
+
 **orchid-tips.json under a lock.** saveTips runs in the daemon, in each hook process and in
 `orchid undo`; pruneBackups in the daemon. Both read, changed and wrote the file with no lock, so
 interleaved, a pruned tip's record came back naming a ref that was gone, and that tip was not saved
@@ -122,6 +130,11 @@ again until its branch moved. Both now run whole under one lock file in backup.g
   processes that each "die" holding the lock every fifth round, and prove no two are ever inside
   at once; another holds a lock in a child while the clock steps an hour either way; a static check
   keeps the clock out of judging holders.
+- A rename is an exclusive create only onto a folder that holds something. POSIX refuses a folder
+  renamed onto a file, but Windows replaces the file, which took a live holder's file-form lock
+  on the first Windows run. So the builder never renames onto a file at the lock's name; that is
+  judged like any lock. Tests run the file-form cases with a rename that replaces files as Windows
+  does, and judge a live holder with no recorded start (Windows) as never gone.
 - The wait is synchronous, up to 30 s, then the save fails like any failed snapshot (deletes ask).
   The callers are synchronous chains of git spawns (a snapshot pass, a prune) that already block the
   daemon's event loop while they run; making them async is a change to the git runner and the

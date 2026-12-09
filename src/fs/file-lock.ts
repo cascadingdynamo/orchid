@@ -182,6 +182,13 @@ function exclusiveCreate(lock: string, text: string, token: string, io: Io): boo
     } finally {
       closeSync(fd);
     }
+    // A rename is an exclusive create only onto a folder that holds something: POSIX refuses a
+    // folder renamed onto a file (ENOTDIR), but Windows replaces a file at the target, which took
+    // a live holder's file lock on the first Windows run. So never rename onto a file: it is left
+    // to the judge, like any lock. (Nothing writes a file there now, so no new one can appear
+    // between this look and the rename; an empty folder may be replaced, and holds no lock.)
+    const there = see(lock);
+    if (there && there.kind !== "dir") return false;
     io.rename(tmp, lock);
     // What landed must be ours, whole (defence in depth: the sweep moves an old temporary folder
     // aside before deleting anything, so our rename above fails instead). The folder at the lock's
