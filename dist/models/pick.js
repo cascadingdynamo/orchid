@@ -21,7 +21,7 @@ export function pickModel(config, input) {
     if (tier === "top" && !m.allowTop) {
         tier = BELOW_TOP;
         steps.push(`top tier is off, so ${tier}`);
-        why = "the top tier is off";
+        why = `${modelLabel(m.tiers.top)} is turned off in orchid.config.json`;
     }
     else if (tier === "top" && input.declinedTop) {
         tier = BELOW_TOP;
