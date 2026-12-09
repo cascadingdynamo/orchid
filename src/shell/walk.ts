@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, unmarked } from "./glob.js";
@@ -68,7 +69,7 @@ function userHome(name: string): string | undefined {
   if (name === me) return homedir();
   if (process.platform !== "linux" || !/^[A-Za-z_][\w.-]*\$?$/.test(name)) return undefined;
   try {
-    const line = readFileSync("/etc/passwd", "utf8").split("\n").find((l) => l.startsWith(name + ":"));
+    const line = readFileSync("/etc/passwd", "utf8").split(LINE_BREAK).find((l) => l.startsWith(name + ":"));
     const home = line?.split(":")[5];
     return home && path.isAbsolute(home) ? home : undefined;
   } catch {

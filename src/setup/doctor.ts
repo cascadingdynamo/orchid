@@ -310,7 +310,7 @@ export function agentPathCheck(env: NodeJS.ProcessEnv, home = os.homedir()): Che
   const text = newestSnapshot(env, home);
   if (text === undefined) return { name, level: "ok", detail: "no Claude Code shell snapshot yet" };
   let value: string | undefined;
-  for (const line of text.split("\n")) {
+  for (const line of text.split(LINE_BREAK)) {
     // `export FOO=1 PATH=...` too (round 12): every PATH= word of an export, declare, typeset or plain assignment line.
     if (!/^(?:export\s|(?:declare|typeset)\s+-[A-Za-z]*\s|[A-Za-z_]\w*=)/.test(line.trim())) continue;
     for (const m of line.trim().matchAll(/(?:^|\s)PATH=((?:\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*)/g)) {

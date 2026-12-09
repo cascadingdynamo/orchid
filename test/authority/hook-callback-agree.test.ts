@@ -642,10 +642,13 @@ describe("the hook and the permission callback agree on every protected write (#
     for (const kind of ["C:read", "C:form", "C:policy"]) expect(PROBES.filter(([k]) => k === kind).length, kind).toBeGreaterThan(2);
   });
 
-  it("fails wherever the callback refuses and the hook allows, whatever the reason, except the probes marked C", () => {
+  // In slices, so each test stays well under the test timeout on a loaded machine (about 9 s for all of them unloaded).
+  const SLICE = 25;
+  const slices = Array.from({ length: Math.ceil(PROBES.length / SLICE) }, (_, i) => PROBES.slice(i * SLICE, (i + 1) * SLICE));
+  it.each(slices.map((slice, i) => [i + 1, slice] as const))("fails wherever the callback refuses and the hook allows, whatever the reason, except the probes marked C (slice %i)", (_, slice) => {
     const root = project();
     const apart: string[] = [];
-    for (const [kind, command] of PROBES) {
+    for (const [kind, command] of slice) {
       if (kind.startsWith("C:")) continue;
       for (const [role, restricted, ctx] of contexts(root)) {
         const d = decidePermission("Bash", { command }, ctx, config);
