@@ -416,6 +416,7 @@ describe("specs", () => {
       ["- src/cli/app.ts (task show)", ["src/cli/app.ts"]],
       ["- export.js, src/authority/grant.ts", ["export.js", "src/authority/grant.ts"]],
       ["- ./src/a.ts", ["src/a.ts"]],
+      ["- the process layer (wherever `spawn` is wrapped)", []],
     ] as const) expect(files(line), line).toEqual(want);
   });
 
