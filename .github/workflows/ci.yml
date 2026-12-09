@@ -156,6 +156,44 @@ jobs:
           if [ "$(wc -l < parts.txt)" -lt 2 ]; then echo "::error::Expected 2 parts for Windows Node ${{ matrix.node }}, found $(wc -l < parts.txt)."; exit 1; fi
           if grep -qv '^success' parts.txt; then echo "::error::A part of the Windows Node ${{ matrix.node }} run did not pass."; exit 1; fi
 
+  # The guarantees of docs/guide/guarantees.md, probed under the real sandbox, row by row (#394):
+  # bubblewrap on Linux, Seatbelt on macOS. Only the probe file runs here (the full suite runs in
+  # the test jobs above), and each probe's JSON line goes to the job's summary. It fails, never
+  # skips, where the sandbox can't start.
+  probes:
+    name: Guarantee probes · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+      - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      - run: npm ci
+      - name: Sandbox tools (bubblewrap, socat, ripgrep; AppArmor's user-namespace limit off)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get install -y -qq bubblewrap socat ripgrep || (sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep)
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Probe every kernel row in the real sandbox
+        run: npx vitest run test/authority/guarantees-probe.test.ts
+        env:
+          VITEST_ORCHID_REQUIRE_REAL_SANDBOX: "1"
+          VITEST_ORCHID_PROBE_OUT: ${{ runner.temp }}/probes.jsonl
+      - name: The probes' lines, in the log and the job summary
+        if: always()
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/probes.jsonl"
+          [ -f "$f" ] && cat "$f"
+          { echo "### Guarantee probes · ${{ matrix.os }}"; echo '```json'; [ -f "$f" ] && cat "$f" || echo "(no probe ran)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # The README's install line, run for the commit under test on a clean runner: no checkout,
   # no npm ci, just `npm install -g github:<repo>#<sha>`, then `orchid --version` on PATH.
   readme-install:
