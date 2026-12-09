@@ -101,6 +101,41 @@ pace, so 1 stream, fix lane only. To use more before the reset, run orchid usage
 free-until-reset or set usage.mode to "off".` The orchestrator reads it from `orchid next` and
 passes it on when nothing can start.
 
+### Finish before starting
+
+Usage pacing slows work when the account runs low. Integration pressure slows only the new work
+that would make a backlog of Orchid's own unmerged PRs worse. It is a separate input to stream
+opening and `orchid next`, never fix-only mode, and no lane is exempt from it: more bug-fix
+streams can worsen a backlog too.
+
+- **What counts.** Each pass, the land pass records why each of Orchid's PRs waits, by kind.
+  Only waits Orchid can act on count: changes requested, open review findings, failed CI, a PR
+  behind its branch, and fix rounds under way. Waits on a CI runner, a running check, the blind
+  review or the owner are shown, but never slow new starts by themselves. A wait on others that
+  lasts longer than 9 in 10 of this project's own landings counts too, because unmerged work
+  piles up and can conflict. Other people's PRs are never counted: only Orchid's own streams.
+- **Work that overlaps waits.** While any of Orchid's PRs is stuck, a new stream whose plan
+  changes files that PR changes or works in, or whose task depends on a task in it, waits for it
+  to land. Independent work still starts. Critical work keeps its exception.
+- **A floor for fix rounds.** When more PRs are stuck than this project normally has waiting at
+  once, a slot is kept for each fix round they need, and `orchid next` continues streams with an
+  open PR before others. The norm is the project's own landing rate times its median time to
+  land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
+  a fixed count.
+- **Other projects on the account.** A backlogged project wants only work that does not worsen
+  its backlog, and its share falls with how far past its norm it is. The slots it leaves go to
+  other projects, except its fix-round floor, which no project's new work takes. Both come back
+  as its PRs land.
+- **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
+
+`orchid status`, `orchid next` and the Discord board say it in one sentence, for example:
+`Finishing first: 3 of Orchid's PRs need fixes or a long wait to end (usually 1.7 wait at a time
+here), so new work in their files waits and 2 slots are kept for their fix rounds; other work
+still starts.` A refused open names the PR and the file:
+`O1 waits for PR #11 (parser) to land: both change src/parser/lexer.ts`. `orchid stream list` and
+the Discord board show a finished stream's wait as "waiting on CI capacity" apart from "waiting on
+review", "waiting on review fixes" and "CI failed".
+
 ### Readings that are old or left over
 
 The stream cap comes from the last reading Claude Code gave for each window. While nothing
