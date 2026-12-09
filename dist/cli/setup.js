@@ -14,6 +14,7 @@ import { loadConfig } from "../config.js";
 import { askIntent, foundInRepo } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
+import { fromGit } from "../git/reported-path.js";
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk = (question, options) => new Promise((resolve) => {
     let muted = false;
@@ -55,7 +56,7 @@ function askOwnerIntent(root, deps, input) {
 }
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     }
     catch {
         return undefined;

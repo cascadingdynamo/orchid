@@ -1,5 +1,6 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
+import { fromGit } from "./reported-path.js";
 /** Variables that change which config or repository git reads beyond GIT_DIR and GIT_WORK_TREE: Orchid cannot follow them. */
 const UNFOLLOWED = /^GIT_(COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_PARAMETERS|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)$/;
 /**
@@ -111,8 +112,10 @@ function agentGitRaw(w, args) {
 const gitDirs = new WeakMap();
 /** The git folder the command works in, asked of git through the hardened entry (once per `w`). */
 function gitDirOf(w) {
-    if (!gitDirs.has(w))
-        gitDirs.set(w, agentGitOut(w, ["rev-parse", "--absolute-git-dir"]));
+    if (!gitDirs.has(w)) {
+        const dir = agentGitOut(w, ["rev-parse", "--absolute-git-dir"]);
+        gitDirs.set(w, dir ? fromGit(dir) : undefined);
+    }
     return gitDirs.get(w);
 }
 /**

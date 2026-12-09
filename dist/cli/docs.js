@@ -11,6 +11,7 @@ import { loadCatalog } from "../reuse/catalog.js";
 import { orchidRoot } from "../update/update.js";
 import { ACTORS, switchKey } from "../actors/index.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { fromGit } from "../git/reported-path.js";
 /** `orchid <path>` for every visible command, with its description. */
 export function commandPaths(program) {
     const out = [];
@@ -85,7 +86,7 @@ export function generators(program, root = () => process.cwd()) {
 }
 function gitRoot(cwd) {
     try {
-        return execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return fromGit(execGit(["-C", cwd, "rev-parse", "--show-toplevel"], { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     }
     catch {
         return cwd;
