@@ -11,7 +11,7 @@ import { registerForgeShowCommands } from "./forge-show.js";
 import { registerOpsCommands } from "./ops.js";
 import { registerActorCommands } from "./actors.js";
 import { registerUndoCommands } from "./undo.js";
-import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerIsFixWork } from "../actors/index.js";
+import { actorRuns, fixesAllowed, idleHolds, idleRefusal, isFixWork, workerStartRefusal } from "../actors/index.js";
 import { acknowledge, describeWarningCounts, formatWarning, listWarnings, openWarnings, overrideReport, warningCounts } from "../ledger/warnings.js";
 import { setTaskKind, SPEC_TEMPLATE, specTag, TASK_KINDS, taskKind } from "../ledger/spec.js";
 import { decisionTopic, writeDecision } from "../docs/lean.js";
@@ -390,7 +390,10 @@ export async function runCli(argv, deps) {
             opts.task ??= opts.verify ?? opts.reproduce;
         }
         // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-        if (opts.role === "worker" && idleHeld("starting a worker", workerIsFixWork(p.ledger, opts.task))) {
+        const idle = opts.role === "worker" && me().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root).hookCommand) : undefined;
+        if (idle) {
+            p.ledger.logEvent("idle.refused", { what: "starting a worker" });
+            deps.err(idle);
             taskExit = 1;
             return;
         }
