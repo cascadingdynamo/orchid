@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Database from "../../src/db/sqlite.js";
+import Database, { inWriteTransaction } from "../../src/db/sqlite.js";
 
 let dir: string;
 let db: Database;
@@ -129,7 +129,7 @@ describe("sqlite wrapper", () => {
     expect(() =>
       db.transaction(() => {
         db.transaction(() => {
-          db.exec("ROLLBACK");
+          db.raw.exec("ROLLBACK"); // as SQLITE_FULL or an interrupt would
           throw new Error("original");
         })();
       })(),
@@ -142,11 +142,40 @@ describe("sqlite wrapper", () => {
     other.pragma("busy_timeout = 0");
     try {
       db.transaction(() => {
-        expect(() => other.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
+        expect(() => other.raw.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
       }).immediate();
     } finally {
       other.close();
     }
+  });
+
+  it("counts every transaction as a write from its start, deferred ones too (#379)", () => {
+    // A deferred transaction takes the write lock at its first write, so it counts from BEGIN.
+    for (const mode of ["deferred", "immediate", "exclusive"] as const) {
+      expect(db.transaction(() => inWriteTransaction())[mode]()).toBe(true);
+      expect(inWriteTransaction()).toBe(false);
+    }
+    expect(db.transaction(() => db.transaction(() => inWriteTransaction()).deferred())()).toBe(true);
+    expect(() =>
+      db.transaction(() => {
+        throw new Error("boom");
+      }).deferred(),
+    ).toThrow("boom");
+    expect(inWriteTransaction()).toBe(false);
+  });
+
+  it("refuses a transaction opened outside transaction(), so none escapes the count (#379)", () => {
+    for (const open of [() => db.exec("BEGIN IMMEDIATE"), () => db.exec("  begin\n deferred "), () => db.prepare("SAVEPOINT x").run(), () => db.prepare("begin").get()]) {
+      expect(open).toThrow(/transaction\(\)/);
+      expect(db.inTransaction).toBe(false);
+      expect(inWriteTransaction()).toBe(false);
+    }
+    // A BEGIN followed by a failing statement keeps the statement's error and leaves nothing open.
+    expect(() => db.exec("BEGIN; INSERT INTO missing VALUES (1)")).toThrow(/no such table/);
+    expect(db.inTransaction).toBe(false);
+    // Statements that open nothing still run.
+    db.exec("INSERT INTO t (v) VALUES ('x')");
+    expect(count()).toBe(1);
   });
 
   it("pragma returns rows, or one value with simple", () => {

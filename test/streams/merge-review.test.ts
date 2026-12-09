@@ -1,0 +1,209 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { landReady } from "../../src/streams/land.js";
+import { REFETCH } from "../../src/streams/pre-merge.js";
+import { ownsPath } from "../../src/streams/next.js";
+import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
+import { FakeIssueSource } from "../../src/github/issues.js";
+import { syncGitHub } from "../../src/github/record.js";
+import { dropObject, git } from "../helpers.js";
+import { landEnv, critical, heldForReview } from "./merge-world.js";
+
+/**
+ * Review before merge for critical areas (#110): which PRs a fresh blind review must pass first,
+ * and where the gate reads the doc map from.
+ * The fixtures are shared with the other merge test files through test/streams/merge-world.ts (#362).
+ */
+
+describe("review before merge for critical areas (#110)", () => {
+  it("holds a PR touching a before-merge area until a fresh blind review passes its head; findings go back to the stream", async () => {
+    const w = await critical("src/authority/grant.ts");
+    const env = landEnv(w);
+    expect((await landReady(env))[0]!.action).toBe("opened");
+    w.ci.set(w.head(), "success");
+    const held = await landReady(env);
+    expect(held[0]!.action).toBe("waiting");
+    expect(held[0]!.lines.join(" ")).toContain(`changes critical areas (authority), so PR #100 waits for a blind review of ${w.head().slice(0, 7)}`);
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ when: "before-merge", status: "pending", head: w.head() });
+    expect(pendingBlindReviews(env.ledger).map((r) => [r.stream, r.when])).toEqual([["parser", "before-merge"]]);
+    expect(blindBrief(env.ledger, "parser")).toContain("before it merges");
+    // The owner's own merge waits too, and no review is asked twice for one head.
+    expect(await w.orchid("stream", "merge", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("waits for a blind review") });
+    expect(env.ledger.listEvents({ kind: "stream.blind_review_requested" })).toHaveLength(1);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+
+    // A fake reviewer (no real agent) reproduces a problem: a fix task in the stream, not an issue.
+    const fix = recordFinding(env.ledger, "parser", { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted" }, "rev-1");
+    expect(fix).toMatchObject({ id: "PRE-parser-1", status: "ready", lane: "fix", stream_id: "parser" });
+    expect(finishBlindReview(env.ledger, "parser", "rev-1")).toMatchObject({ when: "before-merge", verdict: "issues", flaggedApproved: false });
+    expect(await landReady(env)).toEqual([]);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    const gh = new FakeIssueSource();
+    await syncGitHub(env.ledger, { ...env.config, github: { repo: "me/app", label: "orchid", roadmap: false } }, gh);
+    expect([...gh.issues.values()].map((i) => i.title)).not.toContain("Grant skips the owner check");
+
+    // The stream fixes it and pushes; the new head gets a fresh review, which passes with a note.
+    w.commitOnBranch("fix: owner check in grant");
+    env.ledger.updateTask("PRE-parser-1", { status: "done" });
+    expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.lines.join(" ")).toContain(`waits for a blind review of ${w.head().slice(0, 7)}`);
+    const passed = finishBlindReview(env.ledger, "parser", "rev-2", ["the grant message is vague"]);
+    expect(passed).toMatchObject({ verdict: "clean", flagged: ["the grant message is vague"], flaggedApproved: true });
+    expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ before_merge: true, flagged_approved: true });
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    // The post-merge blind review still runs.
+    expect(blindReview(env.ledger, "parser")).toMatchObject({ status: "pending" });
+    expect(blindReview(env.ledger, "parser")!.when).toBeUndefined();
+    expect(pendingBlindReviews(env.ledger).map((r) => [r.stream, r.when])).toEqual([["parser", undefined]]);
+  });
+
+  it("lets an ordinary PR through with no review before merge, and still reviews it after", async () => {
+    const w = await critical("lexer.ts");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    expect(preMergeReview(env.ledger, "parser")).toBeUndefined();
+    expect(blindReview(env.ledger, "parser")).toMatchObject({ status: "pending" });
+    // A post-merge review records flagged-and-approved too.
+    expect(finishBlindReview(env.ledger, "parser", "rev-1", ["edge case looked odd"])).toMatchObject({ verdict: "clean", flaggedApproved: true });
+    expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ before_merge: false, flagged_approved: true });
+  });
+
+  it("records the owner's own review as theirs", async () => {
+    const { w, env } = await heldForReview();
+    expect(await w.orchid("review", "done", "parser")).toMatchObject({ code: 0 });
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "done", verdict: "clean", byOwner: true });
+    expect(env.ledger.listEvents({ kind: "stream.reviewed" }).at(-1)!.payload).toMatchObject({ by_owner: true, before_merge: true });
+  });
+
+  it("refuses a finding once the pre-merge review is done, instead of opening a review of a stream that has not landed", async () => {
+    const { w, env } = await heldForReview();
+    expect((await w.orchid("review", "done", "parser")).code).toBe(0);
+    expect(() => recordFinding(env.ledger, "parser", { title: "late", scenario: "s", evidence: "e" }, "rev-1")).toThrow(/no blind review waiting/);
+    expect(await w.orchid("review", "finding", "parser", "--title", "late", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1, err: expect.stringContaining("no blind review waiting") });
+    expect(blindReview(env.ledger, "parser")).toBeUndefined();
+    expect(env.ledger.listTasks().map((t) => t.id)).not.toContain("REV-parser-1");
+  });
+
+  it("reads the base from the forge: moving the local base refs back past the doc map doesn't skip the review", async () => {
+    const w = await critical("src/authority/grant.ts");
+    // While the checks are read, an agent points both base refs at the commit before the map existed.
+    const before = git(w.repo, "rev-parse", "main~1");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    w.ci.onCheck = () => {
+      git(w.repo, "update-ref", "refs/remotes/origin/main", before);
+      git(w.repo, "update-ref", "refs/heads/main", before);
+    };
+    const r = await landReady(env);
+    expect(r[0]!.lines.join(" ")).toContain("changes critical areas (authority)");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  // Packed or loose, the map can't be read: the test must not depend on how git stores objects (#259).
+  it.each([["loose objects", false], ["objects packed by git gc", true]])("holds the PR when the base's doc map can't be read, not only when it doesn't parse (%s)", async (_, packed) => {
+    const w = await critical("src/authority/grant.ts");
+    // The base lists docs/doc-map.json, but as a gitlink to a commit this repository doesn't have:
+    // \`git ls-tree\` sees the path and \`git cat-file blob\` fails, wherever git keeps its objects.
+    git(w.repo, "rm", "-q", "--cached", "docs/doc-map.json");
+    git(w.repo, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},docs/doc-map.json`);
+    git(w.repo, "commit", "-q", "-m", "docs: unreadable map");
+    git(w.repo, "push", "-q", "origin", "main");
+    git(w.repo, "fetch", "-q", "origin");
+    if (packed) {
+      for (const repo of [w.repo, w.remote]) {
+        git(repo, "gc", "-q", "--prune=now");
+        // gc really packed everything: no loose objects are left for the test to lean on.
+        expect(git(repo, "count-objects", "-v")).toMatch(/^count: 0$/m);
+      }
+    }
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    const r = await landReady(env);
+    expect(r[0]!.action).toBe("waiting");
+    // The gate reader names what is there instead of a file (#322): a link, never a map with no areas.
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* is a submodule link, not a file/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("holds the PR when git can't list what the branch changes (#293)", async () => {
+    const w = await critical("src/authority/grant.ts");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    // The head's tree is gone from the object store: the branch point is found, but the diff fails.
+    dropObject(w.repo, `${w.head()}^{tree}`);
+    const r = await landReady(env);
+    expect(r[0]!.action).toBe("waiting");
+    expect(r[0]!.lines.join(" ")).toContain(`can't tell whether it changes a critical area, because git could not list the files ${w.head().slice(0, 7)} changes since ${git(w.repo, "merge-base", "main", w.head()).slice(0, 7)}. ${REFETCH}`);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
+  it("counts a change to a before-merge area's code as critical", async () => {
+    const w = await critical("docs/doc-map.json");
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    writeFileSync(path.join(w.repo, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/old/**"], docs: ["docs/authority.md"], review: "before-merge" }, { name: "parser", code: ["lexer.ts"], docs: ["README.md"] }] }));
+    git(w.repo, "commit", "-q", "-am", "docs: narrow the authority area");
+    git(w.repo, "checkout", "-q", "main");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.lines.join(" ")).toContain("critical areas (the review fields of docs/doc-map.json)");
+  });
+
+  it("keeps the files that enforce the review, and the forge and ledger code, in before-merge areas of Orchid's own doc map", () => {
+    const map = JSON.parse(readFileSync(new URL("../../docs/doc-map.json", import.meta.url), "utf8")) as { areas: { code: string[]; review?: string }[] };
+    const critical = map.areas.filter((a) => a.review === "before-merge").flatMap((a) => a.code);
+    for (const f of ["src/cli/honesty.ts", "src/authority/review-gate.ts", "src/docs/docs-config.ts", "src/streams/pre-merge.ts", "src/streams/blind-review.ts", "src/forge/pulls.ts", "src/forge/gitlab.ts", "src/ledger/ledger.ts", "src/ledger/schema.ts", "src/authority/actor.ts"]) {
+      expect(ownsPath(critical, f), f).toBe(true);
+    }
+  });
+
+  it("counts a change to the doc map's review fields as critical", async () => {
+    const w = await critical("docs/doc-map.json");
+    // The branch drops the field: the base's map still holds it, and the change itself is held.
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    writeFileSync(path.join(w.repo, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/**"], docs: ["docs/authority.md"] }] }));
+    git(w.repo, "commit", "-q", "-am", "docs: drop the review field");
+    git(w.repo, "checkout", "-q", "main");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    expect((await landReady(env))[0]!.lines.join(" ")).toContain("critical areas (the review fields of docs/doc-map.json)");
+  });
+
+  it("fails closed when the base's doc map does not parse", async () => {
+    const w = await critical("lexer.ts");
+    writeFileSync(path.join(w.repo, "docs", "doc-map.json"), "{ not json");
+    git(w.repo, "commit", "-q", "-am", "docs: broken map");
+    git(w.repo, "push", "-q", "origin", "main");
+    git(w.repo, "fetch", "-q", "origin");
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    git(w.repo, "merge", "-q", "--no-edit", "main");
+    git(w.repo, "checkout", "-q", "main");
+    const env = landEnv(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    const r = await landReady(env);
+    expect(r[0]!.action).toBe("waiting");
+    expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* does not parse \(.*\)\. Fix docs\/doc-map\.json on main; Orchid tries again on its own\./);
+  });
+
+  it("tells the owner once after three review rounds on one stream, and keeps reviewing", async () => {
+    const { w, env } = await heldForReview();
+    for (const h of ["a", "b"]) requestPreMergeReview(env.ledger, "parser", { head: h.repeat(40), areas: ["authority"] });
+    w.commitOnBranch("fix: round four");
+    expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
+    w.ci.set(w.head(), "success");
+    const r = await landReady(env);
+    expect(r[0]!.lines.join(" ")).toContain("this is pre-merge review round 4 for parser");
+    expect(await landReady(env)).toEqual([]);
+    expect(env.ledger.listEvents({ kind: "stream.premerge_rounds" })).toHaveLength(1);
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", round: 4 });
+  });
+});
