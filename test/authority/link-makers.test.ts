@@ -118,6 +118,9 @@ const CASES: Record<string, string[][]> = {
   sort: [["-o", "r", "f"]],
   uniq: [["f", "r"]],
   find: [[".", "-maxdepth", "0", "-fprint", "r"]],
+  // fd's commands carry their own marks through the same reading as find's (writes.ts fdRead); fd makes no link itself.
+  fd: [],
+  fdfind: [],
   tree: [["-o", "r"]],
   tar: [],
   gtar: [],
@@ -144,7 +147,7 @@ const RELOCATE: Record<string, string[][]> = {
 const NO_RELOCATION: Record<string, string> = {
   tee: "writes content", rm: "removes", unlink: "removes", shred: "writes content", truncate: "writes content", touch: "makes an empty file",
   dd: "writes content", sed: "writes content", perl: "writes content", ed: "writes content", ex: "writes content", sort: "writes content",
-  uniq: "writes content", find: "a runner: its commands' marks are checked through RUNNERS", tree: "writes content", zip: "writes an archive",
+  uniq: "writes content", find: "a runner: its commands' marks are checked through RUNNERS", fd: "a runner: its command's marks come through the same reading (writes.ts fdRead)", fdfind: "fd, by its Debian name", tree: "writes content", zip: "writes an archive",
   xxd: "writes content",
   // Extracting may make any link: their names are unknown to the line rule (line-disk.ts NAMES_UNKNOWN, "anywhere"),
   // and the callback asks the owner before any extraction.

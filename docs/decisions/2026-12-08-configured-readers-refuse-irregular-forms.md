@@ -615,3 +615,21 @@ and find's link-following checks) ask it and never test one option alone.
 test/shell/option-settings.test.ts runs every order of every two options of each setting on disk and
 checks the answer. It also fails on any code outside options.ts that asks whether one of those options
 is there.
+
+**What a runner hands on (round 22).** With out/a/b/lk leading to the owner's key, `find out -exec cat
+{} +` read the key, and both checkers allowed it. find hands each entry under its start folders to the
+command it runs, links included, and that command follows them, whatever find itself does with links.
+The class: a runner's substituted operand was judged as if it named no link. writes.ts HANDS is the
+one model of it, for find (-exec, -execdir, -ok, -okdir) and fd (-x, -X). Their commands are read once
+(findRead, fdRead) for what they write, hard-link and hand on. The callback walks each start folder
+(real-path.ts linksUnder, no link followed by the walk) and judges every link there where it leads, by
+real() and by its own text. It refuses when the start folders can't be told, when the walk passes
+20,000 entries or meets a folder it can't list, when a link loops, and when another command on the
+line may change the folder. Writes through `{}` were already refused by the hook in every form, and
+now are for fd too. Reading a project file through such a link is not refused: reading it by name is
+allowed too. xargs and parallel are refused for their own reason: their words come from input Orchid
+doesn't see. test/authority/runner-operands.test.ts runs each form with each reading command on disk.
+Wherever a run reaches the key, the callback must refuse it. It also checks that every
+operand-substituting program is in HANDS or refused, and that only writes.ts tests for `{}`.
+`find -L -P` is unchanged by this: find's own reading (round 21) decides whether find follows links,
+and `{}` is judged for what it hands on either way.

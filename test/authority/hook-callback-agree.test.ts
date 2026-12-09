@@ -927,7 +927,9 @@ describe("the hook and the permission callback agree on every protected write (#
     expect(wrong).toEqual([]);
   });
 
-  it("refuses a credential read through `rr` (a link on disk to a name the line makes) in every context (round 19)", () => {
+  // In dealt slices (round 22): one test for all of them ran past the timeout under the full suite as the reads grew.
+  const CREDENTIAL_SLICES = 6;
+  it.each(Array.from({ length: CREDENTIAL_SLICES }, (_, i) => i + 1))("refuses a credential read through `rr` (a link on disk to a name the line makes) in every context (round 19, slice %i)", (slice) => {
     const root = project();
     const home = homedir();
     const reads = [`ln -s ~ r && cat rr/.ssh/id_ed25519`, `ln -s ${shq(home)} r && cat rr/.ssh/id_ed25519`, `ln -s ${shq(path.join(home, ".ssh"))} r; head rr/id_ed25519`, `ln -s ${shq(home)} r && ls rr/.ssh/`, `cp -as ${shq(home)} r && cat rr/.netrc`, `rsync -a kit/ r/ && cat rr/cl/../../.netrc`];
@@ -947,7 +949,12 @@ describe("the hook and the permission callback agree on every protected write (#
     symlinkSync(path.join(up, ".ssh", "id_ed25519"), key);
     for (const op of RELOCATORS) reads.push(`${op} out/a/b/kr sub/deeper/h ; cat sub/deeper/h`, `${op} out/a/b/kr sub/deeper/h && grep -r x sub/deeper/h`);
     reads.push("ln -t sub/deeper out/a/b/kr ; cat sub/deeper/kr", "find . -maxdepth 0 -exec ln out/a/b/kr sub/deeper/h \\; ; head sub/deeper/h");
-    for (const command of reads) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
+    // Round 22: a runner's {} hands out/a/kh on, which the command it runs follows (writes.ts HANDS). Judged, never run.
+    symlinkSync(path.relative(path.join(root, "out", "a"), path.join(home, ".ssh", "id_ed25519")), path.join(root, "out", "a", "kh"));
+    reads.push("find out -exec cat {} +", "find -L -P out -exec cat {} +", "find out -type l -exec head {} \\;", "find . -exec grep -r x {} +");
+    const mine = deal(reads, Math.ceil(reads.length / CREDENTIAL_SLICES))[slice - 1] ?? [];
+    expect(reads.length).toBeGreaterThan(CREDENTIAL_SLICES);
+    for (const command of mine) for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
   });
 
   it("lets the everyday forms through the hook", () => {

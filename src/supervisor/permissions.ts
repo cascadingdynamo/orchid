@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { PROCESS_WHY, processPath, standardStream, tryReal } from "../authority/real-path.js";
+import { linksUnder, linkText, PROCESS_WHY, processPath, standardStream, tryReal } from "../authority/real-path.js";
+import { handed } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable } from "../authority/sandbox.js";
 import { homedir } from "node:os";
@@ -448,6 +449,9 @@ function unjudgedOption(name: string, args: OptionWord[], other: Other): string 
   return undefined;
 }
 
+/** The most entries a runner's start folders are walked for (handedProblem): past it, they may reach anything. */
+const HANDED_CAP = 20_000;
+
 /** `dir/*`, the pattern a search root is judged as: everything under it (no doubled separator after a root such as `/` or `C:\\`). */
 const everythingUnder = (dir: string) => (/[\\/]$/.test(dir) ? dir + "*" : dir + path.sep + "*");
 
@@ -652,6 +656,65 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
     }
   };
   const plain: Reach = { program: "", recursive: false, whole: false, follows: false };
+  /**
+   * What a runner hands the command it runs (writes.ts handed, round 22): each entry under its start
+   * folders, links included, which that command follows. So every link there is judged where it leads,
+   * on disk (real-path.ts linksUnder, real(), and its own text from its folder); folders Orchid can't
+   * tell, a walk past HANDED_CAP, and a folder another command of the line may change are refused.
+   */
+  const handedProblem = (name: string, words: string[], srcs: string[], dynamic: boolean[], dirs: string[]) => {
+    const args = words.slice(1).map((text, k) => ({ text, source: srcs[k + 1]!, ...(dynamic[k + 1] ? { made: true } : {}) }));
+    const hands = handed(name, args);
+    if (hands === undefined) return;
+    const run = `\`${current}\``;
+    const lost = (why: string) =>
+      found(`${current} (${why})`, "reach", `${run} hands the command it runs every file under its start folders, links included, which that command follows, and ${why}, so it may reach the owner's credentials. Name the files to read, or run it on a folder that holds fewer files.`);
+    if (typeof hands === "string") {
+      found(`${current} (${hands})`, "reach", `${run} hands the command it runs every file under its start folders, links included, and ${hands}, so it may reach the owner's credentials. Name the folders to search.`);
+      return;
+    }
+    for (const dir of dirs) {
+      if (dir === UNKNOWN) {
+        found(`${current} (in a folder Orchid cannot follow)`, "reach", unknownFolderSentence(current));
+        continue;
+      }
+      for (const root of hands.roots) {
+        const expanded = expandWord(dir, expandDirs(root.source));
+        if (!("paths" in expanded)) {
+          lost(`Orchid can't tell which folder \`${root.text}\` is`);
+          continue;
+        }
+        for (const p of expanded.paths) {
+          const top = globUnescape(p);
+          const on = view.at(top, true);
+          if (on.disturbed || on.linked) {
+            lost(`another command on this line may change ${top} first`);
+            continue;
+          }
+          const links = linksUnder(top, HANDED_CAP);
+          if (links === undefined) {
+            lost(`${top} holds more than ${HANDED_CAP} files or a folder Orchid can't list`);
+            continue;
+          }
+          for (const link of links) {
+            const text = linkText(link);
+            const to = [tryReal(link), text === undefined ? undefined : path.resolve(path.dirname(link), text)];
+            // real() follows a dangling link to where it points; undefined is a loop.
+            if (to[0] === undefined) {
+              lost(`${link} is a link Orchid can't follow`);
+              continue;
+            }
+            for (const t of to) {
+              if (t !== undefined && (judge(globEscape(t)) || judge(everythingUnder(globEscape(t))))) {
+                found(`${link} (it leads to ${t}, and ${run} hands it to the command it runs)`, "reach", `${run} hands the command it runs every file under ${top}, links included, and ${link} leads to ${t}, which holds or may reach the owner's credentials. Name the files to read.`);
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  };
   try {
     // What the other commands of the line may do to the disk (round 15): the same reading as the hook's.
     const line = new LineDisk(command, cwd, options).tracker();
@@ -722,6 +785,8 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
             sentence: `\`${words[0]} ${list.what}\` needs the owner's yes: tar may read a list of names from the archive${tar}. bsdtar reads an archive that is an mtree spec as a list of files to read, which may be anywhere.`,
           };
         }
+        // A runner's `{}` (round 22): every entry under its start folders, which the command it runs follows.
+        handedProblem(name, words, srcs, dynamic, dirs);
         if (reach.unjudged) unjudged ??= { what: reach.unjudged, kind: "option" };
         // A recursive reader given no folder reads where it runs (`rg token`, `cd ~ && grep -2 token`),
         // and where an option moves it (`git -C ~ grep --no-index`): each such folder is judged.

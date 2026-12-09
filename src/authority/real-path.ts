@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { unmarked } from "../shell/glob.js";
 
@@ -253,6 +253,39 @@ export function linkText(p: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Every symbolic link at or under `root`, walked without following any (round 22): a runner hands each
+ * entry under its start folder to a program that follows it (`find out -exec cat {} +`). Where each
+ * leads is the caller's to judge: real() and the link's own text (linkText). An empty list for a root
+ * that is not there; undefined past `cap` entries or a folder that can't be listed, which the caller
+ * reads as "may reach anything".
+ */
+export function linksUnder(root: string, cap: number): string[] | undefined {
+  const links: string[] = [];
+  let seen = 0;
+  const stack = [root];
+  while (stack.length) {
+    const p = stack.pop()!;
+    if (++seen > cap) return undefined;
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+      return undefined;
+    }
+    if (st.isSymbolicLink()) links.push(p);
+    else if (st.isDirectory()) {
+      try {
+        for (const name of readdirSync(p)) stack.push(path.join(p, name));
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return links;
 }
 
 export function spellings(p: string): string[] {
