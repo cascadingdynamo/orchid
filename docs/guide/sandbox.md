@@ -13,6 +13,13 @@ Agents run as your Unix user. Three layers keep them from doing damage with that
 
 This page says what each layer covers and what none of them cover.
 
+In sandboxed mode, Orchid's command checks are a first filter. They refuse early, with a clear
+reason, and may refuse more than the sandbox would. The sandbox is what stops a command from
+reading your logins or writing outside its place. Only in restricted mode, where there is no
+sandbox, are the checks the boundary. [Guarantees by mode](guarantees.md) lists each promise in
+each mode, what enforces it and its known limits.
+([The decision](../decisions/2026-12-09-os-isolation-is-the-control.md).)
+
 ## The operating system sandbox
 
 Orchid starts every session with Claude Code's sandbox switched on. It uses bubblewrap on Linux
@@ -281,7 +288,9 @@ holds).
 ### Restricted mode (no operating system sandbox)
 
 With `"agentSandbox": { "required": false }` on a machine without a sandbox, Orchid's checks are all
-there is. So more of it needs you:
+there is: here they are the boundary, not a first filter. The rows marked Restricted in
+[Guarantees by mode](guarantees.md) say what still holds, and what is weaker on native Windows. So
+more of it needs you:
 
 - **Runs without asking:**
   - commands whose every part only reads (the read-only list), git's reading subcommands, and
