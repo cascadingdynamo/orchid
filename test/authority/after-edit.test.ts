@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EDIT_RESTORED, KEEP_BEFORE_MAX } from "../../src/authority/index.js";
 import { replaceFile, restoreFile } from "../../src/authority/protected-write.js";
+import { sameFile } from "../../src/fs/identity.js";
 import { PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { runCli } from "../../src/cli/app.js";
 import { mergeHooks } from "../../src/init.js";
@@ -190,7 +191,7 @@ describe("the check after an edit of a protected file", () => {
     replaceFile(file, "restored\n");
     expect(readFileSync(file, "utf8")).toBe("restored\n");
     expect(readFileSync(target, "utf8")).toBe("outside\n");
-    expect(statSync(file).ino).not.toBe(statSync(target).ino);
+    expect(sameFile(file, target)).toBe(false);
     expectMode(file, 0o600);
     // No temporary file is left beside it.
     expect(readdirSync(dir).sort()).toEqual(["ROADMAP.md", "outside.md"]);
@@ -212,6 +213,6 @@ describe("the check after an edit of a protected file", () => {
     // The agent's copy is saved as a file of its own, not a link to the outside file.
     const saved = readdirSync(path.join(repo, ".orchid", "restored")).map((n) => path.join(repo, ".orchid", "restored", n));
     expect(saved).toHaveLength(1);
-    expect(statSync(saved[0]!).ino).not.toBe(statSync(victim).ino);
+    expect(sameFile(saved[0]!, victim)).toBe(false);
   });
 });

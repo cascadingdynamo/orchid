@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeGitEnv } from "./safe.js";
+import { inodeText } from "../fs/identity.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
@@ -213,8 +214,8 @@ function fingerprint(gitdir) {
     const parts = [];
     const stamp = (p) => {
         try {
-            const s = lstatSync(p);
-            parts.push(`${p}:${s.mtimeMs}:${s.size}:${s.ino}`);
+            const s = lstatSync(p, { bigint: true });
+            parts.push(`${p}:${s.mtimeNs}:${s.size}:${inodeText(s)}`);
             if (s.isDirectory())
                 for (const n of readdirSync(p).sort())
                     stamp(path.join(p, n));

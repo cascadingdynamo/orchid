@@ -6,7 +6,7 @@ import { formatChecks, loadedChecks, machineChecks, envFileCheck, recommendTestS
 import { recordRunningUserDir } from "../../src/setup/env.js";
 import { runningUserDirRecord } from "../../src/setup/user-paths.js";
 import type { Shell } from "../../src/update/update.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, NO_SUCH_PID } from "../helpers.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh (copied from setup.test.ts). */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell {
@@ -286,11 +286,11 @@ describe("Orchid's folder in this shell and in the running Orchid", () => {
     recordRunningUserDir({}, "linux", home);
     const file = runningUserDirRecord(home);
     const rec = JSON.parse(readFileSync(file, "utf8"));
-    writeFileSync(file, JSON.stringify({ ...rec, pid: 2 ** 22 + 12345 }), { mode: 0o600 });
+    writeFileSync(file, JSON.stringify({ ...rec, pid: NO_SUCH_PID }), { mode: 0o600 });
     const c = userDirCheck({}, "linux", home)!;
     expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
     expect(c.detail).toContain("stale");
-    expect(c.detail).toContain(String(2 ** 22 + 12345));
+    expect(c.detail).toContain(String(NO_SUCH_PID));
   });
 });
 
