@@ -8,7 +8,7 @@ import { Account, accountAllows } from "../../src/streams/account.js";
 import { landReady } from "../../src/streams/land.js";
 import { afterMerged } from "../../src/streams/merge.js";
 import { canOpen, nextWork, reportClaim } from "../../src/streams/next.js";
-import { blockedBy, clearWait, integrationPressure, landingHistory, pressureLines, recordWait, waitLabel, type WaitKind } from "../../src/streams/pressure.js";
+import { blockedBy, clearWait, integrationPressure, LAND_PASS_MS, landingHistory, pressureLines, recordWait, waitLabel, type WaitKind } from "../../src/streams/pressure.js";
 import { usageBudget } from "../../src/streams/usage.js";
 import { onCleanup, tempDir, testLedger } from "../helpers.js";
 import { finish, landEnv, world } from "./merge-world.js";
@@ -50,6 +50,10 @@ function project(maxStreams = 4) {
       ledger.addTask({ id: `${stream}-t`, title: `Work of ${stream}`, status: "done", lane: o2.lane ?? "feature", stream_id: stream });
       ledger.setSetting(`github.pr:${stream}`, JSON.stringify({ number: pr, url: `https://forge.test/pr/${pr}` }));
       ledger.logEvent("stream.pr_opened", { stream, pr });
+      recordWait(ledger, o, stream, { number: pr, headSha: `${stream}-head` }, kinds.map((kind) => ({ kind, text: kind })), clock, files);
+    },
+    /** The land pass sees the same wait again on the same head (at the current clock). */
+    refresh(stream: string, pr: number, kinds: WaitKind[], files: string[]) {
       recordWait(ledger, o, stream, { number: pr, headSha: `${stream}-head` }, kinds.map((kind) => ({ kind, text: kind })), clock, files);
     },
     /** `n` earlier landings, one opened every `every` ms, each merged `takes` ms after it opened. */
@@ -105,6 +109,53 @@ describe("the wait reasons are one structured type", () => {
   });
 });
 
+/** Open streams in `w` for `ids` in order until one is refused: what opened, and why the next did not. */
+function openAll(w: ReturnType<typeof project>, config: OrchidConfig, account: Account, ids: string[]): { ids: string[]; refused?: string } {
+  const out: string[] = [];
+  for (const id of ids) {
+    const r = canOpen(w.ledger, config, "feature", { root: w.dir, account, task: [w.ledger.getTask(id)!] });
+    if (!r.ok) return { ids: out, refused: r.reason };
+    w.ledger.addStream({ id: `b-${id.toLowerCase()}`, lane: "feature" });
+    w.ledger.updateTask(id, { stream_id: `b-${id.toLowerCase()}` });
+    out.push(id);
+  }
+  return { ids: out };
+}
+
+describe("records, order and closed PRs", () => {
+  it("ignores a record the land pass has not refreshed for 3 of its passes", () => {
+    const p = project(4);
+    p.finished("a", 11, ["changes"], ["src/a/x.ts"]);
+    expect(integrationPressure(p.ledger, p.config, T0 + 2 * LAND_PASS_MS).stuck).toHaveLength(1);
+    expect(integrationPressure(p.ledger, p.config, T0 + 3 * LAND_PASS_MS + 1).stuck).toEqual([]);
+    expect(waitLabel(p.ledger, p.ledger.getStream("a")!, T0 + 3 * LAND_PASS_MS + 1)).toBe("waiting to merge");
+  });
+
+  it("without pressure, orchid next's order is taskOrder's: interrupted work before a ready critical task", () => {
+    const p = project(4);
+    p.ledger.addStream({ id: "x", lane: "feature" });
+    p.ledger.addTask({ id: "x-1", title: "Interrupted", status: "paused", lane: "feature", stream_id: "x" });
+    p.ledger.addStream({ id: "y", lane: "fix" });
+    p.ledger.addTask({ id: "y-1", title: "Critical", status: "ready", lane: "fix", stream_id: "y", severity: "critical" });
+    expect(integrationPressure(p.ledger, p.config).on).toBe(false);
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "continue", task: { id: "x-1" } });
+  });
+
+  it("a closed PR's wait is cleared, so its failed CI holds nothing", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "failure");
+    await landReady(env);
+    expect(integrationPressure(env.ledger, env.config).stuck).toMatchObject([{ stream: "parser", kinds: ["ci-failed"] }]);
+    w.pulls.prs[0]!.state = "closed";
+    await landReady(env);
+    expect(env.ledger.settingsWithPrefix("land.wait:")).toEqual([]);
+    expect(integrationPressure(env.ledger, env.config).stuck).toEqual([]);
+  });
+});
+
 describe("the norm comes from the project's own landings", () => {
   it("uses half the stream cap before 3 landings, then landing rate times the median time to land", () => {
     const p = project(4);
@@ -143,12 +194,13 @@ describe("scenario tests (owner, #319)", () => {
     expect(next).toMatchObject({ action: "continue", stream: { id: "d" }, task: { id: "d-fix" } });
     // The status names the reason in one sentence.
     const lines = pressureLines(pr);
-    expect(lines[0]).toMatch(/^Finishing first: 3 of Orchid's PRs are stuck on fixes or a long wait \(usually 1\.7 wait at a time here\), so new work in their files waits and 2 slots are kept for their fix rounds; other work still starts\.$/);
+    expect(lines[0]).toBe("Finishing first: 3 of Orchid's PRs are stuck, and this project usually has about 2 PRs waiting, so new work in their files waits and 2 slots are kept to fix them. Other work still starts.");
     // Two slots held (d, e), two kept for a and b: nothing new opens, and the reason says why.
     const t = p.ready("N1", ["src/new/n.ts"]);
     const r = canOpen(p.ledger, p.config, "feature", { task: [t] });
     expect(r.ok).toBe(false);
-    expect(r.reason).toMatch(/kept for fix rounds: Finishing first/);
+    // The refusal is its own sentence: it never says "other work still starts" when nothing can.
+    expect(r.reason).toBe("the 2 free slots are kept to fix 2 stuck PRs of Orchid's (#11, #12), so new work waits until one is fixed or lands");
     // As the stuck PRs land, the floor goes and the same task opens.
     afterMerged(p.ledger, "a");
     p.ledger.updateStream("a", { status: "merged" });
@@ -194,6 +246,10 @@ describe("scenario tests (owner, #319)", () => {
     expect(pressureLines(pr)).toEqual(["3 of Orchid's PRs wait only on others (2 for a CI runner); that does not hold new work."]);
     // A very long CI wait still counts as risk: past 9 in 10 of this project's landings, work in its files waits.
     p.at(T0 + 3 * H);
+    // The land pass keeps seeing the same waits on the same heads: their since stays.
+    p.refresh("a", 11, ["ci-queued"], ["src/a/x.ts"]);
+    p.refresh("b", 12, ["ci-running"], ["src/b/y.ts"]);
+    p.refresh("c", 13, ["ci-queued"], ["src/c/z.ts"]);
     const late = integrationPressure(p.ledger, p.config, p.now());
     expect(late.stuck.map((w) => w.state)).toEqual(["prolonged", "prolonged", "prolonged"]);
     expect(late.finishingNeeded).toBe(0); // nothing for Orchid to fix: no slot is kept
@@ -234,24 +290,39 @@ describe("scenario tests (owner, #319)", () => {
     const claimA = reportClaim(a.ledger, config, a.dir, account, Date.now());
     expect(claimA).toMatchObject({ wanting: false, finishing: 3 });
     expect(claimA.share).toBeCloseTo(2 / 3);
-    // B gets the slot A leaves, but not the 3 kept for A's fix rounds.
-    expect(canOpen(b.ledger, config, "feature", { root: b.dir, account, task: [b.ledger.getTask("B1")!] }).ok).toBe(true);
-    b.ledger.addStream({ id: "b1", lane: "feature" });
-    const full = canOpen(b.ledger, config, "feature", { root: b.dir, account, task: [b.ledger.getTask("B2")!] });
-    expect(full.ok).toBe(false);
-    expect(full.reason).toMatch(/kept for fix rounds of projects finishing first \(.* 3\)/);
-    // A lands two of them: its floor shrinks to what is still stuck, and the slots come back to the line.
+    // B takes the slots A leaves, but not A's floor: within A's fair share (1.6 of 4), 1 slot.
+    const opened = openAll(b, config, account, ["B1", "B2", "B3", "B4"]);
+    expect(opened.ids).toEqual(["B1", "B2", "B3"]);
+    expect(opened.refused).toBe(`the account's 1 free slot is kept for fix rounds of ${path.basename(a.dir)}, which is finishing first`);
+    // A lands two of them: its floor goes, its ready work is no longer blocked, and the slot returns to A.
     for (const s of ["a1", "a2"]) {
       afterMerged(a.ledger, s);
       a.ledger.updateStream(s, { status: "merged" });
     }
-    const after = reportClaim(a.ledger, config, a.dir, account, Date.now());
-    expect(after).toMatchObject({ finishing: 0, share: 1 });
-    expect(canOpen(b.ledger, config, "feature", { root: b.dir, account, task: [b.ledger.getTask("B2")!] }).ok).toBe(true);
-    // B's running stream was never taken back.
-    expect(b.ledger.getStream("b1")!.status).toBe("open");
+    expect(reportClaim(a.ledger, config, a.dir, account, Date.now())).toMatchObject({ finishing: 0, share: 1, wanting: true });
+    expect(canOpen(a.ledger, config, "feature", { root: a.dir, account, task: [a.ledger.getTask("A-more")!] }).ok).toBe(true);
+    // B's running streams were never taken back.
+    expect(["b-b1", "b-b2", "b-b3"].map((id) => b.ledger.getStream(id)!.status)).toEqual(["open", "open", "open"]);
     // Older claims without the field keep no floor.
     expect(accountAllows({ root: "x", name: "x", open: 0, wanting: true, share: 1, priority: 0, maxStreams: 4, updated: "" }, [{ root: "y", name: "y", open: 3, wanting: false, share: 1, priority: 0, maxStreams: 4, updated: "" }], 4).ok).toBe(true);
+  });
+
+  it("5b. A backlog larger than the project could run never starves the other project", () => {
+    const account = new Account(path.join(tempDir(), "account.db"));
+    onCleanup(() => account.close());
+    const a = project(2);
+    const b = project(4);
+    const usage = { ...a.config.usage, accountStreams: 6 };
+    for (let i = 0; i < 8; i++) a.finished(`a${i}`, 20 + i, ["changes"], [`src/a${i}/x.ts`]);
+    const claimA = reportClaim(a.ledger, { ...a.config, usage }, a.dir, account, Date.now());
+    // 8 stuck PRs, but A can run only 2 streams: it keeps at most 2.
+    expect(integrationPressure(a.ledger, a.config).finishingNeeded).toBe(8);
+    expect(claimA.finishing).toBe(2);
+    // And never past its fair share either: an old claim that asks for 8 keeps at most its share.
+    expect(accountAllows({ root: "b", name: "b", open: 0, wanting: true, share: 1, priority: 0, maxStreams: 4, updated: "" }, [{ ...claimA, finishing: 8 }], 6).ok).toBe(true);
+    for (const id of ["B1", "B2", "B3", "B4", "B5"]) b.ready(id, [`src/${id}/f.ts`]);
+    const opened = openAll(b, { ...b.config, usage }, account, ["B1", "B2", "B3", "B4", "B5"]);
+    expect(opened.ids).toEqual(["B1", "B2", "B3", "B4"]); // 6 slots, 2 kept for A
   });
 
   it("6. Critical fix under pressure: it still opens", () => {
@@ -261,6 +332,23 @@ describe("scenario tests (owner, #319)", () => {
     const crit = p.ready("C1", ["src/core/x.ts"], { lane: "fix", severity: "critical" });
     expect(canOpen(p.ledger, p.config, "fix", { critical: true, task: [crit] }).ok).toBe(true);
     expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "C1" }, critical: true });
+  });
+
+  it("6b. Critical work under pressure, with a fix stream already open, is held by neither finishing floor", () => {
+    const account = new Account(path.join(tempDir(), "account.db"));
+    onCleanup(() => account.close());
+    const p = project(4);
+    const config = { ...p.config, usage: { ...p.config.usage, accountStreams: 4 } };
+    for (const [s, n] of [["a", 11], ["b", 12], ["c", 13]] as const) p.finished(s, n, ["changes"], ["src/core/x.ts"]);
+    p.ledger.addStream({ id: "fixing", lane: "fix" });
+    p.ledger.addTask({ id: "f-1", title: "A fix", status: "ready", lane: "fix", stream_id: "fixing" });
+    expect(integrationPressure(p.ledger, p.config)).toMatchObject({ on: true, finishingNeeded: 3 });
+    const crit = p.ready("C2", ["src/other/y.ts"], { lane: "fix", severity: "critical" });
+    // Normal work in the same place is held by the floor (local and account)...
+    const normal = p.ready("N2", ["src/other/z.ts"], { lane: "fix" });
+    expect(canOpen(p.ledger, config, "fix", { root: p.dir, account, task: [normal] }).ok).toBe(false);
+    // ...critical work is not: the critical early return does not fire (a fix stream is open), the floors must skip it.
+    expect(canOpen(p.ledger, config, "fix", { root: p.dir, account, critical: true, task: [crit] }).ok).toBe(true);
   });
 
   it("7. A bug-fix stream under pressure is not exempt just because it is in the fix lane", () => {
