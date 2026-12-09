@@ -7,7 +7,7 @@ import { runCli } from "../../src/cli/app.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
 import { checkWorktree } from "../../src/git/check-worktree.js";
 import { makePlace } from "../../src/git/daemon-git.js";
-import { git, tempRepo, testProject } from "../helpers.js";
+import { git, tempRepo, testProject, rootLedger } from "../helpers.js";
 
 /** The agent's own git in its clone. */
 const agit = (place: string, ...args: string[]) => git(place, "-c", "user.name=a", "-c", "user.email=a@x", ...args).trim();
@@ -69,7 +69,7 @@ describe("undo and restore of an agent's clone, end to end with real git", () =>
 
   it("orchid restore puts back the files and, with --ref, the branch, as they were at a time", async () => {
     const { repo, wt, tip } = place();
-    backupNow(repo, wt, {});
+    backupNow(rootLedger(repo), repo, wt, {});
     const at = new Date(Date.now() + 1000).toISOString();
     wreck(wt);
     const r = await orchid(repo, "restore", "--worktree", "s1", "--at", at, "--ref", `refs/places/${worktreeKey(wt)}/heads/orchid/s1`);
@@ -80,12 +80,12 @@ describe("undo and restore of an agent's clone, end to end with real git", () =>
   it("snapshots a place right before Orchid makes it again, and keeps it when the snapshot fails", () => {
     const repo = tempRepo();
     testProject(repo);
-    const v = checkWorktree(repo, "verify-T1", "HEAD");
+    const v = checkWorktree(rootLedger(repo), repo, "verify-T1", "HEAD");
     writeFileSync(path.join(v, "failing.test.js"), "only copy\n");
     expect(() => makePlace(repo, "checks", "verify-T1", { from: "HEAD", snapshot: () => { throw new Error("disk full"); } })).toThrow(/left as it is/);
     expect(readFileSync(path.join(v, "failing.test.js"), "utf8")).toBe("only copy\n");
     expect(() => makePlace(repo, "checks", "verify-T1", { from: "HEAD" })).toThrow(/only after snapshotting/);
-    checkWorktree(repo, "verify-T1", "HEAD");
+    checkWorktree(rootLedger(repo), repo, "verify-T1", "HEAD");
     expect(existsSync(path.join(v, "failing.test.js"))).toBe(false);
     restoreFiles(repo, latestSnapshot(repo, worktreeKey(v))!.commit, v);
     expect(readFileSync(path.join(v, "failing.test.js"), "utf8")).toBe("only copy\n");

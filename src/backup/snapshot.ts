@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "../fs/stamp-cache.js";
-import { withFileLock } from "../fs/file-lock.js";
+import type { Ledger } from "../ledger/ledger.js";
+import { withLease } from "../ledger/lease.js";
 
 /**
  * Snapshots of agents' worktrees, kept where no agent can write (#80). The destructive-command
@@ -128,15 +129,17 @@ export function worktreeHead(root: string, worktree: string): string | undefined
 const tipsFile = (root: string) => path.join(backupDir(root), "orchid-tips.json");
 
 /**
- * backup.git's lock between Orchid's processes (#324): the daemon, each hook process and `orchid
- * undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under it, with
- * the refs it describes: a prune that deletes a saved tip and drops its record cannot interleave
- * with a save that read the record before and writes it back after (the record would come back
- * naming a ref that is gone, and that tip would not be saved again until its branch moved). The
- * prune's gc runs under it too, so it never deletes objects a fetch has written and not yet named.
+ * backup.git's lease between Orchid's processes (#324, #369): the daemon, each hook process and
+ * `orchid undo` save tips, and the daemon prunes. orchid-tips.json is read and written only under
+ * it, with the refs it describes: a prune that deletes a saved tip and drops its record cannot
+ * interleave with a save that read the record before and writes it back after (the record would
+ * come back naming a ref that is gone, and that tip would not be saved again until its branch
+ * moved). The prune's gc runs under it too, so it never deletes objects a fetch has written and
+ * not yet named. A row in the project's ledger (src/ledger/lease.ts), which every one of those
+ * processes holds; the git runs outside any ledger transaction.
  */
-function withBackupLock<T>(root: string, fn: () => T): T {
-  return withFileLock(path.join(backupDir(root), "orchid-backup.lock"), fn);
+function withBackupLease<T>(ledger: Ledger, fn: () => T): T {
+  return withLease(ledger, "backup", fn);
 }
 
 /** Which tip of each ref backup.git holds, and the ref it is saved as (orchid-tips.json). */
@@ -156,9 +159,9 @@ function readSavedTips(root: string): SavedTips {
  * Save every branch and tag tip of the main repository that changed since the last save, under
  * refs/tips/<stamp>/..., so a rewritten or deleted branch's old commits stay reachable here.
  */
-export function saveTips(root: string, now = new Date()): number {
+export function saveTips(ledger: Ledger, root: string, now = new Date()): number {
   ensureBackup(root);
-  return withBackupLock(root, () => saveTipsLocked(root, now));
+  return withBackupLease(ledger, () => saveTipsLocked(root, now));
 }
 
 function saveTipsLocked(root: string, now: Date): number {
@@ -441,15 +444,15 @@ function refExists(root: string, ref: string): boolean {
 }
 
 /** Snapshot the worktree and save the tips: what runs before an agent's command and on the timer. */
-export function backupNow(root: string, worktree: string | undefined, options: SnapshotOptions = {}): Snapshot | undefined {
-  saveTips(root, options.now);
+export function backupNow(ledger: Ledger, root: string, worktree: string | undefined, options: SnapshotOptions = {}): Snapshot | undefined {
+  saveTips(ledger, root, options.now);
   return worktree ? snapshotWorktree(root, worktree, options) : undefined;
 }
 
 /** Drop snapshots and saved tips older than the retention, then let git drop what nothing names. */
-export function pruneBackups(root: string, retentionDays: number, now = new Date()): number {
+export function pruneBackups(ledger: Ledger, root: string, retentionDays: number, now = new Date()): number {
   if (!existsSync(backupDir(root))) return 0;
-  return withBackupLock(root, () => pruneLocked(root, retentionDays, now));
+  return withBackupLease(ledger, () => pruneLocked(root, retentionDays, now));
 }
 
 function pruneLocked(root: string, retentionDays: number, now: Date): number {

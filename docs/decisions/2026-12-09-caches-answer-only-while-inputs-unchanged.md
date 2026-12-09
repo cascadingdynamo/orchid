@@ -1,7 +1,7 @@
 ---
-description: Read before keeping any answer about files, git or config in memory, or changing src/fs/stamp-cache.ts or src/fs/file-lock.ts. Every such cache is a StampCache (stamps hold ctime; an input that cannot be stamped means no caching), a guard over all of src enforces it with a reasoned allowlist; the project's places, program and bash lookups moved onto it; orchid-tips.json is read and written under backup.git's lock (#324, #317 class 3).
-topic: cache stamp stale stampcache ctime guard places worktree list program path bash tips lock backup prune
-areas: src/fs, src/authority/places.ts, src/shell/posix.ts, src/backup
+description: Read before keeping any answer about files, git or config in memory, or changing src/fs/stamp-cache.ts, src/ledger/lease.ts or src/fs/process-holder.ts. Every such cache is a StampCache (stamps hold ctime; an input that cannot be stamped means no caching), a guard over all of src enforces it with a reasoned allowlist; the project's places, program and bash lookups moved onto it; orchid-tips.json is read and written under a lease in the project's ledger (#324, #369, #317 class 3).
+topic: cache stamp stale stampcache ctime guard places worktree list program path bash tips lease lock backup prune
+areas: src/fs, src/authority/places.ts, src/shell/posix.ts, src/backup, src/ledger/lease.ts
 status: active
 ---
 # 2026-12-09: Caches answer only while their inputs are unchanged
@@ -80,67 +80,56 @@ and a fresh one, and the places and the paths checked against them, are spelled 
 removed changes the set of names under `worktrees/`, which the stamp lists, whatever NTFS does with
 folder times.
 
-**orchid-tips.json under a lock.** saveTips runs in the daemon, in each hook process and in
-`orchid undo`; pruneBackups in the daemon. Both read, changed and wrote the file with no lock, so
-interleaved, a pruned tip's record came back naming a ref that was gone, and that tip was not saved
-again until its branch moved. Both now run whole under one lock file in backup.git
-(`orchid-backup.lock`, src/fs/file-lock.ts), correct by construction rather than by timing:
+**orchid-tips.json under a lease in the ledger.** saveTips runs in the daemon, in each hook
+process and in `orchid undo`; pruneBackups in the daemon. Both read, changed and wrote the file
+with no lock, so interleaved, a pruned tip's record came back naming a ref that was gone, and that
+tip was not saved again until its branch moved. Both now run whole under one lease, a row in the
+project's ledger (`lease:backup` in kv; src/ledger/lease.ts). Every process that reaches them (the
+daemon's timed pass and approvals, the hooks' snapshot and undo point, `orchid undo`, a place
+made again) already holds that ledger: backup.git and the ledger are both under `<root>/.orchid/`.
 
-- A lock is a folder holding one `holder` file, built complete under a temporary name and renamed
-  into place. Renaming a folder onto a folder with something in it fails on every OS and
-  filesystem, FAT included (no hard links needed), and a lock folder always holds its holder file,
-  so the rename is an exclusive create and a lock is never seen empty or half written. (The first
-  version linked a file into place and, where links are missing, fell back to create-then-write,
-  which could leave an empty lock that blocked for ever.)
-- It names its holder: process id, host, the process's start and a random token. The start is
-  read by one function for the holder and every checker, never worked out from the wall clock:
-  Linux the boot id and the start ticks from /proc; macOS `ps -o lstart`, run in a fixed
-  environment (LC_ALL=C, TZ=UTC0, a minimal PATH), because ps prints that time in its caller's
-  locale and time zone, so a hook started from the owner's shell would read another text than the
-  daemon wrote. A clock step or a different caller cannot make a live holder look gone. (Earlier
-  forms compared a start worked out from Date.now, then ps text in the caller's environment, and
-  both could take a live lock; #369 reviews.) Windows has no cheap reader, so there no start is
-  recorded.
-- It is never taken from a live holder, however long it holds (a long gc), nor from another host or
-  a live holder whose start cannot be read. It is taken over when its holder is provably gone: not
-  running (Windows too), or its process id now names a process with another start. On Windows a
-  lock left by a crashed process whose id was then reused waits for that process to end; each save
-  meanwhile fails after its wait, and deletes ask.
-- What names no holder (a lock folder with no holder file, which Windows refuses to rename onto; a
-  holder that cannot be read; a file at the lock's name left by an earlier form of this lock) is
-  gone once it is older than ten seconds by its own mtime. Locks are built under another name and
-  renamed whole, so none is ever seen at the lock's name while being built.
-- Release is never silent. Windows refuses to rename a folder while a file in it is open (a
-  waiter's read, an antivirus scan), so the release's rename is retried with backoff for two
-  seconds, then throws; when the work itself failed, its error is thrown and the lock's is raised
-  as a process warning. Waiters read the holder a few times a second, not on every sleep.
-- Temporary and moved-aside folders a crash left are swept once they are a minute old, and
-  takeover markers whose taker is gone are taken over, when the lock is next taken. A minute-old
-  temporary folder may still have a live builder (it paused, or the clock stepped), so the sweep
-  first moves it aside under a name of its own and only then deletes it: the builder's rename into
-  place fails and it tries again, and an emptied folder never reaches the lock's name (on POSIX a
-  rename replaces an empty folder, which would let two holders in). As a second wall, a builder
-  that has renamed its folder into place reads the holder back and holds the lock only if it is
-  its own; otherwise it removes the folder if empty and tries again (#369 review 4). Tests race a
-  sweep against an old temporary folder, and land an empty folder that another builder replaces.
-- Who removes a gone holder's lock is decided by an exclusive create of a marker named for that
-  lock's token. The winner checks the lock is still that one, moves it aside under its own name and
-  deletes it, then removes its marker; the lock can change meanwhile only through the same marker.
-  Everyone then tries the exclusive create again, and the losers wait. Tests run two and three
-  processes that each "die" holding the lock every fifth round, and prove no two are ever inside
-  at once; another holds a lock in a child while the clock steps an hour either way; a static check
-  keeps the clock out of judging holders.
-- A rename is an exclusive create only onto a folder that holds something. POSIX refuses a folder
-  renamed onto a file, but Windows replaces the file, which took a live holder's file-form lock
-  on the first Windows run. So the builder never renames onto a file at the lock's name; that is
-  judged like any lock. Tests run the file-form cases with a rename that replaces files as Windows
-  does, and judge a live holder with no recorded start (Windows) as never gone.
-- The wait is synchronous, up to 30 s, then the save fails like any failed snapshot (deletes ask).
-  The callers are synchronous chains of git spawns (a snapshot pass, a prune) that already block the
-  daemon's event loop while they run; making them async is a change to the git runner and the
-  launch state machine (2026-12-08-fewer-git-per-snapshot.md, "Async git").
+- **Claimed** in one short write transaction (BEGIN IMMEDIATE): the row is written only when there
+  is none, or its holder is provably gone. A row is written whole, so none is seen half written.
+- **The work runs between two transactions**, never inside one: it runs git (a fetch, a gc), which
+  never runs under the ledger's write lock (#372). Claiming inside an open write transaction is
+  refused; no caller does (checked: the hooks' claim transaction, the supervisor's and the CLI's
+  transactions hold no backup work).
+- **Released** in a `finally`, by deleting the row only where it still names this holder.
+- **Who holds it** (src/fs/process-holder.ts): process id, host, the process's start and a random
+  token. The start is read by one function for the holder and every checker, never worked out
+  from the wall clock: Linux the boot id and the start ticks from /proc; macOS `ps -o lstart`, run
+  in a fixed environment (LC_ALL=C, TZ=UTC0, a minimal PATH), because ps prints that time in its
+  caller's locale and time zone. A clock step or a different caller cannot make a live holder look
+  gone (#369 reviews). Windows has no cheap reader, so there no start is recorded, and a holder is
+  judged by its pid alone.
+- It is **never taken from a live holder**, however long it holds (a long gc), nor from another
+  host. It is taken over when its holder is provably gone: not running, or its process id now
+  names a process with another start. A ledger reset (the row gone) is like a holder that crashed.
+  On Windows a lease left by a crashed process whose id was then reused waits for that process to
+  end; each save meanwhile fails after its wait, and deletes ask.
+- **Waiting** reads the row a few times a second, each read its own short read transaction, up to
+  30 s; then the save fails like any failed snapshot (deletes ask). A ledger that cannot be used
+  fails the same way, with the reason. The callers are synchronous chains of git spawns that
+  already block the daemon's event loop while they run; making them async is a change to the git
+  runner and the launch state machine (2026-12-08-fewer-git-per-snapshot.md, "Async git").
+- Tests run two and three processes that each "die" holding the lease every fifth round, and prove
+  no two are ever inside at once and no update is lost; another holds the lease in a child while
+  the clock steps an hour either way; a static check keeps the clock out of judging holders.
 
-The prune's `gc --prune=now` runs under the lock too, so it never deletes objects a tip fetch has
+**Why a lease and not a lock file (#369).** The first form was a lock made of folders: built under
+a temporary name and renamed into place, with takeover markers, a sweep of what crashes left, a
+release retried while Windows refused the rename, a grace for locks that named no holder, and a
+read-back after the rename. Each review found a race in one of those, and the first Windows run
+found two more: Windows' rename replaces a file at its target, where POSIX refuses. They all came
+from one cause: a filesystem has no compare-and-swap, so the lock had to build one out of renames
+whose rules differ by OS and filesystem. The ledger has one (a write transaction), every process
+involved already holds the ledger, and the ledger already relies on SQLite's locking on every
+platform Orchid supports (native Windows uses LockFileEx; on WSL2 the project stays off
+/mnt/<drive>, docs/guide/sandbox.md#platforms, which the ledger needs anyway). The part that is
+truly needed, judging whether a holder is alive, was kept as it was. About 370 lines of lock and
+their tests went.
+
+The prune's `gc --prune=now` runs under the lease too, so it never deletes objects a tip fetch has
 written and not yet named. The other choice in #324, checking that each saved ref still exists, costs a git per
 ref on every save.
 

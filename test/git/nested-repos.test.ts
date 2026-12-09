@@ -11,7 +11,7 @@ import { checkWorktree } from "../../src/git/check-worktree.js";
 import { latestSnapshot, pruneBackups, restoreFiles, saveTips, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { before } from "../../src/supervisor/sandboxing.js";
-import { bashPath, git, tempDir, tempRepo, testLedger } from "../helpers.js";
+import { bashPath, git, tempDir, tempRepo, testLedger, rootLedger } from "../helpers.js";
 
 /**
  * PR #283 round 4 (Part of #317, class 2): git with an agent's place as its work tree must never
@@ -243,7 +243,7 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
 
   it("judges only the folder git works in: Orchid's library runs from inside a place (PR #283 round 5)", { timeout: budget(120_000, "runs Orchid's library from inside a place with a hostile nested repository") }, () => {
     const { root, place, stir, hits } = hostileFixture();
-    const orchestrator = ensureOrchestratorPlace(root, "main", "origin");
+    const orchestrator = ensureOrchestratorPlace(rootLedger(root), root, "main", "origin");
     const ledger = testLedger(path.join(tempDir(), "orchid.db"));
     const was = process.cwd();
     const report: string[] = [];
@@ -258,11 +258,11 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
         expect(told, at).toEqual([]);
         expect(r.snapshot, at).toBeDefined();
         git(root, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", `moved from ${path.basename(at)}`);
-        expect(saveTips(root)).toBeGreaterThan(0);
-        expect(pruneBackups(root, 1, new Date(Date.now() + 10 * 86_400_000))).toBeGreaterThan(0);
+        expect(saveTips(rootLedger(root), root)).toBeGreaterThan(0);
+        expect(pruneBackups(rootLedger(root), root, 1, new Date(Date.now() + 10 * 86_400_000))).toBeGreaterThan(0);
         historyCopy(root, [["refs/heads/main", "refs/heads/main"]]).drop();
-        expect(checkWorktree(root, "review-s1", "HEAD")).toContain("review-s1");
-        expect(checkWorktree(root, "review-s1", "HEAD")).toContain("review-s1");
+        expect(checkWorktree(rootLedger(root), root, "review-s1", "HEAD")).toContain("review-s1");
+        expect(checkWorktree(rootLedger(root), root, "review-s1", "HEAD")).toContain("review-s1");
         if (hits().length) report.push(`${at}: ${hits().join(",")}`);
       }
     } finally {

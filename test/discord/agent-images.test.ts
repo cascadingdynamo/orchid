@@ -10,7 +10,7 @@ import { HANDLERS, type HookPayload } from "../../src/hooks/handlers.js";
 import { credentialPath, IMAGE_SEEN, OWNER_NOTE, pruneAgentImages, seeAgentImage } from "../../src/ledger/agent-images.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
-import { addWorktree, tempDir, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, tempDir, tempRepo, testProject, rootLedger } from "../helpers.js";
 import { DISCORD_OWNER_LABEL } from "../../src/authority/applied.js";
 import { OwnerWatch } from "../../src/authority/watch.js";
 import { mergeHooks } from "../../src/init.js";
@@ -137,7 +137,7 @@ describe("an agent's pictures in its stream's thread (#91)", () => {
 
   it("counts a verifier's <project>-checks worktree as its own, and not another agent's", async () => {
     const t = await setup();
-    const dir = checkWorktree(t.repo, "verify-T3", "HEAD");
+    const dir = checkWorktree(rootLedger(t.repo), t.repo, "verify-T3", "HEAD");
     t.ledger.registerAgent({ role: "worker", id: "v1", kind: "reviewer", task_id: "T3", stream_id: "settings", worktree_path: dir, session_id: "sub-v1", status: "running" });
     const shot = png(path.join(dir, "verify.png"));
     t.hook({ agent_id: "sub-v1", tool_name: "Read", tool_input: { file_path: shot } });

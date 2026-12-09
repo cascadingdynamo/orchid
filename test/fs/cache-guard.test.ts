@@ -44,7 +44,7 @@ const ALLOWED: Record<string, string> = {
   "db/sqlite.ts writeTransactions": "a count of this process's own open write transactions (inWriteTransaction refuses git reads under the write lock), raised and lowered in the same call; it describes nothing outside the process",
   "ledger/ledger.ts reservations": "the tokens of the place reservations this Ledger instance made itself during stream open, so addStream takes only its own; the claims on disk are read fresh each time",
   "fs/daemon-write.ts raceHook": "a hook tests set to make a race happen at a fixed point; empty in Orchid itself",
-  "fs/file-lock.ts own": "this process's own start, read once: a process's start never changes",
+  "fs/process-holder.ts own": "this process's own start, read once: a process's start never changes",
   "git/gate-read.ts settings": "the gate-read timeout, a setting tests shorten (setGateReadTimeout), not a remembered answer",
   "supervisor/fake.ts claudeVersion": FAKE,
   "supervisor/fake.ts loaded": FAKE,

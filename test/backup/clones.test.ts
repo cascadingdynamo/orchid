@@ -5,7 +5,7 @@ import { backupNow, latestSnapshot, restoreFiles, restoreRef, savedTips, worktre
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { before, SNAPSHOT_ALERT_COOLDOWN_MS, snapshotFailed, snapshotWorked } from "../../src/supervisor/sandboxing.js";
-import { git, tempDir, tempRepo, testLedger } from "../helpers.js";
+import { git, tempDir, tempRepo, testLedger, rootLedger } from "../helpers.js";
 
 const agentGit = (place: string, ...args: string[]) => git(place, "-c", "user.name=a", "-c", "user.email=a@x", ...args);
 
@@ -18,7 +18,7 @@ describe("snapshots of agents' clones", () => {
     agentGit(place, "add", "a.txt");
     agentGit(place, "commit", "-qm", "original");
     const original = agentGit(place, "rev-parse", "HEAD").trim();
-    backupNow(root, place);
+    backupNow(rootLedger(root), root, place);
     agentGit(place, "commit", "-q", "--amend", "-m", "rewritten");
     agentGit(place, "reflog", "expire", "--expire=now", "--all");
     agentGit(place, "gc", "-q", "--prune=now");
@@ -39,7 +39,7 @@ describe("snapshots of agents' clones", () => {
     agentGit(place, "add", "a.txt");
     agentGit(place, "commit", "-qm", "original");
     const original = agentGit(place, "rev-parse", "HEAD").trim();
-    backupNow(root, place);
+    backupNow(rootLedger(root), root, place);
     agentGit(place, "reset", "-q", "--hard", "HEAD~1");
     agentGit(place, "reflog", "expire", "--expire=now", "--all");
     agentGit(place, "gc", "-q", "--prune=now");

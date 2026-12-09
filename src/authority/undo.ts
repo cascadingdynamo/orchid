@@ -23,7 +23,7 @@ export interface UndoPoint {
 const key = (id: number) => `undo:${id}`;
 
 export function saveUndoPoint(ledger: Ledger, root: string, input: { id: number; command: string; cwd: string; agent: string; place: string }, now = new Date()): UndoPoint {
-  const snap = backupNow(root, input.place, { now, force: true, label: `undo ${input.id}` });
+  const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
   const point: UndoPoint = { ...input, at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
   ledger.setSetting(key(input.id), JSON.stringify(point));
   ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: input.command.slice(0, 300) }, "supervisor");
@@ -56,7 +56,7 @@ export function applyUndo(ledger: Ledger, root: string, id: number): string[] {
     const n = restoreFiles(root, point.snapshot, point.place);
     done.push(`Put back ${n} file(s) in ${point.place} as they were at ${point.at}.`);
   }
-  saveTips(root);
+  saveTips(ledger, root);
   const now = currentTips(root);
   for (const [ref, sha] of Object.entries(point.tips)) {
     const cur = now[ref];

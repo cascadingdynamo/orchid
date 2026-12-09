@@ -405,10 +405,10 @@ They are kept in `<project>/.orchid/backup.git`:
   repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.
 
-Saving tips (the daemon, each hook, `orchid undo`) and the daily prune run under one lock file in
-backup.git (`orchid-backup.lock`), so a prune never loses a tip save's record or deletes objects a
-save has not yet named (#324). A save that waits more than 30 s for it fails like any failed
-snapshot. A lock is taken over only when its process is provably gone, never from a live one.
+Saving tips (the daemon, each hook, `orchid undo`) and the daily prune run under one lease in the
+project's ledger, so a prune never loses a tip save's record or deletes objects a save has not yet
+named (#324, #369). A save that waits more than 30 s for it fails like any failed snapshot. A lease
+is taken over only when its process is provably gone, never from a live one.
 
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
