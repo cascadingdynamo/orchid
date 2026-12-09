@@ -289,15 +289,26 @@ export function ownerConfigFiles(env, at) {
         const key = (nl < 0 ? parts[i + 1] : parts[i + 1].slice(0, nl)).toLowerCase();
         if (nl < 0 || !/^include(if\..*)?\.path$/.test(key))
             continue;
-        const value = parts[i + 1].slice(nl + 1);
-        if ((value.startsWith("~") && !value.startsWith("~/")) || value.startsWith("%("))
+        const file = includedFile(parts[i + 1].slice(nl + 1), origin, home);
+        if (file === undefined)
             return undefined;
-        const named = value.startsWith("~/") ? path.join(home, value.slice(2)) : value;
-        files.push(path.isAbsolute(named) ? named : path.join(path.dirname(origin), named));
+        files.push(file);
     }
     if (at?.gitDir)
         files.push(path.join(ownGitDir(at.gitDir), "HEAD"));
     return [...new Set(files)];
+}
+/**
+ * The file an `include.path` value names, read in `origin`; undefined when Orchid cannot place it as
+ * git does (`~user/`, `%(prefix)/`). On Windows `~\\` is the home folder too (PR #283 round 7):
+ * listing a file git may not read only makes Orchid read the values again sooner, never later.
+ */
+export function includedFile(value, origin, home, platform = process.platform) {
+    const homeRelative = value.startsWith("~/") || (platform === "win32" && value.startsWith("~\\"));
+    if ((value.startsWith("~") && !homeRelative) || value.startsWith("%("))
+        return undefined;
+    const named = homeRelative ? path.join(home, value.slice(2)) : value;
+    return path.isAbsolute(named) ? named : path.join(path.dirname(origin), named);
 }
 /**
  * The git folder an agent's own git would have in place of Orchid's mirror of it: conditions
@@ -636,10 +647,16 @@ function withoutLocation(args) {
     }
     return kept;
 }
-/** The named folder git runs in; git with none is refused rather than run where the process happens to be. */
-function placedCwd(cwd) {
+/**
+ * The named folder git runs in; git with none is refused rather than run where the process happens
+ * to be. On Windows only a full path counts (PR #283 round 7): a drive and its root (`C:\`) or a
+ * UNC share (`\\server\share`). `\foo` is on the process's current drive and `C:foo` in that
+ * drive's current folder, though path.win32.isAbsolute takes the first.
+ */
+export function placedCwd(cwd, platform = process.platform) {
     const dir = cwd?.toString();
-    if (!dir || !path.isAbsolute(dir))
+    const full = platform === "win32" ? (d) => path.win32.isAbsolute(d) && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/])/.test(d) : (d) => path.posix.isAbsolute(d);
+    if (!dir || !full(dir))
         throw new Error(`Orchid's git names the folder it runs in by its full path (cwd${dir ? ` ${dir}` : ""}): the process's own folder may be an agent's place (#317).`);
     return dir;
 }
@@ -840,6 +857,13 @@ function invocation(args, cwd, env, options, agentRepo) {
  * above it. The folder the process runs in is never judged: every call names its own (GitOptions),
  * and a hook or the orchestrator runs inside a place while its git works on backup.git.
  * Fails closed: a path Orchid cannot judge counts as one.
+ *
+ * core.worktree is not read when git runs outside the areas, for a repository found there or
+ * named: such a repository (the project's own, backup.git, a mirror) is one agents cannot write.
+ * Under the OS sandbox its config is write-denied, so no agent can point its work tree into a
+ * place; in restricted mode (no OS sandbox) only Orchid's own checks keep agents from writing it,
+ * as they refuse every write outside the agent's own place. A repository found from inside an area
+ * is judged as working there whatever its core.worktree says.
  */
 function worksInArea(inv, at, cwd) {
     let dir = cwd;

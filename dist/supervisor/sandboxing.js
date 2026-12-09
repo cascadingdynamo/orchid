@@ -1,8 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
-import { backupNow, clonePlaces, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
-import { latestSnapshots } from "../backup/index.js";
+import { backupDir, backupNow, clonePlaces, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
@@ -53,16 +52,76 @@ function hideOtherCaches(plan, root, own) {
     const all = agentCacheDir(root);
     return { ...plan, settings: { ...plan.settings, filesystem: { ...fs, denyRead: [...new Set([...fs.denyRead, all])], allowRead: [...new Set([...fs.allowRead, own])] } } };
 }
-/** Snapshot an agent's place before its command and say what is uncommitted there. Fails closed. */
 /** Tools that can change files: before each, every agent place is snapshotted. */
 export const WRITING_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
-export function before(root, place, config, onError) {
+/** Where the ledger keeps why a place's snapshots fail, so it is told once (snapshotFailed). */
+const failingKey = (place) => `backup.failing:${path.resolve(place)}`;
+/** Where the ledger keeps when each cause was last told for a place, for the cooldown. */
+const toldKey = (place) => `backup.told:${path.resolve(place)}`;
+/**
+ * How long a cause told for a place stays told, even when a snapshot works in between (PR #283
+ * round 7): a failure that comes and goes (a file locked now and then) would otherwise alert on
+ * every second command. A new cause is still told at once.
+ */
+export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
+/**
+ * A failed snapshot of `place`: the text to tell the owner, once per place and cause (PR #283
+ * round 5), and no more than once per cause and place in SNAPSHOT_ALERT_COOLDOWN_MS. Without it a
+ * snapshot could stop for good and no one would know. The ledger keeps the cause and when it was
+ * told, so every hook process and the supervisor share them; a snapshot that works again clears
+ * the cause (snapshotWorked), so a later failure is told again once its cooldown is over.
+ * Undefined when there is nothing new to tell.
+ */
+export function snapshotFailed(ledger, root, place, err, now = Date.now()) {
+    // git's own words when git failed (its last line), else the error's first line: not the command line.
+    const said = String(err.stderr ?? "").trim().split("\n").at(-1);
+    const cause = (said || (err.message.split("\n")[0] ?? "")).trim().replace(/\.$/, "");
+    // The same cause, whatever commit, count or time it names.
+    const key = cause.replace(/\b[0-9a-f]{7,}\b|\d+/g, "#").slice(0, 500);
+    if (ledger.getSetting(failingKey(place)) === key)
+        return undefined;
+    ledger.setSetting(failingKey(place), key);
+    let told = {};
+    try {
+        const raw = JSON.parse(ledger.getSetting(toldKey(place)) ?? "{}");
+        if (raw && typeof raw === "object")
+            told = raw;
+    }
+    catch {
+        // A damaged entry starts again.
+    }
+    const last = told[key];
+    if (typeof last === "number" && now >= last && now - last < SNAPSHOT_ALERT_COOLDOWN_MS)
+        return undefined;
+    const kept = Object.fromEntries(Object.entries(told).filter(([, at]) => typeof at === "number" && now >= at && now - at < SNAPSHOT_ALERT_COOLDOWN_MS));
+    ledger.setSetting(toldKey(place), JSON.stringify({ ...kept, [key]: now }));
+    return (`Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
+        `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
+        `Orchid tries again before each command. If this keeps happening, check that git can write ${backupDir(root)}, and report this message.`);
+}
+/** A snapshot of `place` worked: a failure told before is over. */
+export function snapshotWorked(ledger, place) {
+    if (ledger.getSetting(failingKey(place)) !== undefined)
+        ledger.setSetting(failingKey(place), undefined);
+}
+/**
+ * Snapshot an agent's place before its command and say what is uncommitted there. Fails closed:
+ * without a snapshot every delete asks. A failure is told through `tell`, once per place and cause
+ * (snapshotFailed).
+ */
+export function before(root, place, config, ledger, tell) {
+    const failed = (at, err) => {
+        const text = snapshotFailed(ledger, root, at, err);
+        if (text)
+            tell(text);
+    };
     try {
         // Read fresh for every command: the destructive-command checks judge against it.
         const head = worktreeHead(root, place);
         // One listing of the latest snapshots serves every place in this pass (#193).
         const latest = latestSnapshots(root);
         const snap = backupNow(root, place, { maxFileMb: config.backups.maxFileMb, head, latest });
+        snapshotWorked(ledger, place);
         // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
         // can delete another's place; what it held a moment before is kept.
         for (const other of clonePlaces(root).values()) {
@@ -70,9 +129,10 @@ export function before(root, place, config, onError) {
                 continue;
             try {
                 snapshotWorktree(root, other, { maxFileMb: config.backups.maxFileMb, latest });
+                snapshotWorked(ledger, other);
             }
             catch (err) {
-                onError(err);
+                failed(other, err);
             }
         }
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
@@ -80,7 +140,7 @@ export function before(root, place, config, onError) {
         return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed: snap ? snapshotChanges(root, snap.commit) : [] }), snapshot: snap?.ref };
     }
     catch (err) {
-        onError(err);
+        failed(place, err);
         // Without a snapshot Orchid cannot tell what a delete loses, so every delete asks.
         return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }] }) };
     }
