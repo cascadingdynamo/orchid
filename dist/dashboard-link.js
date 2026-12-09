@@ -7,6 +7,7 @@ import { ORCHID_ICON_SVG } from "./dashboard-icon.js";
 import { orchidUserDir, readPrivateFile, writePrivateFile } from "./setup/env.js";
 import { appMenuDir } from "./setup/user-paths.js";
 import { windowsProgram } from "./shell/system-program.js";
+import { tryProgramPath } from "./fs/program.js";
 /**
  * The dashboard's one-time link lives in one file only you can read, never in a terminal or a log
  * (docs/guide/dashboard.md#opening-it): `orchid supervise` may run as a service whose output goes
@@ -128,7 +129,11 @@ export async function openInBrowser(url, dir, o = {}) {
 }
 function launch(target) {
     const [cmd, args] = browserCommand(target);
-    const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+    // By its absolute path (src/fs/program.ts): never an opener found in the working folder (#237).
+    const program = tryProgramPath(cmd);
+    if (!program)
+        return;
+    const child = spawn(program, args, { detached: true, stdio: "ignore", windowsHide: true });
     child.on("error", () => { });
     child.unref();
 }

@@ -24,13 +24,14 @@ export const GIT_LINE = /\r?\n/;
  */
 export const GIT_OUTPUT = "\n";
 /**
- * A line of a project file as git printed it, split with GIT_OUTPUT (a diff's `+` or `-` line):
- * a CR at its end is the file's own CRLF ending, dropped so the line reads as LINE_BREAK reads the
- * file (the edit hook's checks, #165). Only one, and only at the end: a lone CR inside stays, as git
- * keeps it. Git's own text around it (diff headers, paths) stays GIT_OUTPUT's, CR and all.
+ * The file's lines in a line git printed of it, split with GIT_OUTPUT (a diff's `+` or `-` line),
+ * as LINE_BREAK reads the file, so `orchid check` and the edit hook's checks see the same lines
+ * (#165, #341): a CR at its end is the file's own CRLF ending, dropped, and a lone CR inside (an
+ * old Mac file, which git prints as one line) breaks it, as it does for the hook. Git's own text
+ * around it (diff headers, paths) stays GIT_OUTPUT's, CR and all.
  */
-export function fileLine(line) {
-    return line.endsWith("\r") ? line.slice(0, -1) : line;
+export function fileLines(line) {
+    return (line.endsWith("\r") ? line.slice(0, -1) : line).split(LINE_BREAK);
 }
 /** A blank line between paragraphs, whatever the line ending. */
 export const PARAGRAPH_BREAK = /(?:\r\n|\r|\n)\s*(?:\r\n|\r|\n)/;

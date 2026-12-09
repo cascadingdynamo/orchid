@@ -9,7 +9,7 @@ import { GENERATED_OUTPUT } from "../maintenance/health-config.js";
 import { importSpecifier, importTarget } from "../maintenance/imports.js";
 import { catalogFiles } from "../reuse/catalog.js";
 import { ownsPath } from "../streams/next.js";
-import { fileLine, GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
+import { fileLines, GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 export { DEFAULT_CHECKS, PATTERN_PRESETS } from "./rules.js";
 /** Added lines per file between the merge base and the working tree. */
 export function addedLines(cwd, base) {
@@ -44,8 +44,10 @@ export function addedLines(cwd, base) {
             continue;
         if (l.startsWith("+")) {
             const list = added.get(file) ?? [];
-            // The `+` line is the file's text, which LINE_BREAK reads in the edit hook: no CRLF's CR (#165).
-            list.push({ line: lineNo, text: fileLine(l.slice(1)) });
+            // The `+` line is the file's text, read as LINE_BREAK reads it in the edit hook: no CRLF's CR,
+            // and a lone CR breaks it there too (#165, #341). Git counts it as one line.
+            for (const text of fileLines(l.slice(1)))
+                list.push({ line: lineNo, text });
             added.set(file, list);
             lineNo++;
         }

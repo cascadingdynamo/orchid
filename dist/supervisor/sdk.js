@@ -1,4 +1,5 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { programPath } from "../fs/program.js";
 import { sandboxSupport } from "../authority/sandbox.js";
 import { skillNameOf } from "../skills/skills.js";
 import { AsyncQueue, } from "./session.js";
@@ -34,8 +35,9 @@ export function sdkOptions(options) {
         sdkOptions.permissionMode = options.permissionMode;
     if (options.model)
         sdkOptions.model = options.model;
+    // By its absolute path (src/fs/program.ts): a bare `claude` (claudePath) is never found in the session's working folder (#237).
     if (options.claudeExecutable)
-        sdkOptions.pathToClaudeCodeExecutable = options.claudeExecutable;
+        sdkOptions.pathToClaudeCodeExecutable = programPath(options.claudeExecutable);
     if (options.allowedTools?.length)
         sdkOptions.allowedTools = options.allowedTools;
     if (options.tools)

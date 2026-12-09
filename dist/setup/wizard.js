@@ -126,7 +126,7 @@ async function apiBudgetStep(o, ask, chosen) {
         o.out(`"${answer}" is not an amount of 0 or more; the budget stays 0. Set apiBudget.monthlyUsd in ${CONFIG_FILE} later.`);
         monthlyUsd = 0;
     }
-    writeProtected(file, JSON.stringify({ ...raw, allowApiBilling: true, apiBudget: { ...raw.apiBudget, monthlyUsd } }, null, 2) + "\n");
+    writeProtected(file, JSON.stringify({ ...raw, allowApiBilling: true, apiBudget: { ...raw.apiBudget, monthlyUsd } }, null, 2) + "\n", o.root);
     o.out(monthlyUsd > 0 ? `API billing is on, with a budget of $${monthlyUsd} a month.` : `API billing is on with no budget, so Orchid spends nothing until you set apiBudget.monthlyUsd in ${CONFIG_FILE}.`);
 }
 async function discordSteps(o, ask, file) {
