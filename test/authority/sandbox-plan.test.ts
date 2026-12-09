@@ -498,8 +498,27 @@ describe("other projects stay unread (#403)", () => {
     for (const o of [{ tmp: "/tmp" }, { tmp: "/tmp", session: true, extraWrite: ["/tmp"] }, { tmp: tempDir(), extraWrite: ["/tmp"] }]) {
       expect(plan(t, { platform: "linux", env, ...o }).denyRead, JSON.stringify(o)).toEqual(expect.arrayContaining(["/tmp/ssh-x", "/tmp/.X11-unix"]));
     }
-    // An agent socket directly in the temp folder: its folder is the temp folder, which can't be hidden.
-    expect(plan(t, { platform: "linux", tmp: "/tmp", env: { SSH_AUTH_SOCK: "/tmp/agent.1" } }).denyRead).not.toContain("/tmp");
+    // An agent socket directly in the temp folder: its folder is the temp folder, which can't be
+    // hidden, so the socket itself is denied (a /dev/null bind under bubblewrap).
+    const direct = plan(t, { platform: "linux", tmp: "/tmp", env: { SSH_AUTH_SOCK: "/tmp/agent.1" } });
+    expect(direct.denyRead).not.toContain("/tmp");
+    expect(direct.denyRead).toContain("/tmp/agent.1");
+    expect(direct.allowWrite).toContain("/tmp");
+    // A socket whose folder is hidden needs no deny of its own.
+    expect(plan(t, { platform: "linux", tmp: "/tmp", env }).denyRead).not.toContain("/tmp/ssh-x/agent.1");
+  });
+
+  it("denies the session bus socket itself when the runtime folder is an extraWrite or the temp folder", () => {
+    const t = projects();
+    const runtime = path.join(tempDir(), "run-user");
+    const env = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus,guid=x` };
+    for (const o of [{ extraWrite: [runtime] }, { tmp: runtime }]) {
+      const fs = plan(t, { platform: "linux", env, ...o });
+      expect(fs.denyRead, JSON.stringify(o)).not.toContain(runtime);
+      expect(fs.denyRead, JSON.stringify(o)).toContain(path.join(runtime, "bus"));
+    }
+    // Not on macOS: Seatbelt allows only the session's own socket (allowUnixSockets).
+    expect(plan(t, { platform: "darwin", env, extraWrite: [runtime] }).denyRead).not.toContain(path.join(runtime, "bus"));
   });
 });
 

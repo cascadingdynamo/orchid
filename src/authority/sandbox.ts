@@ -306,6 +306,22 @@ export function socketDenies(env: NodeJS.ProcessEnv = process.env, uid: number |
 }
 
 /**
+ * The host sockets themselves, for when their folder in socketDenies can't be hidden (it is the
+ * temp folder or an extraWrite, #408): the ssh-agent's socket and the session bus. A denied file
+ * is a /dev/null bind over it under bubblewrap, so connecting to it fails while its folder stays
+ * writable.
+ */
+export function socketFileDenies(env: NodeJS.ProcessEnv = process.env, uid: number | undefined = process.getuid?.()): string[] {
+  const bus = env.DBUS_SESSION_BUS_ADDRESS?.match(/(?:^|;)unix:(?:[^;]*,)?path=([^,;]+)/)?.[1];
+  return [
+    ...(env.SSH_AUTH_SOCK ? [env.SSH_AUTH_SOCK] : []),
+    ...(bus ? [bus] : []),
+    ...(uid !== undefined ? [`/run/user/${uid}/bus`] : []),
+    ...(env.XDG_RUNTIME_DIR ? [path.join(env.XDG_RUNTIME_DIR, "bus")] : []),
+  ];
+}
+
+/**
  * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
  * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
  * to set `allowedDomains` rather than letting a guess through (#250).
@@ -516,7 +532,7 @@ export function hiddenRead(command: string, output: string, fs: { denyRead: stri
  * writable (and readable) on their own. An entry inside a deny nested in the folder (the agents'
  * cache folder in the worktrees area) is left out: that deny wins. A folder that holds no write
  * path is given back whole, as before, even inside a written folder, and so is one that cannot be
- * listed. The entries are listed when the plan is made: the orchestrator's plan is made again when
+ * listed. The entries are listed when the plan is made: the orchestrator's plan is made again
  * before its commands (supervisor refreshSandbox), a worker's is not, so a folder made later in a
  * folder given back as entries stays hidden from that worker (the restrictive side).
  */
@@ -630,6 +646,9 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const keep = (deny: string) => !mustReach.some((p) => holds(p, deny) && holds(deny, p));
   const siblings = projectsFolder && keep(parent) ? [parent] : [];
   const sockets = linux ? socketDenies(planEnv).filter(keep) : [];
+  // A socket whose folder was skipped above is denied as a file instead (an ssh-agent socket
+  // directly in the temp folder, the session bus when /run/user/<uid> is an extraWrite).
+  const socketFiles = linux ? [...new Set(socketFileDenies(planEnv))].filter((f) => !sockets.some((d) => holds(d, f))) : [];
   // Claude Code's own folder (transcripts of every session, settings) and the daemon's mirrors of
   // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
   // credentialPaths, so the Read tool and the shell's name check refuse it too.
@@ -640,7 +659,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const run = session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : [];
   const credentials = credentialPaths(planEnv, home, reach);
   const ownerDenies = input.config.extraDenyRead.map(expand);
-  const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...run, ...ownerDenies];
+  const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...socketFiles, ...run, ...ownerDenies];
   // What the session writes inside a folder denied above is given back to read too: on Linux bubblewrap
   // binds a write path back over the deny's empty folder anyway, but macOS's Seatbelt profile reads
   // only allowRead back (sandbox-runtime's generateReadRules), so without it a file written there

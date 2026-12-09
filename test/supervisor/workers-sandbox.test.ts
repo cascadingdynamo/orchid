@@ -269,6 +269,28 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
     }
   });
 
+  it("keeps an ssh-agent socket directly in the orchestrator's temp folder unreachable, and the temp folder writable (#408)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    let agent: Server | undefined;
+    try {
+      const { repo, common, project } = fakeProjects();
+      // A stand-in for /tmp with a decoy agent socket right in it, as SSH_AUTH_SOCK=/tmp/agent.N: never the real agent.
+      const systemTmp = tempDir();
+      const sock = path.join(systemTmp, "agent.1");
+      agent = createServer((c) => c.end());
+      await new Promise<void>((resolve) => agent!.listen(sock, resolve));
+      vi.stubEnv("TMPDIR", systemTmp);
+      vi.stubEnv("SSH_AUTH_SOCK", sock);
+      const plan = prepareSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, project.ledger);
+      const orchestrator = await probe(plan.settings!, { ...common, own: { tmp: systemTmp }, sock: { sshAgent: sock } });
+      if (typeof orchestrator === "string") return noRealRun(ctx, orchestrator);
+      expect(orchestrator).toEqual({ decoy: false, otherProject: false, project: true, tmp: true, sshAgent: false });
+    } finally {
+      agent?.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps other projects hidden from a worker whose extraWrite is the whole home folder, and its own socket reachable (#408)", async (ctx) => {
     if (missing) return noRealRun(ctx, missing);
     try {
