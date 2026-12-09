@@ -30,7 +30,7 @@ read or write by re-implementing how that program reads its command line.
 - **Restricted mode becomes small.** Restricted mode means native Windows, or
   `agentSandbox.required: false` anywhere. There, a "small, conservative" set of read-only
   operations runs without asking, written as a fixed list of command forms. "Everything else
-  requires authorization" This is where the command checks are the
+  requires authorization". This is where the command checks are the
   boundary, so this is where they must be exact. They are exact by being short, not by modelling
   more.
 - **Real sandbox gaps keep being fixed.** The protection rules come from authoritative

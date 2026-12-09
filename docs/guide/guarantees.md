@@ -209,7 +209,7 @@ and state checks, and the destructive-command checks, and **every** part of it i
 - `orchid` itself, or your hook command, on a line that sets no variable and doesn't change how
   the shell finds programs;
 - a command that matches an `agentSandbox.restricted.allow` entry exactly (spaces aside). An
-  entry may not run project code, and for git it may only read.
+  entry may not run project code, and for git it may only read (but see #389 above: today an allow entry skips the planted-program check).
 
 Everything else that the shell policy allows asks you, one question per run. Whatever the shell
 policy refuses is refused, with no question. With the default config that includes cp, mv, tee,
