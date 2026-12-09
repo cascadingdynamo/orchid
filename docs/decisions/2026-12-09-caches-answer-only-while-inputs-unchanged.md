@@ -63,13 +63,15 @@ prune's `gc --prune=now` runs under it too, so it never deletes objects a tip fe
 not yet named. The other choice in #324, checking that each saved ref still exists, costs a git per
 ref on every save.
 
-**Not done here** (follow-ups on #324, in files other open pull requests change):
+**Not done here** (follow-ups):
 
 - `ownerCache` in src/git/daemon-git.ts (the owner's global git config per place) already checks
-  its own file stamp; it moves onto StampCache with #361, after #359.
+  its own file stamp; it moves onto StampCache with #361, after #359 (#367).
 - `carried` in src/git/daemon-git.ts: on Windows the system git config settings carried into
-  Orchid's git are read once per process. To stamp the system config file.
+  Orchid's git are read once per process. To stamp the system config file (#367).
 - The reuse catalog (src/reuse/guard.ts) is a file on disk rebuilt hourly, not a memory cache; it
   feeds a suggestion, not a gate.
 - `snapshotWorktree` writes objects into backup.git outside the lock while the daily prune's
-  `gc --prune=now` may run in another process; git's own locks do not cover that.
+  `gc --prune=now` may run in another process; git's own locks do not cover that (#368).
+- #324 item 4, whether a failed snapshot of another agent's place makes deletes ask, is a
+  decision of its own (#366).

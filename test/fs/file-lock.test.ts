@@ -1,18 +1,14 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { withFileLock } from "../../src/fs/file-lock.js";
-import { tempDir } from "../helpers.js";
+import { NO_SUCH_PID, tempDir } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 const TSX = path.resolve("node_modules/tsx/dist/cli.mjs");
 const LOCK_MODULE = path.resolve("src/fs/file-lock.ts");
-
-/** A process id that is not running: a child that has exited. */
-function deadPid(): number {
-  return spawnSync(process.execPath, ["-e", ""]).pid!;
-}
 
 describe("a lock between Orchid's processes on one file's read-modify-write (#324)", () => {
   it("runs the work, gives back its answer and removes the lock", () => {
@@ -36,7 +32,7 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
 
   it("takes over a lock left by a process that is gone, or one older than staleMs", () => {
     const lock = path.join(tempDir(), "x.lock");
-    writeFileSync(lock, `${deadPid()} ${hostname()} gone`);
+    writeFileSync(lock, `${NO_SUCH_PID} ${hostname()} gone`);
     expect(withFileLock(lock, () => 2, { waitMs: 100 })).toBe(2);
     writeFileSync(lock, `${process.pid} another-host old`);
     const old = new Date(Date.now() - 60_000);
@@ -64,5 +60,5 @@ describe("a lock between Orchid's processes on one file's read-modify-write (#32
       });
     expect(await Promise.all([run(), run()])).toEqual([0, 0]);
     expect(readFileSync(counter, "utf8")).toBe("80");
-  }, 30_000);
+  }, budget(30_000, "two child processes start tsx and take the lock 40 times each"));
 });
