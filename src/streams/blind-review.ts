@@ -7,6 +7,7 @@ import { streamStart } from "./landed.js";
 import { savedPr } from "./work-state.js";
 import { taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
+import { GIT_LINE } from "../text/lines.js";
 
 /**
  * A blind adversarial review of every stream that lands. A fresh agent (the orchid:blind-reviewer
@@ -226,7 +227,7 @@ export function reviewedFiles(ledger: Ledger, stream: string, root: string): str
   const to = r?.head ?? ledger.getStream(stream)?.branch ?? undefined;
   if (!r?.start || !to) return [];
   const out = spawnGit(["-C", root, "diff", "--name-only", "--no-renames", r.start, to], { encoding: "utf8" });
-  return out.status === 0 ? (out.stdout ?? "").split("\n").filter(Boolean) : [];
+  return out.status === 0 ? (out.stdout ?? "").split(GIT_LINE).filter(Boolean) : [];
 }
 
 /**

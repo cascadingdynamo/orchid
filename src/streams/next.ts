@@ -1,7 +1,7 @@
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
 import { fixesAllowed, isFixWork, isIdle } from "../actors/index.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -9,6 +9,7 @@ import { type Budget, usageBudget } from "./usage.js";
 import { holdReason, slotsReason } from "./usage-hold.js";
 import { accountAllows, accountFromEnv, type Account, type ProjectClaim } from "./account.js";
 import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
+import { readText } from "../text/lines.js";
 import { taskOrder } from "../ledger/rank.js";
 
 /**
@@ -135,7 +136,7 @@ export function planFiles(task: Task): string[] {
   if (!task.plan_path) return [];
   let text: string;
   try {
-    text = readFileSync(task.plan_path, "utf8");
+    text = readText(task.plan_path);
   } catch {
     return [];
   }
@@ -274,7 +275,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     const file = path.resolve(root, config.roadmap);
     let text: string | undefined;
     try {
-      text = readFileSync(file, "utf8");
+      text = readText(file);
     } catch {
       text = undefined;
     }

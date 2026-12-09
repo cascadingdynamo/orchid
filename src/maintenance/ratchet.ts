@@ -6,7 +6,7 @@ import { taskKind } from "../ledger/spec.js";
 import { isSpikeTask } from "../streams/spike.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Question, Task } from "../ledger/ledger.js";
@@ -29,6 +29,7 @@ import {
   type MetricName,
 } from "./health.js";
 import { BEHAVIOURAL, METRICS } from "./health-config.js";
+import { GIT_LINE, readText } from "../text/lines.js";
 
 /** What `orchid health` recorded for a task: the done gate reads it. */
 export interface HealthRecord {
@@ -97,7 +98,7 @@ export function branchStart(cwd: string, base?: string): string | undefined {
       continue;
     }
     try {
-      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split("\n").filter(Boolean);
+      const own = git("rev-list", "--first-parent", "HEAD", `^${b}`).trim().split(GIT_LINE).filter(Boolean);
       return own.length ? git("rev-parse", `${own.at(-1)}^1`).trim() : undefined;
     } catch {
       return undefined;
@@ -113,7 +114,7 @@ export function touchedScopes(cwd: string, areas: Record<string, string[]>, base
   if (!mergeBase) return undefined;
   const files = new Set<string>();
   const changed = new Map<string, boolean>(); // area → any change other than a deletion
-  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split("\n")) {
+  for (const line of git("diff", "--name-status", "--no-renames", mergeBase).split(GIT_LINE)) {
     const [status, file] = line.split("\t");
     if (!status || !file) continue;
     const area = areaOf(file, areas);
@@ -343,7 +344,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   baseline = { ...baseline, notes: [...baseline.notes, ...grantedNotes(ledger).filter((n) => !baseline!.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))] };
   const measured = measure({ cwd: input.cwd, config: config.health, areas, run: input.run }, { duplicateMinLines: config.checks.duplicateMinLines });
   const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base);
-  const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readFileSync(input.task.plan_path, "utf8") : "";
+  const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readText(input.task.plan_path) : "";
   const planned = planText && plannedApproved(ledger, input.task!) ? plannedRegressions(planText) : [];
   const judgement = judge(measured, baseline, config.health, { touched, planned });
   const open = judgement.findings.filter((f) => !f.allowedBy);

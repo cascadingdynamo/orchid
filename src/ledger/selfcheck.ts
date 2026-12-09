@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import type { GateName } from "./gate-names.js";
 import { changedSinceBase } from "../bugs/bugs.js";
 import type { Ledger, Task } from "./ledger.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
@@ -48,7 +49,7 @@ export interface SelfCheck {
 export function parseMapped(text: string): Map<string, Mapped[]> {
   const out = new Map<string, Mapped[]>();
   let current: string | undefined;
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.split(LINE_BREAK)) {
     const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
     if (h) {
       current = h[1]!.toLowerCase();
@@ -81,7 +82,7 @@ export function doneWhenLines(text: string | undefined): string[] {
   if (!text) return [];
   const out: string[] = [];
   let inSection = false;
-  for (const line of text.replace(/```[\s\S]*?```/g, "").split(/\r?\n/)) {
+  for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
     const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
     if (h) {
       inSection = /^done when$/i.test(h[1]!);
@@ -187,7 +188,7 @@ export function selfCheck(ledger: Ledger, taskId: string): SelfCheck | undefined
   }
 }
 
-const planText = (task: Task) => (task.plan_path && existsSync(task.plan_path) ? readFileSync(task.plan_path, "utf8") : undefined);
+const planText = (task: Task) => (task.plan_path && existsSync(task.plan_path) ? readText(task.plan_path) : undefined);
 const fixedKey = (task: string) => `task.donewhen:${task}`;
 
 /**

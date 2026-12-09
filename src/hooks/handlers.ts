@@ -1,9 +1,11 @@
+import { HOOK_EVENTS, type HookName } from "./hook-set.js";
 import { execGit } from "../git/daemon-git.js";
 import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
 import { workerStartRefusal } from "../actors/index.js";
-import { actor, editProblem, isAgentEnv, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
+import { actor, checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal, type EditRequest } from "../authority/index.js";
+import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { destructiveCommand, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
@@ -31,6 +33,7 @@ import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 import { hookAgent } from "./hook-agent.js";
 
 /**
@@ -73,17 +76,7 @@ export interface HookContext {
   env: NodeJS.ProcessEnv;
 }
 
-export const HOOK_EVENTS = {
-  "session-start": "SessionStart",
-  "session-end": "SessionEnd",
-  "pre-compact": "PreCompact",
-  "post-compact": "PostCompact",
-  "subagent-start": "SubagentStart",
-  "subagent-stop": "SubagentStop",
-  "pre-tool-use": "PreToolUse",
-  "post-tool-use": "PostToolUse",
-} as const;
-export type HookName = keyof typeof HOOK_EVENTS;
+export { HOOK_EVENTS, type HookName };
 
 const OK: HookResult = { exitCode: 0 };
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -150,7 +143,7 @@ export function sessionStart(payload: HookPayload, ctx: HookContext): HookResult
 /** Text of the last assistant message in a Claude Code JSONL transcript, if readable. */
 export function lastAssistantText(transcriptPath: string | undefined, maxChars = 2000): string | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
-  const lines = readFileSync(transcriptPath, "utf8").trimEnd().split("\n");
+  const lines = readText(transcriptPath).trimEnd().split(LINE_BREAK);
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
       const entry = JSON.parse(lines[i]!);
@@ -329,6 +322,7 @@ function commentWarnings(payload: HookPayload, ctx: HookContext, file: string, t
         : [{ text: String(input.new_string ?? ""), old: String(input.old_string ?? "") }];
   let current = "";
   try {
+    // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
     current = readFileSync(path.resolve(root, file), "utf8");
   } catch {
     current = "";
@@ -337,9 +331,9 @@ function commentWarnings(payload: HookPayload, ctx: HookContext, file: string, t
   const shown: string[] = [];
   for (const e of edits) {
     // Only lines the edit adds: a comment already there is the stale-comment check's business.
-    const before = new Set((e.old ?? "").split("\n").map((l) => l.trim()));
+    const before = new Set((e.old ?? "").split(LINE_BREAK).map((l) => l.trim()));
     const at = e.old ? current.indexOf(e.old) : -1;
-    const first = at >= 0 ? current.slice(0, at).split("\n").length : 1;
+    const first = at >= 0 ? current.slice(0, at).split(LINE_BREAK).length : 1;
     for (const f of commentsInText(rel, e.text, first)) {
       if (before.has(f.spot)) continue;
       const w = raiseWarning(ctx.project.ledger, { rule: "comments", task: agent?.task_id, file: f.file, line: f.line, message: f.message, fix: f.fix, spot: f.spot }, { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand });
@@ -464,6 +458,63 @@ export function isEditable(file: string, root: string, allowed: string[]): boole
   const rel = path.relative(top, target).split(path.sep).join("/");
   if (rel.startsWith("../") || path.isAbsolute(rel)) return false;
   return allowed.some((a) => (a.endsWith("/") ? rel.startsWith(a) || rel + "/" === a : rel === a));
+}
+
+/** An edit tool call as the protected-paths check reads it: who edits, and in which checkout. One reading for before and after the edit. */
+function editRequest(payload: HookPayload, ctx: HookContext): EditRequest {
+  const role = hookRole(payload, ctx);
+  const agent = hookAgent(payload, ctx);
+  const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
+  return { kind: role, tool: payload.tool_name ?? "", input: (payload.tool_input ?? {}) as Record<string, unknown>, root: ctx.project.paths.root, worktree };
+}
+
+/**
+ * PreToolUse, and for an edit it lets through, the protected file's text kept for the check after the
+ * edit (src/authority/after-edit.ts): the prediction above may be wrong, the check after is not.
+ */
+export function withEditKept(pre: (payload: HookPayload, ctx: HookContext) => HookResult): (payload: HookPayload, ctx: HookContext) => HookResult {
+  return (payload, ctx) => {
+    const result = pre(payload, ctx);
+    if (!EDIT_TOOLS.has(payload.tool_name ?? "") || result.exitCode !== 0) return result;
+    try {
+      const out = result.stdout ? (JSON.parse(result.stdout) as { hookSpecificOutput?: Record<string, unknown> }) : {};
+      if (out.hookSpecificOutput?.permissionDecision === "deny") return result;
+    } catch {
+      // Not Orchid's JSON: the edit goes ahead, so its file is kept.
+    }
+    // A protected file Orchid cannot keep could not be put back after the edit: refused (fail closed).
+    let cannotKeep: string | undefined;
+    try {
+      cannotKeep = keepBeforeEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined);
+    } catch (err) {
+      cannotKeep = `Orchid could not keep a copy of this file before the edit (${(err as Error).message}), so the edit is refused.`;
+    }
+    return cannotKeep ? deny(cannotKeep) : result;
+  };
+}
+
+/**
+ * PostToolUse: an edit of a protected file is checked on disk (after-edit.ts) and put back when it
+ * changed the owner's part; then the picture hook for Read.
+ */
+export function postToolUseAll(payload: HookPayload, ctx: HookContext): HookResult {
+  if (EDIT_TOOLS.has(payload.tool_name ?? "")) {
+    let after: { message?: string };
+    try {
+      const purpose = getPurpose(ctx.project.ledger);
+      after = checkAfterEdit(ctx.project.ledger, editRequest(payload, ctx), typeof payload.tool_use_id === "string" ? payload.tool_use_id : undefined, {
+        orchidDir: ctx.project.paths.dir,
+        owner: purpose ? [purposeSection(purpose)] : [],
+        actor: payload.agent_id ?? payload.session_id,
+      });
+    } catch (err) {
+      // A check that fails is never a pass: the agent is told to put the file back.
+      after = { message: `Orchid could not check this ${payload.tool_name} after it landed (${(err as Error).message}). If it touched a file only the owner changes (the purpose in ROADMAP.md, the owner's keys in orchid.config.json, a protected file), put that part back as it was.` };
+    }
+    if (after.message) return { exitCode: 0, stdout: json({ decision: "block", reason: after.message, hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: after.message } }) };
+    return OK;
+  }
+  return postToolUse(payload, ctx);
 }
 
 export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
@@ -650,10 +701,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
 
   // Every agent: the protected paths (src/authority), one list for workers and the orchestrator.
   if (EDIT_TOOLS.has(tool)) {
-    const role = hookRole(payload, ctx);
-    const agent = hookAgent(payload, ctx);
-    const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
-    const problem = editProblem({ kind: role, tool, input: input as Record<string, unknown>, root: ctx.project.paths.root, worktree });
+    const problem = editProblem(editRequest(payload, ctx));
     if (problem) {
       ctx.project.ledger.logEvent("guard.denied", { tool, rule: "protected_path", file: String(input.file_path ?? input.notebook_path ?? "") }, "hook");
       return deny(`Orchid: ${problem}`);
@@ -732,6 +780,6 @@ export const HANDLERS: Record<HookName, (payload: HookPayload, ctx: HookContext)
   "post-compact": postCompact,
   "subagent-start": subagentStart,
   "subagent-stop": subagentStop,
-  "pre-tool-use": withOwnerNotes(preToolUse),
-  "post-tool-use": postToolUse,
+  "pre-tool-use": withOwnerNotes(withEditKept(preToolUse)),
+  "post-tool-use": postToolUseAll,
 };

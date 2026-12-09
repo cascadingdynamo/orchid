@@ -1,4 +1,5 @@
 import { ownerAction } from "./owner-actions.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
  * respond to every question"). The asker says only what kind of answer it needs. Orchid alone
@@ -362,7 +363,7 @@ export function withFinding(card, who, finding) {
             l = next;
         return `> ${l.trimEnd()}`;
     };
-    let quote = finding.trim().split("\n").map(clean).join("\n");
+    let quote = finding.trim().split(LINE_BREAK).map(clean).join("\n");
     if (quote.length > MAX_FINDING)
         quote = `${quote.slice(0, MAX_FINDING).trimEnd()}\n(cut)`;
     return `${card.split(FINDING)[0]}${FINDING}${who}:\n${quote}`;

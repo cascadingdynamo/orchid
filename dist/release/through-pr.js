@@ -4,6 +4,7 @@ import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { settleProposal } from "./propose.js";
 import { inReleaseTree } from "./tree.js";
+import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
 const KEY = "release.pending";
 export function pendingReleases(ledger) {
     try {
@@ -44,7 +45,7 @@ function run(shell, cwd, args) {
 function must(shell, cwd, args) {
     const r = run(shell, cwd, args);
     if (!r.ok)
-        throw new Error(`git ${args.join(" ")} failed: ${r.err.split("\n")[0]}`);
+        throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_LINE)[0]}`);
     return r.out;
 }
 /**
@@ -99,7 +100,7 @@ export async function openReleasePr(o) {
         else if (!tip) {
             const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
             if (!pushed.ok)
-                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split("\n").at(-1)}`);
+                throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_LINE).at(-1)}`);
         }
         const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
         pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
@@ -142,7 +143,7 @@ function releaseDifference(o, branch, built, candidate, from) {
     const parents = run(shell, root, ["rev-parse", `${candidate}^@`]);
     if (!parents.ok)
         return UNREAD;
-    const list = parents.out.split("\n").filter(Boolean);
+    const list = parents.out.split(GIT_LINE).filter(Boolean);
     if (list.length !== 1)
         return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
     const parent = list[0];
@@ -186,7 +187,7 @@ export async function completeReleases(env) {
             line = await advance(env, p, () => save(env.ledger, list));
         }
         catch (err) {
-            line = `Release ${p.tag} (PR #${p.pr}) stopped: ${err.message.split("\n")[0]} Orchid tries again on the next pass.`;
+            line = `Release ${p.tag} (PR #${p.pr}) stopped: ${err.message.split(LINE_BREAK)[0]} Orchid tries again on the next pass.`;
         }
         if (line !== p.said) {
             p.said = line;
@@ -262,7 +263,7 @@ async function tagAndPublish(env, p) {
         must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
     const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);
     if (!pushed.ok)
-        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split("\n").at(-1)}).`);
+        throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_LINE).at(-1)}).`);
     let url;
     let note = "";
     if (config.release.publish && env.publisher) {
@@ -270,7 +271,7 @@ async function tagAndPublish(env, p) {
             url = (await env.publisher.create({ tag: p.tag, name: p.tag, notes: p.notes, prerelease: p.prerelease, target })).url;
         }
         catch (err) {
-            note = ` The forge release could not be created (${err.message.split("\n")[0]}); create it from the tag.`;
+            note = ` The forge release could not be created (${err.message.split(LINE_BREAK)[0]}); create it from the tag.`;
         }
     }
     p.status = "released";

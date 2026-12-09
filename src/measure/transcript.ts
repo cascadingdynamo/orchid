@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * Usage and shape of Claude Code sessions, read from their transcripts
@@ -102,7 +103,7 @@ export function summarizeTranscripts(files: string[]): TranscriptSummary {
     }
     s.files++;
     const fileIsSub = isSubagentFile(file);
-    for (const raw of text.split("\n")) {
+    for (const raw of text.split(LINE_BREAK)) {
       if (!raw.trim()) continue;
       s.lines++;
       let line: unknown;

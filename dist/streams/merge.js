@@ -1,6 +1,6 @@
 import { execGit } from "../git/daemon-git.js";
 import { isMainPlace } from "../git/admin.js";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { samePlace, tryReal } from "../authority/real-path.js";
 import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
@@ -14,6 +14,7 @@ import { savedPr } from "./work-state.js";
 import { requestBlindReview } from "./blind-review.js";
 import { isAgentEnv } from "../authority/actor.js";
 import { verifiedBase } from "../authority/real-base.js";
+import { GIT_LINE, readText } from "../text/lines.js";
 /** Files that mean the repository runs CI on its forge. */
 const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 function git(cwd, args) {
@@ -78,7 +79,7 @@ export function prLinks(ledger, root, orchidDir, stream, config = {}) {
         if (!existsSync(file))
             continue;
         plans.push(path.relative(root, file).split(path.sep).join("/"));
-        for (const m of readFileSync(file, "utf8").matchAll(/\bADR #(\d+)\b/g))
+        for (const m of readText(file).matchAll(/\bADR #(\d+)\b/g))
             decisions.add(Number(m[1]));
     }
     const carried = tasksInBranch(ledger, stream, gitWorkProbe(root, remoteOf(config), baseOf(config)));
@@ -159,7 +160,7 @@ export async function openStreamPr(env, stream) {
     }
     catch (err) {
         const text = String(err.stderr || err.message);
-        const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split("\n").slice(-3).join(" ");
+        const why = /non-fast-forward|fetch first|rejected/i.test(text) ? `${remote}/${s.branch} has commits this branch lacks. Merge them into the branch (never force-push), then rerun.` : text.trim().split(GIT_LINE).slice(-3).join(" ");
         throw new Error(`Could not push ${s.branch} to ${remote}: ${why}`);
     }
     const tasks = streamTasks(ledger, stream);
