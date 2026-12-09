@@ -6,6 +6,7 @@ import { commandName, isOrchid } from "../shell/command-name.js";
 import { expandPath, LIMIT, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { urlAccepted } from "../git/remote-url.js";
 const gitOut = agentGitOut;
 /** git's own subcommands: never aliases, so no config lookup is needed for them. */
 const BUILTIN = new Set("add am apply bisect blame branch bundle checkout cherry-pick clean clone commit config describe diff fetch format-patch grep init log ls-files ls-remote merge merge-base mv notes pull push range-diff rebase reflog remote reset restore revert rev-list rev-parse rm shortlog show show-ref stash status submodule switch symbolic-ref tag update-ref worktree".split(" "));
@@ -63,7 +64,7 @@ function remoteKey(url) {
 function fetchHeadIsUpstream(g, base, remote) {
     const file = gitOut(g, ["rev-parse", "--git-path", "FETCH_HEAD"]);
     const url = agentConfig(g, `remote.${remote}.url`);
-    if (!file || !url || g.dir === undefined)
+    if (!file || !url || !urlAccepted(url) || g.dir === undefined)
         return false;
     let text;
     try {

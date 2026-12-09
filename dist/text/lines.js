@@ -23,6 +23,15 @@ export const GIT_LINE = /\r?\n/;
  * or values, split at NUL instead, which also keeps an LF inside a path.
  */
 export const GIT_OUTPUT = "\n";
+/**
+ * A line of a project file as git printed it, split with GIT_OUTPUT (a diff's `+` or `-` line):
+ * a CR at its end is the file's own CRLF ending, dropped so the line reads as LINE_BREAK reads the
+ * file (the edit hook's checks, #165). Only one, and only at the end: a lone CR inside stays, as git
+ * keeps it. Git's own text around it (diff headers, paths) stays GIT_OUTPUT's, CR and all.
+ */
+export function fileLine(line) {
+    return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
 /** A blank line between paragraphs, whatever the line ending. */
 export const PARAGRAPH_BREAK = /(?:\r\n|\r|\n)\s*(?:\r\n|\r|\n)/;
 /** The text with every line ending turned into LF. */
