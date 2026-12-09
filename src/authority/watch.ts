@@ -153,8 +153,9 @@ export class OwnerWatch {
       }
     }
     const listed = treeFiles(this.root, head, ".claude");
-    const names = listed.ok ? listed.out.filter((n) => n.split("/").length === 2).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n)) : [];
-    for (const n of names) {
+    // A listing git can't give sets no file: each keeps its old baseline.
+    const names = listed.ok ? listed.out.filter((n) => n.split("/").length === 2).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n)) : undefined;
+    for (const n of names ?? []) {
       const text = blobAt(this.root, head, `.claude/${n}`);
       if (text.ok && text.out.kind === "file") base.claude.set(n, text.out.text);
     }

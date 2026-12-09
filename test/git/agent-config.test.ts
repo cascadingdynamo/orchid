@@ -9,6 +9,33 @@ import { measureRework } from "../../src/streams/rework.js";
 import { bashPath, git, tempDir, tempRepo } from "../helpers.js";
 
 /**
+ * The owner-config reads (`git config --global --get-regexp`), counted, and made to fail on demand:
+ * proof that a good read is kept and a failed one is not (#369 review F1). Every other git passes
+ * through. The setup files load the git modules before a test file's vi.mock could reach them, so
+ * ownerGlobalConfig comes from a fresh copy of the modules, with process.js wrapped.
+ */
+const ownerReads = { count: 0, fail: false };
+async function countedOwnerGlobalConfig(): Promise<typeof ownerGlobalConfig> {
+  vi.resetModules();
+  vi.doMock("../../src/git/process.js", async (actual) => {
+    const real = await actual<typeof import("../../src/git/process.js")>();
+    const gitProcess = ((args: string[], options: Parameters<typeof real.gitProcess>[1]) => {
+      if (args.includes("--global") && args.includes("--get-regexp")) {
+        ownerReads.count++;
+        if (ownerReads.fail) return { pid: 1, output: [], stdout: "", stderr: "fatal: bad config line 1 in file gitconfig", status: 128, signal: null };
+      }
+      return real.gitProcess(args, options);
+    }) as typeof real.gitProcess;
+    return { ...real, gitProcess };
+  });
+  try {
+    return (await import("../../src/git/daemon-git.js")).ownerGlobalConfig;
+  } finally {
+    vi.doUnmock("../../src/git/process.js");
+  }
+}
+
+/**
  * Git config an agent controls must not run a program in git Orchid starts (#240, #239, #228).
  * Each test plants a program that writes a proof file when git runs it.
  */
@@ -335,6 +362,58 @@ describe("the owner's global config is read with its includes, where git works (
       utimesSync(plain, mtime, mtime);
       expect(ssh()).toBe("ssh -i bbb");
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the owner's config once while its files are unchanged, and once more after one changes (#369 review)", async () => {
+    const ownerGlobalConfig = await countedOwnerGlobalConfig();
+    const repo = tempRepo();
+    const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i aaa\n", "");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const ssh = () => new Map(safeGitConfig(env, ownerGlobalConfig(env, { cwd: repo }))).get("core.sshCommand");
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      const before = ownerReads.count;
+      expect(ssh()).toBe("ssh -i aaa");
+      expect(ownerReads.count).toBe(before + 1);
+      expect(ssh()).toBe("ssh -i aaa");
+      expect(ssh()).toBe("ssh -i aaa");
+      expect(ownerReads.count).toBe(before + 1);
+      // The global config itself rewritten (its size too): read once more, then kept again.
+      writeFileSync(global, `${readFileSync(global, "utf8")}[core]\n\tsshCommand = ssh -i bbbb\n`);
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(ssh()).toBe("ssh -i bbbb");
+      expect(ssh()).toBe("ssh -i bbbb");
+      expect(ownerReads.count).toBe(before + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never keeps a failed read of the owner's values, though their files were found (#369 review)", async () => {
+    const ownerGlobalConfig = await countedOwnerGlobalConfig();
+    const repo = tempRepo();
+    const global = ownerHome(path.dirname(repo), "[core]\n\tsshCommand = ssh -i aaa\n", "");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+    const read = () => ownerGlobalConfig(env, { cwd: repo });
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      ownerReads.fail = true;
+      const before = ownerReads.count;
+      expect(read).toThrow(/runs no git with it/);
+      expect(read).toThrow(/runs no git with it/);
+      // Both places were tried on each call (where git works, then anywhere): nothing was kept.
+      expect(ownerReads.count).toBe(before + 4);
+      ownerReads.fail = false;
+      // The read works again: read once (where git works), and kept from then on.
+      expect(new Map(safeGitConfig(env, read())).get("core.sshCommand")).toBe("ssh -i aaa");
+      expect(new Map(safeGitConfig(env, read())).get("core.sshCommand")).toBe("ssh -i aaa");
+      expect(ownerReads.count).toBe(before + 5);
+    } finally {
+      ownerReads.fail = false;
       vi.useRealTimers();
     }
   });

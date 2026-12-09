@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
+import type { ExecFileSyncOptions, SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
@@ -11,10 +11,7 @@ import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
-import { programPath } from "../fs/program.js";
-
-/** git by its absolute path (src/fs/program.ts): never a git.exe found in the folder git runs in (#237). */
-const gitProgram = () => programPath("git");
+import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget, type Checked, type Failure } from "./process.js";
 
 /**
  * Every git Orchid runs goes through here (a test refuses any other way to start git).
@@ -177,7 +174,7 @@ export function agentRepoGit(args: string[], { exact, ...options }: ExecFileSync
   const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
   const env = { ...(options.env ?? ownEnv()), ...AGENT_REPO_ENV };
   const inv = invocation(full, placedCwd(options.cwd), env, { exact }, true);
-  return execFileSync(gitProgram(), inv.args, { stdio: "pipe", ...options, env: inv.env });
+  return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd as string, env: inv.env });
 }
 
 export const HARDENED_FETCH = [
@@ -243,22 +240,20 @@ export function systemReadEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
  */
 export function carriedSystemSettings(system: string[] = ["--system"]): [string, string][] {
   const read = (scope: string[]): [string, string][] => {
-    try {
-      // `git config` reads the file as data: nothing it says runs here.
-      // Run outside every project (#184): no repository found above it, no git.exe from its folder.
-      const at = outsideProjects(systemReadEnv());
-      const out = execFileSync(gitProgram(), ["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-      return out
-        .split("\0")
-        .filter(Boolean)
-        .map((e) => {
-          const nl = e.indexOf("\n");
-          // A key with no value (a bare `autocrlf`) is true, as git reads it.
-          return nl < 0 ? [e.toLowerCase(), "true"] : [e.slice(0, nl).toLowerCase(), e.slice(nl + 1)];
-        });
-    } catch {
-      return [];
-    }
+    // `git config` reads the file as data: nothing it says runs here.
+    // Run outside every project (#184): no repository found above it, no git.exe from its folder.
+    const at = outsideProjects(systemReadEnv());
+    const r = gitProcess(["config", ...scope, "--null", "--get-regexp", CARRIED_KEYS.source], { cwd: at.cwd, env: at.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: helperBudget() });
+    // 1: none set. A read that fails carries nothing either: Orchid's git then fails to fetch rather than read more.
+    if (r.status !== 0) return [];
+    return r.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((e): [string, string] => {
+        const nl = e.indexOf("\n");
+        // A key with no value (a bare `autocrlf`) is true, as git reads it.
+        return nl < 0 ? [e.toLowerCase(), "true"] : [e.slice(0, nl).toLowerCase(), e.slice(nl + 1)];
+      });
   };
   const global = new Set(read(["--global"]).map(([k]) => k));
   const out = new Map<string, string[]>();
@@ -313,7 +308,9 @@ const ownerCache = new StampCache<Map<string, string>>("the owner's global git c
 export function ownerConfigFiles(env: NodeJS.ProcessEnv, at?: GlobalAt): string[] | undefined {
   const home = env.HOME ?? env.USERPROFILE ?? "";
   const files = env.GIT_CONFIG_GLOBAL ? [env.GIT_CONFIG_GLOBAL] : [path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"), path.join(home, ".gitconfig")];
-  const out = (at ? readOwnerGlobal(["--show-origin", "--list"], env, at) : undefined) ?? readOwnerGlobal(["--show-origin", "--list"], env);
+  const here = at ? readOwnerGlobal(["--show-origin", "--list"], env, at) : undefined;
+  const read = here?.ok ? here : readOwnerGlobal(["--show-origin", "--list"], env);
+  const out = read.ok ? read.out : undefined;
   // git could not read a config that exists (an include it cannot open, a bad line): Orchid cannot know which
   // files it depends on, so nothing is cached and the values are read again every time, as for `~user/`
   // (fails closed). No global file at all is an empty config, cached: making one later changes its stamp.
@@ -394,7 +391,7 @@ function locationOptions(args: readonly string[]): string[] {
  * off as for every git on an agent's repository. Undefined when git fails there (an unsafe
  * owner, a broken repository): the caller then reads with no location.
  */
-function readOwnerGlobal(read: string[], env: NodeJS.ProcessEnv, at?: GlobalAt): string | undefined {
+function readOwnerGlobal(read: string[], env: NodeJS.ProcessEnv, at?: GlobalAt): Checked<string> {
   const base = { ...systemReadEnv(env), GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1" };
   let cwd: string;
   let where: string[] = [];
@@ -413,11 +410,27 @@ function readOwnerGlobal(read: string[], env: NodeJS.ProcessEnv, at?: GlobalAt):
     where = at.gitDir ? [] : locationOptions(at.args ?? []);
   }
   const config = [...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]);
-  const r = spawnSync(gitProgram(), [...where, ...config, "config", "--global", "--includes", "--null", ...read], { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const budget = helperBudget();
+  const r = gitProcess([...where, ...config, "config", "--global", "--includes", "--null", ...read], { cwd, env: runEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: budget });
   // 1: none of these keys is set.
-  if (r.status === 0) return r.stdout;
-  if (r.status === 1) return "";
-  return undefined;
+  if (r.status === 0) return { ok: true, out: r.stdout };
+  if (r.status === 1 && !r.error && !r.signal) return { ok: true, out: "" };
+  const f = failureOf(r, budget);
+  const said = String(r.stderr ?? "").split(GIT_OUTPUT).map((l) => l.trim()).find(Boolean);
+  return { ok: false, why: `git could not read the owner's global git config${f.cause ? `: ${f.cause}` : said ? `: ${said}` : ""}`, fix: f.kind === "error" ? "Fix the line git names in your global git config (`git config --global --list` shows it); Orchid tries again on its own." : f.fix, kind: f.kind };
+}
+
+/**
+ * The owner's values for the keys the overrides keep, read where git works, else with no location.
+ * A config git can't read at all is never "the owner set none" (#375): Orchid's git would read the
+ * same files, so it refuses here, with git's reason, rather than run without the owner's settings.
+ */
+function ownerValues(env: NodeJS.ProcessEnv, at?: GlobalAt): string {
+  const here = at ? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env, at) : undefined;
+  if (here?.ok) return here.out;
+  const anywhere = readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env);
+  if (anywhere.ok) return anywhere.out;
+  throw new GitRefusal(`${anywhere.why}, so Orchid runs no git with it`, anywhere.kind === "refused" || anywhere.kind === undefined ? "error" : anywhere.kind, anywhere.fix);
 }
 
 /**
@@ -434,7 +447,7 @@ export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: Glo
     () => (env.GIT_CONFIG_GLOBAL === DEV_NULL ? [] : ownerConfigFiles(env, at)),
     () => {
       const read = new Map<string, string>();
-      const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ((at ? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env, at) : undefined) ?? readOwnerGlobal(["--get-regexp", OWNER_KEYS.source], env) ?? "");
+      const out = env.GIT_CONFIG_GLOBAL === DEV_NULL ? "" : ownerValues(env, at);
       for (const e of out.split("\0").filter(Boolean)) {
         const nl = e.indexOf("\n");
         // The last value wins, as git reads one; a key with no value is true.
@@ -457,7 +470,7 @@ export function ownerGlobalConfig(env: NodeJS.ProcessEnv = process.env, at?: Glo
 export function globalConfigValues(key: string, gitDir?: string, env: NodeJS.ProcessEnv = process.env): string[] | undefined {
   // Undefined when git can't read the global config: never "not set" (#322 review).
   const out = gitDir ? readOwnerGlobal(["--get-all", key], env, { gitDir }) : readOwnerGlobal(["--get-all", key], env);
-  return out?.split("\0").slice(0, -1);
+  return out.ok ? out.out.split("\0").slice(0, -1) : undefined;
 }
 
 /**
@@ -468,7 +481,7 @@ export function globalConfigValues(key: string, gitDir?: string, env: NodeJS.Pro
  */
 export function configFileKeys(file: string): string[] | undefined {
   const out = process.platform === "win32" ? outsideProjects(systemReadEnv()) : { cwd: "/", env: { ...systemReadEnv(), GIT_CEILING_DIRECTORIES: "/" } };
-  const r = spawnSync(gitProgram(), ["config", "--file", file, "--no-includes", "--null", "--name-only", "--list"], { cwd: out.cwd, env: { ...out.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: DEV_NULL }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const r = gitProcess(["config", "--file", file, "--no-includes", "--null", "--name-only", "--list"], { cwd: out.cwd, env: { ...out.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: DEV_NULL }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: helperBudget() });
   return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : undefined;
 }
 
@@ -509,7 +522,7 @@ function ownEnv(): NodeJS.ProcessEnv {
 
 function plain(args: string[], cwd: string): string {
   const env = ownEnv();
-  return execFileSync(gitProgram(), hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return (gitProcessOut(hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) as string).trim();
 }
 
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
@@ -820,11 +833,10 @@ function reachedUrls(global: string[], sub: string, rest: string[], cwd: string,
   // Every URL, raw or as git printed it, is judged by judgeUrl (remote-url.ts): one with a control
   // character is refused, so git's LF can end a printed URL (#317, classes 1 and 5). Config values
   // come with --null, which keeps an LF in a value for the judge to see.
-  const run = (args: string[]): string | undefined => {
-    const r = spawnSync(gitProgram(), [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return r.status === 0 ? r.stdout : undefined;
-  };
-  const values = (args: string[]): string[] => (run(["config", "--null", ...args]) ?? "").split("\0").filter(Boolean);
+  // A read that fails is never "no remotes" or "no URL" (#375): fewer URLs could let a transport run plain.
+  const run = (args: string[], answers: number[] = [], quiet?: RegExp): string => helperRead(global, args, cwd, env, answers, "the URLs this git would reach", quiet);
+  // config's 1: no such key.
+  const values = (args: string[]): string[] => run(["config", "--null", ...args], [1]).split("\0").filter(Boolean);
   const one = (args: string[]): string[] => {
     const out = run(args);
     return out ? [oneUrl(out)] : [];
@@ -835,7 +847,7 @@ function reachedUrls(global: string[], sub: string, rest: string[], cwd: string,
     judgeRewrite(nl < 0 ? entry : entry.slice(0, nl));
     if (nl >= 0) judgeRewrite(entry.slice(nl + 1));
   }
-  const remotes = new Set((run(["remote"]) ?? "").split(GIT_OUTPUT).filter(Boolean).map(judgeRemoteName));
+  const remotes = new Set(run(["remote"]).split(GIT_OUTPUT).filter(Boolean).map(judgeRemoteName));
   // The repository word as git reads the subcommand's options (git-args.ts): `--repo=`, else the first plain word.
   const read = parseGitArgs(rest, sub);
   const option = (name: string) => read.options.find((o) => o.name === name)?.value;
@@ -858,7 +870,8 @@ function reachedUrls(global: string[], sub: string, rest: string[], cwd: string,
     const pushRaw = values(["--get-all", `remote.${name}.pushurl`]);
     for (const r of [...fetchRaw, ...pushRaw]) judgeUrl(r);
     const raw = push && pushRaw.length ? pushRaw : fetchRaw;
-    urls.push(...urlLines(run(["remote", "get-url", ...(push ? ["--push"] : []), "--all", "--", name]) ?? ""), ...(push ? [] : one(["ls-remote", "--get-url", "--", name])), ...raw);
+    // get-url's 2: a remote set only by `-c`, which it doesn't know; its raw values below count.
+    urls.push(...urlLines(run(["remote", "get-url", ...(push ? ["--push"] : []), "--all", "--", name], [2], /^error: No such remote/)), ...(push ? [] : one(["ls-remote", "--get-url", "--", name])), ...raw);
     for (const r of raw) urls.push(...one(["ls-remote", "--get-url", "--", r]));
   }
   for (const w of every ? [] : targets.filter((t) => !remotes.has(t))) {
@@ -890,9 +903,9 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
     // rewritten URL is not among those asked (PR #283 round 4). Rather than model git's rewrite, a
     // push with any pushInsteadOf that does not provably lead to another machine is refused
     // (reachedUrls has judged every rewrite rule's characters already).
-    const r = spawnSync(gitProgram(), [...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const r = gitProcess([...global, "config", "--null", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: helperBudget() });
     // 1 with nothing said: no such rule. Any other end is a read that failed, never "no rule" (#322 review).
-    if (r.status !== 0 && !(r.status === 1 && !r.stdout && !r.stderr?.trim())) throw new Error(`Orchid could not read the push URL rewrites (url.<base>.pushInsteadOf) git would use, so it does not push (#317): ${(r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
+    if (r.status !== 0 && !(r.status === 1 && !r.stdout && !r.stderr?.trim())) throw new Error(`Orchid could not read the push URL rewrites (url.<base>.pushInsteadOf) git would use, so it does not push (#317): ${(failureOf(r, helperBudget()).cause || r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
     for (const entry of (r.status === 0 ? r.stdout : "").split("\0").filter(Boolean)) {
       const key = entry.split(GIT_OUTPUT, 1)[0]!;
       const base = key.slice("url.".length, -".pushinsteadof".length);
@@ -986,7 +999,7 @@ function worksInArea(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: number
   if (!inArea(dir)) return false;
   if (!gitDir) return true;
   // A named repository run from a place: git says whether it has a work tree, and where.
-  const r = spawnSync(gitProgram(), [...inv.args.slice(0, at), "rev-parse", "--is-bare-repository", "--show-toplevel"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const r = gitProcess([...inv.args.slice(0, at), "rev-parse", "--is-bare-repository", "--show-toplevel"], { cwd, env: inv.env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: helperBudget() });
   // Git prints the top folder raw and ends it with its own LF: everything between the first line and
   // that LF is the path, a CR or LF in it included (#317, class 5: "x\r" never reads as a link "x").
   const out = r.stdout ?? "";
@@ -1048,8 +1061,8 @@ function noNestedRepos(inv: { args: string[]; env: NodeJS.ProcessEnv }, at: numb
   if (!paths.length && !options.some((a) => /^(-[A-Za-z]*[Au][A-Za-z]*|--all|--update|--no-ignore-removal)$/.test(a))) return { args: inv.args, env };
   // The index git would use, read as data: `ls-files --stage` compares nothing. All of it, named
   // from the top, whatever folder of the work tree git runs in (`add -A` with no pathspec is all of it).
-  const r = spawnSync(gitProgram(), [...inv.args.slice(0, at), "ls-files", "-z", "--stage", "--full-name", "--", ":(top)"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0) throw refuse(`its index could not be read (${(r.stderr ?? "").trim() || r.error?.message})`);
+  const r = gitProcess([...inv.args.slice(0, at), "ls-files", "-z", "--stage", "--full-name", "--", ":(top)"], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) throw refuse(`its index could not be read (${failureOf(r).cause || (r.stderr ?? "").trim() || r.error?.message})`);
   const gitlinks = r.stdout
     .split("\0")
     .filter((e) => e.startsWith("160000 "))
@@ -1072,11 +1085,12 @@ function subcommandAt(args: string[]): number {
  */
 function remoteUrl(global: string[], remote: string, push: boolean, cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   // One URL, one line, judged (remote-url.ts): never trimmed, so a CR or LF in it is refused, not dropped.
-  const ask = (args: string[]) => {
-    const r = spawnSync(gitProgram(), [...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return r.status === 0 && r.stdout ? oneUrl(r.stdout) || undefined : undefined;
+  // `remote get-url`'s 2: no remote of that name (a URL was named), so ls-remote asks next.
+  const ask = (args: string[], answers: number[] = []) => {
+    const out = helperRead(global, args, cwd, env, answers, `the URL of ${remote}`, /^error: No such remote/);
+    return out ? oneUrl(out) || undefined : undefined;
   };
-  return (push ? ask(["remote", "get-url", "--push", "--", remote]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
+  return (push ? ask(["remote", "get-url", "--push", "--", remote], [2]) : undefined) ?? ask(["ls-remote", "--get-url", "--", remote]);
 }
 
 function placedInvocation(args: string[], cwd: string, env: NodeJS.ProcessEnv | undefined, { exact = false }: Omit<GitOptions, "cwd"> = {}): { args: string[]; env: NodeJS.ProcessEnv } {
@@ -1129,7 +1143,71 @@ export function execGit(args: string[], options: ExecFileSyncOptions & GitOption
 export function execGit(args: string[], options: ExecFileSyncOptions & GitOptions): string | Buffer;
 export function execGit(args: string[], { exact, ...options }: ExecFileSyncOptions & GitOptions): string | Buffer {
   const inv = gitInvocation(args, placedCwd(options.cwd), options.env, { exact });
-  return execFileSync(gitProgram(), inv.args, { stdio: "pipe", ...options, env: inv.env });
+  return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd as string, env: inv.env });
+}
+
+/** One git run through runGit: its output and exit status, or why it failed. */
+export type GitRun = { ok: true; out: string; status: number } | ({ ok: false; why: string } & Failure);
+
+/** What runGit runs with: node's few options it passes on, the budget, and the exits that are answers. */
+export interface RunGitOptions extends GitOptions {
+  env?: NodeJS.ProcessEnv;
+  input?: string;
+  maxBuffer?: number;
+  /** This run's budget, in milliseconds; the default budget when not given (src/git/process.ts). */
+  timeout?: number;
+  /** Exit statuses besides 0 that are answers, not failures (merge-base --is-ancestor's 1). */
+  answers?: number[];
+  /** stderr lines an answer may come with (besides git's `hint:` advice); any other line makes it a failure. */
+  quiet?: RegExp;
+  /** Run as agentRepoGit: git on, from or into a repository an agent could have written. */
+  agentRepo?: boolean;
+  /** The words for what failed, in `why`: `git <subcommand>` when not given. */
+  what?: string;
+}
+
+/**
+ * The checked form of Orchid's git (#364, #375): `ok` with git's output and its exit status, or not,
+ * with why, what to do and the kind of failure. A failed run has no `out` to mistake for an empty
+ * one. An exit status besides 0 is an answer only when the caller names it (`answers`) and git said
+ * nothing on stderr but advice and the lines `quiet` matches: a status that comes with a warning is a
+ * failure, never the clean "no". Timed like every git (src/git/process.ts).
+ */
+export function runGit(args: string[], o: RunGitOptions): GitRun {
+  const budget = budgetOf(o.timeout);
+  const what = o.what ?? `git ${args[subcommandAt(args)] ?? args[0] ?? ""}`.trim();
+  try {
+    const options = { cwd: o.cwd, env: o.env, input: o.input, encoding: "utf8" as const, stdio: [o.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] as ("ignore" | "pipe")[], maxBuffer: o.maxBuffer, timeout: budget, exact: o.exact };
+    const out = o.agentRepo ? agentRepoGit(args, options) : execGit(args, options);
+    return { ok: true, out, status: 0 };
+  } catch (err) {
+    const e = err as { status?: number | null; signal?: string | null; code?: string; stdout?: string; stderr?: string };
+    const stderr = String(e.stderr ?? "").trim();
+    // git's advice ("hint: ...") says nothing about the run; every other line does.
+    const clean = stderr.split(GIT_OUTPUT).every((l) => l.trim() === "" || l.startsWith("hint:") || (o.quiet !== undefined && o.quiet.test(l.trim())));
+    if (typeof e.status === "number" && (o.answers ?? []).includes(e.status) && !e.signal && !e.code && clean && !(err instanceof GitRefusal)) return { ok: true, out: String(e.stdout ?? ""), status: e.status };
+    const f = failureOf(err, budget);
+    const said = stderr.split(GIT_OUTPUT).map((l) => l.trim()).find((l) => l && !l.startsWith("hint:"));
+    return { ok: false, why: `${what} failed${f.cause ? `: ${f.cause}` : said ? `: ${said}` : typeof e.status === "number" ? ` (exit ${e.status})` : ""}`, ...f };
+  }
+}
+
+/**
+ * A read Orchid makes before the git it was asked for (a remote's URL, a config value): timed with
+ * the helper budget, and its failure stops that git with the failure's kind (GitRefusal), never
+ * read as "none" (#375). `answers` are the exits that mean "none", with nothing on stderr but what
+ * `quiet` matches.
+ */
+function helperRead(global: string[], args: string[], cwd: string, env: NodeJS.ProcessEnv, answers: number[], what: string, quiet?: RegExp): string {
+  const budget = helperBudget();
+  const r = gitProcess([...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: budget });
+  if (r.status === 0) return r.stdout;
+  const stderr = String(r.stderr ?? "").split(GIT_OUTPUT).map((l) => l.trim()).filter(Boolean);
+  if (typeof r.status === "number" && answers.includes(r.status) && !r.error && !r.signal && stderr.every((l) => quiet?.test(l))) return "";
+  // Run outside any repository (a fetch of a URL from a plain folder): no repository config, so nothing to read there.
+  if (r.status === 128 && !r.error && !r.signal && /^fatal: not a git repository/.test(stderr[0] ?? "") && stderr.slice(1).every((l) => /^Stopping at filesystem boundary/.test(l))) return "";
+  const f = failureOf(r, budget);
+  throw new GitRefusal(`Orchid could not read ${what}, so it runs no git that needs it: ${f.cause || stderr[0] || `git ended with ${r.status}`}`, f.kind === "refused" ? "error" : f.kind, f.fix);
 }
 
 /** spawnSync(gitProgram(), ...), safely. Refusals come back as a failed run. */
@@ -1140,7 +1218,12 @@ export function spawnGit(args: string[], options: SpawnSyncOptions & { cwd: stri
   } catch (err) {
     return { pid: 0, output: [], stdout: "", stderr: (err as Error).message, status: 1, signal: null, error: err as Error };
   }
-  return spawnSync(gitProgram(), inv.args, { ...options, env: inv.env }) as SpawnSyncReturns<string>;
+  try {
+    return gitProcess(inv.args, { ...options, env: inv.env });
+  } catch (err) {
+    // Refused before it started (src/git/process.ts: under the ledger's write lock).
+    return { pid: 0, output: [], stdout: "", stderr: (err as Error).message, status: 1, signal: null, error: err as Error };
+  }
 }
 
 /**
@@ -1192,10 +1275,10 @@ export function bringBack(root: string, place: string, branch: string, base: str
  * the base while the branch's own work is there (#322 review).
  */
 function existingTip(root: string, branch: string): string {
-  const r = spawnSync(gitProgram(), hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" });
+  const r = gitProcess(hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" });
   if (r.status === 0) return r.stdout.trim();
   if (r.status === 1 && !r.stdout.trim() && !r.stderr.trim()) return "";
-  throw new Error(`git could not read the branch ${branch}: ${(r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
+  throw new Error(`git could not read the branch ${branch}: ${(failureOf(r).cause || r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
 }
 
 /**

@@ -7,7 +7,7 @@ import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
 import { lastLoaded } from "../skills/last-loaded.js";
 import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
 import { runWizard } from "../setup/wizard.js";
-import { orchidRoot, realShell } from "../update/update.js";
+import { orchidRoot, realShell, shellGit } from "../update/update.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 import { loadConfig } from "../config.js";
@@ -68,15 +68,18 @@ function gitRoot(cwd) {
  * user.name and user.email the commit is left for the user, with the commands to set them.
  */
 export function initRepository(shell, dir) {
-    const git = (...args) => shell.run("git", args, dir);
-    if (git("--version").code !== 0)
-        return { message: "", error: `git is not installed. ${GIT_INSTALL}` };
+    const git = (...args) => shellGit(shell, args, dir);
+    const version = git("--version");
+    if (!version.ok)
+        return { message: "", error: version.kind === "missing" || version.kind === "error" ? `git is not installed. ${GIT_INSTALL}` : `${version.why}. ${version.fix}` };
     const init = git("init", "-q", "-b", "main");
-    if (init.code !== 0)
-        return { message: "", error: `git init failed: ${(init.stderr || init.stdout).trim()}` };
-    git("add", "-A");
+    if (!init.ok)
+        return { message: "", error: init.why };
+    const added = git("add", "-A");
+    if (!added.ok)
+        return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
     const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
-    if (commit.code !== 0) {
+    if (!commit.ok) {
         return {
             message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
         };

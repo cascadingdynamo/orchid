@@ -23,12 +23,13 @@ describe("one way to run git", () => {
   it("names the folder every git runs in, never the process's own (PR #283 round 5)", () => {
     // execGit, spawnGit and agentRepoGit take a cwd their callers must give (GitOptions; placedCwd
     // refuses none at run time). The git started inside daemon-git.ts names one too, or passes on
-    // the options placedCwd checked.
+    // the options placedCwd checked. It starts every git through src/git/process.ts (#364, #375),
+    // whose options type requires a cwd.
     const text = readFileSync(path.join(SRC, "git", "daemon-git.ts"), "utf8");
     const unnamed: string[] = [];
-    const calls = [...text.matchAll(/\b(spawnSync|execFileSync)\(\s*gitProgram\(\),/g)];
-    // git by its absolute path (src/fs/program.ts, #237): every git started here.
+    const calls = [...text.matchAll(/\b(gitProcess|gitProcessOut)\(/g)];
     expect(calls.length).toBeGreaterThan(10);
+    expect(readFileSync(path.join(SRC, "git", "process.ts"), "utf8")).toMatch(/options: SpawnSyncOptions & \{ cwd: string \}/);
     for (const m of calls) {
       // Not in a comment.
       if (/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", m.index) + 1, m.index))) continue;
@@ -39,9 +40,9 @@ describe("one way to run git", () => {
     expect(text).not.toMatch(/process\.cwd\(\)/);
   });
 
-  it("starts git only through src/git/daemon-git.ts", () => {
+  it("starts git only through src/git/process.ts", () => {
     const raw = /\b(execFileSync|spawnSync|execFile|spawn|execSync|exec)\(\s*["'`]git["'`\s]/;
-    const offenders = files(SRC).filter((f) => rel(f) !== "git/daemon-git.ts" && raw.test(readFileSync(f, "utf8")));
+    const offenders = files(SRC).filter((f) => rel(f) !== "git/process.ts" && raw.test(readFileSync(f, "utf8")));
     expect(offenders.map(rel)).toEqual([]);
   });
 
@@ -80,7 +81,8 @@ describe("one way to run git", () => {
     const problems: string[] = [];
     for (const f of files(SRC)) {
       const name = rel(f);
-      if (name === "git/daemon-git.ts") continue;
+      // The one git runner's process layer: git by its absolute path, timed and killed (#364, #375).
+      if (name === "git/process.ts") continue;
       const text = readFileSync(f, "utf8");
       // A dynamic import is read as a named one when it is destructured by name (`const { spawn } = await import(...)`).
       const named = /import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["'];?|const\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*["'](?:node:)?child_process["']\s*\);?/g;

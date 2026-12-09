@@ -194,6 +194,7 @@ const CHILD_OK: Record<string, string> = {
   "src/maintenance/health.ts": "the POSIX shell for a health command",
   "src/measure/grade.ts": "the graded command and taskkill",
   "src/setup/private-file.ts": "the OS's permission tools (icacls, whoami)",
+  "src/shell/process-tree.ts": "Windows PowerShell (the process list) and taskkill, to stop what a killed git started",
   "src/supervisor/auth.ts": "the agent CLI's `auth status`",
   "src/update/update.ts": "the update's shell steps other than git",
   "src/update/versions.ts": "the agent CLI's `--version`",
@@ -223,9 +224,9 @@ export function hiddenImports(source: string): number[] {
 }
 
 /** A call that runs git: Orchid's git entries, git by name, or a local wrapper named for git. */
-const GIT_CALL = /(?<!function\s+)\b(?:execGit|spawnGit|agentRepoGit|agentGitOut|bgit|git|gitOut|gitTry|gitDo|gitIn\(\w+\))\s*\(|\b(?:execFileSync|spawnSync|execFile|spawn)\(\s*(?:["'`]git["'`]|gitProgram\(\))|this\.git\(/;
+const GIT_CALL = /(?<!function\s+)\b(?:execGit|spawnGit|agentRepoGit|agentGitOut|gitProcess|gitProcessOut|runGit|shellGit|bgit|git|gitOut|gitTry|gitDo|gitIn\(\w+\))\s*\(|\b(?:execFileSync|spawnSync|execFile|spawn)\(\s*(?:["'`]git["'`]|gitProgram\(\))|this\.git\(/;
 /** A call that starts git and hands back its exit instead of throwing: its status must be read. */
-const SPAWN_CALL = /\b(?:spawnGit|spawnSync\(\s*(?:["'`]git["'`]|gitProgram\(\)))/;
+const SPAWN_CALL = /\b(?:spawnGit|gitProcess(?!Out)|spawnSync\(\s*(?:["'`]git["'`]|gitProgram\(\)))/;
 /** A read subcommand. */
 const READS = /["'`](diff|diff-tree|diff-index|log|ls-files|ls-tree|merge-base|rev-parse|rev-list|show|cat-file|for-each-ref|show-ref|status|symbolic-ref|blame|remote|branch|tag|config)["'`]/;
 /** What a failed read turns into when it is swallowed. */
@@ -292,6 +293,9 @@ export function swallowedGitErrors(source: string): number[] {
     if (named) {
       const rest = text.slice(at);
       const v = named[1]!.replace(/\$/g, "\\$");
+      // A run that didn't end 0 read as an empty answer: `if (r.status !== 0) return [];` (#375).
+      const bail = new RegExp(`\\bif\\s*\\(\\s*${v}\\.status\\s*!==?\\s*0\\s*\\)\\s*(?:\\{\\s*)?return\\s+(?:""|''|\`\`|\\[\\]|undefined|null)\\s*;`).exec(rest);
+      if (bail) out.push(lineOf(at + bail.index));
       if (!new RegExp(`\\b${v}\\.(?:status|error)\\b|\\b${v}\\s*\\)`).test(rest)) out.push(lineOf(at));
       const def = new RegExp(`\\b${v}\\??\\.stdout\\s*(?:\\?\\?|\\|\\|)\\s*(?:""|''|\`\`|\\[\\])`).exec(rest);
       // Read with its status in one statement (`{ ok: r.status === 0, out: r.stdout ?? "" }`), or not at all.
@@ -313,7 +317,7 @@ const SWALLOW_OK: Record<string, string> = {
   "src/git/agent-git.ts":
     "agentGitOut(): undefined is 'git refused or failed', and the landing check takes the stricter side each time: a HEAD it can't read is main, a reset target it can't place lands, a FETCH_HEAD it can't read is not main's upstream, a repository it can't name is the project's own; config reads are Checked (agentConfig)",
   "src/git/daemon-git.ts":
-    "carriedSystemSettings(): a system config git can't read carries no line-ending, long-path, SSL or credential setting into Orchid's own git, which then fails to fetch rather than reading more; worksInArea(): a repository git can't place counts as in an agent's area, the hardened side",
+    "carriedSystemSettings(): a system config git can't read (or one that times out) carries no line-ending, long-path, SSL or credential setting into Orchid's own git, which then fails to fetch rather than reading more; worksInArea(): a repository git can't place counts as in an agent's area, the hardened side",
   "src/hooks/handlers.ts": RAW_OK["src/hooks/handlers.ts"]!.why,
   "src/setup/adopt.ts": RAW_OK["src/setup/adopt.ts"]!.why,
   "src/setup/hotspots.ts": RAW_OK["src/setup/hotspots.ts"]!.why,
@@ -469,5 +473,184 @@ describe("a failed git read is a failure, never 'nothing changed' (#322, #307)",
     expect(rawImports(file, `import { spawnGit } from "../git/daemon-git.js";\n${read(file)}`)).toEqual(["src/git/daemon-git.ts: spawnGit"]);
     expect(rawImports(file, `import { agentGitOut } from "../git/agent-git.js";\n${read(file)}`)).toEqual(["src/git/agent-git.ts: agentGitOut"]);
     expect(rawImports(file, `import { GitWorktreeSource } from "../git/worktrees.js";\n${read(file)}`)).toEqual(["src/git/worktrees.ts: GitWorktreeSource"]);
+  });
+});
+
+/**
+ * Guard (#364, #375; #317 class 5, a rule in one path only): every git process Orchid starts is
+ * timed, killable, and its failure is a typed failure. src/git/process.ts is the one place a git
+ * process starts; daemon-git.ts hardens what it starts; everything else reaches git through
+ * daemon-git.ts's entries (runGit, execGit, spawnGit, agentRepoGit) or a Shell's shellGit.
+ */
+const PROCESS = "src/git/process.ts";
+
+/** `<file>` -> why it may hand a checked git result on as an empty answer when the read failed. */
+const CHECKED_EMPTY_OK: Record<string, string> = {
+  "src/docs/hits.ts": "checkHits(): a tracked list git can't give inside a checkout throws first; outside a checkout there is nothing tracked, and the doc map is checked against the folder",
+};
+
+/** Lines (1-based) where a checked result's failure becomes an empty answer: `r.ok ? r.out : []`, `if (!r.ok) return "";`. */
+export function defaultedChecked(source: string): number[] {
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")).replace(/^([ \t]*)\/\/.*$/gm, (l) => " ".repeat(l.length));
+  const empty = `(?:""|''|\`\`|\\[\\]|new (?:Set|Map)(?:<[^>]*>)?\\(\\))`;
+  const lineOf = (at: number) => text.slice(0, at).split("\n").length;
+  const out: number[] = [];
+  for (const m of text.matchAll(new RegExp(`\\b([\\w$]+)\\??\\.ok\\s*\\?\\s*\\1\\.out\\b[^:;?]*:\\s*${empty}`, "g"))) out.push(lineOf(m.index!));
+  for (const m of text.matchAll(new RegExp(`\\bif\\s*\\(\\s*!\\s*([\\w$]+)\\??\\.ok\\s*\\)\\s*(?:\\{\\s*)?return\\s+${empty}\\s*;`, "g"))) out.push(lineOf(m.index!));
+  for (const m of text.matchAll(new RegExp(`\\b([\\w$]+)\\??\\.ok\\s*===?\\s*false\\s*\\)\\s*(?:\\{\\s*)?return\\s+${empty}\\s*;`, "g"))) out.push(lineOf(m.index!));
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+/** Calls of a Shell's run() whose program is git, or a variable that could be: `shell.run("git", ...)`, `o.shell.run(cmd, ...)`. */
+export function shellRuns(source: string): { line: number; program: string }[] {
+  const text = code(source);
+  return [...text.matchAll(/\bshell\.run\(\s*([^,]+),/g)].map((m) => ({ line: text.slice(0, m.index!).split("\n").length, program: m[1]!.trim() }));
+}
+
+/** `<file>` -> the variables its Shell runs as programs, with why none is git. */
+const SHELL_PROGRAMS: Record<string, Record<string, string>> = {
+  "src/update/update.ts": { '"git"': "shellGit(): the one checked git through a Shell", cmd: "must(): git is sent to shellGit before this line" },
+  "src/forge/cli.ts": { bin: "the forge's CLI (gh, glab)" },
+  "src/release/tree.ts": { "posixShell()": "release.checks commands, through the POSIX shell" },
+  "src/setup/wizard.ts": { claude: "the agent CLI" },
+  "src/setup/doctor.ts": { 'process.platform === "win32" ? "where" : "which"': "which/where, to find a program", claude: "the agent CLI" },
+};
+
+/** Bare modules src may import: none of them starts git. A package that can start a process is added here only with its reason. */
+const PACKAGES: Record<string, string> = {
+  commander: "the CLI's argument parser",
+  "discord.js": "the Discord bot's client",
+  "@anthropic-ai/claude-agent-sdk": "starts the agent CLI (by its absolute path, test/fs/program-guard.test.ts), never git",
+};
+
+describe("every git process is timed and checked (#364, #375)", () => {
+  const imports = (f: string) => importsOf(f, read(f));
+
+  it("starts git processes only in src/git/process.ts, and only daemon-git.ts asks it to", () => {
+    // In the git layer, only process.ts takes node:child_process's process starters.
+    expect(GIT_LAYER.filter((f) => f !== PROCESS && imports(f).some((i) => i.from === CHILD && i.names.some(([n]) => STARTERS.includes(n) || n === "*")))).toEqual([]);
+    // Its process starters, by import: daemon-git.ts alone (tests aside), which hardens each run first.
+    const starters = ["gitProcess", "gitProcessOut", "*"];
+    expect(SRC.filter((f) => f !== "src/git/daemon-git.ts" && imports(f).some((i) => i.from === PROCESS && !i.reexport && i.names.some(([n]) => starters.includes(n))))).toEqual([]);
+    expect(SRC.filter((f) => imports(f).some((i) => i.from === PROCESS && i.reexport && i.names.some(([n]) => starters.includes(n))))).toEqual([]);
+    // daemon-git.ts imports no process starter of its own.
+    expect(imports("src/git/daemon-git.ts").filter((i) => i.from === CHILD && i.names.some(([n]) => STARTERS.includes(n) || n === "*"))).toEqual([]);
+  });
+
+  it("times every git process it starts and stops it with SIGKILL", () => {
+    const text = code(read(PROCESS));
+    // Two starts, each of git by its absolute path with the options through timed().
+    expect([...text.matchAll(/\b(?:spawnSync|execFileSync|execFile|spawn|exec|execSync|fork)\(/g)].length).toBe(2);
+    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options, group\)\)/g)].length).toBe(2);
+    expect(text).toMatch(/timeout: budgetOf\(options\.timeout\), killSignal: "SIGKILL"/);
+    // In its own process group when Orchid has no terminal (POSIX; ownGroup, decided once per start and
+    // used for both the start and the stop), and nothing it started outlives a stop: each start answers through settled().
+    expect([...text.matchAll(/const group = ownGroup\(\);/g)].length).toBe(2);
+    expect(text).toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);
+    expect(text).not.toMatch(/detached: (?!true \})/);
+    expect(text).toMatch(/return settled\(spawnSync\(gitProgram\(\), args, timed\(options, group\)\)[^;]*, startedAt, group\);/);
+    expect(text).toMatch(/return execFileSync\(gitProgram\(\), args, timed\(options, group\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\([^;]*, startedAt, group\);/);
+    // Both ways node stops a git count as a stop, and what the stop left is said in the failure.
+    expect(text).toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
+    expect(text).toMatch(/if \(!STOPPED\.has\([^)]*\)\)\) return r;\n\s*const left = stopLeftovers\(r\.pid, startedAt, group\);/);
+    expect(text).toMatch(/cause: `git took longer than \$\{inWords\(budget\)\} and was stopped\$\{left\}`/);
+    expect(text).toMatch(/cause: `git printed more than Orchid reads \(64 MB\) and was stopped\$\{left\}`/);
+    // The mode is the terminal test (/dev/tty opens), and a POSIX git in Orchid's group is never sent a group kill.
+    const tree = code(read("src/shell/process-tree.ts"));
+    expect(tree).toMatch(/if \(platform === "win32"\) return false;\n\s*return !\(terminalForTests \?\? terminalNow\(\)\);/);
+    expect(tree).toMatch(/terminalNow: \(\) => boolean = controllingTerminal\)/);
+    expect(tree).toMatch(/tryOpen\("\/dev\/tty"\)/);
+    expect(tree).toMatch(/if \(!group\) return SHARED_GROUP;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    // ...and says what it started may still be running, never "gone".
+    expect(tree).toMatch(/const SHARED_GROUP: Leftovers = \{ gone: false, note: "what it started may still be running[^"]*" \};/);
+    // taskkill walks no tree by parent id (/T): a reused id's children would go too.
+    expect(tree).not.toMatch(/"\/T"/);
+    // A budget of 0 or none is never passed on: node reads 0 as "wait forever".
+    expect(text).toMatch(/timeout > 0 \? timeout : budgets\.git/);
+  });
+
+  it("loads no package or binding that could start git behind the import graph's back", () => {
+    // A package name (the import graph also reads `from "..."` in prose and templates, which no package name matches).
+    const pkg = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:\/[a-z0-9-._~]+)*$/;
+    const bare = SRC.flatMap((f) => imports(f).filter((i) => !i.from.startsWith("src/") && pkg.test(i.from) && !(i.from in PACKAGES)).map((i) => `${f}: ${i.from}`));
+    expect(bare).toEqual([]);
+    const hidden = SRC.flatMap((f) =>
+      code(read(f))
+        .split("\n")
+        .map((l, i) => ({ l, i }))
+        .filter(({ l }) => /\bprocess\.(?:binding|_linkedBinding|dlopen)\b|\bModule\._load\b|\.prototype\.require\b|(?<![\w$.])require\s*\(/.test(l))
+        .map(({ l, i }) => `${f}:${i + 1}: ${l.trim()}`),
+    );
+    expect(hidden).toEqual([]);
+  });
+
+  it("runs git through a Shell only by shellGit, the checked form", () => {
+    const found = SRC.flatMap((f) =>
+      shellRuns(read(f))
+        .filter((r) => (/^["'`]git(?:\.exe)?["'`]$/.test(r.program) || !/^["'`]/.test(r.program)) && !(r.program in (SHELL_PROGRAMS[f] ?? {})))
+        .map((r) => `${f}:${r.line}: ${r.program}`),
+    );
+    expect(found).toEqual([]);
+    // The one literal git through a Shell is in shellGit itself.
+    const literal = SRC.flatMap((f) => shellRuns(read(f)).filter((r) => /^["'`]git/.test(r.program)).map(() => f));
+    expect(literal).toEqual(["src/update/update.ts"]);
+    expect(read("src/update/update.ts")).toMatch(/export function shellGit\([^)]*\): ShellGit \{\n\s*const r = shell\.run\("git", args, cwd, o\.env\);/);
+    // A listed variable still appears.
+    const stale = Object.entries(SHELL_PROGRAMS).flatMap(([f, vars]) => Object.keys(vars).filter((v) => !shellRuns(read(f)).some((r) => r.program === v)).map((v) => `${f}: ${v}`));
+    expect(stale).toEqual([]);
+  });
+
+  it("sends every spelling of git through the runner from the real Shell (#382 review)", async () => {
+    const { isGitProgram } = await import("../../src/update/update.js");
+    for (const g of ["git", "GIT", "git.exe", "Git.EXE", "/usr/bin/git", "C:\\Program Files\\Git\\cmd\\git.exe", "./git"]) expect(isGitProgram(g), g).toBe(true);
+    for (const other of ["npm", "gitk", "git-lfs", "/usr/bin/legit", "git.cmd", "github"]) expect(isGitProgram(other), other).toBe(false);
+    // The real Shell and its step runner decide by isGitProgram, never by comparing to "git".
+    const text = code(read("src/update/update.ts"));
+    expect(text.match(/if \(isGitProgram\(cmd\)\)/g)?.length).toBe(2);
+    expect(text).not.toMatch(/cmd\s*===?\s*["'`]git["'`]/);
+    // Mutation: the old exact comparison is caught.
+    expect(text.replace("if (isGitProgram(cmd))", 'if (cmd === "git")')).toMatch(/cmd\s*===?\s*["'`]git["'`]/);
+  });
+
+  it("turns no failed checked git result into an empty answer, except where listed with why", () => {
+    const found = SRC.filter((f) => !(f in CHECKED_EMPTY_OK)).flatMap((f) => defaultedChecked(read(f)).map((l) => `${f}:${l}`));
+    expect(found).toEqual([]);
+    expect(Object.keys(CHECKED_EMPTY_OK).filter((f) => !SRC.includes(f) || !defaultedChecked(read(f)).length)).toEqual([]);
+  });
+
+  it("knows each way a failed run becomes an empty answer (mutation)", () => {
+    const bad = [
+      `const out = r.ok ? r.out : [];`,
+      `return listed?.ok ? listed.out.split("\\n") : "";`,
+      `if (!r.ok) return [];`,
+      `if (!r.ok) {\n  return "";\n}`,
+      `if (date?.ok === false) return [];`,
+      `const tracked = files.ok ? files.out : new Set<string>();`,
+    ];
+    for (const b of bad) expect(defaultedChecked(b), b).not.toEqual([]);
+    for (const good of [`const head = r.ok ? r.out : undefined;`, `if (!r.ok) throw new Error(r.why);`, `return r.ok ? r.out : fail(r.why);`]) expect(defaultedChecked(good), good).toEqual([]);
+    // The old release read (#364): a failed describe was "no tag".
+    expect(swallowedGitErrors(`const r = gitProcess(["describe"], { cwd });\nif (r.status !== 0) return undefined;\nreturn r.stdout;`)).not.toEqual([]);
+    expect(shellRuns(`const r = shell.run("git", ["describe"], root);`)).toEqual([{ line: 1, program: '"git"' }]);
+    expect(shellRuns(`const r = o.shell.run(cmd, args, root);`)).toEqual([{ line: 1, program: "cmd" }]);
+    // A new process start in the git layer, or an untimed one in process.ts, is caught.
+    const untimed = read(PROCESS).replace("spawnSync(gitProgram(), args, timed(options, group))", "spawnSync(gitProgram(), args, options)");
+    expect(untimed).not.toBe(read(PROCESS));
+    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options, group\)\)/g)].length).toBe(1);
+    // A git always detached (no terminal test), a stop that forgets ENOBUFS, or a group kill of a git in Orchid's own group, is caught.
+    const always = code(read(PROCESS).replace("...(group ? { detached: true } : {})", "detached: true"));
+    expect(always).not.toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);
+    const onlyTimeout = code(read(PROCESS).replace('new Set(["ETIMEDOUT", "ENOBUFS"])', 'new Set(["ETIMEDOUT"])'));
+    expect(onlyTimeout).not.toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
+    const tree = read("src/shell/process-tree.ts");
+    const anyGroup = code(tree.replace("    if (!group) return SHARED_GROUP;\n", ""));
+    expect(anyGroup).not.toBe(code(tree));
+    expect(anyGroup).not.toMatch(/if \(!group\) return SHARED_GROUP;\n\s*try \{\n\s*process\.kill\(-pid, "SIGKILL"\)/);
+    // A git in Orchid's group reported as "gone" is caught.
+    const silent = code(tree.replace("    if (!group) return SHARED_GROUP;\n", "    if (!group) return GONE;\n"));
+    expect(silent).not.toBe(code(tree));
+    expect(silent).not.toMatch(/if \(!group\) return SHARED_GROUP;/);
+    expect(importsOf("src/git/worktrees.ts", `import { spawnSync } from "node:child_process";`).some((i) => i.from === CHILD)).toBe(true);
+    expect(importsOf("src/streams/x.ts", `import { gitProcess } from "../git/process.js";`)).toEqual([{ from: PROCESS, names: [["gitProcess", "gitProcess"]], reexport: false }]);
   });
 });

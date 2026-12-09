@@ -157,7 +157,9 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       const p = ctx.open();
       const dir = checkWorktreePath(p.paths.root, `review-${stream}`);
       const config = loadConfig(p.paths.root);
-      const around = reachLines(p.paths.root, config.docs, reviewedFiles(p.ledger, stream, p.paths.root), "review");
+      const files = reviewedFiles(p.ledger, stream, p.paths.root);
+      // A diff git can't list is said, not shown as one that reaches no doc area.
+      const around = files.ok ? reachLines(p.paths.root, config.docs, files.out, "review") : [`Orchid could not list the files this diff changes (${files.why}), so the doc areas it reaches are not shown. ${files.fix}`];
       deps.out(blindBrief(p.ledger, stream, config.hookCommand, existsSync(dir) ? dir : undefined, around));
     });
   review
