@@ -10,7 +10,7 @@ import { decidePermission } from "../../src/supervisor/permissions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath } from "../../src/daemon/rpc.js";
 import { socketRoots } from "../../src/daemon/socket-path.js";
-import { git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject, rootLedger } from "../helpers.js";
 
 const supported = { supported: true, missing: [] };
 
@@ -97,7 +97,7 @@ describe("agents' places under the sandbox", () => {
     expect(git(wt, "branch", "--show-current").trim()).toBe("orchid/s1");
     // Not a worktree of the main repository: nothing of it lives in the main .git.
     expect(git(root, "worktree", "list")).not.toContain(wt);
-    const place = ensureOrchestratorPlace(root, "main", "origin");
+    const place = ensureOrchestratorPlace(rootLedger(root), root, "main", "origin");
     expect(isMainPlace(place, root)).toBe(true);
     expect(isMainPlace(wt, root)).toBe(false);
   });

@@ -59,7 +59,7 @@ async function gitsOf(fn: () => unknown): Promise<string[]> {
 
 /**
  * The caches trust no stamp whose newest mtime is within two seconds of now (coarse-timestamp
- * filesystems, src/backup/stamp-cache.ts), and a test writes everything within that. The clock is
+ * filesystems, src/fs/stamp-cache.ts), and a test writes everything within that. The clock is
  * moved a minute ahead (Date only; it keeps running), so what a bound counts does not depend on how
  * fast the host runs: the files the test wrote are then old enough to trust.
  */
