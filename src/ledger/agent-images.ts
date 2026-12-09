@@ -40,8 +40,8 @@ export interface OwnerNote {
 }
 
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
-/** Folders that hold keys and tokens: a picture in one is never shown, whatever it is. */
-const CREDENTIAL_DIR = /^(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.password-store|\.azure|\.gcloud|secrets?|credentials?|private|keys?|tokens?|\.env.*)$/i;
+/** Folders that hold keys and tokens: a picture in one is never shown, whatever it is. `s`: a CR in a name is part of it (`.env\rx`, #317 class 5). */
+const CREDENTIAL_DIR = /^(\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.password-store|\.azure|\.gcloud|secrets?|credentials?|private|keys?|tokens?|\.env.*)$/is;
 const CREDENTIAL_NAME = /secret|credential|passw(or)?d|token|api[-_]?key|private[-_]?key/i;
 
 /** Whether a path inside a worktree looks like it holds secrets (a credential folder, or a file named for one). */

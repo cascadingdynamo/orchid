@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { mergeBase } from "../docs/docs.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /** What a branch changed since it left main: per file, the new-file line numbers it added or changed. */
 export interface FileChange {
@@ -36,7 +36,7 @@ export function branchChanges(cwd: string, base?: string): FileChange[] | undefi
   const b = mergeBase(cwd, base);
   if (!b) return undefined;
   const status = new Map<string, string>();
-  for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split(GIT_LINE)) {
+  for (const line of (git(cwd, "diff", "--name-status", "--no-renames", "--diff-filter=AM", b) ?? "").split(GIT_OUTPUT)) {
     const [s, f] = line.split("\t");
     if (s && f && CODE_FILE.test(f)) status.set(f, s);
   }

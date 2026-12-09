@@ -4,7 +4,7 @@ import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } fro
 import { localRunRefused } from "../jobs/exec.js";
 import { posixShell, shellArgs } from "../shell/posix.js";
 import type { Shell } from "../update/update.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
 /**
  * The release tree: a detached worktree in Orchid's scratch folder (src/git/scratch.ts, #239) at the commit being released, with the
@@ -69,7 +69,7 @@ export function inReleaseTree<T>(o: { shell: Shell; root: string; from: string; 
   const dir = path.join(parent, "wt");
   try {
     const added = o.shell.run("git", ["worktree", "add", "-q", "--detach", dir, o.from], o.root);
-    if (added.code !== 0) throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split(GIT_LINE)[0]}`);
+    if (added.code !== 0) throw new Error(`Could not make the release tree: ${(added.stderr || added.stdout).trim().split(GIT_OUTPUT)[0]}`);
     pinScratchWorktree(o.root, dir);
     return use(dir, o.write(dir));
   } finally {

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { eolOf, GIT_LINE, readText, rewriteText, splitLines, toLf, withEol } from "../../src/text/lines.js";
+import { eolOf, GIT_LINE, GIT_OUTPUT, readText, rewriteText, splitLines, toLf, withEol } from "../../src/text/lines.js";
 import { tempDir } from "../helpers.js";
 
 describe("line endings (#165)", () => {
@@ -24,8 +24,13 @@ describe("line endings (#165)", () => {
     expect(withEol("a\nb\n", "\r\n")).toBe("a\r\nb\r\n");
   });
 
-  it("splits git's text (config, .gitignore, command output) only where git does: LF, with a CR before it dropped", () => {
+  it("splits a file in git's format that people edit (.gitignore) where git does: LF, with a CR before it dropped", () => {
     expect("a\rb\nc\r\nd".split(GIT_LINE)).toEqual(["a\rb", "c", "d"]);
+  });
+
+  it("splits git's output at LF alone: a CR there is data, as in a folder git prints raw (#317, class 5)", () => {
+    expect("true\n/w/x\r\n".split(GIT_OUTPUT)).toEqual(["true", "/w/x\r", ""]);
+    expect("a\rb\nc\r\nd".split(GIT_OUTPUT)).toEqual(["a\rb", "c\r", "d"]);
   });
 
   it("rewrites a mixed-ending file without turning a lone CR inside a line into a break", () => {
@@ -55,7 +60,8 @@ describe("line endings (#165)", () => {
 
 /**
  * A line split written by hand: `.split` on a string or regex holding a line break, or on `EOL`.
- * Project text splits with LINE_BREAK; text git reads or writes splits with GIT_LINE, the way git does.
+ * Project text splits with LINE_BREAK; git's output splits with GIT_OUTPUT, and a file in git's format
+ * that people edit with GIT_LINE, the way git does.
  */
 const HAND_SPLIT = /\.split\(\s*(?:(["'`])(?:(?!\1)[^\\]|\\.)*?\\[nr](?:(?!\1)[^\\]|\\.)*?\1|\/(?:[^/\\\n]|\\.)*?\\[nr](?:[^/\\\n]|\\.)*?\/[a-z]*|(?:os\.)?EOL\b)/;
 
@@ -63,7 +69,7 @@ const HAND_SPLIT = /\.split\(\s*(?:(["'`])(?:(?!\1)[^\\]|\\.)*?\\[nr](?:(?!\1)[^
 const NAMED_SPLITS = new Set([path.join("src", "text", "lines.ts")]);
 
 /**
- * Guard: every line split in src goes through LINE_BREAK or GIT_LINE, so a CRLF checkout cannot
+ * Guard: every line split in src goes through LINE_BREAK, GIT_OUTPUT or GIT_LINE, so a CRLF checkout cannot
  * reach a parser that splits on "\n" alone and keeps a trailing "\r" on every line, and nothing that
  * mirrors git splits where git does not.
  */
@@ -71,11 +77,11 @@ describe("no hand-written line splits in src (#165)", () => {
   it("knows a hand-written split when it sees one", () => {
     for (const bad of [`t.split("\\n")`, `t.split('\\r\\n')`, "t.split(`\\n`)", `t.split(/\\r?\\n/)`, `t.split(/\\n/g)`, `t.split(/\\n\\s*\\n/)`, `t.split(/[\\r\\n]+/)`, `t.split(EOL)`, `t.split(os.EOL)`, `t.split( "\\n", 2)`])
       expect(HAND_SPLIT.test(bad), bad).toBe(true);
-    for (const ok of [`t.split(LINE_BREAK)`, `t.split(GIT_LINE)`, `t.split("\\0")`, `t.split(",")`, `t.split(/\\s+/)`, `t.split("/")`])
+    for (const ok of [`t.split(LINE_BREAK)`, `t.split(GIT_LINE)`, `t.split(GIT_OUTPUT)`, `t.split("\\0")`, `t.split(",")`, `t.split(/\\s+/)`, `t.split("/")`])
       expect(HAND_SPLIT.test(ok), ok).toBe(false);
   });
 
-  it("splits lines only with LINE_BREAK or GIT_LINE", () => {
+  it("splits lines only with LINE_BREAK, GIT_OUTPUT or GIT_LINE", () => {
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -172,10 +178,15 @@ function runsGitByParameter(src: string, value: string, at: number): boolean {
   return [...src.matchAll(new RegExp(`\\b${fn[1]}\\(([^)]*)\\)`, "g"))].some((call) => call[1]!.split(",")[index]?.trim().match(/^["']git["']$/));
 }
 
-/** Lines where text git wrote (its output, or a file at a path it named) is split with LINE_BREAK, which also breaks at a lone CR git keeps inside a line. */
-function gitTextSplits(src: string): number[] {
+/**
+ * Lines where text git wrote (its output, or a file at a path it named) is split with LINE_BREAK, which
+ * also breaks at a lone CR git keeps inside a line, or (`rule` GIT_LINE) with GIT_LINE, which drops a CR
+ * git printed as data.
+ */
+function gitTextSplits(src: string, rule: "LINE_BREAK" | "GIT_LINE" = "LINE_BREAK"): number[] {
   const out: number[] = [];
-  for (const m of src.matchAll(/\.split\(\s*LINE_BREAK\s*\)|\bsplitLines\(/g)) {
+  const split = rule === "LINE_BREAK" ? /\.split\(\s*LINE_BREAK\s*\)|\bsplitLines\(/g : /\.split\(\s*GIT_LINE\b/g;
+  for (const m of src.matchAll(split)) {
     const receiver = m[0].startsWith("splitLines") ? src.slice(m.index! + 11, src.indexOf(")", m.index!)) : receiverOf(src, m.index!);
     if (GIT_CALL.test(" " + receiver) || baseNames(receiver).some((n) => fromGit(src, n, m.index!))) out.push(src.slice(0, m.index!).split(GIT_LINE).length);
   }
@@ -193,7 +204,7 @@ const GIT_TEXT_AS_PROJECT_TEXT = new Map([[path.join("src", "maintenance", "diff
  * the line. A LINE_BREAK split of that text breaks where git does not, so a diff line holding a CR
  * turns into a fake `+++` header that hides the lines after it from the pattern gate.
  */
-describe("git's text splits with GIT_LINE", () => {
+describe("git's text splits only where git breaks it", () => {
   it("knows git output split with LINE_BREAK when it sees one", () => {
     const bad = [
       `const diff = git("diff", base);\nfor (const l of diff.split(LINE_BREAK)) {}`,
@@ -210,7 +221,7 @@ describe("git's text splits with GIT_LINE", () => {
     for (const s of bad) expect(gitTextSplits(s), s).not.toEqual([]);
     const ok = [
       `const text = readText(file);\ntext.split(LINE_BREAK);`,
-      `const diff = git("diff");\ndiff.split(GIT_LINE);`,
+      `const diff = git("diff");\ndiff.split(GIT_OUTPUT);`,
       `const body = planSections(text).get("files") ?? "";\nbody.split(LINE_BREAK);`,
       `try {\n  runNpm(["ci"]);\n} catch (err) {\n  const text = String((err as { stderr?: string }).stderr);\n  text.split(LINE_BREAK);\n}`,
       `function must(shell: Shell, cmd: string): string {\n  const r = shell.run(cmd, []);\n  return (r.stderr || r.stdout).split(LINE_BREAK)[0];\n}\nmust(shell, "npm");`,
@@ -218,7 +229,7 @@ describe("git's text splits with GIT_LINE", () => {
     for (const s of ok) expect(gitTextSplits(s), s).toEqual([]);
   });
 
-  it("splits git's output and files only with GIT_LINE", () => {
+  it("splits git's output and files only with GIT_OUTPUT or GIT_LINE", () => {
     const offenders: string[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -226,6 +237,46 @@ describe("git's text splits with GIT_LINE", () => {
         if (e.isDirectory()) walk(full);
         else if (e.name.endsWith(".ts") && !NAMED_SPLITS.has(full) && !GIT_TEXT_AS_PROJECT_TEXT.has(full))
           for (const line of gitTextSplits(readFileSync(full, "utf8"))) offenders.push(`${path.relative(".", full)}:${line}`);
+      }
+    };
+    walk("src");
+    expect(offenders).toEqual([]);
+  });
+});
+
+/**
+ * The only files that may use GIT_LINE, with what they read: files in git's format that people edit,
+ * which may be saved with CRLF. Git's own output splits with GIT_OUTPUT (a CR there is data).
+ */
+const GIT_LINE_FILES = new Map([
+  [path.join("src", "init.ts"), "ignoresOrchid(): a project's .gitignore"],
+  [path.join("src", "git", "admin.ts"), "a place's .git/info/exclude"],
+]);
+
+/**
+ * Guard by class (#317, class 5): GIT_LINE drops a CR before LF, as git does reading .gitignore. Used
+ * on git's output it drops a CR git printed as data, so a folder "x\r" reads as "x" (PR #283's
+ * rev-parse --show-toplevel). GIT_LINE stands only in the files listed above, and even there never
+ * splits git's output.
+ */
+describe("GIT_LINE only for files in git's format that people edit", () => {
+  it("knows git output split with GIT_LINE when it sees one", () => {
+    expect(gitTextSplits(`const r = spawnSync("git", ["rev-parse", "--show-toplevel"], {});\nconst [bare, top] = (r.stdout ?? "").split(GIT_LINE);`, "GIT_LINE")).not.toEqual([]);
+    expect(gitTextSplits(`const text = readFileSync(exclude, "utf8");\ntext.split(GIT_LINE);`, "GIT_LINE")).toEqual([]);
+  });
+
+  it("uses GIT_LINE only in the listed files, and never on git's output", () => {
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (e.name.endsWith(".ts") && !NAMED_SPLITS.has(full)) {
+          const src = readFileSync(full, "utf8");
+          if (!/\bGIT_LINE\b/.test(src)) continue;
+          if (!GIT_LINE_FILES.has(full)) offenders.push(`${path.relative(".", full)}: uses GIT_LINE`);
+          for (const line of gitTextSplits(src, "GIT_LINE")) offenders.push(`${path.relative(".", full)}:${line}: splits git's output with GIT_LINE`);
+        }
       }
     };
     walk("src");

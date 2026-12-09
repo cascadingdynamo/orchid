@@ -12,7 +12,7 @@ import type { ReleaseConfig } from "./config.js";
 import { settleProposal } from "./propose.js";
 import type { ReleasePublisher } from "./publisher.js";
 import { inReleaseTree } from "./tree.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
 /**
  * Releases where main is protected (issue #55, ADR #47): the version commit cannot be pushed to
@@ -89,7 +89,7 @@ function run(shell: Shell, cwd: string, args: string[]): { ok: boolean; out: str
 
 function must(shell: Shell, cwd: string, args: string[]): string {
   const r = run(shell, cwd, args);
-  if (!r.ok) throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_LINE)[0]}`);
+  if (!r.ok) throw new Error(`git ${args.join(" ")} failed: ${r.err.split(GIT_OUTPUT)[0]}`);
   return r.out;
 }
 
@@ -156,7 +156,7 @@ export async function openReleasePr(o: OpenReleasePr): Promise<PullRequestInfo &
       headSha = tip;
     } else if (!tip) {
       const pushed = run(shell, root, ["push", "-q", config.remote, `${built}:refs/heads/${branch}`]);
-      if (!pushed.ok) throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_LINE).at(-1)}`);
+      if (!pushed.ok) throw new Error(`Could not push ${branch} to ${config.remote}: ${pushed.err.split(GIT_OUTPUT).at(-1)}`);
     }
     const body = withViaOrchid([`Release ${plan.tag}. Orchid merges this once the required checks are green, then tags the release commit on ${base} and publishes the release.`, (plan.changelogSection ?? plan.notes).trim()].join("\n\n"), { orchid: !!o.viaOrchid });
     pr = await pulls.create({ head: branch, base, title: `release: ${plan.tag}`, body });
@@ -197,7 +197,7 @@ function releaseDifference(o: OpenReleasePr, branch: string, built: string, cand
   if (!listed.ok) return UNREAD;
   const parents = run(shell, root, ["rev-parse", `${candidate}^@`]);
   if (!parents.ok) return UNREAD;
-  const list = parents.out.split(GIT_LINE).filter(Boolean);
+  const list = parents.out.split(GIT_OUTPUT).filter(Boolean);
   if (list.length !== 1) return `is a commit with ${list.length} parents; the release commit Orchid makes has one, ${base} at ${short(from)}`;
   const parent = list[0]!;
   if (parent !== from) {
@@ -313,7 +313,7 @@ async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<strin
   if (existing && existing !== target) throw new Error(`The tag ${p.tag} already exists at ${existing.slice(0, 7)}, not at the release commit ${target.slice(0, 7)}.`);
   if (!existing) must(shell, root, ["tag", "-a", p.tag, "-m", `Release ${p.tag}`, target]);
   const pushed = run(shell, root, ["push", "-q", remote, `refs/tags/${p.tag}`]);
-  if (!pushed.ok) throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_LINE).at(-1)}).`);
+  if (!pushed.ok) throw new Error(`${p.tag} is tagged at ${target.slice(0, 7)} here, but pushing the tag failed (${pushed.err.split(GIT_OUTPUT).at(-1)}).`);
   let url: string | undefined;
   let note = "";
   if (config.release.publish && env.publisher) {

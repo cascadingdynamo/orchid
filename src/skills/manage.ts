@@ -7,7 +7,7 @@ import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest, type ArchiveRequest } from "../archive/archive.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { readSkill, type Skill, type SkillsReport } from "./skills.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Skill management (Marc, 2026-12-05: skills, without "skill creep"). Self-written skills are
@@ -189,7 +189,7 @@ export interface Residue {
 
 function tracked(root: string): string[] {
   try {
-    return execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
+    return execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split(GIT_OUTPUT).filter(Boolean);
   } catch {
     return [];
   }

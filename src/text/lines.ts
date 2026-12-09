@@ -12,12 +12,21 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 export const LINE_BREAK = /\r\n|\r|\n/;
 
 /**
- * A line break as git reads one: LF, with a CR right before it dropped. Git splits its config,
- * `.gitignore` and its own output this way, and a lone CR stays inside the line. Text Orchid reads
- * to mirror what git does must split with this, or Orchid and git see different lines (a lone CR
- * that Orchid takes for a break hides a key from Orchid that git still runs).
+ * A line break in a file in git's format that people edit (`.gitignore`, `.git/info/exclude`): LF,
+ * with a CR right before it dropped, as git drops it when it reads those files, while a lone CR stays
+ * inside the line. Such a file may have been saved with CRLF. Only for those files: git's own output
+ * splits with GIT_OUTPUT, and a guard (test/text/lines.test.ts) keeps this to the files listed there.
  */
 export const GIT_LINE = /\r?\n/;
+
+/**
+ * A line break in what git prints (its stdout and stderr, and files git writes for itself such as
+ * FETCH_HEAD): exactly LF. Git ends its lines with LF on every OS, and prints some paths and values
+ * raw (`rev-parse --show-toplevel`, `config --get-all`, `remote get-url`), so a CR there is data: a
+ * folder named "x\r" must not read as "x" (#317, class 5). Where git offers `-z`/`--null` for paths
+ * or values, split at NUL instead, which also keeps an LF inside a path.
+ */
+export const GIT_OUTPUT = "\n";
 
 export type Eol = "\r\n" | "\n" | "\r";
 

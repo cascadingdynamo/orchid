@@ -25,6 +25,13 @@ describe("what git in a place would run (restricted mode)", () => {
     expect(gitRunsPrograms(withConfig("[core]\n\tpager = \\\n/x\n"))).toContain("core.pager");
   });
 
+  it("finds a key whose subsection holds a CR: git lists it as written (#317, class 5)", () => {
+    expect(gitRunsPrograms(withConfig('[includeIf "gitdir:/a\rb/"]\n\tpath = /x\n'))).toContain("includeif.gitdir:/a\rb/.path");
+    expect(gitRunsPrograms(withConfig('[credential "h\rx"]\n\thelper = /x\n'))).toContain("credential.h\rx.helper");
+    expect(gitRunsPrograms(withConfig('[filter "a\rb"]\n\tclean = /x\n'))).toContain("filter.a\rb.clean");
+    expect(gitRunsPrograms(withConfig('[alias]\n\tx = !true\n'))).toContain("alias.x");
+  });
+
   it("names an include, never follows it", () => {
     expect(gitRunsPrograms(withConfig("[include]\n\tpath = /nonexistent/x\n"))).toContain("include.path");
   });

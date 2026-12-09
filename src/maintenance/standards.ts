@@ -8,7 +8,7 @@ import { ownsPath } from "../streams/next.js";
 import { checkVersioning } from "../release/release.js";
 import { realShell } from "../update/update.js";
 import { blockingDocFindings, checkReferences } from "../docs/docs.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
 /**
  * Common standard checks, as presets any project can turn on (`standards` in the config):
@@ -63,7 +63,7 @@ export function docsCheck(root: string, config: Pick<OrchidConfig, "docs">): Sta
 /** Every registry entry needs its kit's tests: `tests` with {name} replaced by the file's base name. */
 export function contractKits(root: string, contracts: OrchidConfig["contracts"]): StandardFinding[] {
   const out: StandardFinding[] = [];
-  const files = git(root, "ls-files").split(GIT_LINE).filter(Boolean);
+  const files = git(root, "ls-files").split(GIT_OUTPUT).filter(Boolean);
   for (const c of contracts) {
     for (const f of files.filter((x) => ownsPath([c.registry], x) && !/\.(test|spec)\./.test(x))) {
       const name = path.basename(f).replace(/\.[^.]+$/, "");

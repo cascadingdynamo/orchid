@@ -41,6 +41,11 @@ describe("shell authority: the same refusals for both roles", () => {
     ["git -c diff.foo.textconv=x diff", /run a program/],
     ["git -c filter.x.clean=y add .", /run a program/],
     ["git -c credential.helper=x push", /run a program/],
+    // A CR in a subsection is data to git: the key still names a program (#317, class 5).
+    ["git -c 'credential.h\rx.helper=x' push", /run a program/],
+    ["git -c 'gpg.a\rb.program=x' commit -S", /run a program/],
+    ["git -c 'submodule.a\rb.update=!x' status", /run a program/],
+    ["git config 'credential.h\rx.helper' x", /sets a program/],
     ["git -c sequence.editor=x rebase -i HEAD~2", /run a program/],
     ["git -c gpg.program=x commit -S", /run a program/],
     ["git --config-env=alias.z=FOO z", /run a program/],

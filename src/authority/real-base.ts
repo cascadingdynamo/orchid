@@ -3,7 +3,7 @@ import type { PullRequests } from "../forge/pulls.js";
 import { execGit } from "../git/daemon-git.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
 /**
  * Where main really is (#89): the forge says, never git. Agents could fast-forward the main
@@ -83,7 +83,7 @@ const refCommit = (root: string, ref: string) => git(root, ["rev-parse", "--veri
 
 /** One line per commit in `from..to`, newest first, at most `max`. */
 function commitsBetween(root: string, from: string, to: string, max = 5): string[] {
-  const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_LINE).filter(Boolean);
+  const lines = (git(root, ["log", "--no-decorate", `--max-count=${max + 1}`, "--format=%h %s", `${from}..${to}`]) ?? "").split(GIT_OUTPUT).filter(Boolean);
   return lines.length > max ? [...lines.slice(0, max), "..."] : lines;
 }
 

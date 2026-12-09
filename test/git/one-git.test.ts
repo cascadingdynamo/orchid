@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 
 import path from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
@@ -233,6 +233,24 @@ describe("one hardened way into an agent's repository (#317)", () => {
     git(root, "remote", "add", "split", path.join(tempDir(), "x.git"));
     git(root, "remote", "set-url", "--push", "split", clone);
     expect(() => execGit(["-C", root, "push", "-q", "split", "HEAD:refs/heads/x"], { cwd: root, stdio: "pipe" })).toThrow(/only through agentRepoGit/);
+  });
+
+  // Windows allows no CR in a file name.
+  it.skipIf(process.platform === "win32")("reads a remote's URL with a CR kept: a repository \"r\\r\" in an area beside a link \"r\" out of it is still refused (#317, class 5)", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s4", "orchid/s4", "HEAD");
+    const place = path.join(worktreesRoot(root), "s4");
+    const repo = path.join(place, "r\r");
+    git(tempDir(), "init", "-q", "--bare", repo);
+    // Read with the CR dropped, the URL would name this link, which leads outside every area.
+    symlinkSync(tempRepo(), path.join(place, "r"));
+    git(root, "remote", "add", "cr", repo);
+    for (const args of [
+      ["-C", root, "push", "-q", "cr", "HEAD:refs/heads/x"],
+      ["-C", root, "-c", `remote.zz.url=${repo}`, "push", "-q", "zz", "HEAD:refs/heads/x"],
+    ]) {
+      expect(() => execGit(args, { cwd: root, stdio: "pipe" }), JSON.stringify(args)).toThrow(/only through agentRepoGit/);
+    }
   });
 
   it("runs git submodule nowhere", () => {

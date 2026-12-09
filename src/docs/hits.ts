@@ -4,7 +4,7 @@ import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import type { DocFinding } from "./docs.js";
 import type { DocArea, DocsConfig, DocHit } from "./docs-config.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * What a change in an area reaches, and what it doesn't (#100). An area of docs/doc-map.json (or
@@ -94,7 +94,7 @@ export function checkHits(root: string, config: DocsConfig, names?: Set<string>)
   const known = names ?? new Set(mapped.flatMap((m) => cleanArea(m.area)?.name ?? []));
   let tracked: string[] = [];
   try {
-    tracked = execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split(GIT_LINE).filter(Boolean);
+    tracked = execGit(["-C", root, "ls-files"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).split(GIT_OUTPUT).filter(Boolean);
   } catch {
     tracked = [];
   }

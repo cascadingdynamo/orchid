@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
-import { GIT_LINE, LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -274,7 +274,7 @@ export function changedSinceBase(cwd: string, base = "main"): string[] | undefin
   if (!mergeBase) return undefined;
   try {
     const out = git("diff", "--name-only", mergeBase, "HEAD");
-    return out ? out.split(GIT_LINE) : [];
+    return out ? out.split(GIT_OUTPUT) : [];
   } catch {
     return undefined;
   }

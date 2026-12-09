@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentRepoGit, execGit, placedCwd, spawnGit } from "../../src/git/daemon-git.js";
@@ -282,6 +282,18 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     // A work tree named outside the area is all that counts.
     expect(() => execGit(["--git-dir", path.join(root, ".git"), "--work-tree", root, "status"], { cwd: place, encoding: "utf8" })).not.toThrow();
     expect(hits()).toEqual([]);
+  });
+
+  // Windows allows no CR in a file name.
+  it.skipIf(process.platform === "win32")("reads git's printed work tree with a CR kept: a folder \"x\\r\" beside a link \"x\" out of the area is still the place (#317, class 5)", () => {
+    const root = tempRepo();
+    addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
+    const place = path.join(worktreesRoot(root), "s1");
+    const dir = path.join(place, "x\r");
+    mkdirSync(dir);
+    // Read with the CR dropped, git's `--show-toplevel` would name this link, which leads outside every area.
+    symlinkSync(tempDir(), path.join(place, "x"));
+    expect(() => execGit(["--git-dir", path.join(root, ".git"), "gc", "-q"], { cwd: dir, encoding: "utf8" })).toThrow(/Orchid runs no git gc in an agent's place/);
   });
 
   it("refuses git that names no folder to run in, or not by its full path", () => {

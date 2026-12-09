@@ -1,6 +1,5 @@
 import path from "node:path";
 import { agentRepoGit, globalConfigValues } from "./daemon-git.js";
-import { GIT_LINE } from "../text/lines.js";
 
 /**
  * Git Orchid runs to read what an agent's git command would do (#240): the landing check
@@ -118,10 +117,15 @@ export function agentGitWords(w: AgentGitWhere): string[] {
  * undefined when git fails or where is not known.
  */
 export function agentGitOut(w: AgentGitWhere, args: string[]): string | undefined {
+  return agentGitRaw(w, args)?.trim();
+}
+
+/** agentGitOut's output as git printed it, nothing trimmed. */
+function agentGitRaw(w: AgentGitWhere, args: string[]): string | undefined {
   if (w.unknown || w.dir === undefined) return undefined;
   try {
     // The repository may be one the agent made: through the one hardened entry (#317).
-    return agentRepoGit([...w.args, ...args], { cwd: w.dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return agentRepoGit([...w.args, ...args], { cwd: w.dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return undefined;
   }
@@ -140,16 +144,26 @@ function gitDirOf(w: AgentGitWhere): string | undefined {
  * repository's, else the owner's global config's. Orchid's git reads each as data: the repository's
  * through the hardened entry, which reads no global config (#317), so the global value is read on
  * its own (globalConfigValues), with the files it includes and the `includeIf` conditions that
- * match in the command's git folder. `all`: every value, the global ones first.
+ * match in the command's git folder.
  */
-export function agentConfig(w: AgentGitWhere, key: string, all = false): string | undefined {
+export function agentConfig(w: AgentGitWhere, key: string): string | undefined {
+  return agentConfigValues(w, key, false).at(-1);
+}
+
+/**
+ * Every value of a config key the command's git would read, the global ones first, then the
+ * repository's, then each `-c` (agentConfig's sources). Read with --null, so a value is kept as git
+ * holds it: a CR or LF in it is data, never a break or trimmed (#317, class 5). `all` false: only
+ * the value agentConfig reads, when there is one.
+ */
+export function agentConfigValues(w: AgentGitWhere, key: string, all = true): string[] {
   const k = configKey(key);
   const set = w.config.filter(([ck]) => ck === k).map(([, v]) => v);
-  if (!all && set.length) return set.at(-1);
-  if (w.unknown || w.dir === undefined) return undefined;
-  const stored = agentGitOut(w, ["config", all ? "--get-all" : "--get", key]);
+  if (!all && set.length) return [set.at(-1)!];
+  if (w.unknown || w.dir === undefined) return [];
+  const raw = agentGitRaw(w, ["config", "--null", all ? "--get-all" : "--get", key]);
+  const stored = raw ? raw.split("\0").slice(0, -1) : [];
   const global = globalConfigValues(key, gitDirOf(w));
-  if (!all) return stored ?? global.at(-1);
-  const values = [...global, ...(stored ? stored.split(GIT_LINE) : []), ...set];
-  return values.length ? values.join("\n") : stored;
+  if (!all) return [stored.at(-1) ?? global.at(-1)].filter((v) => v !== undefined);
+  return [...global, ...stored, ...set];
 }

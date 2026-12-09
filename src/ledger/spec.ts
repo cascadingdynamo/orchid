@@ -9,7 +9,7 @@ import type { OrchidConfig } from "../config.js";
 import { ownsPath } from "../streams/next.js";
 import type { Ledger, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
-import { GIT_LINE, LINE_BREAK, readText } from "../text/lines.js";
+import { GIT_OUTPUT, LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Feature intake (Marc, 2026-12-05). People ask for features; the work should still be a
@@ -158,7 +158,7 @@ export function changedTests(cwd: string, base?: string): string[] | undefined {
   }
   if (!mergeBase) return undefined;
   return git("diff", "--name-only", "--diff-filter=AM", mergeBase)
-    .split(GIT_LINE)
+    .split(GIT_OUTPUT)
     .filter((f) => f && TEST_FILE.test(f) && existsSync(path.join(cwd, f)));
 }
 

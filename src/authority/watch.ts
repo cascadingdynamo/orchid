@@ -8,7 +8,7 @@ import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applie
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
-import { GIT_LINE, readText } from "../text/lines.js";
+import { GIT_OUTPUT, readText } from "../text/lines.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -152,7 +152,7 @@ export class OwnerWatch {
         // An unreadable config in the tree: keep the old baseline.
       }
     }
-    const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split(GIT_LINE).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
+    const names = (this.git(["ls-tree", "--name-only", head, ".claude/"]) ?? "").split(GIT_OUTPUT).map((n) => path.posix.basename(n)).filter((n) => /^settings[^/]*\.json$/.test(n));
     for (const n of names) {
       const text = this.git(["show", `${head}:.claude/${n}`]);
       if (text !== undefined) base.claude.set(n, text);
