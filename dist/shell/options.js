@@ -1,10 +1,12 @@
 import path from "node:path";
-import { globUnescape, LIT, mayExpand, mayStartWith, unmarked } from "./glob.js";
+import { globEscape, globUnescape, LIT, mayExpand, mayStartWith, unmarked } from "./glob.js";
 /** A word's text as the program gets it when bash leaves it as written. */
 export const optionText = (w) => (typeof w === "string" ? w : w.text);
 const item = (w) => (typeof w === "string" ? { text: w, source: w } : w);
 /** Letters only, nothing bash rewrites: the option reader's own words (an old-style bundle's options). */
 const plainItem = (text) => ({ text, source: text });
+/** A word as written with nothing in it for bash to rewrite (each such letter escaped): for a reader handed words already expanded. */
+export const literalWord = (text) => ({ text, source: globEscape(text) });
 const ZIP_FLAGS = [
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "c", "d", "db", "dc", "dd", "dg", "du", "dv", "D", "DF", "e", "F", "FF", "FI", "FS", "f",
     "fd", "fz", "g", "h", "H", "?", "h2", "j", "J", "k", "l", "ll", "la", "li", "L", "m", "mm", "MM", "nw", "o", "p", "q", "r", "R", "RE", "sp", "sv",
@@ -108,6 +110,7 @@ const GNU_TAR = {
     abbreviate: true,
     oldStyle: true,
     follows: ["-h", "--dereference"],
+    settings: { links: { by: { "-h": "follow", "--dereference": "follow" }, none: "store" } },
     namesFrom: ["-T", "--files-from"],
     allowed: GNU_TAR_ALLOWED,
 };
@@ -133,6 +136,8 @@ const BSDTAR = {
     oldStyle: true,
     wLong: true,
     follows: ["-L", "-h", "--dereference"],
+    // -H follows only the links named on the command line.
+    settings: { links: { by: { "-L": "follow", "-h": "follow", "--dereference": "follow", "-H": "named" }, none: "store" } },
     namesFrom: ["-T", "-I", "--files-from"],
     readsArchives: true,
     // libarchive's bsdtar stops at the first operand (`bsdtar -cf o.tar src -X @a.md` reads `@a.md`).
@@ -185,6 +190,13 @@ const CP = {
     abbreviate: true,
     positions: "both",
     follows: ["-L", "--dereference", "-r"],
+    // "default": a link named is followed, unless it copies folders (-R: GNU and BSD copy links in them as links).
+    settings: {
+        links: {
+            by: { "-L": "follow", "--dereference": "follow", "-H": "named", "-P": "never", "--no-dereference": "never", "-d": "never", "-a": "never", "--archive": "never" },
+            none: "default",
+        },
+    },
     // Not: --copy-contents (reads devices and pipes as files), -Z/--context.
     allowed: [
         "-a", "-b", "-d", "-f", "-H", "-i", "-l", "-L", "-n", "-P", "-p", "-R", "-r", "-s", "-S", "-t", "-T", "-u", "-v", "-x",
@@ -214,6 +226,8 @@ const LN = {
     long: ["--directory", "--force", "--interactive", "--logical", "--no-dereference", "--no-target-directory", "--physical", "--relative", "--symbolic", "--verbose", "--help", "--version"],
     abbreviate: true,
     positions: "both",
+    // A hard link to a symbolic link: the link itself (-P, GNU's and BSD's default) or the file it leads to (-L).
+    settings: { links: { by: { "-L": "follow", "--logical": "follow", "-P": "physical", "--physical": "physical" }, none: "physical" } },
 };
 const INSTALL = {
     valued: ["g", "m", "o", "S", "t"],
@@ -287,6 +301,10 @@ const RSYNC = {
     abbreviate: true,
     positions: "both",
     namesFrom: ["--files-from"],
+    // --no-copy-links is no option rsync takes (it stops), so -L can't be turned off.
+    settings: {
+        links: { by: { "-L": "follow", "--copy-links": "follow", "-l": "keep", "--links": "keep", "-a": "keep", "--archive": "keep", "--no-links": "skip" }, none: "skip", over: "follow" },
+    },
     allowed: [
         ..."vqarlLkKHpEXAogDtUNOJSnWxzucbdRihPmys80I".split("").map((c) => `-${c}`), "-f", "-T", "-B", "-@",
         ...RSYNC_FLAGS, ...RSYNC_FLAGS.map((f) => `--no-${f.slice(2)}`),
@@ -581,6 +599,109 @@ function readBy(table, rawArgs, stop) {
         operandWords.push(word);
     }
     return { options, operands: operandWords.map((w) => w.text), operandWords };
+}
+/**
+ * find's -H, -L and -P (round 21): it has no option table (its operands and expression are read by
+ * readonly.ts and writes.ts), so its leading options are read here. The last wins; a bundle (`-LP`,
+ * which bfs takes) is its letters in order. -H follows only the links named.
+ */
+const FIND_LINKS = { by: { "-L": "follow", "-H": "named", "-P": "physical" }, none: "physical" };
+/** find's leading words that take a value (-D debug, bfs's -S strategy, -j threads attached), and those that take none. */
+const FIND_VALUED = new Set(["-D", "-S"]);
+const FIND_FLAGS = /^-(O\d*|j\d+|E|X|s|x|d)$/;
+/** The values find's links setting may have (findSettings), or every one where Orchid can't tell. */
+function findSetting(args) {
+    const all = new Set([...Object.values(FIND_LINKS.by), FIND_LINKS.none]);
+    const items = args.map(item);
+    let value = FIND_LINKS.none;
+    let i = 0;
+    for (; i < items.length; i++) {
+        const w = items[i];
+        if (mayExpand(w.source))
+            return all;
+        if (/^-[HLP]+$/.test(w.text))
+            value = FIND_LINKS.by[`-${w.text.at(-1)}`];
+        else if (FIND_VALUED.has(w.text))
+            i++;
+        else if (!FIND_FLAGS.test(w.text))
+            break;
+    }
+    // bfs reads -H, -L and -P in the expression too (`find d -L`): one there may be an option or a value, so Orchid can't tell.
+    if (items.slice(i).some((w) => mayExpand(w.source) || /^-[HLP]+$/.test(w.text)))
+        return all;
+    return new Set([value]);
+}
+/**
+ * The values a setting of a program's options (OptionTable.settings, round 21) may have, by every
+ * reading of its words: one when Orchid is sure, more when the readings differ or it can't tell (a word
+ * bash may rewrite into an option, an option not placed for sure, an abbreviation that may be several,
+ * a word Orchid made, from xargs' input, which may be any option). Undefined when the program declares
+ * no such setting. THE one reading of options that conflict: no reader asks whether one of them is there.
+ */
+export function settingValues(program, args, name) {
+    const words = args;
+    const made = words.some((w) => typeof w !== "string" && w.made === true);
+    if (programName(program) === "find" && name === "links") {
+        if (!made)
+            return findSetting(words);
+        return new Set([...Object.values(FIND_LINKS.by), FIND_LINKS.none]);
+    }
+    const all = readings(program, words);
+    const tables = all.filter((read) => read.table.settings?.[name] !== undefined);
+    if (!tables.length)
+        return undefined;
+    const out = new Set();
+    for (const read of all) {
+        const setting = read.table.settings?.[name];
+        if (setting === undefined)
+            continue;
+        const every = [...Object.values(setting.by), setting.none];
+        if (made) {
+            every.forEach((v) => out.add(v));
+            continue;
+        }
+        let value = setting.none;
+        let over = false;
+        for (const o of read.options) {
+            const names = o.could.filter((c) => Object.hasOwn(setting.by, c));
+            if (o.expands || (names.length && (!o.sure || o.negated || names.length !== o.could.length || new Set(names.map((c) => setting.by[c])).size > 1))) {
+                value = "";
+                break;
+            }
+            if (!names.length)
+                continue;
+            value = setting.by[names[0]];
+            if (value === setting.over)
+                over = true;
+        }
+        if (value === "")
+            every.forEach((v) => out.add(v));
+        else
+            out.add(over ? setting.over : value);
+    }
+    return out;
+}
+/** Every setting declared (round 21), by program and name: for the guard that runs each on disk and the one that keeps readers off its options. */
+export function declaredSettings() {
+    const out = [{ program: "find", name: "links", setting: FIND_LINKS }];
+    for (const [program, table] of Object.entries(TABLES))
+        for (const [name, setting] of Object.entries(table.settings ?? {}))
+            out.push({ program, name, setting });
+    return out.filter((d, i) => out.findIndex((o) => o.program === d.program && o.setting === d.setting) === i);
+}
+/** Whether a setting is surely `value` (settingValues): one reading, one answer. */
+export function surelySet(program, args, name, value) {
+    const values = settingValues(program, args, name);
+    if (values === undefined)
+        throw new Error(`${program} declares no ${name} setting`);
+    return values.size === 1 && values.has(value);
+}
+/** Whether a setting may be `value` (settingValues): a maybe counts. */
+export function maySet(program, args, name, value) {
+    const values = settingValues(program, args, name);
+    if (values === undefined)
+        throw new Error(`${program} declares no ${name} setting`);
+    return values.has(value);
 }
 /** Whether any of `names` (`-h`, `--dereference`) may be given: a maybe counts (for an option that turns something dangerous on), a word bash may rewrite into any option too. */
 export function mayHave(program, args, names) {

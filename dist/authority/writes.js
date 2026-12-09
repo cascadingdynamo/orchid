@@ -1,7 +1,7 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
-import { mayHave, readings, surelyHas } from "../shell/options.js";
+import { mayHave, readings, settingValues, surelyHas } from "../shell/options.js";
 import { sedOnlyPrints } from "../supervisor/readonly.js";
 /** An option's value as a word: its text and its glob source (src/shell/options.ts). */
 const valueArg = (o) => ({ text: o.value ?? "", source: o.valueSource ?? o.value ?? "" });
@@ -476,15 +476,17 @@ function lnMarks(args, out) {
     const symbolic = surelyHas("ln", args, ["-s", "--symbolic"]);
     const hard = !mayHave("ln", args, ["-s", "--symbolic"]);
     const relative = surelyHas("ln", args, ["-r", "--relative"]);
-    // A hard link follows a symbolic link it is given only with -L (GNU's and BSD's default is -P: the link itself).
-    const follows = surelyHas("ln", args, ["-L", "--logical"]);
-    const known = (symbolic || (hard && (follows || !mayHave("ln", args, ["-L", "--logical"])))) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
+    // A hard link follows a symbolic link it is given only with -L (GNU's and BSD's default is -P: the link
+    // itself), the last of -L and -P winning (`ln -LP`: the link): the table's to say (options.ts settings).
+    const links = settingValues("ln", args, "links");
+    const follows = links.size === 1 && links.has("follow");
+    const known = (symbolic || (hard && links.size === 1)) && (relative || !mayHave("ln", args, ["-r", "--relative"]));
     const from = symbolic ? (relative ? "cwd" : "link") : follows ? "cwd" : "relocate";
     const sources = [...new Set(out.flatMap((w) => (w.lands ? [w.lands.source] : [])))];
     return out.map((w) => {
         const source = w.lands?.source ?? (sources.length === 1 ? sources[0] : undefined);
         const placed = known && source !== undefined && !source.made && !mayExpand(source.source);
-        const relocates = !symbolic && !follows ? { relocates: true } : {};
+        const relocates = !symbolic && links.has("physical") ? { relocates: true } : {};
         return { ...w, link: { how: "link", ...relocates, ...(placed ? { target: { source, from } } : {}) } };
     });
 }

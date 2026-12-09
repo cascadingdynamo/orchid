@@ -28,7 +28,7 @@
  * does and allows only commands that print (sedOnlyPrints).
  */
 import { globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
-import { optionText } from "../shell/options.js";
+import { literalWord, maySet, optionText } from "../shell/options.js";
 import { programWrites } from "../authority/writes.js";
 const anyArgs = () => undefined;
 const arg = (w) => (typeof w === "string" ? { text: w, source: w } : w);
@@ -647,7 +647,8 @@ const GREP_FOLLOWS = followsWith({ short: "RS", long: ["--dereference-recursive"
 const RG_FOLLOWS = followsWith({ short: "L", long: ["--follow"] });
 /** ls -L and du -L: -H and --dereference-command-line follow only the links named, which are judged where they lead. */
 const LS_FOLLOWS = { short: "L", long: ["--dereference"] };
-const findFollows = (args) => args.includes("-L") || args.includes("-follow");
+/** find -L (the last of -H, -L and -P: options.ts settingValues) or -follow. Its words as read here, letter for letter, as before. */
+const findFollows = (args) => maySet("find", args.map(literalWord), "links", "follow") || args.includes("-follow");
 /**
  * jq reads files its program names, not only its operands (#226): `import "x" as $m` and
  * `include "x"` load a module from the library path (-L, and ~/.jq by default), so `-L ~` with
