@@ -205,3 +205,53 @@ export function pickChoices(q, values, stamp) {
         return { problem: `#${q.id} takes one choice.` };
     return { answer: [...new Set(nums.map((n) => q.options[n - 1]))].join(", ") };
 }
+/** The asker tag of a terminal confirm card (src/cli/owner-confirm.ts). */
+export const TERMINAL_ASKER = "terminal:confirm";
+/**
+ * The words of an `orchid question answer` argv as commander reads them: options before or after
+ * the id, `--choice 1` or `--choice=1`, `--of`, and positionals after `--`. `answerAt` is the argv
+ * index of the `answer` word, where an added option goes (never after `--`).
+ */
+export function readAnswerArgv(argv) {
+    const values = [];
+    let stamp;
+    const words = [];
+    let answerAt;
+    const word = (w, at) => {
+        if (words.length === 1 && words[0] === "question" && w === "answer")
+            answerAt = at;
+        words.push(w);
+    };
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        // The answer command's two options that take a value; anything else starting with - is a flag.
+        if (a === "--choice" || a === "--of") {
+            const v = argv[++i];
+            if (v === undefined)
+                return { values, stamp, words, answerAt, problem: `${a} needs a value.` };
+            if (a === "--choice")
+                values.push(v);
+            else
+                stamp = v;
+        }
+        else if (a.startsWith("--choice="))
+            values.push(a.slice("--choice=".length));
+        else if (a.startsWith("--of="))
+            stamp = a.slice("--of=".length);
+        else if (a === "--") {
+            for (let j = i + 1; j < argv.length; j++)
+                word(argv[j], j);
+            break;
+        }
+        else if (!a.startsWith("-"))
+            word(a, i);
+    }
+    return { values, stamp, words, answerAt };
+}
+/** The question a terminal confirm card would answer, if it is `orchid question answer <id> ...`. */
+export function confirmTarget(card) {
+    if (card.agent_id !== TERMINAL_ASKER || !card.action)
+        return undefined;
+    const r = readAnswerArgv(card.action);
+    return r.answerAt !== undefined && /^\d+$/.test(r.words[2] ?? "") ? Number(r.words[2]) : undefined;
+}

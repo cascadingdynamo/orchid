@@ -1,4 +1,4 @@
-import { choiceNumbers, choiceStamp, oneLine, pickChoices, START_NO_DISCORD, stopToAnswer } from "../ledger/answer-how.js";
+import { choiceNumbers, choiceStamp, oneLine, pickChoices, readAnswerArgv, START_NO_DISCORD, stopToAnswer, TERMINAL_ASKER } from "../ledger/answer-how.js";
 /**
  * An owner-only command typed in a terminal while Orchid supervises the project does not act:
  * agents run as the owner's user, so the terminal cannot prove it is the owner. The CLI asks in
@@ -6,7 +6,7 @@ import { choiceNumbers, choiceStamp, oneLine, pickChoices, START_NO_DISCORD, sto
  * (docs/guide/authority.md). Without Discord nobody could confirm it, so it refuses and says what
  * works: stop Orchid, run it, start Orchid again.
  */
-export const TERMINAL_ASKER = "terminal:confirm";
+export { TERMINAL_ASKER };
 export function confirmInDiscord(ledger, argv, why, sup, outside) {
     const shown = `orchid ${argv.join(" ")}`;
     if (!sup.running || !sup.discord) {
@@ -42,34 +42,13 @@ export function confirmInDiscord(ledger, argv, why, sup, outside) {
  * Undefined for a command without --choice.
  */
 function choiceBinding(ledger, argv) {
-    const values = [];
-    let stamp;
-    const words = [];
-    for (let i = 0; i < argv.length; i++) {
-        const a = argv[i];
-        // The answer command's two options that take a value; anything else starting with - is a flag.
-        if (a === "--choice" || a === "--of") {
-            const v = argv[++i];
-            if (v === undefined)
-                return { problem: `${a} needs a value.` };
-            if (a === "--choice")
-                values.push(v);
-            else
-                stamp = v;
-        }
-        else if (a.startsWith("--choice="))
-            values.push(a.slice("--choice=".length));
-        else if (a.startsWith("--of="))
-            stamp = a.slice("--of=".length);
-        else if (a === "--")
-            words.push(...argv.slice(i + 1)), (i = argv.length);
-        else if (!a.startsWith("-"))
-            words.push(a);
-    }
+    const { values, stamp, words, answerAt, problem } = readAnswerArgv(argv);
+    if (problem)
+        return { problem };
     if (!values.length)
         return undefined;
     const typed = "Type it as orchid question answer <id> --choice <n>, with the id orchid question list shows.";
-    if (words[0] !== "question" || words[1] !== "answer")
+    if (answerAt === undefined || words[0] !== "question" || words[1] !== "answer")
         return { problem: `--choice is for orchid question answer. ${typed}` };
     const q = /^\d+$/.test(words[2] ?? "") ? ledger.getQuestion(Number(words[2])) : undefined;
     if (!q)
@@ -80,5 +59,6 @@ function choiceBinding(ledger, argv) {
         return r;
     const nums = choiceNumbers(values);
     const names = [...new Set(nums)].map((n) => `choice ${n}: ${oneLine(q.options[n - 1]).slice(0, 80)}`).join("; ");
-    return { argv: stamp === undefined ? [...argv, "--of", choiceStamp(bound.revision)] : argv, names };
+    // --of goes right after `answer`: after a `--` commander would read it as more arguments.
+    return { argv: stamp === undefined ? [...argv.slice(0, answerAt + 1), "--of", choiceStamp(bound.revision), ...argv.slice(answerAt + 1)] : argv, names };
 }

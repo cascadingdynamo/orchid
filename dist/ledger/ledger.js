@@ -1,3 +1,4 @@
+import { confirmTarget } from "./answer-how.js";
 import { openLedgerDb } from "./open.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace, samePlaceOrInside } from "./stream-place.js";
 import { hostname } from "node:os";
@@ -362,6 +363,14 @@ export class Ledger {
                     .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
                 const question = this.getQuestion(plan.id);
                 this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
+                // A pending terminal confirm for this question named a choice as it stood: it is stale now
+                // (its Run would be refused for the new revision), so it is cancelled, not left saying the old option (#503).
+                for (const card of this.listQuestions("open")) {
+                    if (confirmTarget(card) !== plan.id)
+                        continue;
+                    this.db.prepare("UPDATE questions SET status = 'cancelled', answered_at = ? WHERE id = ?").run(this.ts(), card.id);
+                    this.event("question.cancelled", { id: card.id, why: `question #${plan.id} was asked again` });
+                }
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
