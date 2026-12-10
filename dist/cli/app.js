@@ -79,7 +79,7 @@ import { landStream, protectedHold, seemsToChangeProtected } from "../streams/la
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
-import { ciVerdict } from "../github/ci.js";
+import { ciVerdict, latestRuns } from "../github/ci.js";
 import { forgeRunsOn, isForgeRun, markForgeRun, recordedUnder } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL } from "../github/issues.js";
@@ -2455,7 +2455,7 @@ export async function runCli(argv, deps) {
         if (!sha)
             throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id, or a branch as refs/heads/<name> or refs/remotes/<remote>/<name>.`);
         const source = deps.ci ?? requireForge(p.paths.root, config).ci();
-        const checks = await source.checkRuns(sha);
+        const checks = await latestRuns(source, sha);
         const short = sha.slice(0, 10);
         const elsewhere = checks.find((c) => c.sha && c.sha.toLowerCase() !== sha);
         if (elsewhere)

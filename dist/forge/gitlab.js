@@ -148,7 +148,10 @@ export class GlabIssueSource {
         return { login, scopes: [], canWrite, hasIssues, projects: false, problems };
     }
 }
-/** Commit statuses (pipeline jobs report here). Retried jobs keep only their newest status. */
+/**
+ * Commit statuses (pipeline jobs report here), every one, retries included, with the job's id and
+ * when it finished: latestPerCheck keeps the latest of each name (#446).
+ */
 export class GlabCiSource {
     gl;
     constructor(repo, host, run = execRunner, bin = "glab") {
@@ -156,13 +159,9 @@ export class GlabCiSource {
     }
     async checkRuns(sha) {
         const rows = (await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", all: "true" }));
-        const newest = new Map();
-        for (const r of rows)
-            if ((newest.get(r.name)?.id ?? -1) < r.id)
-                newest.set(r.name, r);
-        return [...newest.values()].map((r) => {
+        return rows.map((r) => {
             const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
-            return { name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined };
+            return { id: r.id, name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
         });
     }
     /** The pipelines of exactly `sha`, on the branch or the merge request's own refs, that have not finished. */

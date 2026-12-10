@@ -1,4 +1,40 @@
 import { execRunner } from "../forge/cli.js";
+/**
+ * The latest result of each check name, one run per name in first-seen order (#446). Several
+ * results of one name are reruns or retries, and only the newest one says what the head's CI is:
+ * an older success never outweighs a newer failure, nor an older failure a newer pass. A run that
+ * has not finished is newer than every finished one (a rerun in flight), the one in progress before
+ * one still queued. Finished runs are ordered by completion time, else by the forge's id (a rerun's
+ * id is higher), else by the forge's order (the later one). Every verdict over a commit's checks
+ * reads through this, never some()/every() over the raw list (guard: test/github/latest-check.test.ts).
+ */
+export function latestPerCheck(runs) {
+    const latest = new Map();
+    for (const r of runs) {
+        const was = latest.get(r.name);
+        if (!was || newer(r, was))
+            latest.set(r.name, r);
+    }
+    return [...latest.values()];
+}
+/** A commit's checks, the latest result of each name: the one way Orchid reads them (#446). */
+export async function latestRuns(ci, sha) {
+    return latestPerCheck(await ci.checkRuns(sha));
+}
+/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
+export const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
+/** Whether `b` is a later result of its check than `a`, which came before it in the forge's list. */
+function newer(b, a) {
+    const live = (r) => (r.status === "completed" ? 0 : WAITING.has(r.status) ? 1 : 2);
+    if (live(a) !== live(b))
+        return live(b) > live(a);
+    const ta = Date.parse(a.completedAt ?? ""), tb = Date.parse(b.completedAt ?? "");
+    if (live(b) === 0 && !Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb)
+        return tb > ta;
+    if (a.id !== undefined && b.id !== undefined && a.id !== b.id)
+        return b.id > a.id;
+    return true;
+}
 /** GitHub run statuses that have not finished. */
 const GH_UNFINISHED = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 export class GhCiSource {
@@ -15,7 +51,7 @@ export class GhCiSource {
         for (let page = 1; page <= 5; page++) {
             const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
             const body = JSON.parse(stdout);
-            out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}) })));
+            out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}), ...(c.completed_at ? { completedAt: c.completed_at } : {}) })));
             if (body.check_runs.length < 100)
                 break;
         }
@@ -82,7 +118,7 @@ export class GhCiSource {
     }
     async failures(sha) {
         const out = [];
-        for (const run of (await this.checkRuns(sha)).filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? "") && r.id)) {
+        for (const run of latestPerCheck(await this.checkRuns(sha)).filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? "") && r.id)) {
             const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/check-runs/${run.id}/annotations`, "-f", "per_page=100"]);
             const rows = JSON.parse(stdout);
             for (const a of rows.filter((x) => x.annotation_level === "failure"))
@@ -92,9 +128,10 @@ export class GhCiSource {
     }
 }
 const PASSING = new Set(["success", "neutral", "skipped"]);
-export function ciVerdict(runs) {
-    if (!runs.length)
+export function ciVerdict(all) {
+    if (!all.length)
         return { state: "none" };
+    const runs = latestPerCheck(all);
     const failed = runs.filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? ""));
     if (failed.length)
         return { state: "failed", failed };
