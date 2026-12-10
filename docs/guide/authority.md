@@ -546,6 +546,8 @@ variables or loop in a separate command.
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
   `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
+  `<base>` is the resolved base branch, kept in `.orchid/base-branch.json` once found, so an
+  `origin/HEAD` an agent points elsewhere later does not change which branch this allows.
 - In the main checkout, changing what `git pull` follows there: `git branch -u`,
   `--set-upstream-to` or `--unset-upstream`, and `git config` writes to `branch.*.merge`,
   `branch.*.remote`, `remote.*.url`, `remote.*.fetch` and `url.*.insteadOf` (#89). This is a small

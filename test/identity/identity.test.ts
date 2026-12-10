@@ -72,14 +72,14 @@ describe("search before create, for assets and tokens", () => {
     write(repo, "docs/notes.md", "not protected\n");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "feat: pause button");
-    const f = identityFindings(p.ledger, config, repo);
+    const f = identityFindings(p.ledger, config, repo, "main");
     expect(f.newFiles.sort()).toEqual(["src/assets/banner.png", "src/assets/icons/pause.svg"]);
     expect(f.newTokens).toEqual(["src/styles/tokens.css#--brand-pink"]);
     expect(f.ui).toBe(true);
 
     justify(p.ledger, config, p.paths, path.join(repo, "src/assets/icons/pause.svg"), ["play"], "play is a triangle; pause is two bars", "agent");
     justify(p.ledger, config, p.paths, "src/styles/tokens.css#--brand-pink", ["--brand-teal"], "the new accent from the brand guide", "agent");
-    const after = identityFindings(p.ledger, config, repo);
+    const after = identityFindings(p.ledger, config, repo, "main");
     expect(after.newFiles).toEqual(["src/assets/banner.png"]);
     expect(after.newTokens).toEqual([]);
   });
@@ -100,7 +100,7 @@ describe("the identity gate", () => {
     const t = uiTask();
     // main's tree is gone: the branch point is found, but the list of changed files is not.
     dropObject(t.repo, "main^{tree}");
-    expect(identityFindings(t.p.ledger, t.config, t.repo)).toMatchObject({ newFiles: [], newTokens: [], problem: expect.stringMatching(/^git could not list the files this branch changes since [0-9a-f]{7}$/) });
+    expect(identityFindings(t.p.ledger, t.config, t.repo, "main")).toMatchObject({ newFiles: [], newTokens: [], problem: expect.stringMatching(/^git could not list the files this branch changes since [0-9a-f]{7}$/) });
     expect(identityGate(t.p.ledger, t.config, t.task, t.repo, t.commit, false)?.reason).toMatch(/^Orchid can't check T1's new assets and tokens: git could not list the files this branch changes since [0-9a-f]{7}\./);
   });
 

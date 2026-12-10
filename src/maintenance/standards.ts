@@ -1,3 +1,4 @@
+import { baseOf } from "../streams/landed.js";
 import { baseRefs } from "../git/refs.js";
 import { commits, mergeBase, trackedFiles } from "../git/gate-read.js";
 import { existsSync } from "node:fs";
@@ -62,7 +63,7 @@ export function contractKits(root: string, contracts: OrchidConfig["contracts"])
 }
 
 /** Commits on the branch that aren't Conventional Commits. A log git can't read fails the standard with why, never passes it (#307). */
-function conventionalCommits(cwd: string, base?: string): StandardFinding[] {
+function conventionalCommits(cwd: string, base: string): StandardFinding[] {
   const cantRead = (r: { why: string; fix: string }) => [{ standard: "conventional-commits", message: `Orchid can't check this branch's commit messages: ${r.why}. ${r.fix}` }];
   const b = mergeBase(cwd, baseRefs(base));
   if (!b.ok) return cantRead(b);
@@ -80,7 +81,7 @@ function conventionalCommits(cwd: string, base?: string): StandardFinding[] {
 export function runStandards(cwd: string, config: OrchidConfig, base?: string): StandardFinding[] {
   const on = new Set(config.standards);
   const out: StandardFinding[] = [];
-  if (on.has("conventional-commits")) out.push(...conventionalCommits(cwd, base));
+  if (on.has("conventional-commits")) out.push(...conventionalCommits(cwd, base ?? baseOf(config)));
   if (on.has("docs-check")) out.push(...docsCheck(cwd, config));
   if (on.has("contract-kits")) out.push(...contractKits(cwd, config.contracts));
   if (on.has("versioning") && config.release.enabled) out.push(...checkVersioning({ root: cwd, config: config.release, shell: realShell }).map((message) => ({ standard: "versioning", message })));

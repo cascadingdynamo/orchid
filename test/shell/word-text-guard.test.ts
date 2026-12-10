@@ -60,6 +60,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/bash.ts", holds: '!head.options.some((o) => o.name === "--git-dir" || o.name === "--bare")', why: "the option names parseGitArgs gave, after it refused a word bash may rewrite into an option" },
   { file: "authority/bash.ts", holds: 'if (o.name === "--separate-git-dir")', why: "the option name parseGitArgs gave, after it refused a word bash may rewrite into an option" },
   { file: "authority/git-repo.ts", holds: 'a.startsWith(b + "/")', why: "two resolved paths (#352)" },
+  { file: "authority/sandbox.ts", holds: "p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep)", why: "two paths the socket scan resolved or read from a folder (#536), not a command word" },
   { file: "authority/git-repo.ts", holds: 'readlinkSync(head).startsWith("refs/")', why: "the text of a git HEAD link on disk (#352)" },
   { file: "authority/git-repo.ts", holds: 'if (text.startsWith("ref:")', why: "the text of a git HEAD file on disk (#352)" },
   { file: "authority/git-repo.ts", holds: "return /^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})/.test(text);", why: "the text of a git HEAD file on disk (#352)" },
