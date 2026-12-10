@@ -153,8 +153,9 @@ export class GlabIssueSource {
 const GL_STATUS_PAGES = 20;
 /**
  * Commit statuses (pipeline jobs report here), every one on every page, retries included, with the
- * job's id and when it finished: latestPerCheck keeps the latest of each name (#446). GitLab lists
- * them oldest first, so the newest retries are on the last page.
+ * job's id, its pipeline's id and when it finished: latestPerCheck keeps the latest of each name,
+ * the newest pipeline's first (#446). GitLab lists them oldest first, so the newest retries are on
+ * the last page.
  */
 export class GlabCiSource {
     gl;
@@ -173,7 +174,7 @@ export class GlabCiSource {
         }
         return rows.map((r) => {
             const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
-            return { id: r.id, name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
+            return { id: r.id, ...(typeof r.pipeline_id === "number" ? { runId: r.pipeline_id } : {}), name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
         });
     }
     /** The pipelines of exactly `sha`, on the branch or the merge request's own refs, that have not finished. */

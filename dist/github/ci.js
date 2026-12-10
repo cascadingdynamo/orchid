@@ -2,12 +2,14 @@ import { execRunner } from "../forge/cli.js";
 /**
  * The latest result of each check name, one run per name in first-seen order (#446). Several
  * results of one name are reruns or retries, and only the newest one says what the head's CI is:
- * an older success never outweighs a newer failure, nor an older failure a newer pass. Latest means
- * most recently created: a rerun or retry is always created after the run it repeats, while an
- * older run (another pipeline or suite on the same commit) can finish after a newer one. A run that
- * has not finished is newer than every finished one (a rerun in flight), the one in progress before
- * one still queued. Finished runs are ordered by the forge's id; only where either has no id, by
- * completion time; else by the forge's order (the later one). Every verdict over a commit's checks
+ * an older success never outweighs a newer failure, nor an older failure a newer pass. The one rule:
+ * the newest CI run first (CheckRun.runId, where both have one), then within a run the newest
+ * attempt, then the newest check run. A superseded run never decides, even for checks created after
+ * the newer run's (GitHub creates a cancelled run's never-started jobs at cancel time, with higher
+ * ids). Within a run, or where either has no run id: one not finished is newer than every finished
+ * one (a rerun in flight), the one in progress before one still queued; finished ones are ordered by
+ * the forge's id, which a rerun attempt always raises; only where either has no id, by completion
+ * time; else by the forge's order (the later one). Every verdict over a commit's checks
  * reads through this, never some()/every() over the raw list (guard: test/github/latest-check.test.ts).
  */
 export function latestPerCheck(runs) {
@@ -33,6 +35,8 @@ export async function latestRuns(ci, sha) {
 export const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 /** Whether `b` is a later result of its check than `a`, which came before it in the forge's list. */
 function newer(b, a) {
+    if (a.runId !== undefined && b.runId !== undefined && a.runId !== b.runId)
+        return b.runId > a.runId;
     const live = (r) => (r.status === "completed" ? 0 : WAITING.has(r.status) ? 1 : 2);
     if (live(a) !== live(b))
         return live(b) > live(a);
@@ -59,7 +63,11 @@ export class GhCiSource {
         for (let page = 1; page <= 5; page++) {
             const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
             const body = JSON.parse(stdout);
-            out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}), ...(c.completed_at ? { completedAt: c.completed_at } : {}) })));
+            out.push(...body.check_runs.map((c) => {
+                // An Actions job's page is /actions/runs/<workflow run>/job/<job>; other apps' checks have no run.
+                const run = /\/actions\/runs\/(\d+)\/job\//.exec(c.html_url ?? "")?.[1];
+                return { id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(run ? { runId: Number(run) } : {}), ...(c.head_sha ? { sha: c.head_sha } : {}), ...(c.completed_at ? { completedAt: c.completed_at } : {}) };
+            }));
             if (body.check_runs.length < 100)
                 break;
         }
