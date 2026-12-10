@@ -107,6 +107,19 @@ as the task's own work, with or without a stream.
 A spike stream never lands: Orchid does not push it, open its PR or merge it, and `orchid stream
 update --status merged` refuses it even with `--force` ([spikes](building-well.md#spikes)).
 
+## Generated files on a merge of main
+
+A project may commit files it builds from others (Orchid commits dist/). Two branches that
+change the sources both change those files, so a merge of main conflicts in files nobody edits.
+Declare them with their command in `generated` (`[{ "paths": ["dist/**"], "command": "npm run
+compile" }]`). When a merge stops and every conflicted path is under those paths, the agent runs
+`orchid stream regenerate`: it takes the branch's side of each conflicted file, runs the command
+through the job queue in the agent's sandbox, and stages what the command wrote. They are never
+resolved by hand. One conflicted path outside them makes it a normal conflict, left to the agent.
+CI's check that the built files match their sources verifies the result, and required checks
+still run on the final commit. Each use is a `merge.regenerated` event, so how often it happens
+is counted.
+
 ## The main-landing refusal
 
 A pre-tool-use hook refuses, for every session, any command that would move main locally, and
