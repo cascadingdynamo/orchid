@@ -41,6 +41,12 @@ interface Diverged {
  */
 function diverged(o: { onFeat?: (wt: string) => void; onMain?: (repo: string) => void; base?: (repo: string) => void; cherryPick?: boolean; staged?: (dir: string, side: "base" | "feat" | "main") => void } = {}): Diverged {
   const repo = tempRepo();
+  // Git writes these files out (merge, checkout --ours/--theirs/-m) and the tests read them back:
+  // the repository's own line-ending settings make git write exactly the blob on every host, where
+  // Git for Windows' default core.autocrlf=true would write CRLF (#465's class). Set here, not in
+  // tempRepo: other suites rely on the host's real CRLF checkout to cover it (#320).
+  git(repo, "config", "core.autocrlf", "false");
+  git(repo, "config", "core.eol", "lf");
   git(repo, "checkout", "-q", "-B", "main");
   write(repo, "src/a.txt", "a\n");
   write(repo, "src/b.txt", "b\n");
@@ -214,7 +220,8 @@ describe("a conflict only in generated files is rebuilt, never resolved by hand 
     const { repo, wt } = diverged();
     // The command comes from the project's config (generated), not from Orchid: here a node one-liner.
     const script = "const fs=require('fs');const f=['src/a.txt','src/b.txt'];fs.writeFileSync('dist/all.txt',f.map(x=>fs.readFileSync(x,'utf8')).join(''))";
-    write(repo, "orchid.config.json", JSON.stringify({ generated: [{ paths: ["dist/**"], command: `node -e "${script}"` }] }));
+    // The build kind's default waits for 2.4 GB free: the test's own kind has no memory floor, so it never waits on the host's load.
+    write(repo, "orchid.config.json", JSON.stringify({ generated: [{ paths: ["dist/**"], command: `node -e "${script}"` }], jobKinds: { build: { pool: "heavy", patterns: [] } } }));
     const out: string[] = [];
     const err: string[] = [];
     const code = await runCli(["stream", "regenerate"], { cwd: wt, env: testEnv(), out: (t) => out.push(t), err: (t) => err.push(t), jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10, echoRuns: false });
