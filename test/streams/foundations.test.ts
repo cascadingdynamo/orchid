@@ -3,7 +3,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, loadConfig } from "../../src/config.js";
-import { checkHits } from "../../src/docs/hits.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { setTaskKind } from "../../src/ledger/spec.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
@@ -52,6 +51,21 @@ function taskWithPlan(r: string, ledger: Ledger, id: string, files: string[], st
   ledger.addTask({ id, title: `Change ${files.join(", ")}`, status: "planned", plan_path: plan, ...(stream ? { stream_id: stream } : {}) });
 }
 
+/** A repo where gates are off, so `task ready` moves on the plan alone. */
+function cliRepo(): string {
+  const r = repo();
+  writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ enforcement: "off" }));
+  git(r, "add", ".");
+  git(r, "commit", "-q", "-m", "config");
+  return r;
+}
+
+async function cli(r: string, argv: string[]) {
+  const err: string[] = [];
+  const code = await runCli(argv, { cwd: r, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t), stdin: async () => "" });
+  return { code, err: err.join("\n") };
+}
+
 const notes = (r: string, stream: string) => {
   const f = streamNotesPath(path.join(r, ".orchid"), stream);
   return existsSync(f) ? readFileSync(f, "utf8") : "";
@@ -62,8 +76,10 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     const r = repo();
     const ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
     const o = { ledger, root: r, config: DEFAULT_CONFIG, orchidDir: path.join(r, ".orchid") };
-    // Reached by its branch's changes, through the area's hits.
-    streamWithChanges(r, ledger, "app", ["src/app/a.ts"]);
+    // Reached by its branch's changes to the foundation.
+    streamWithChanges(r, ledger, "app", ["src/text/lines.ts"]);
+    // Not reached: what the area hits is not its code; only work on the foundation itself hears (#452 review: notes stay rare).
+    streamWithChanges(r, ledger, "reader", ["src/app/a.ts"]);
     // Reached by its plan's Files: the foundation itself.
     ledger.addStream({ id: "liney" });
     taskWithPlan(r, ledger, "L1", ["src/text/lines.ts"], "liney");
@@ -77,6 +93,7 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     expect(noteFoundationChange(o, ledger.getTask("F1")!).sort()).toEqual(["app", "liney"]);
     for (const s of ["app", "liney"]) expect(notes(r, s)).toMatch(/F1 \(Change src\/text\/lines\.ts\) is ready and changes the shared foundation "foundations" \(src\/text\/lines\.ts\)/);
     expect(notes(r, "elsewhere")).toBe("");
+    expect(notes(r, "reader")).toBe("");
     expect(notes(r, "gone")).toBe("");
     expect(ledger.listEvents({ kind: "foundation.noted" }).at(-1)?.payload).toMatchObject({ task: "F1", streams: ["app", "liney"] });
 
@@ -96,12 +113,9 @@ describe("a change to a shared foundation is announced to the work it reaches wh
   });
 
   it("orchid task ready writes the note", async () => {
-    const r = repo();
-    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ enforcement: "off" }));
-    git(r, "add", ".");
-    git(r, "commit", "-q", "-m", "config");
+    const r = cliRepo();
     let ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
-    streamWithChanges(r, ledger, "app", ["src/app/a.ts"]);
+    streamWithChanges(r, ledger, "app", ["src/text/lines.ts"]);
     taskWithPlan(r, ledger, "F1", ["src/text/lines.ts"]);
     ledger.close();
     const code = await runCli(["task", "ready", "F1"], { cwd: r, env: { PATH: process.env.PATH }, out: () => {}, err: () => {}, stdin: async () => "" });
@@ -116,21 +130,42 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     expect(notes(r, "app").match(/Foundation change: F1/g)).toHaveLength(1);
   });
 
-  it("docs check holds a foundation area to saying what it reaches (hits)", () => {
-    const r = repo();
-    writeFileSync(path.join(r, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "foundations", code: ["src/text/lines.ts"], docs: ["docs/a.md"], foundation: true, doesNotHit: [] }] }));
-    git(r, "add", ".");
-    git(r, "commit", "-q", "-m", "no hits");
-    expect(checkHits(r, loadConfig(r).docs).filter((f) => !f.advice).map((f) => f.message)).toEqual([
-      'area "foundations" is a shared foundation, so it lists hits: what a change to it reaches.',
-    ]);
+  it("orchid task add --status ready writes the note", async () => {
+    const r = cliRepo();
+    const ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
+    streamWithChanges(r, ledger, "app", ["src/text/lines.ts"]);
+    ledger.close();
+    const plan = path.join(r, ".orchid", "plans", "F2.md");
+    mkdirSync(path.dirname(plan), { recursive: true });
+    writeFileSync(plan, "# F2\n\n## Scope\nWork.\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n- src/text/lines.ts\n");
+    expect(await cli(r, ["task", "add", "F2", "Split lines", "--status", "ready"])).toMatchObject({ code: 0 });
+    expect(notes(r, "app")).toContain("F2 (Split lines) is ready and changes the shared foundation");
   });
 
-  it("Orchid's own map marks the measured shared foundations, with hits", () => {
-    const own = JSON.parse(readFileSync(path.join(import.meta.dirname, "..", "..", "docs", "doc-map.json"), "utf8")) as { areas: { name: string; code: string[]; foundation?: boolean; hits?: unknown[] }[] };
+  it("a note that can't be written never fails the move: one line says so", async () => {
+    const r = cliRepo();
+    let ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
+    streamWithChanges(r, ledger, "app", ["src/text/lines.ts"]);
+    taskWithPlan(r, ledger, "F1", ["src/text/lines.ts"]);
+    ledger.close();
+    // NOTES.md is a folder: appending to it fails (EISDIR).
+    mkdirSync(streamNotesPath(path.join(r, ".orchid"), "app"), { recursive: true });
+    const ready = await cli(r, ["task", "ready", "F1"]);
+    expect(ready.code).toBe(0);
+    expect(ready.err.split("\n").filter((l) => /foundation/i.test(l))).toHaveLength(1);
+    ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
+    expect(ledger.getTask("F1")!.status).toBe("ready");
+    ledger.close();
+    const plan = path.join(r, ".orchid", "plans", "F2.md");
+    mkdirSync(path.dirname(plan), { recursive: true });
+    writeFileSync(plan, "# F2\n\n## Scope\nWork.\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n- src/text/lines.ts\n");
+    expect(await cli(r, ["task", "add", "F2", "Split lines", "--status", "ready"])).toMatchObject({ code: 0 });
+  });
+
+  it("Orchid's own map marks the measured shared foundations", () => {
+    const own = JSON.parse(readFileSync(path.join(import.meta.dirname, "..", "..", "docs", "doc-map.json"), "utf8")) as { areas: { name: string; code: string[]; foundation?: boolean }[] };
     const foundations = own.areas.filter((a) => a.foundation);
     expect(foundations.flatMap((a) => a.code).sort()).toEqual(["src/config.ts", "src/ledger/ledger.ts", "src/text/lines.ts"]);
-    for (const a of foundations) expect(a.hits?.length).toBeGreaterThan(0);
   });
 });
 
