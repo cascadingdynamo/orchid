@@ -69,6 +69,11 @@ export interface QuestionInput {
   recommend?: string;
   /** Why, in one line. Required with `recommend`. */
   why?: string;
+  /**
+   * Set by Orchid itself, never from a flag: the exact key an owner override is about
+   * (src/ledger/override.ts). Kept as its own field so it is matched exactly, never found in the text.
+   */
+  override_key?: string;
 }
 
 export interface NormalizedQuestion {
@@ -85,6 +90,7 @@ export interface NormalizedQuestion {
   /** The recommended answer in the form an answer takes ("Approved", an option, "Run", "Declined"). */
   recommended: string | null;
   recommend_why: string | null;
+  override_key: string | null;
 }
 
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
@@ -130,6 +136,7 @@ export function normalizeQuestion(input: QuestionInput, now: number): Normalized
     unblocks: input.unblocks?.trim() || null,
     recommended: rec?.recommended ?? null,
     recommend_why: rec?.why ?? null,
+    override_key: input.override_key ?? null,
   };
 }
 

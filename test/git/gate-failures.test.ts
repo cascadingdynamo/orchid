@@ -47,7 +47,7 @@ const ledgers = new Map<string, ReturnType<typeof testProject>["ledger"]>();
 /** main with one commit; HEAD on a branch that adds code, a test and a doc in one commit. */
 function branchRepo(): string {
   const repo = tempRepo();
-  write(repo, "orchid.config.json", JSON.stringify({ standards: ["conventional-commits"], attribution: { claude: false, orchid: true } }));
+  write(repo, "orchid.config.json", JSON.stringify({ standards: ["conventional-commits"], attribution: { claude: false, orchid: true }, merge: { base: "main" } }));
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "chore: config");
   git(repo, "checkout", "-q", "-b", "feat/x");
@@ -80,31 +80,31 @@ const why = (r: { ok: boolean; why?: string }) => (r.ok ? undefined : r.why);
 
 /** Every gate that reads what a branch changes, by the reader it decides on. */
 const PROBES: Record<string, Probe> = {
-  "regression test (bugs)": (repo) => branchFiles(repo).problem,
+  "regression test (bugs)": (repo) => branchFiles(repo, "main").problem,
   "self-check's changed docs": (repo) => changedPromiseDocs(repo, "main").problem,
-  identity: (repo) => identityFindings(ledgers.get(repo)!, loadConfig(repo), repo).problem,
-  "docs touched": (repo) => touchedWithoutDocs(repo, [{ name: "a", code: ["src/**"], docs: ["docs/guide/a.md"] }]).find((f) => /can't tell/.test(f.message))?.message,
+  identity: (repo) => identityFindings(ledgers.get(repo)!, loadConfig(repo), repo, "main").problem,
+  "docs touched": (repo) => touchedWithoutDocs(repo, [{ name: "a", code: ["src/**"], docs: ["docs/guide/a.md"] }], "main").find((f) => /can't tell/.test(f.message))?.message,
   acceptance: (repo) => {
-    const r = changedTests(repo);
+    const r = changedTests(repo, "main");
     return r && !r.ok ? r.why : undefined;
   },
   ratchet: (repo) => {
     try {
-      touchedScopes(repo, {});
+      touchedScopes(repo, {}, "main");
       return undefined;
     } catch (err) {
       if (!(err instanceof HealthReadError)) throw err;
       return err.message;
     }
   },
-  comments: (repo) => commentFindings(repo, 0.5).find((f) => f.kind === "unreadable")?.message,
-  modularity: (repo) => modularityFindings(repo, { areas: [], window: 3, decided: () => true }).find((f) => f.kind === "unreadable")?.message,
+  comments: (repo) => commentFindings(repo, 0.5, "main").find((f) => f.kind === "unreadable")?.message,
+  modularity: (repo) => modularityFindings(repo, { areas: [], window: 3, decided: () => true, base: "main" }).find((f) => f.kind === "unreadable")?.message,
   attribution: (repo) => {
-    const r = branchCreditLines(repo, { claude: false, orchid: true });
+    const r = branchCreditLines(repo, { claude: false, orchid: true }, "main");
     return r.ok ? undefined : r.why;
   },
   "conventional commits": (repo) => runStandards(repo, loadConfig(repo)).find((f) => /can't check/.test(f.message))?.message,
-  "orchid check": (repo) => addedLines(repo).problem?.why,
+  "orchid check": (repo) => addedLines(repo, "main").problem?.why,
   "pre-merge hold": (repo) => {
     const head = heads.get(repo)!;
     return unknownChanges(loadConfig(repo), head, changedAgainstBase(repo, loadConfig(repo), head))?.why;
@@ -141,7 +141,7 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
   it("reads a healthy branch: no gate says it can't tell, and the changes are seen", () => {
     const repo = branchRepo();
     for (const [gate, probe] of Object.entries(PROBES)) expect(probe(repo), gate).toBeUndefined();
-    expect(branchFiles(repo).files?.sort()).toEqual(["docs/guide/a.md", "src/a.ts", "test/a.test.ts"]);
+    expect(branchFiles(repo, "main").files?.sort()).toEqual(["docs/guide/a.md", "src/a.ts", "test/a.test.ts"]);
   });
 
   it("a base ref that names a missing object: every gate says why, none reads 'no base'", () => {
@@ -253,7 +253,7 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
     const repo = branchRepo();
     git(repo, "commit", "-q", "--allow-empty", "-m", "feat: b\n\nCo-Authored-By: Claude <noreply@anthropic.com>");
     heads.set(repo, git(repo, "rev-parse", "HEAD"));
-    expect(branchCreditLines(repo, { claude: false, orchid: true })).toMatchObject({ ok: true, out: [{ switch: "claude" }] });
+    expect(branchCreditLines(repo, { claude: false, orchid: true }, "main")).toMatchObject({ ok: true, out: [{ switch: "claude" }] });
     withPath([fakeGit("fail", ["log"]), "/usr/bin", "/bin"]);
     expect(PROBES.attribution!(repo)).toMatch(/git could not read the commits this branch adds/);
     expect(PROBES["conventional commits"]!(repo)).toMatch(/can't check this branch's commit messages/);
@@ -294,8 +294,8 @@ describe("a failed git read makes every gate say it can't tell (#322, #307)", ()
     const repo = branchRepo();
     write(repo, ".git/index.lock", "");
     for (const [gate, probe] of Object.entries(PROBES)) expect(probe(repo), gate).toBeUndefined();
-    expect(branchFiles(repo).files?.sort()).toEqual(["docs/guide/a.md", "src/a.ts", "test/a.test.ts"]);
-    expect(changedTests(repo)).toEqual({ ok: true, out: ["test/a.test.ts"] });
+    expect(branchFiles(repo, "main").files?.sort()).toEqual(["docs/guide/a.md", "src/a.ts", "test/a.test.ts"]);
+    expect(changedTests(repo, "main")).toEqual({ ok: true, out: ["test/a.test.ts"] });
     rmSync(path.join(repo, ".git", "index.lock"));
   });
 });

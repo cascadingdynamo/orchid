@@ -218,14 +218,18 @@ describe("orchid setup", () => {
 });
 
 describe("a folder that is not a git repository yet", () => {
-  it("is made one, with a first commit, when the user agrees", async () => {
+  // #497: git names the branch (the user's init.defaultBranch), as a plain `git init` would; Orchid lands work on it.
+  it.each(["main", "master", "trunk"])("is made one on the user's default branch (%s), with a first commit, when the user agrees", async (branch) => {
     const { initRepository } = await import("../../src/cli/setup.js");
     const { realShell } = await import("../../src/update/update.js");
     const { execFileSync } = await import("node:child_process");
     const dir = tempDir();
     writeFileSync(path.join(dir, "notes.txt"), "hello\n");
+    // The user's global git config, set per case: their default branch, and line endings pinned.
+    const global = path.join(tempDir(), "gitconfig");
+    writeFileSync(global, `[init]\n\tdefaultBranch = ${branch}\n[core]\n\tautocrlf = false\n\teol = lf\n`);
     // A throwaway identity for this repo only, as a user's global config would give.
-    const env = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.com" };
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: global, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.com" };
     const shell: Shell = { run: (cmd, args, cwd) => {
       try {
         return { code: 0, stdout: execFileSync(cmd, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), stderr: "" };
@@ -235,9 +239,9 @@ describe("a folder that is not a git repository yet", () => {
     } };
     const r = initRepository(shell, dir);
     expect(r.error).toBeUndefined();
-    expect(r.message).toMatch(/with a first commit/);
+    expect(r.message).toBe(`Made ${dir} a git repository (branch ${branch}) with a first commit of what was here.`);
     expect(execFileSync("git", ["-C", dir, "ls-files"], { encoding: "utf8" }).trim()).toBe("notes.txt");
-    expect(execFileSync("git", ["-C", dir, "branch", "--show-current"], { encoding: "utf8" }).trim()).toBe("main");
+    expect(execFileSync("git", ["-C", dir, "branch", "--show-current"], { encoding: "utf8" }).trim()).toBe(branch);
     expect(realShell).toBeDefined();
   });
 

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { baseProblem, lastVerified, realBase, verifiedBase } from "../../src/authority/real-base.js";
@@ -9,7 +9,7 @@ import { FakePullRequests, GhPullRequests } from "../../src/forge/pulls.js";
 import type { CiSource } from "../../src/github/ci.js";
 import { loadConfig } from "../../src/config.js";
 import { Project } from "../../src/ledger/project.js";
-import { landedProblem, mergeStreamPr, syncBase } from "../../src/streams/merge.js";
+import { baseOf, landedProblem, mergeStreamPr, syncBase } from "../../src/streams/merge.js";
 import { ensureOrchestratorPlace } from "../../src/git/admin.js";
 import { configValue, protectedChange, setConfigValue } from "../../src/authority/paths.js";
 import { startDaemon } from "../../src/daemon.js";
@@ -61,6 +61,10 @@ function world(): World {
   git(repo, "checkout", "-q", "main");
   git(repo, "branch", "-D", "-q", "s1");
   git(repo, "fetch", "-q", "origin");
+  // A project Orchid has run in: the base it found first is kept in .orchid/ (#497), so an
+  // origin/HEAD an agent points at its stream later does not move it.
+  mkdirSync(path.join(repo, ".orchid"), { recursive: true });
+  expect(baseOf(loadConfig(repo))).toBe("main");
   const pulls = new FakePullRequests();
   pulls.headOf = (branch) => {
     try {

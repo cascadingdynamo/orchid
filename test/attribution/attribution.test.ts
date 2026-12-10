@@ -65,7 +65,7 @@ describe("attribution switches", () => {
     mkdirSync(path.join(repo, ".orchid"), { recursive: true });
     git(repo, "checkout", "-q", "-b", "orchid/parser");
     git(repo, "commit", "-q", "--allow-empty", "-m", `feat: tokens\n\n${CLAUDE_TRAILER}`);
-    expect(branchCreditLines(repo, OFF)).toMatchObject({ ok: true, out: [{ switch: "claude", subject: "feat: tokens", text: CLAUDE_TRAILER }] });
+    expect(branchCreditLines(repo, OFF, "main")).toMatchObject({ ok: true, out: [{ switch: "claude", subject: "feat: tokens", text: CLAUDE_TRAILER }] });
     const ledger = testProject(repo).ledger;
     const task = ledger.addTask({ id: "T1", title: "Tokens", status: "verifying" });
     expect(reviewGates(ledger, loadConfig(repo), task, repo)).toBeUndefined();

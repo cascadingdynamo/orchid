@@ -123,7 +123,7 @@ export interface CommitCreditLine extends CreditLine {
  * can't find where the branch left the base or read its commits (#307): the attribution gate says
  * so rather than reading a failed log as "no credit lines".
  */
-export function branchCreditLines(cwd: string, a: AttributionConfig, base?: string): Checked<CommitCreditLine[]> {
+export function branchCreditLines(cwd: string, a: AttributionConfig, base: string): Checked<CommitCreditLine[]> {
   if (a.claude && a.orchid) return { ok: true, out: [] };
   const from = mergeBase(cwd, baseRefs(base));
   if (!from.ok) return from;
