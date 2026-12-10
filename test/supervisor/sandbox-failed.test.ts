@@ -8,6 +8,7 @@ import { serveAgents } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { sandboxStartFailure } from "../../src/supervisor/sandboxing.js";
 import { sandboxFailureOf } from "../../src/supervisor/sdk.js";
+import { clearEnvHold } from "../../src/streams/env-hold.js";
 import { endedByEnvironment, failedAttempts, healAfterFailure } from "../../src/streams/heal.js";
 import { WorkerPool, type WorkerEnd } from "../../src/supervisor/workers.js";
 import { onCleanup, tempRepo, testProject } from "../helpers.js";
@@ -40,6 +41,12 @@ describe("recognising a sandbox that did not start (#498)", () => {
     expect(sandboxFailureOf(toolResult(`Exit code 1\nFAIL test/x.test.ts\nexpected '${OWNER_TEXT}' to be undefined`))).toBeUndefined();
     expect(sandboxFailureOf(toolResult([{ type: "text", text: `Exit code 1\n${OWNER_TEXT}` }]))).toBeUndefined();
     expect(sandboxFailureOf(toolResult(OWNER_TEXT, false))).toBeUndefined();
+    // Anchored at the first block, which must be text: a leading image does not let a later block count as the start.
+    expect(sandboxFailureOf(toolResult([{ type: "image", source: {} }, { type: "text", text: OWNER_TEXT }]))).toBeUndefined();
+    expect(sandboxFailureOf(toolResult([{ type: "text", text: "Exit code 1" }, { type: "text", text: OWNER_TEXT }]))).toBeUndefined();
+    // Only a Bash call's result, once the session knows its Bash calls (toolu_1 here).
+    expect(sandboxFailureOf(toolResult(OWNER_TEXT), new Set(["toolu_1"]))).toBe("Failed to create bridge sockets after 5 attempts.");
+    expect(sandboxFailureOf(toolResult(OWNER_TEXT), new Set(["toolu_other"]))).toBeUndefined();
     expect(sandboxFailureOf({ type: "user", message: { role: "user", content: "plain text" } } as unknown as SDKMessage)).toBeUndefined();
   });
 
@@ -97,6 +104,8 @@ describe("a worker whose sandbox did not start (#498)", () => {
     await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do it." });
     await settle();
     project.ledger.updateTask("T1", { status: "running" });
+    // The machine was fixed (#500's re-check cleared the hold); its next session fails in its work.
+    clearEnvHold(project.ledger, "sandbox", "fixed");
     runner.script = (_m, s) => s.crash("process exited with code 1");
     await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do it." });
     await settle();
@@ -146,7 +155,7 @@ describe("the orchestrator, told of a worker whose sandbox did not start (#498)"
     await new Promise((r) => setTimeout(r, 100));
     const told = orchestrator.received.filter((m) => m.includes("worker wa stopped"));
     expect(told).toHaveLength(1);
-    expect(told[0]).toMatch(/bridge sockets.*T1 is paused/);
+    expect(told[0]).toMatch(/bridge sockets.*Orchid holds T1 until it is fixed and refuses every worker start meanwhile/);
     expect(project.ledger.listEvents({ kind: "task.respawn" })).toEqual([]);
     expect(project.ledger.getTask("T1")!.status).toBe("paused");
     await supervisor.stop();

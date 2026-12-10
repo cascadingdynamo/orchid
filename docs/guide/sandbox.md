@@ -41,7 +41,13 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 - If Claude Code's sandbox can't start for a session, its first command says so. Orchid then
   records it once, ends a worker as failed with the cause and what to do, and tells you when it
   is the orchestrator's. That end doesn't count against the task's retries, no fresh agent is
-  started into the same failure, and the task waits paused.
+  started into the same failure, and the task waits paused. While it waits, its status says why
+  ("waiting: worker sandbox can't start (since 07:40) — …") in its thread, on the board and in
+  `orchid status`, every worker start is refused with that cause, and you get one question for it,
+  however many tasks it holds. Answer "Fixed, check again" once it is fixed: Orchid lets one
+  worker start to check, and when its first command runs the held tasks come back first, in the
+  same worktree, with nothing counted against their retries. Orchid also checks again each time
+  it starts ([#500](https://github.com/cascadingdynamo/orchid/issues/500)).
 - Every `orchid` call on its socket acts as that worker, whatever the call says it is.
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.

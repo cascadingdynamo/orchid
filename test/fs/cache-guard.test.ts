@@ -36,6 +36,7 @@ const ALLOWED: Record<string, string> = {
   "git/base-kept.ts held": `${OWN_STATE}: the base branch this daemon resolved at its start and was told to hold until it stops (#497)`,
   "git/scratch.ts pins": `${OWN_STATE}: the admin folder Orchid found for a worktree it made itself, for that call`,
   "db/ticks.ts running": OWN_STATE,
+  "supervisor/sdk.ts bashCalls": `${OWN_STATE}: one session's Bash tool call ids, so only a Bash result is read as the sandbox's start failure (#500); it ends with the session`,
   "cli/main.ts closed": OWN_STATE,
   "cli/main.ts logFile": OWN_STATE,
   "cli/pipes.ts secured": `${OWN_STATE}: log files this process opened and set to 0o600 (made with that mode)`,

@@ -77,6 +77,18 @@ export function workerSandbox(root: string, config: OrchidConfig, support: Sandb
 }
 
 /**
+ * What Claude Code answers a tool call with when its sandbox is required and could not start: the whole
+ * result, from its first character. Anchored, so a command's own output that quotes it (a failing
+ * test, a log, text in the repository) is never taken for it: that output starts "Exit code N".
+ */
+export const SANDBOX_FAILED = /^(?:Error: )?Sandbox is required but failed to initialize: *([^\n]*)/;
+
+/** Whether a Bash call's output is Claude Code's sandbox start failure (the same anchored match), for the hooks that see output only (#500). */
+export function isSandboxFailure(output: string): boolean {
+  return SANDBOX_FAILED.test(output.trimStart());
+}
+
+/**
  * What to tell when Claude Code's sandbox could not start for a session (#498): the cause, as far as
  * Orchid can tell it, and what to do. `tmp` is the session's TMPDIR, where the sandbox makes its
  * network bridge sockets (src/authority/worker-tmp.ts).
