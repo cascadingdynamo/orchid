@@ -53,17 +53,32 @@ export type RegenerateOutcome =
 
 const nulList = (out: string) => out.split("\0").filter(Boolean);
 
-/** The index's conflict entries ("mode sha stage\tpath"), by path: their modes. */
-function unmerged(deps: RegenerateDeps): Map<string, string[]> | { why: string } {
+/** The index's conflict entries ("mode sha stage\tpath"), by path: each stage with its mode. */
+function unmerged(deps: RegenerateDeps): Map<string, { stage: string; mode: string }[]> | { why: string } {
   const r = deps.git(["ls-files", "-u", "-z"]);
   if (!r.ok) return { why: r.why };
-  const out = new Map<string, string[]>();
+  const out = new Map<string, { stage: string; mode: string }[]>();
   for (const l of nulList(r.out)) {
     const tab = l.indexOf("\t");
+    const [mode, , stage] = l.slice(0, tab).split(" ");
     const file = l.slice(tab + 1);
-    out.set(file, [...(out.get(file) ?? []), l.split(" ")[0]!]);
+    out.set(file, [...(out.get(file) ?? []), { stage: stage!, mode: mode! }]);
   }
   return out;
+}
+
+/**
+ * How to undo the removal of one conflicted file after a failed build, from its stages (2 is this
+ * branch, 3 is the merged-in main). `git checkout -m` needs both sides; a file one side deleted
+ * gets the other side's copy back, or stays deleted.
+ */
+export function restoreHint(file: string, stages: readonly string[]): string {
+  const ours = stages.includes("2");
+  const theirs = stages.includes("3");
+  if (ours && theirs) return `\`git checkout -m -- ${file}\` brings the conflict back`;
+  if (theirs) return `this branch deleted ${file}: \`git checkout --theirs -- ${file}\` takes main's copy, or \`git rm -- ${file}\` keeps it deleted`;
+  if (ours) return `main deleted ${file}: \`git checkout --ours -- ${file}\` takes this branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
+  return `\`git rm -- ${file}\` keeps it deleted`;
 }
 
 /**
@@ -87,7 +102,7 @@ export async function regenerateConflicts(rules: readonly GeneratedRule[], deps:
   if (!conflicted.length) return { state: "none" };
   const needed = regenerateOnly(conflicted, rules);
   // A submodule link (mode 160000) is a commit id, not built output: no command makes it.
-  const links = conflicted.filter((f) => stages.get(f)!.includes("160000"));
+  const links = conflicted.filter((f) => stages.get(f)!.some((e) => e.mode === "160000"));
   if (!needed || links.length) {
     const generated = conflicted.filter((f) => rules.some((r) => ownsPath(r.paths, f)) && !links.includes(f));
     return { state: "mixed", generated, others: conflicted.filter((f) => !generated.includes(f) && !links.includes(f)), links };
@@ -106,7 +121,7 @@ export async function regenerateConflicts(rules: readonly GeneratedRule[], deps:
   for (const command of commands) {
     const code = await deps.run(command);
     if (code !== 0) {
-      return fail(`\`${command}\` exited ${code}. Nothing was staged: ${conflicted.join(", ")} ${conflicted.length > 1 ? "are" : "is"} still unmerged in the index, and the work tree holds what the command left there (the conflicted copies were removed). Fix the build and run this again, or get the conflict back with \`git checkout -m -- <file>\``);
+      return fail(`\`${command}\` exited ${code}. Nothing was staged: ${conflicted.join(", ")} ${conflicted.length > 1 ? "are" : "is"} still unmerged in the index, and the work tree holds what the command left there (the conflicted copies were removed). Fix the build and run this again, or undo it: ${conflicted.map((f) => restoreHint(f, stages.get(f)!.map((e) => e.stage))).join("; ")}`);
     }
   }
   const status = deps.git(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);

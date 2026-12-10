@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import type { GeneratedRule } from "../../src/config.js";
 import { runGit } from "../../src/git/daemon-git.js";
-import { regenerateConflicts, regenerateOnly, type RegenerateDeps } from "../../src/streams/generated.js";
+import { regenerateConflicts, regenerateOnly, restoreHint, type RegenerateDeps } from "../../src/streams/generated.js";
 import { git, tempDir, tempRepo, testEnv, testProject, testQueue } from "../helpers.js";
 
 /**
@@ -131,6 +131,31 @@ describe("a conflict only in generated files is rebuilt, never resolved by hand 
     const outcome = await regenerateConflicts([DIST], { ...deps(wt), run: async () => 2 });
     expect(outcome).toMatchObject({ state: "failed", why: expect.stringMatching(/exited 2\. Nothing was staged: dist\/all\.txt is still unmerged/) });
     expect(unmergedIn(wt)).toEqual(["dist/all.txt"]);
+  });
+
+  it.each([
+    { stages: ["1", "2", "3"], hint: "`git checkout -m -- f` brings the conflict back" },
+    { stages: ["1", "3"], hint: "this branch deleted f: `git checkout --theirs -- f` takes main's copy, or `git rm -- f` keeps it deleted" },
+    { stages: ["1", "2"], hint: "main deleted f: `git checkout --ours -- f` takes this branch's copy, or `git rm -- f` keeps it deleted" },
+  ])("after a failed build, says how to undo the removal for stages $stages", ({ stages, hint }) => {
+    expect(restoreHint("f", stages)).toBe(hint);
+  });
+
+  it.each([
+    { side: "this branch deleted", onFeat: (w: string) => git(w, "rm", "-q", "dist/old.txt"), onMain: (r: string) => write(r, "dist/old.txt", "old, changed\n"), back: ["checkout", "--theirs", "--", "dist/old.txt"] },
+    { side: "main deleted", onFeat: (w: string) => write(w, "dist/old.txt", "old, changed\n"), onMain: (r: string) => git(r, "rm", "-q", "dist/old.txt"), back: ["checkout", "--ours", "--", "dist/old.txt"] },
+  ])("a failed build with a modify/delete conflict ($side) names commands that work", async ({ side, onFeat, onMain, back }) => {
+    const { wt } = diverged({ base: (r) => write(r, "dist/old.txt", "old\n"), onFeat, onMain });
+    const outcome = await regenerateConflicts([DIST], { ...deps(wt), run: async () => 1 });
+    expect(outcome.state).toBe("failed");
+    const why = outcome.state === "failed" ? outcome.why : "";
+    expect(why).toContain("`git checkout -m -- dist/all.txt` brings the conflict back");
+    expect(why).toContain(`${side} dist/old.txt: \`git ${back.join(" ")}\``);
+    // Each named command does what it says in the stopped merge.
+    git(wt, "checkout", "-m", "--", "dist/all.txt");
+    git(wt, ...back);
+    expect(readFileSync(path.join(wt, "dist/old.txt"), "utf8")).toBe("old, changed\n");
+    expect(readFileSync(path.join(wt, "dist/all.txt"), "utf8")).toMatch(/^<<<<<<< /);
   });
 
   it("stages a conflicted file the build did not make again as deleted, never the branch's old copy", async () => {
