@@ -91,6 +91,20 @@ describe("daemon", () => {
     await daemon.stop();
   });
 
+  it("a daemon whose projects are all watch-only holds itself open until stopped (#515)", async () => {
+    const a = tempRepo();
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} });
+    // No supervisor, no bot, no session: nothing but the daemon's own hold keeps the process up.
+    expect(daemon.projects[0]!.supervisor).toBeUndefined();
+    expect(daemon.held()).toBe(true);
+    let stopped = false;
+    void daemon.stopped.then(() => (stopped = true));
+    await daemon.stop();
+    await daemon.stopped;
+    expect(stopped).toBe(true);
+    expect(daemon.held()).toBe(false);
+  });
+
   it("creates missing Discord channels at startup, so no separate setup step is needed", async () => {
     const a = tempRepo();
     const client = new FakeChatClient({ inbox: "i" }, []);

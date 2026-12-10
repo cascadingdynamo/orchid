@@ -24,6 +24,7 @@ import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LAB
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
+import { holdOpen } from "./daemon/keep-alive.js";
 import { makeProcessGitSafe } from "./git/safe.js";
 import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
@@ -176,6 +177,10 @@ export interface Daemon {
   offerUpdates(now?: number): void;
   /** Check every supervised project for owner writes the daemon did not make (also every watchMs). */
   checkOwners(): void;
+  /** True while the daemon holds its process open: from start until stop() (#515). */
+  held(): boolean;
+  /** Settles once stop() has finished: the daemon's lifetime, whatever its projects run. */
+  stopped: Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -793,6 +798,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return [tidy(), releases()];
   }, 3_600_000, { live, onError: onError("daemon sweep") }));
 
+  // The daemon runs until stopped, whatever its projects do: its timers are unref'd, and a
+  // watch-only project runs no supervisor, session or bot that would hold the process (#515).
+  const alive = holdOpen();
+  let stopped!: () => void;
+  const done = new Promise<void>((resolve) => (stopped = resolve));
+
   return {
     projects: running,
     checkUpdate,
@@ -805,20 +816,28 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     land,
     tidyBranches: tidy,
     checkOwners: () => checks.forEach((c) => c()),
+    held: () => alive.held,
+    stopped: done,
     async stop() {
       stopping = true;
-      for (const t of timers) t.stop();
-      for (const r of running) {
-        await r.supervisor?.stop();
-        await r.bot?.stop();
-        r.watch?.stop();
-        await r.agents?.close();
-        if (r.supervisor) clearSupervisorLock(r.project.paths.dir);
-        r.project.close();
+      try {
+        for (const t of timers) t.stop();
+        for (const r of running) {
+          await r.supervisor?.stop();
+          await r.bot?.stop();
+          r.watch?.stop();
+          await r.agents?.close();
+          if (r.supervisor) clearSupervisorLock(r.project.paths.dir);
+          r.project.close();
+        }
+        if (multi) await options.chat?.client.disconnect();
+        // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
+        if (discordProjects && !options.discordProjects) discordProjects.close();
+      } finally {
+        // Last, and even when a step above failed: the process may now end once its caller is done.
+        alive.release();
+        stopped();
       }
-      if (multi) await options.chat?.client.disconnect();
-      // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
-      if (discordProjects && !options.discordProjects) discordProjects.close();
     },
   };
 }
