@@ -85,8 +85,8 @@ export function taskCommits(ledger: Ledger, taskId: string): string[] {
 
 /** The remote that holds the default branch, and the default branch streams land on. */
 export const remoteOf = (config: { release?: { remote?: string } }) => config.release?.remote ?? "origin";
-/** The default branch streams land on and releases gate on: merge.base, else release.branch, which loadConfig resolved (src/git/base-branch.ts) when the owner named neither. */
-export const baseOf = (config: { merge?: { base?: string }; release?: { branch?: string } }) => config.merge?.base ?? config.release?.branch ?? UNRESOLVED_BASE;
+/** The default branch streams land on: merge.base, else the base loadConfig resolved (src/git/base-branch.ts), else release.branch. */
+export const baseOf = (config: { merge?: { base?: string }; base?: string; release?: { branch?: string } }) => config.merge?.base ?? config.base ?? config.release?.branch ?? UNRESOLVED_BASE;
 
 /** The default branch's head in this checkout: the last fetched remote copy, else the local branch. */
 export function baseHead(root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): string | undefined {

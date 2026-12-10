@@ -32,6 +32,7 @@ const ALLOWED: Record<string, string> = {
   "authority/applied.ts notes": `${OWN_STATE}: the daemon's own writes, the proof an owner answer came from it`,
   "authority/applied.ts rounds": OWN_STATE,
   "authority/protected-write.ts notes": `${OWN_STATE}: the exact text the daemon itself wrote, so its own writes are not taken for forged ones`,
+  "git/base-kept.ts held": `${OWN_STATE}: the base branch this daemon resolved at its start and was told to hold until it stops (#497)`,
   "git/scratch.ts pins": `${OWN_STATE}: the admin folder Orchid found for a worktree it made itself, for that call`,
   "db/ticks.ts running": OWN_STATE,
   "cli/main.ts closed": OWN_STATE,

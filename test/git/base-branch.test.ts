@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { BASE_PIN, baseBranchProblem, baseMoved, describeBase, resolveBaseBranch } from "../../src/git/base-branch.js";
+import { BASE_ENV, BASE_PIN, baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, readKept, releaseHeldBase, resolveBaseBranch } from "../../src/git/base-branch.js";
+import { OwnerWatch } from "../../src/authority/watch.js";
 import { loadConfig, projectBase } from "../../src/config.js";
 import { baseOf } from "../../src/streams/landed.js";
 import { initProject } from "../../src/init.js";
-import { git, tempDir } from "../helpers.js";
+import { git, tempDir, testProject } from "../helpers.js";
 
 // #497: the base branch is resolved once (config, then the remote's HEAD, then the repository's
 // own branch), never assumed to be main.
@@ -47,8 +48,9 @@ describe("the base branch resolver (#497)", () => {
 
   it.each(cases)("a fresh repository on $branch (commit: $commit) lands on $branch, with no config and no remote", ({ branch, commit }) => {
     const repo = repoOn(branch, { commit });
-    expect(resolveBaseBranch(repo)).toEqual({ branch, source: "head", remote: "origin" });
+    expect(resolveBaseBranch(repo)).toEqual({ branch, source: commit ? "only-branch" : "unborn", remote: "origin" });
     expect(baseOf(loadConfig(repo))).toBe(branch);
+    // Releases keep their old default where main exists, else take the base.
     expect(loadConfig(repo).release.branch).toBe(branch);
     expect(baseBranchProblem(repo, projectBase(repo))).toBeUndefined();
   });
@@ -58,6 +60,7 @@ describe("the base branch resolver (#497)", () => {
     remoteWithHead(repo, "develop");
     expect(resolveBaseBranch(repo)).toEqual({ branch: "develop", source: "remote", remote: "origin" });
     expect(baseOf(loadConfig(repo))).toBe("develop");
+    expect(loadConfig(repo).release.branch).toBe(branch === "main" && commit ? "main" : "develop");
     expect(baseBranchProblem(repo, projectBase(repo))).toBeUndefined();
   });
 
@@ -70,66 +73,100 @@ describe("the base branch resolver (#497)", () => {
     expect(baseOf(loadConfig(repo))).toBe("develop");
   });
 
-  it("explicit config wins: merge.base over release.branch over the remote and HEAD; releases follow merge.base", () => {
-    const repo = repoOn("master", { commit: true });
+  it("explicit config wins: merge.base over release.branch over the remote and HEAD; an explicit merge.base does not move releases", () => {
+    const repo = repoOn("main", { commit: true });
+    git(repo, "branch", "trunk");
     remoteWithHead(repo, "develop");
     writeConfig(repo, { merge: { base: "trunk" }, release: { branch: "stable" } });
     expect(projectBase(repo)).toMatchObject({ branch: "trunk", source: "merge.base" });
     expect(baseOf(loadConfig(repo))).toBe("trunk");
-    // An explicit release.branch is the owner's: kept.
     expect(loadConfig(repo).release.branch).toBe("stable");
     writeConfig(repo, { release: { branch: "stable" } });
     expect(projectBase(repo)).toMatchObject({ branch: "stable", source: "release.branch" });
     expect(baseOf(loadConfig(repo))).toBe("stable");
     writeConfig(repo, { merge: { base: "trunk" } });
-    // Landing and releases gate on one branch: release.branch follows merge.base when it is not set.
-    expect(loadConfig(repo).release.branch).toBe("trunk");
+    // As before #497: releases stay on main while main exists.
+    expect(loadConfig(repo).release.branch).toBe("main");
+    const noMain = repoOn("master", { commit: true });
+    writeConfig(noMain, { merge: { base: "master" } });
+    expect(loadConfig(noMain).release.branch).toBe("master");
   });
 
   it.each(["master", "trunk"])("a main checkout on %s switched to a feature branch still lands on %s, the branch of the first commit", (branch) => {
     const repo = repoOn(branch, { commit: true });
     git(repo, "switch", "-q", "-c", "feat/x");
     git(repo, "commit", "-q", "--allow-empty", "-m", "feat: x");
-    expect(resolveBaseBranch(repo)).toMatchObject({ branch, source: "head" });
+    expect(resolveBaseBranch(repo)).toMatchObject({ branch, source: "first-commit" });
   });
 
-  it("with no reflog that names the first commit's branch, the branch HEAD is on", () => {
+  it("with no evidence of the main line it is unsure: main while it exists, else HEAD's branch, and it asks", () => {
     const repo = repoOn("master", { commit: true });
     git(repo, "switch", "-q", "-c", "feat/x");
     git(repo, "reflog", "expire", "--expire=now", "--all");
-    expect(resolveBaseBranch(repo)).toMatchObject({ branch: "feat/x", source: "head" });
+    const b = resolveBaseBranch(repo);
+    expect(b).toMatchObject({ branch: "feat/x", source: "unsure" });
+    expect(baseNotice(b)).toBe(`Orchid can't tell which of this repository's 2 branches is its main line (HEAD is on feat/x), so it lands work on feat/x for now. Name it in orchid.config.json, such as "merge": {"base": "feat/x"}.`);
+    git(repo, "branch", "main", "master");
+    expect(resolveBaseBranch(repo)).toMatchObject({ branch: "main", source: "unsure" });
+    // Never kept.
+    mkdirSync(path.join(repo, ".orchid"));
+    expect(keepBase(repo, resolveBaseBranch(repo))).toBe(false);
+    expect(existsSync(path.join(repo, BASE_PIN))).toBe(false);
   });
 
-  it("keeps the first answer in Orchid's own state, not the config: a later checkout or remote HEAD does not move it (#89)", () => {
+  it("an orphan branch with a first commit of its own (gh-pages) leaves it unsure", () => {
+    const repo = repoOn("master", { commit: true });
+    git(repo, "switch", "-q", "--orphan", "gh-pages");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "pages");
+    expect(resolveBaseBranch(repo)).toMatchObject({ source: "unsure", on: "gh-pages" });
+  });
+
+  it("a clone with no origin/HEAD and a feature branch checked out is unsure", () => {
+    const from = repoOn("trunk", { commit: true });
+    const repo = path.join(tempDir(), "clone");
+    execFileSync("git", [...PINNED, "clone", "-q", from, repo]);
+    git(repo, "remote", "set-head", "origin", "-d");
+    git(repo, "switch", "-q", "-c", "feat/x");
+    expect(resolveBaseBranch(repo)).toMatchObject({ source: "unsure", branch: "feat/x" });
+  });
+
+  it("an existing project that landed on main keeps main after the upgrade, and is told once how to switch", () => {
+    const repo = repoOn("main", { commit: true });
+    remoteWithHead(repo, "develop");
+    mkdirSync(path.join(repo, ".orchid"));
+    writeFileSync(path.join(repo, ".orchid", "orchid.db"), "");
+    const b = projectBase(repo);
+    expect(b).toMatchObject({ branch: "main", source: "kept-main", git: "develop" });
+    expect(baseOf(loadConfig(repo))).toBe("main");
+    expect(baseNotice(b)).toBe('Orchid keeps landing work on main, as it did before; git names develop as this repository\'s main line. To land work on develop, set "merge": {"base": "develop"} in orchid.config.json.');
+    // Kept at start, so the notice is said once.
+    expect(keepBase(repo, b)).toBe(true);
+    expect(projectBase(repo)).toMatchObject({ branch: "main", source: "kept-main" });
+    expect(baseNotice(projectBase(repo))).toBeUndefined();
+  });
+
+  it("loadConfig writes nothing; the kept answer is written only when asked (daemon start, init), then read instead of git", () => {
     const repo = repoOn("master", { commit: true });
     mkdirSync(path.join(repo, ".orchid"));
     expect(baseOf(loadConfig(repo))).toBe("master");
-    expect(JSON.parse(readFileSync(path.join(repo, BASE_PIN), "utf8"))).toEqual({ branch: "master", source: "head" });
-    git(repo, "switch", "-q", "-c", "feat/x");
-    git(repo, "reflog", "expire", "--expire=now", "--all");
+    expect(existsSync(path.join(repo, BASE_PIN))).toBe(false);
+    expect(keepBase(repo, projectBase(repo))).toBe(true);
+    expect(readFileSync(path.join(repo, BASE_PIN), "utf8")).toBe('{"branch":"master","source":"only-branch"}\n');
     remoteWithHead(repo, "develop");
-    // An origin/HEAD pointed at a stream's branch is not followed either.
-    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
     expect(baseOf(loadConfig(repo))).toBe("master");
     expect(existsSync(path.join(repo, "orchid.config.json"))).toBe(false);
     // The daemon says so at start, with what to set to follow it.
     expect(baseMoved(repo, projectBase(repo))).toBe(
       'git now names develop (the default branch of origin). Orchid keeps landing work on master, the branch it found first. To land work on develop, set "merge": {"base": "develop"} in orchid.config.json.',
     );
-    // Explicit config still wins over the kept answer.
     writeConfig(repo, { merge: { base: "develop" } });
     expect(baseOf(loadConfig(repo))).toBe("develop");
     expect(baseMoved(repo, projectBase(repo))).toBeUndefined();
   });
 
-  it("outside a project (no .orchid folder) nothing is kept: git is read each time", () => {
-    const repo = repoOn("trunk", { commit: true });
-    expect(baseOf(loadConfig(repo))).toBe("trunk");
-    expect(existsSync(path.join(repo, BASE_PIN))).toBe(false);
-  });
-
   it("says which branch work lands on and why", () => {
-    expect(describeBase({ branch: "master", source: "head", remote: "origin" })).toBe("Orchid will land work on master (this repository's own branch).");
+    expect(describeBase({ branch: "master", source: "unborn", remote: "origin" })).toBe("Orchid will land work on master (the branch this new repository is on).");
+    expect(describeBase({ branch: "master", source: "first-commit", remote: "origin" })).toBe("Orchid will land work on master (the branch this repository's first commit was made on).");
     expect(describeBase({ branch: "develop", source: "remote", remote: "origin" })).toBe("Orchid will land work on develop (the default branch of origin).");
     expect(describeBase({ branch: "trunk", source: "merge.base", remote: "origin" })).toBe("Orchid will land work on trunk (merge.base in orchid.config.json).");
   });
@@ -138,7 +175,7 @@ describe("the base branch resolver (#497)", () => {
     const repo = repoOn("master", { commit });
     writeConfig(repo, { merge: { base: "main" } });
     expect(baseBranchProblem(repo, projectBase(repo))).toBe(
-      'merge.base in orchid.config.json names main, but this repository has no branch main; it is on master. To land work on master, set "merge": {"base": "master"} in orchid.config.json, then start Orchid again. Orchid never renames branches.',
+      'merge.base in orchid.config.json names main, but this repository has no branch main; it is on master. If main is on origin, fetch it first (git fetch origin). To land work on master, set "merge": {"base": "master"} in orchid.config.json, then start Orchid again. Orchid never renames branches.',
     );
     writeConfig(repo, { release: { branch: "main" } });
     expect(baseBranchProblem(repo, projectBase(repo))).toMatch(/^release\.branch in orchid\.config\.json names main, .*set "release": \{"branch": "master"\} in orchid\.config\.json/);
@@ -152,11 +189,12 @@ describe("the base branch resolver (#497)", () => {
     expect(git(repo, "symbolic-ref", "--short", "HEAD")).toBe("master");
   });
 
-  it("reports a detached HEAD with no config and no remote, and says what to do", () => {
+  it("reports a detached HEAD with no evidence, and says what to do", () => {
     const repo = repoOn("trunk", { commit: true });
     git(repo, "switch", "-q", "--detach");
     // While the reflog still names the first commit's branch, that answers.
-    expect(projectBase(repo)).toMatchObject({ branch: "trunk", source: "head" });
+    expect(projectBase(repo)).toMatchObject({ branch: "trunk", source: "first-commit" });
+    git(repo, "branch", "other");
     git(repo, "reflog", "expire", "--expire=now", "--all");
     expect(projectBase(repo).source).toBe("none");
     expect(baseBranchProblem(repo, projectBase(repo))).toMatch(/^This repository's HEAD is detached, so Orchid can't tell which branch to land work on\./);
@@ -169,14 +207,52 @@ describe("the base branch resolver (#497)", () => {
   });
 });
 
+describe("while a supervisor runs, the base is the daemon's (#497, #89)", () => {
+  it("held and passed to sessions: moving origin/HEAD and deleting the kept file moves nothing, and the watch puts it back with one alert", () => {
+    const repo = repoOn("main", { commit: true });
+    remoteWithHead(repo, "main");
+    git(repo, "push", "-q", "origin", "main:refs/heads/s1");
+    git(repo, "fetch", "-q", "origin");
+    const p = testProject(repo);
+    try {
+      const base = projectBase(repo);
+      expect(keepBase(repo, base)).toBe(true);
+      holdBase(repo, base.branch);
+      const watch = new OwnerWatch(p.ledger, repo, { remote: "origin", base: base.branch });
+      watch.start();
+      try {
+        // An agent: point origin/HEAD at its stream and delete the kept answer.
+        git(repo, "remote", "set-head", "origin", "s1");
+        rmSync(path.join(repo, BASE_PIN));
+        // The daemon's own reads, and a session's hook (passed ORCHID_BASE), still land on main.
+        expect(baseOf(loadConfig(repo))).toBe("main");
+        const session = { [BASE_ENV]: "main", ORCHID_ROOT: repo };
+        releaseHeldBase(repo);
+        expect(resolveBaseBranch(repo, {}, session)).toMatchObject({ branch: "main", source: "daemon" });
+        holdBase(repo, base.branch);
+        const found = watch.check();
+        expect(found.map((f) => f.what)).toEqual([".orchid/base-branch.json (the base branch Orchid lands work on) deleted"]);
+        expect(readKept(repo)).toEqual({ branch: "main", source: "remote" });
+        expect(watch.check()).toEqual([]);
+      } finally {
+        watch.stop();
+      }
+    } finally {
+      releaseHeldBase(repo);
+      p.close();
+    }
+  });
+});
+
 describe("orchid init and the base branch (#497)", () => {
-  it.each(["master", "trunk", "main"])("says which branch a fresh unborn %s repository lands on, and writes no branch into the config", (branch) => {
+  it.each(["master", "trunk", "main"])("says which branch a fresh unborn %s repository lands on, keeps it in Orchid's state, and writes no branch into the config", (branch) => {
     const repo = repoOn(branch, { commit: false });
     const report = initProject({ root: repo, plugin: false, lsp: false });
-    expect(report.base).toEqual([`Orchid will land work on ${branch} (this repository's own branch).`]);
+    expect(report.base).toEqual([`Orchid will land work on ${branch} (the branch this new repository is on).`]);
     const written = JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8"));
     expect(written.merge?.base).toBeUndefined();
     expect(written.release?.branch).toBeUndefined();
+    expect(readKept(repo)).toEqual({ branch, source: "unborn" });
     expect(baseOf(loadConfig(repo))).toBe(branch);
   });
 
@@ -189,6 +265,15 @@ describe("orchid init and the base branch (#497)", () => {
     const report = initProject({ root: other, plugin: false, lsp: false });
     expect(report.base).toEqual([expect.stringContaining('set "merge": {"base": "master"} in orchid.config.json')]);
     expect(JSON.parse(readFileSync(path.join(other, "orchid.config.json"), "utf8"))).toEqual({ merge: { base: "main" } });
+  });
+
+  it("asks when it can't tell, and keeps nothing", () => {
+    const repo = repoOn("master", { commit: true });
+    git(repo, "switch", "-q", "-c", "feat/x");
+    git(repo, "reflog", "expire", "--expire=now", "--all");
+    const report = initProject({ root: repo, plugin: false, lsp: false });
+    expect(report.base).toEqual(["Orchid will land work on feat/x (for now).", expect.stringMatching(/^Orchid can't tell which of this repository's 2 branches is its main line/)]);
+    expect(readKept(repo)).toBeUndefined();
   });
 });
 
@@ -203,6 +288,7 @@ describe("source guard: the base branch is never a literal (#497)", () => {
     "src/cli/undo.ts": { count: 1, why: '"main" names the main checkout as a worktree' },
     "src/dashboard-page.ts": { count: 1, why: "the HTML <main> element" },
     "src/measure/run.ts": { count: 1, why: "a scratch measurement repository Orchid makes and owns" },
+    "src/update/update.ts": { count: 2, why: "Orchid's own install repository follows its origin/main, not a project's base" },
   };
   const root = path.resolve(import.meta.dirname, "../..");
   const files = (dir: string): string[] =>
@@ -210,7 +296,8 @@ describe("source guard: the base branch is never a literal (#497)", () => {
       const p = path.join(dir, n);
       return statSync(p).isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
     });
-  const LITERAL = /(["'`])(main|master)\1/g;
+  // A bare name ("main"), a full ref (refs/heads/main), or a remote's copy (origin/main, ${remote}/master).
+  const LITERAL = /(["'`])(main|master)\1|refs\/heads\/(main|master)\b|[\w}]\/(main|master)["'`]/g;
 
   it("finds each literal only where it is allowed", () => {
     const found: Record<string, number> = {};

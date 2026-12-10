@@ -156,13 +156,14 @@ the same gates.
 
 ## Required checks
 
-Landing and releases read the same branch: `merge.base`, else `release.branch`, else the
-remote's default branch (`origin/HEAD`), else the repository's own branch (the one its first commit
-was made on, else the one HEAD is on, an unborn one too). The first answer is kept in
-`.orchid/base-branch.json`, so a remote HEAD or checkout that moves later doesn't move it.
-Orchid never assumes `main`, and writes no branch into the config: `orchid init` says which
-branch it found, and a config naming a branch the repository doesn't have stops `orchid supervise`
-with what to change. Orchid never renames branches.
+Streams land on the base branch: `merge.base`, else `release.branch`, else the branch Orchid
+found and kept in `.orchid/base-branch.json`: the remote's default branch (`origin/HEAD`), else a
+new repository's branch, its only branch, or the branch its first commit was made on. When git
+can't tell, Orchid lands on main while main exists (else HEAD's branch) and asks you to set
+`merge.base`. A project that landed on main before keeps main and is told how to switch. While
+Orchid runs the base doesn't change, and the kept file is watched like your config. Orchid never
+renames branches. Releases are cut from `release.branch`, by default main where it exists, else
+the base branch.
 The checks that must pass come from the forge's branch protection on main when it can be read
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
 come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
