@@ -1,4 +1,5 @@
 import { repoRelative } from "./git/worktrees.js";
+import { currentBranch } from "./git/gate-read.js";
 import type { ReleaseConfig } from "./release/config.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
@@ -142,6 +143,18 @@ function writeIfMissing(file: string, content: string, report: InitReport, root:
   report.created.push(rel);
 }
 
+/**
+ * The branch the repository is on, for a new config, when it is not the default `main` (#489: a
+ * plain `git init` makes `master`, and Orchid would branch from and land on a `main` that is not
+ * there). Read the way git reads it, so a branch with no commits yet counts. Nothing outside a
+ * repository, on a detached HEAD, or when git can't tell.
+ */
+function onBranch(root: string): { branch?: string } {
+  const r = currentBranch(root);
+  const name = r.ok && r.out ? r.out.replace(/^refs\/heads\//, "") : undefined;
+  return name && name !== "main" ? { branch: name } : {};
+}
+
 /** Set up a repository for Orchid. Overwrites nothing: .gitignore and Claude settings are merged into, an existing config is kept. */
 export function initProject(options: InitOptions): InitReport {
   const { root } = options;
@@ -155,7 +168,7 @@ export function initProject(options: InitOptions): InitReport {
   const config: Omit<OrchidConfig, "release"> & { release: Partial<ReleaseConfig> } = {
     ...defaults,
     ...template.config,
-    release: template.config.release ?? { preset: "semver" },
+    release: { ...(template.config.release ?? { preset: "semver" }), ...onBranch(root) },
     hookCommand: command,
     rules: options.rules ?? template.config.rules ?? DEFAULT_CONFIG.rules,
     worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),

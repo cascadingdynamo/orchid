@@ -112,9 +112,14 @@ describe.skipIf(process.platform === "win32")("orchid supervise on a bad secrets
     expect(err.join("\n")).toContain("Orchid stopped");
   });
 
-  it("a plain error still exits 1, for the keeper to restart", async () => {
+  // #489: any other failure before the daemon is up ends Orchid with EXIT_START, which the keeper
+  // does not restart either: starting again would fail the same way, and a child left waiting hung.
+  it("any other failure to start exits EXIT_START, which the keeper does not restart", async () => {
+    const { EXIT_START } = await import("../../src/setup/setup-problem.js");
     const err: string[] = [];
     const code = await runCli(["supervise", "--no-keeper", "--no-discord", "--projects", path.join(tempDir(), "missing.json")], { cwd: tempRepo(), env: testEnv(), home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
-    expect(code).toBe(1);
+    expect(code).toBe(EXIT_START);
+    expect(err.join("\n")).toContain("No projects file at");
+    expect(err.join("\n")).toContain("Orchid could not start");
   });
 });

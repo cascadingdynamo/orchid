@@ -37,7 +37,7 @@ import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../led
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { ConfigError, gateMode, loadConfig, type OrchidConfig } from "../config.js";
-import { EXIT_CONFIG, SetupProblem } from "../setup/setup-problem.js";
+import { EXIT_CONFIG, EXIT_START, SetupProblem } from "../setup/setup-problem.js";
 import { isUnborn } from "../git/process.js";
 import { firstRunProblem } from "../git/first-run.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
@@ -2057,6 +2057,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   let hookExit = 0;
   /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
   let supervising = false;
+  /** Whether `orchid supervise`'s daemon is up: a failure before then is a failed start (EXIT_START). */
+  let daemonUp = false;
 
   program
     .command("run [kind] [command...]")
@@ -2869,6 +2871,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         onRestart: opts.child ? () => restart?.() : undefined,
         checkUpdates: true,
       });
+      daemonUp = true;
       let server: import("node:http").Server | undefined;
       let follower: import("../dashboard-host.js").Follower | undefined;
       // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
@@ -2940,6 +2943,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       (await import("../setup/env.js")).clearRunningUserDir(deps.home);
       deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
       return EXIT_CONFIG;
+    }
+    // Any other failure before the daemon is up (the agent CLI missing, a first session that could
+    // not be made) ends this process and its keeper with EXIT_START: the keeper does not restart
+    // it, and nothing is left running (#489).
+    if (supervising && !daemonUp) {
+      (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+      deps.err(`Orchid could not start (exit ${EXIT_START}): fix the above, then start Orchid again.`);
+      return EXIT_START;
     }
     return 1;
   } finally {

@@ -1,5 +1,5 @@
 import type { ExecFileSyncOptions, SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
@@ -1380,13 +1380,28 @@ function existingTip(root: string, branch: string): string {
   throw new Error(`git could not read the branch ${branch}: ${(failureOf(r).cause || r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
 }
 
-/** One value of git's config as git in the main repository reads it (its own, the global, the system's), or undefined when unset or unreadable. */
-function ownConfigValue(root: string, key: string): string | undefined {
+/**
+ * Add the name and email git in the main repository commits with (its own config, the global, the
+ * system's: one read) to a new clone's config file, which Orchid made in its staging folder where
+ * no agent reaches. Written as git writes a quoted value; one with a line break is left out.
+ */
+function copyIdentity(root: string, config: string): void {
+  let listed: string;
   try {
-    return plain(["--git-dir", path.join(root, ".git"), "config", "--get", key], root) || undefined;
+    listed = plain(["--git-dir", path.join(root, ".git"), "config", "--null", "--get-regexp", "^user\\.(name|email)$"], root);
   } catch {
-    return undefined;
+    return; // Neither set (git's quiet 1), or unreadable: the clone commits as git would without them.
   }
+  const values = new Map<string, string>();
+  for (const entry of listed.split("\0").filter(Boolean)) {
+    const at = entry.indexOf("\n");
+    if (at > 0) values.set(entry.slice(0, at), entry.slice(at + 1));
+  }
+  const lines = ["name", "email"].flatMap((k) => {
+    const v = values.get(`user.${k}`);
+    return v && !/[\r\n]/.test(v) ? [`\t${k} = "${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`] : [];
+  });
+  if (lines.length) appendFileSync(config, `[user]\n${lines.join("\n")}\n`);
 }
 
 /**
@@ -1416,10 +1431,7 @@ export function makePlace(root: string, area: AgentPlace["area"], name: string, 
     // The name and email the owner's git commits with here, so an agent's commit in its clone has
     // them too: a clone has none of the main repository's own config, where `git config user.name`
     // without --global puts them (#489).
-    for (const key of ["user.name", "user.email"]) {
-      const value = ownConfigValue(root, key);
-      if (value) plain(["--git-dir", path.join(staging, ".git"), "config", key, value], root);
-    }
+    copyIdentity(root, path.join(staging, ".git", "config"));
     if (!existsSync(areaPath)) mkdirSync(areaPath);
     const expected = path.join(real(path.dirname(root)), path.basename(areaPath));
     if (!lstatSync(areaPath).isDirectory() || realpathSync.native(areaPath) !== expected) throw new Error(`${areaPath} is not the agents' area folder Orchid made.`);

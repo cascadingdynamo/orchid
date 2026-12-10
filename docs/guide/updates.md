@@ -26,20 +26,23 @@ Claude Code's version is logged at every launch. `claudeCode.minVersion` or
 When the daemon exits with an error and no update is in flight, the keeper starts it again, up
 to five times in a row. A setup problem that only you can fix is different: a secrets file Orchid
 must not read (a symlink, a named pipe or a folder where the file should be), a config that does
-not load, or missing Discord values. The daemon prints what is wrong and exits with code 78
-(`EX_CONFIG`), and the keeper stops instead of restarting it. Fix it, then start Orchid again.
+not load, missing Discord values, a project with no commits yet, or no git name and email. The
+daemon prints what is wrong and exits with code 78 (`EX_CONFIG`), and the keeper stops instead of
+restarting it. Any other failure before the daemon is up (the agent CLI missing, say) exits with
+code 70 (`EX_SOFTWARE`), and the keeper stops too, unless an update just applied, which it rolls
+back. Fix it, then start Orchid again.
 
 ### Running Orchid as a service
 
 A service manager restarts on its own rules. For a systemd unit with `Restart=on-failure`, add
-`RestartPreventExitStatus=78` under `[Service]`, so systemd doesn't restart Orchid on a setup
-problem every `RestartSec`:
+`RestartPreventExitStatus=78 70` under `[Service]`, so systemd doesn't restart Orchid on a setup
+problem or a failed start every `RestartSec`:
 
 ```ini
 [Service]
 ExecStart=/path/to/orchid supervise
 Restart=on-failure
-RestartPreventExitStatus=78
+RestartPreventExitStatus=78 70
 ```
 
 `systemctl --user status orchid` then shows the unit as failed with status 78, and

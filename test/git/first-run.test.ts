@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -18,7 +18,8 @@ import { applyIntent, askIntent, foundInRepo, getIntent, intentTag } from "../..
 import { getPurpose } from "../../src/direction/purpose.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { PidSessionProbe } from "../../src/ledger/reconcile.js";
-import { stubHome, tempDir, testEnv } from "../helpers.js";
+import { orchidSourceArgs, stubHome, tempDir, testEnv } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 /**
  * A first run (#489): `git init`, `orchid init`, then `orchid supervise` in a repository with no
@@ -278,5 +279,106 @@ describe("the shared git runner on an unborn HEAD (#489 sweep)", () => {
     const repo = freshRepo();
     expect(commitAt(repo, "HEAD")).toMatchObject({ ok: true, out: undefined });
     expect(readGitState(repo)).toEqual({ ok: true, out: {} });
+  });
+});
+
+describe("a start that fails ends, says why once, and leaves nothing behind (#489)", () => {
+  it("the daemon stops all it started, clears its lock and records one event", async () => {
+    noIdentityHome();
+    const repo = freshRepo();
+    setIdentity(repo);
+    // Past the CLI's first-run check (startDaemon called directly): the orchestrator's place can't be made from HEAD.
+    const { startDaemon } = await import("../../src/daemon.js");
+    const { FakeSessionRunner } = await import("../../src/supervisor/fake.js");
+    await expect(startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), pollMs: 0, log: () => {} })).rejects.toThrow(UnbornHead);
+    expect(existsSync(path.join(repo, ".orchid", "supervisor.json"))).toBe(false);
+    const p = new Project(projectPaths(repo, testEnv({ HOME: process.env.HOME })), new PidSessionProbe(), { actor: "adopt" });
+    try {
+      const failed = p.ledger.listEvents({ kind: "orchid.start_failed" });
+      expect(failed).toHaveLength(1);
+      expect(failed[0]!.payload.error).toBe(`orchid-full has no commits yet, and Orchid needs one to start. Run: ${FIRST_COMMIT}`);
+    } finally {
+      p.close();
+    }
+    // No timer or database left open: test/setup-env.ts fails the test after this one if there were.
+  });
+
+  it("a child that can't start ends its keeper at once, with no restart", async () => {
+    noIdentityHome();
+    const repo = freshRepo();
+    setIdentity(repo);
+    raw(repo, "add", "-A");
+    raw(repo, "commit", "-q", "-m", "first");
+    const { runKeeper } = await import("../../src/update/keeper.js");
+    const { EXIT_START } = await import("../../src/setup/setup-problem.js");
+    const { programPath } = await import("../../src/fs/program.js");
+    const { spawn } = await import("node:child_process");
+    // A PATH with node and git only: the child finds no agent CLI, a failure before its daemon is up.
+    const PATH = [path.dirname(process.execPath), path.dirname(programPath("git"))].join(path.delimiter);
+    const [node, args] = orchidSourceArgs("supervise", "--no-discord", "--child");
+    const env = { ...process.env, PATH, ORCHID_ENV_FILE: path.join(tempDir(), ".env") };
+    let spawned = 0;
+    let said = "";
+    const started = Date.now();
+    const code = await runKeeper({
+      spawnChild: () =>
+        new Promise((resolve) => {
+          spawned++;
+          const child = spawn(node, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+          child.stdout.on("data", (d) => (said += String(d)));
+          child.stderr.on("data", (d) => (said += String(d)));
+          child.on("exit", (c) => resolve(c));
+        }),
+      shell: realShell,
+      root: repo,
+      env,
+      log: (t) => (said += `${t}\n`),
+    });
+    expect(code).toBe(EXIT_START);
+    expect(spawned).toBe(1);
+    expect(Date.now() - started).toBeLessThan(25_000);
+    expect(said).toContain("Orchid could not start");
+    expect(said).toContain("the keeper does not restart it");
+  }, budget(30_000, "starts a real keeper child process from source (tsx), twice the startup of one orchid command"));
+});
+
+describe("the rest of the first-run path (#489)", () => {
+  it("setup ends with what is still needed, including git add -A, instead of 'Done'", async () => {
+    const home = noIdentityHome();
+    const repo = freshRepo();
+    const out: string[] = [];
+    const shell = { run: (cmd: string, args: string[]) => (cmd === "which" || cmd === "where" ? { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" } : `${path.basename(cmd)} ${args.join(" ")}` === "claude auth status" ? { code: 0, stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }), stderr: "" } : { code: 0, stdout: cmd.endsWith("git") ? "git version 2.45.0\n" : "2.1.211 (Claude Code)\n", stderr: "" }) };
+    const code = await runCli(["setup", "--yes", "--no-plugin-install"], { cwd: repo, env: testEnv({ HOME: home, ORCHID_ENV_FILE: path.join(tempDir(), ".env") }), home, out: (s) => out.push(s), err: (s) => out.push(s), shell, echoRuns: false });
+    const text = out.join("\n");
+    expect(code).toBe(0);
+    expect(text).not.toContain("Done. Start it here");
+    expect(text).toContain(`Not ready to start yet. orchid-full has no commits yet`);
+    expect(text).toContain(IDENTITY_FIX);
+    expect(text).toContain(`Then run: ${FIRST_COMMIT}`);
+    expect(text).toContain("Then start it here with: orchid supervise --no-discord");
+    // Said once.
+    expect(text.split("has no commits yet").length).toBe(2);
+  });
+
+  it("a plain git init on master: init records the branch, and nothing in the path assumes main", async () => {
+    const home = noIdentityHome();
+    const repo = path.join(tempDir(), "p");
+    mkdirSync(repo);
+    raw(repo, "init", "-q", "-b", "master");
+    setIdentity(repo);
+    const init = await orchid(repo, home, "init");
+    expect(init.out).toContain(`p has no commits yet, and Orchid needs one to start. Run: ${FIRST_COMMIT}`);
+    const { loadConfig } = await import("../../src/config.js");
+    const { baseOf } = await import("../../src/streams/landed.js");
+    expect(baseOf(loadConfig(repo))).toBe("master");
+    let thrown: unknown;
+    try {
+      execGit(["-C", repo, "rev-parse", "--verify", "HEAD^{commit}"], { cwd: repo, encoding: "utf8" });
+    } catch (err) {
+      thrown = err;
+    }
+    expect((thrown as UnbornHead).branch).toBe("refs/heads/master");
+    execFileSync("sh", ["-c", FIRST_COMMIT], { cwd: repo, stdio: "ignore" });
+    expect(firstRunProblem(repo)).toBeUndefined();
   });
 });

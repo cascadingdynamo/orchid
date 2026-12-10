@@ -13,7 +13,10 @@ accepts. It never sets your git name or email; if git has none, it tells you the
 (`git add -A && git commit -m 'chore: initial commit'`), and `orchid supervise` stops there with the
 same sentence until that first commit exists; with no git name and email it says to set them first
 (`git config user.name` and `user.email`, here or with `--global`). Supervise stops before it reads
-or writes anything else, so after the fix the same command keeps every answer already given
+or writes anything else, so after the fix the same command keeps every answer already given. A
+start that fails for any other reason ends with exit 70 and the reason, and the keeper does not
+restart it. A repository on another branch than `main` (a plain `git init` makes `master`) has it
+recorded as `release.branch` in the new config
 ([decision](../decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md)).
 `orchid doctor` links the git installer for your platform when git is missing, and checks
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the

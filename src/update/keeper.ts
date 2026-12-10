@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { CLOSED_PIPE_EXIT } from "../cli/pipes.js";
-import { EXIT_CONFIG } from "../setup/setup-problem.js";
+import { EXIT_CONFIG, EXIT_START } from "../setup/setup-problem.js";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState, type Shell, type UpdateState } from "./update.js";
 
 /**
@@ -72,6 +72,11 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
       writeUpdateState({ ...state, status: back.ok ? "rolled-back" : "failed", error: `exited with ${code} after starting${back.ok ? "" : `; rollback failed: ${back.error}`}`, announced: false }, deps.env);
       if (!back.ok) return 1;
       continue;
+    }
+    // A start that failed with no update to blame stops the keeper too: starting again would fail the same way (#489).
+    if (code === EXIT_START) {
+      deps.log("Orchid could not start, so the keeper does not restart it.");
+      return EXIT_START;
     }
     if (state?.status === "applied" && now() - started >= healthyMs) writeUpdateState({ ...state, status: "done" }, deps.env);
     if (code === RESTART_CODE) {

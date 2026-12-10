@@ -86,12 +86,12 @@ export function initRepository(shell: Shell, dir: string): { message: string; er
     return !r.ok && r.kind === "no-identity";
   });
   // What to set and run next is said once, by setup's project step (firstRunProblem), not here too.
-  const later = `Made ${dir} a git repository (branch main), with no first commit yet: git has no name and email to commit with.`;
+  const later = `Made ${dir} a git repository (branch main), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
   if (noIdentity) return { message: later };
   const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
   if (!commit.ok) {
     if (commit.kind === "no-identity") return { message: later };
-    return { message: `Made ${dir} a git repository (branch main), with no first commit yet: ${commit.why}.` };
+    return { message: `Made ${dir} a git repository (branch main), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
   }
   return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
 }

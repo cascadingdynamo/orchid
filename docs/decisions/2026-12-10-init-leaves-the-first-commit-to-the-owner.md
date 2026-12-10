@@ -37,9 +37,22 @@ name or email.
    makes for an agent gets the name and email the main checkout commits with, since a clone has
    none of the main repository's own config.
 
+6. **A start that fails ends.** A failure while the daemon starts stops all it started (sockets,
+   timers, bots, supervisors), clears each project's `.orchid/supervisor.json`, records one
+   `orchid.start_failed` event per project, and exits with EXIT_START (70), which the keeper does
+   not restart unless an update just applied (then it rolls back as before). A failed `supervise`
+   process also ends within a second whatever it left open. Before this, the child sat silent with
+   its socket open and the keeper waited on it.
+7. **setup says it last.** With no first commit (or no identity), setup ends with "Not ready to
+   start yet." and the commands, `git add -A` included, instead of "Done."; the mid-setup line only
+   says the commit is missing.
+8. **No branch is assumed.** A new config records the branch HEAD names when it is not `main`
+   (a plain `git init` makes `master`), so streams branch from and land on the branch that exists.
+
 ## Guards
 
 test/git/first-run.test.ts: real repositories with a home and global config of their own (no
 identity, `user.useConfigOnly`, autocrlf off): init then supervise on a fresh repository; the
 identity message; the continuity run (answer, stop, fix, rerun, answer kept); and the sweep of HEAD
-reads through the runner.
+reads through the runner; a failed daemon start (lock cleared, one event, nothing left open); a
+real child that can't start ending its keeper with no restart; setup's last lines; a `master` repository.
