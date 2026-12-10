@@ -143,6 +143,46 @@ review, and does not slow new streams by itself ([Finish before starting](operat
 "merge": { "requiredChecks": ["ubuntu-latest · Node 22", "ubuntu-latest · Node 24", "ubuntu-latest · Node 26"] }
 ```
 
+A required check that only skipped on the commit has not passed: the reason says `skipped, which is
+not a pass: …`. CI that holds a costly check back must leave it out of that commit's run, never
+start it and skip it, because a skip is no evidence that the check ran.
+
+## Costly checks wait for a landing candidate
+
+A PR's head that review has sent back will be replaced, so a full CI run on it is mostly wasted.
+Orchid marks each of its own PRs by where its head is (src/streams/verify-stage.ts):
+
+- **Landing candidate**: the stream's tasks are done and no review sent this head back. Orchid
+  keeps no label on the PR, so its CI runs everything.
+- **Not ready to land**: the stream has unfinished work (a fix task from the pre-merge review, a
+  "merge main in" task, an editor at work), or the head got changes requested or review findings.
+  Orchid puts the label `orchid: not ready to land` on the PR and cancels the queued and running CI
+  runs of exactly the head that was sent back, on that branch: the head the findings name, or the
+  head the PR was a candidate at. A newer head (a fix pushed before its task is marked done) is the
+  next candidate, and its runs are left alone. When the head becomes a candidate the label comes
+  off. If that head is one Orchid cancelled (a finding withdrawn with no new push), its cancelled
+  runs start again, each tried once: at once where no label came off, and otherwise on a later
+  pass, unless the label's removal already started a run of that head or its checks reported. One
+  the forge refuses is named in the log for you to rerun. Until they run, the PR's wait says
+  "Orchid cancelled CI on <commit> when it went back for fixes … Rerun them on the forge, or push a
+  new commit", never just "failed". A forge that refuses the label is logged once per head.
+
+Which checks are costly, and which changes make one worth running early, is the project's own say
+in its CI. Orchid only sets the label: a project's CI can read it to run only its cheap checks on
+heads that are still being fixed, as long as it runs every required check on the final head. On
+GitHub and Gitea, listen for the `unlabeled` pull request event so the candidate gets its run;
+GitLab starts no pipeline when a label changes, so Orchid starts a merge request pipeline itself.
+Gitea and Forgejo have no API to cancel an Actions run, so there a superseded run finishes.
+
+Only Orchid's own PRs are touched: the streams in this project's ledger, each on its own branch,
+never the base branch, another branch or a fork. Each change is logged as `stream.verify_stage`.
+Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.json) and
+`scripts/ci-plan.ts`: Linux runs on every push; Windows and macOS run on the candidate, or early
+when the change touches a folder or file where that platform's code lives (on either side of a
+rename) or a changed line names the platform, or when CI has nothing else queued. A diff that
+can't be read counts as touching every platform. A job that waits is left out of its run, so its
+check never reports and the merge waits for it.
+
 ## Turning it off
 
 `"merge": {"requirePr": false}` lets streams merge locally again, for a repository whose CI

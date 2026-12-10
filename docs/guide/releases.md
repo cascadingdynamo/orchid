@@ -40,7 +40,9 @@ override any key.
   7. tags, pushes the branch and the tag, and creates the GitHub release. Where streams land
      through PRs it never pushes a commit to the branch. A release that writes files puts its
      commit on `release/<tag>`, opens a PR (`release: <tag>`, with the changelog section) and
-     stops there. Orchid merges that PR once the required checks are green on it, then tags the
+     stops there. A release PR never carries the `orchid: not ready to land` label, so every CI
+     job runs on it ([Costly checks wait for a landing candidate](merging.md#costly-checks-wait-for-a-landing-candidate)).
+     Orchid merges that PR once the required checks are green on it, then tags the
      release commit on main, pushes only the tag and publishes the release (see
      [Releases through a PR](#releases-through-a-pr)). A release that writes no files tags the
      green commit and pushes only the tag.

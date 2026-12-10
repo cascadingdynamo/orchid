@@ -1,6 +1,6 @@
 import { fromRawComment, getIssue, isNotFound } from "../github/issues.js";
 import { execRunner, firstLine } from "./cli.js";
-import { latestReviewers } from "./pulls.js";
+import { latestReviewers, NOT_READY_LABEL } from "./pulls.js";
 /**
  * Gitea and Forgejo (Codeberg included) through `tea api`. tea prefixes /api/v1/ and sends
  * -f/-F fields as a JSON body, so GET parameters go in the endpoint's query string. Labels are
@@ -264,6 +264,23 @@ export class TeaPullRequests {
     }
     comments(number, limit) {
         return this.t.comments(number, limit);
+    }
+    /** Labels by id: made the first time Orchid marks a PR not ready. Gitea Actions runs on `unlabeled`. */
+    async setReadyToLand(number, ready) {
+        const [id] = await this.t.labels([NOT_READY_LABEL], !ready);
+        if (id === undefined)
+            return;
+        if (ready) {
+            try {
+                await this.t.api("DELETE", this.t.r(`/issues/${number}/labels/${id}`));
+            }
+            catch (err) {
+                if (!isNotFound(err))
+                    throw err;
+            }
+        }
+        else
+            await this.t.api("POST", this.t.r(`/issues/${number}/labels`), { labels: [id] });
     }
     async branchHead(branch) {
         let r;

@@ -12,6 +12,7 @@ import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { clearWait, recordWait } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { cancelledByOrchid, clearStage, syncVerifyStages } from "./verify-stage.js";
 /** Tasks whose risk tier means the owner approves the landing. */
 export function highRiskTasks(ledger, stream) {
     return streamTasks(ledger, stream).filter((t) => t.risk === "high");
@@ -192,6 +193,7 @@ export async function finishMerge(env, stream) {
     const s = ledger.getStream(stream);
     ledger.updateStream(stream, { status: "merged" });
     afterMerged(ledger, stream, root);
+    clearStage(ledger, stream);
     const after = [await syncBase(root, config, env.pulls, ledger)];
     if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
         const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
@@ -234,6 +236,16 @@ export async function landStream(env, stream, o = {}) {
         asked = held.question;
         return held.hold ? { kind: held.kind ?? "owner", text: held.hold } : undefined;
     });
+    // CI that is not green because Orchid cancelled the head's runs says so, not "failed" (#339).
+    const cancelled = r.pr?.headSha ? cancelledByOrchid(env.ledger, stream, r.pr.headSha) : undefined;
+    if (cancelled) {
+        const ci = r.waits.find((w) => w.kind === "ci-failed");
+        if (ci) {
+            const text = `${cancelled} (${ci.text}).`;
+            r.problems = r.problems.map((p) => (p === ci.text ? text : p));
+            ci.text = text;
+        }
+    }
     const out = { ...r, warnings: r.warnings, asked, after: [] };
     if (!r.merged)
         return out;
@@ -297,5 +309,8 @@ export async function landReady(env) {
             ledger.logEvent("stream.land_waiting", { stream: s.id, pr: report.pr ?? null, why: report.lines }, "supervisor");
         out.push(report);
     }
+    // Each of Orchid's PRs is marked ready to land or not, from the waits just recorded, and a head
+    // sent back for fixes has its CI runs cancelled (verify-stage.ts, #339). Logged, not reported.
+    await syncVerifyStages(env);
     return out;
 }

@@ -47,7 +47,20 @@ export interface PullRequests {
    * Undefined when the forge has no such branch; throws when it cannot be read.
    */
   branchHead(branch: string): Promise<string | undefined>;
+  /**
+   * Mark whether the PR's head is ready to land (#339 P4): not ready puts NOT_READY_LABEL on it,
+   * ready takes it off. The project's CI may read the label to hold its costly checks until the
+   * head is ready; required checks still have to pass on the commit that lands. Optional: a forge
+   * without it leaves the PR as it is.
+   */
+  setReadyToLand?(number: number, ready: boolean): Promise<void>;
 }
+
+/**
+ * The label Orchid keeps on its own PR while the PR's head is going back for fixes
+ * (src/streams/verify-stage.ts). Orchid's CI reads it in .github/ci-plan.json.
+ */
+export const NOT_READY_LABEL = "orchid: not ready to land";
 
 interface RawGhPull {
   number: number;
@@ -149,6 +162,20 @@ export class GhPullRequests implements PullRequests {
   comments(number: number, limit: number): Promise<IssueComment[]> {
     return ghComments((args) => this.run(this.bin, ["api", ...args]), this.repo, number, limit);
   }
+
+  async setReadyToLand(number: number, ready: boolean): Promise<void> {
+    if (!ready) {
+      // GitHub makes the label the first time it is used.
+      await this.api(["-X", "POST", `repos/${this.repo}/issues/${number}/labels`, "-f", `labels[]=${NOT_READY_LABEL}`]);
+      return;
+    }
+    try {
+      await this.api(["-X", "DELETE", `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(NOT_READY_LABEL)}`]);
+    } catch (err) {
+      // Not on the PR: it is ready already.
+      if (!/HTTP 404|Not Found|Label does not exist/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) throw err;
+    }
+  }
 }
 
 /** In-memory PRs for tests. `merge` marks the PR merged and calls `onMerge`, if set. */
@@ -213,6 +240,13 @@ export class FakePullRequests implements PullRequests {
     this.calls.push(`head ${branch}`);
     return this.headOf(branch);
   }
+  async setReadyToLand(number: number, ready: boolean): Promise<void> {
+    this.calls.push(`ready ${number} ${ready}`);
+    const pr = this.prs.find((p) => p.number === number);
+    if (!pr) throw new Error(`No PR #${number}`);
+    const others = (pr.labels ?? []).filter((l) => l !== NOT_READY_LABEL);
+    pr.labels = ready ? others : [...others, NOT_READY_LABEL];
+  }
   /** An open PR follows its branch; a merged or closed one keeps the head it had. */
   private fresh(pr: PullRequestInfo): PullRequestInfo {
     return { ...pr, headSha: pr.state === "open" ? (this.headOf(pr.head) ?? pr.headSha) : pr.headSha };
@@ -251,23 +285,29 @@ export interface ChecksState {
   queued: string[];
   /** Required checks that have not reported on the commit at all. */
   missing: string[];
+  /** Required checks whose every finished run was skipped: no evidence that they ran (#339). */
+  skipped: string[];
 }
 
 /**
  * Whether a commit's checks allow it into main. With a required list, each named check must
  * have passed (a rerun that passed counts) and others are ignored; without one, every check
- * that ran must pass, and at least one must have run.
+ * that ran must pass, and at least one must have run. A required check that only skipped has not
+ * passed (#339): CI that holds costly checks for a landing candidate must leave them out, never
+ * skip them, and a skip is never evidence that the check ran on the commit that lands.
  */
 export function checksState(runs: CheckRun[], required?: string[]): ChecksState {
   const byName = new Map<string, CheckRun[]>();
   for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
   const names = required?.length ? required : [...byName.keys()];
-  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [] };
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [] };
+  const passing = (r: CheckRun) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
   for (const name of names) {
     const mine = byName.get(name);
     if (!mine?.length) s.missing.push(name);
     else if (mine.some((r) => r.status !== "completed")) (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
-    else if (mine.some((r) => PASSING.has(r.conclusion ?? ""))) s.passed.push(name);
+    else if (mine.some(passing)) s.passed.push(name);
+    else if (required?.length && mine.every((r) => r.conclusion === "skipped")) s.skipped.push(name);
     else s.failed.push(name);
   }
   s.green = names.length > 0 && s.passed.length === names.length;
@@ -281,6 +321,7 @@ export function describeChecks(s: ChecksState): string {
     s.pending.length ? `still running: ${s.pending.join(", ")}` : "",
     s.queued.length ? `waiting for a CI runner: ${s.queued.join(", ")}` : "",
     s.missing.length ? `not reported: ${s.missing.join(", ")}` : "",
+    s.skipped.length ? `skipped, which is not a pass: ${s.skipped.join(", ")}` : "",
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : "no checks ran";
 }
