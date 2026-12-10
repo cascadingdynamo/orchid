@@ -13,6 +13,8 @@ import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
+import { taskHold } from "../streams/env-hold.js";
+import { endedByEnvironment } from "../streams/heal.js";
 import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy, type ArtifactPost } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
@@ -1110,7 +1112,8 @@ export class ControlBot {
         await this.streamLine(agent.stream_id, `${agent.kind} ${agent.id} ${text}`);
         // A failure that escalated has one notice, its question card (#285 F6).
         const failure = to.status === "failed" || to.status === "stalled";
-        if (!(failure && this.escalated(agent.task_id))) await this.postAsStream(failure ? "alerts" : "activity", agent, `${agent.id} ${text}`);
+        // So does one a cause in the machine ended: the cause's question is its notice (#500).
+        if (!(failure && (this.escalated(agent.task_id) || endedByEnvironment(this.ledger, agent)))) await this.postAsStream(failure ? "alerts" : "activity", agent, `${agent.id} ${text}`);
         return;
       }
     }
@@ -1131,7 +1134,7 @@ export class ControlBot {
         await this.post("inbox", `${id} is stalled: it was running but its session is gone.${agent?.worktree_path ? ` Worktree: ${agent.worktree_path}` : ""}`);
         break;
       case "failed":
-        if (!this.escalated(agent?.task_id)) await this.post("alerts", `${id} failed${summary}`);
+        if (!this.escalated(agent?.task_id) && !(agent && endedByEnvironment(this.ledger, agent))) await this.post("alerts", `${id} failed${summary}`);
         break;
       case "abandoned":
         await this.post("alerts", `${id} was abandoned${summary}`);
@@ -1223,11 +1226,15 @@ export class ControlBot {
   private async feedLine(task: Task, status: string): Promise<void> {
     // A task blocked with its own open question has one notice: that question's card (#285 F6).
     if (status === "blocked" && this.escalated(task.id)) return;
+    // A task a cause in the machine holds has one notice for the cause (its question) and shows the
+    // cause on its own thread and the board: no feed line, and no 🔁 that would start into it (#500).
+    if (taskHold(this.ledger, task.id)) return;
     const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
     const line: Partial<Record<string, string>> = {
       running: `Started ${this.taskName(task)}${where}.`,
       done: isSpikeTask(this.ledger, task.id) ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
-      blocked: `Blocked: ${this.taskName(task)}${where}. See #alerts.`,
+      // Nothing is posted to #alerts for a blocked task, so the line does not point there (#500).
+      blocked: `Blocked: ${this.taskName(task)}${where}.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
     const said = line[status];
@@ -1283,6 +1290,12 @@ export class ControlBot {
     } else {
       const task = this.ledger.getTask(shortcut.task);
       if (!task || (task.status !== "blocked" && task.status !== "paused")) return;
+      // Held by a cause in the machine (#500): a retry would start into it. It comes back through the cause's re-check.
+      const hold = taskHold(this.ledger, task.id);
+      if (hold) {
+        if (shortcut.text) await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot retried: ${statusLabel(this.ledger, task)}.`).catch(() => {});
+        return;
+      }
       this.ledger.updateTask(task.id, { status: "ready" });
       this.ledger.logEvent("task.retry_requested", { task: task.id, via: "discord" }, "owner");
       this.options.project.snapshot();
@@ -1356,7 +1369,9 @@ export class ControlBot {
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
       const state = awaitingMerge(this.ledger, x)
         ? `built, ${waitLabel(this.ledger, x)}`
-        : current
+        : current && taskHold(this.ledger, current.id)
+          ? `${this.taskName(current)} ${statusLabel(this.ledger, current, config.hookCommand)}`
+          : current
           ? `${current.status === "verifying" ? "checking" : current.status === "running" ? "working on" : current.status} ${this.taskName(current)}`
           : activeEditor(this.ledger, x.id)
             ? "working"

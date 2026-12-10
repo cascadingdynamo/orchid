@@ -8,7 +8,7 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
-import { handoffPath } from "../../src/streams/heal.js";
+import { failedAttempts, handoffPath } from "../../src/streams/heal.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
 import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
 import { legacyStream, onCleanup, tempRepo, testProject, writeGitFile } from "../helpers.js";
@@ -124,7 +124,11 @@ describe("the worker pool (#106)", () => {
 
   it("ends the agent with its session: done, the task to verifying, the handoff, and the result for the orchestrator", async () => {
     const t = setup();
-    t.runner.script = (_m, s) => s.emit({ type: "text", text: "T1 built on its branch; tests pass." });
+    t.runner.script = (_m, s) => {
+      // Its brief's last step: it reports itself done (#500).
+      t.ledger.updateAgent("wa", { status: "done" }, "wa");
+      s.emit({ type: "text", text: "T1 built on its branch; tests pass." });
+    };
     await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
     await settle();
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "done", last_summary: "T1 built on its branch; tests pass." });
@@ -133,6 +137,30 @@ describe("the worker pool (#106)", () => {
     expect(t.ended[0]).toMatchObject({ ok: true, type: "orchid:implementer", text: "T1 built on its branch; tests pass." });
     expect(t.runner.current!.closed).toBe(true);
     expect(t.pool.list()).toEqual([]);
+  });
+
+  it("counts an implementer that ended without reporting as a failed attempt, and sends its task to no check (#500)", async () => {
+    const t = setup();
+    // Its commands could not run, so it never reported; its turn still ended "ok".
+    t.runner.script = (_m, s) => s.emit({ type: "text", text: "I could not run anything." });
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(t.ledger.getAgent("wa")!.status).toBe("failed");
+    expect(t.ledger.getAgent("wa")!.last_summary).toMatch(/ended without reporting: no `orchid agent update wa --status done`/);
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(failedAttempts(t.ledger, "T1").map((a) => a.id)).toEqual(["wa"]);
+    expect(t.ended[0]).toMatchObject({ ok: false });
+  });
+
+  it("sends a task to be checked only when its worker reported done (#500)", () => {
+    const t = setup();
+    agentEnded(t.project, t.ledger.getAgent("wa")!, { summary: "ended" }, "hook");
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    t.ledger.updateTask("T1", { status: "running" });
+    t.ledger.registerAgent({ id: "wc", role: "worker", task_id: "T1", worktree_path: t.place("c"), status: "running" });
+    t.ledger.updateAgent("wc", { status: "done" }, "wc");
+    agentEnded(t.project, t.ledger.getAgent("wc")!, { summary: "built" }, "hook");
+    expect(t.ledger.getTask("T1")!.status).toBe("verifying");
   });
 
   it("marks a worker whose session fails as failed, and leaves its task where it was", async () => {

@@ -2,6 +2,7 @@ import { query, type HookCallbackMatcher, type HookEvent, type Options, type Per
 import { programPath } from "../fs/program.js";
 import { sandboxSupport, type SandboxSettings, type SandboxSupport } from "../authority/sandbox.js";
 import { skillNameOf } from "../skills/skills.js";
+import { SANDBOX_FAILED } from "./sandboxing.js";
 import {
   AsyncQueue,
   type ContextUsage,
@@ -156,12 +157,6 @@ function bashOutput(response: unknown): string {
   return JSON.stringify(response ?? "");
 }
 
-/**
- * What Claude Code answers a tool call with when its sandbox is required and could not start: the whole
- * result, from its first character. Anchored, so a command's own output that quotes it (a failing
- * test, a log, text in the repository) is never taken for it: that output starts "Exit code N".
- */
-const SANDBOX_FAILED = /^(?:Error: )?Sandbox is required but failed to initialize: *([^\n]*)/;
 
 /**
  * Claude Code's own reason, when this message is a tool result saying the sandbox could not start
@@ -174,7 +169,10 @@ export function sandboxFailureOf(message: SDKMessage): string | undefined {
   if (!Array.isArray(content)) return undefined;
   for (const block of content as { type?: unknown; is_error?: unknown; content?: unknown }[]) {
     if (block?.type !== "tool_result" || block.is_error !== true) continue;
-    const text = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? (block.content as { type?: unknown; text?: unknown }[]).map((b) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("\n") : "";
+    // Anchored at the result's first block, which must be text: a leading image or other block is not
+    // joined away to let a later block's text count as the start.
+    const first = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? (block.content as { type?: unknown; text?: unknown }[])[0] : undefined;
+    const text = typeof first === "string" ? first : first?.type === "text" && typeof first.text === "string" ? first.text : "";
     const m = SANDBOX_FAILED.exec(text.trimStart());
     // Its advice to restart and its refusal to run unsandboxed are Claude Code's, not the cause.
     if (m) return (m[1] ?? "").replace(/\s*Restart to retry\..*$/, "").trim() || "no reason given";
