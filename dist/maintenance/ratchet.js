@@ -1,3 +1,4 @@
+import { baseOf } from "../streams/landed.js";
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, commitAt, firstParentOnly, mergeBase, topLevel, WORKTREE } from "../git/gate-read.js";
 import { consumeAnswer, isYes, latestOwnerDecision } from "../ledger/answers.js";
@@ -39,7 +40,7 @@ const must = (r, what) => {
         throw new HealthReadError(`Orchid can't ${what}: ${r.why}. ${r.fix}`);
     return r.out;
 };
-/** Where the branch at `cwd` left `base` (main or master by default). */
+/** Where the branch at `cwd` left `base`, the base branch (baseOf). */
 export function branchPoint(cwd, base) {
     return mergeBase(cwd, baseRefs(base));
 }
@@ -64,7 +65,7 @@ export function branchStart(cwd, base) {
     return { ok: true, out: undefined };
 }
 /**
- * Files and areas a branch changed since it left `base` (main or master by default), against the
+ * Files and areas a branch changed since it left `base`, the base branch (baseOf), against the
  * checkout as it is. Throws HealthReadError, one plain line, when git can't say (#307).
  */
 export function touchedScopes(cwd, areas, base) {
@@ -247,7 +248,7 @@ export function runHealthCheck(input) {
     const { ledger, config } = input;
     const areas = projectAreas(ledger);
     const file = path.join(input.cwd, config.health.baseline);
-    let baseline = branchBaseline(input.cwd, file, input.base);
+    let baseline = branchBaseline(input.cwd, file, input.base ?? baseOf(config));
     let createdBaseline = false;
     if (!baseline) {
         // First run: today's main sets the bars for what is already over budget, so nothing is flagged retroactively.
@@ -256,7 +257,7 @@ export function runHealthCheck(input) {
     }
     baseline = { ...baseline, notes: [...baseline.notes, ...grantedNotes(ledger).filter((n) => !baseline.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))] };
     const measured = measure({ cwd: input.cwd, config: config.health, areas, run: input.run }, { duplicateMinLines: config.checks.duplicateMinLines });
-    const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base);
+    const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base ?? baseOf(config));
     const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readText(input.task.plan_path) : "";
     const planned = planText && plannedApproved(ledger, input.task) ? plannedRegressions(planText) : [];
     const judgement = judge(measured, baseline, config.health, { touched, planned });

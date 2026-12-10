@@ -76,8 +76,8 @@ export function restoreHint(file: string, stages: readonly string[]): string {
   const ours = stages.includes("2");
   const theirs = stages.includes("3");
   if (ours && theirs) return `\`git checkout -m -- ${file}\` brings the conflict back`;
-  if (theirs) return `this branch deleted ${file}: \`git checkout --theirs -- ${file}\` takes main's copy, or \`git rm -- ${file}\` keeps it deleted`;
-  if (ours) return `main deleted ${file}: \`git checkout --ours -- ${file}\` takes this branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
+  if (theirs) return `this branch deleted ${file}: \`git checkout --theirs -- ${file}\` takes the base branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
+  if (ours) return `the base branch deleted ${file}: \`git checkout --ours -- ${file}\` takes this branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
   return `\`git rm -- ${file}\` keeps it deleted`;
 }
 
