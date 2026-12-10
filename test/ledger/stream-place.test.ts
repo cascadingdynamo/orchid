@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -205,6 +205,126 @@ describe("two opens of one place (#332 item 1)", () => {
   });
 });
 
+/**
+ * The place rule in both directions (#410): one place belongs to one stream, so a claim is refused
+ * when its place is another live stream's, lies inside it, or holds it. One table of (claimed place,
+ * other live place) pairs, run through every entry point that judges a claim: addStream, a revive
+ * through updateStream, and the owner watch's put-back (restoreStreamStatus); placeHolder agrees.
+ */
+describe("the place rule judges both directions, at every entry point (#410)", () => {
+  type Row = [what: string, claimed: (p: string) => string, other: (p: string) => string, taken: boolean];
+  const j = (...parts: string[]) => (p: string) => path.join(p, ...parts);
+  const rows: Row[] = [
+    ["the same place", j("w"), j("w"), true],
+    ["a place inside the other", j("w", "sub"), j("w"), true],
+    ["a place holding the other", j("w"), j("w", "sub"), true],
+    ["a place holding the other, two levels down", j("w"), j("w", "a", "b"), true],
+    ["the same place, with a trailing separator", (p) => path.join(p, "w") + path.sep, j("w"), true],
+    ["a place holding the other, with a trailing separator", (p) => path.join(p, "w") + path.sep, j("w", "sub"), true],
+    ["a place holding the other, written with / separators", j("w"), (p) => `${p}/w/sub`, true],
+    ["a place holding the other, spelled through ..", (p) => path.join(p, "x", "..", "w"), j("w", "sub"), true],
+    ["a sibling", j("w"), j("v"), false],
+    ["a name that starts the same (w and w2)", j("w"), j("w2"), false],
+    ["a name that starts the same (w2 and w)", j("w2"), j("w"), false],
+    ["a name that starts the same, one level down (w and w2/sub)", j("w"), j("w2", "sub"), false],
+  ];
+
+  /** A project, its places folder made on disk (so links to it resolve), and a link `link` to `<places>/w`. */
+  function world() {
+    const { a, repo, places } = twoOpeners();
+    mkdirSync(path.join(places, "w", "sub"), { recursive: true });
+    return { a, repo, places: realpathSync.native(places) };
+  }
+
+  // A link to a place, where the OS lets a test make one: the place it leads to is what counts.
+  const linked = (() => {
+    const { places } = world();
+    try {
+      symlinkSync(path.join(places, "w"), path.join(places, "link"), "dir");
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  const linkRows: Row[] = [
+    ["a link to the other place", j("link"), j("w"), true],
+    ["a place inside the other, through a link", j("link", "sub"), j("w"), true],
+    ["a place holding the other, through a link", j("link"), j("w", "sub"), true],
+    ["a place holding the other's link", j("w"), j("link", "sub"), true],
+  ];
+  const withLink = (places: string) => symlinkSync(path.join(places, "w"), path.join(places, "link"), "dir");
+
+  // On a disk that ignores letter case (Windows, macOS), W is w.
+  const folds = (() => {
+    const { places } = world();
+    return existsSync(path.join(places, "W"));
+  })();
+  const caseRows: Row[] = [
+    ["the same place in another case", j("W"), j("w"), true],
+    ["a place holding the other, in another case", j("W"), j("w", "sub"), true],
+  ];
+
+  const table = [...rows, ...(linked ? linkRows : []), ...(folds ? caseRows : [])];
+
+  const setup = () => {
+    const w = world();
+    if (linked) withLink(w.places);
+    return w;
+  };
+
+  for (const [what, claimed, other, taken] of table) {
+    it(`add: ${what} is ${taken ? "refused" : "allowed"}`, () => {
+      const { a, places } = setup();
+      a.addStream({ id: "held", worktree: other(places) });
+      const add = () => a.addStream({ id: "claim", worktree: claimed(places) });
+      if (taken) expect(add).toThrow(/stream held's place/);
+      else expect(add).not.toThrow();
+      expect(a.placeHolder("claim", claimed(places))).toBe(taken ? "held" : undefined);
+    });
+
+    it(`revive (stream update --status open): ${what} is ${taken ? "refused" : "allowed"}`, () => {
+      const { a, places } = setup();
+      a.addStream({ id: "claim", worktree: claimed(places) });
+      a.updateStream("claim", { status: "dropped" });
+      a.addStream({ id: "held", worktree: other(places) });
+      const revive = () => a.updateStream("claim", { status: "open" });
+      if (taken) expect(revive).toThrow(/stream held's place/);
+      else expect(revive).not.toThrow();
+      expect(a.getStream("claim")!.status).toBe(taken ? "dropped" : "open");
+    });
+
+    it(`put-back (owner watch): ${what} is ${taken ? "refused" : "allowed"}`, () => {
+      const { a, places } = setup();
+      a.addStream({ id: "claim", worktree: claimed(places) });
+      a.updateStream("claim", { status: "dropped" });
+      a.addStream({ id: "held", worktree: other(places) });
+      const { held } = a.restoreStreamStatus("claim", "open");
+      if (taken) expect(held).toMatchObject({ by: "held", making: false, place: other(places) });
+      else expect(held).toBeUndefined();
+      expect(a.getStream("claim")!.status).toBe(taken ? "dropped" : "open");
+    });
+  }
+
+  it("the issue's case: X dropped at w, Y claims w/sub, X may not come back", () => {
+    const { a, places } = setup();
+    const w = path.join(places, "w");
+    a.addStream({ id: "x", worktree: w });
+    a.updateStream("x", { status: "dropped" });
+    a.addStream({ id: "y", worktree: path.join(w, "sub") });
+    expect(() => a.updateStream("x", { status: "open" })).toThrow(
+      `${w} holds stream y's place ${path.join(w, "sub")}; one place belongs to one stream. Finish or drop stream y first, or give this stream another place.`,
+    );
+    expect(a.restoreStreamStatus("x", "open").held).toEqual({ by: "y", making: false, place: path.join(w, "sub"), overlap: "contains", own: w });
+    expect(a.getStream("x")!.status).toBe("dropped");
+  });
+
+  it("a place holding the orchestrator's place or the main checkout is refused too", () => {
+    const { a, repo, places } = setup();
+    expect(() => a.addStream({ id: "s1", worktree: places })).toThrow(/the orchestrator's place/);
+    expect(() => a.addStream({ id: "s2", worktree: path.dirname(repo) })).toThrow(/the main checkout/);
+  });
+});
+
 const SRC = path.join(__dirname, "..", "..", "src");
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -318,7 +438,7 @@ describe("every write of a stream's branch or place goes through the rule (guard
     expect(
       unjudgedStreamWrites(
         mutate(
-          `${ASK}\n      if (held) return { held: { by: held.holder.id, making: held.holder.making === true, branch: held.branch, place: held.place } };\n      this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);`,
+          `${ASK}\n      if (held) return { held: { by: held.holder.id, making: held.holder.making === true, branch: held.branch, place: held.place, overlap: held.overlap, own: held.place ? (claim?.worktree ?? undefined) : undefined } };\n      this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);`,
           `this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);\n      ${ASK}\n      if (held) throw new Error("taken");`,
         ),
       ),
@@ -352,6 +472,29 @@ describe("every write of a stream's branch or place goes through the rule (guard
     expect(streamWrites("`run orchid stream update ${id} --status open`")).toEqual([]);
     // A call inside a method, deeper than a method's own indent, is not taken for a method's start.
     expect([..."  ask(id: string) {\n    helper(id);\n    run(id);\n  }".matchAll(METHOD_START)].map((m) => m[1])).toEqual(["ask"]);
+  });
+
+  it("one comparison of places: placeOverlap, both directions, is the only implementation of the place rule (#410)", () => {
+    // Defined once, in real-path.ts, next to the normaliser it uses.
+    const defs = files(SRC).filter((f) => /\bfunction placeOverlap\(/.test(readFileSync(f, "utf8"))).map(rel);
+    expect(defs).toEqual(["authority/real-path.ts"]);
+    // The rule's files compare places only through it: no hand-made "is inside" (a prefix with a
+    // separator), no one-way helper, no within() of their own.
+    const RULE_FILES = ["ledger/stream-place.ts", "ledger/ledger.ts", "git/admin.ts", "authority/watch.ts"];
+    const handMade = (source: string) =>
+      [...source.matchAll(/\.startsWith\([^)\n]*(?:\bsep\b|["'\x60][\\/]{1,2}["'\x60])[^)\n]*\)|\bsamePlaceOrInside\b|\bwithin\(|\bsamePlace\(/g)].map((m) => m[0]);
+    for (const f of RULE_FILES) expect(handMade(readFileSync(path.join(SRC, f), "utf8")), f).toEqual([]);
+    const rule = readFileSync(path.join(SRC, "ledger/stream-place.ts"), "utf8");
+    const holderHalf = rule.slice(rule.indexOf("export function holderConflict("), rule.indexOf("function placeProblem("));
+    expect(holderHalf).toMatch(/placeOverlap\(wt, h\.worktree\)/);
+    const admin = readFileSync(path.join(SRC, "git/admin.ts"), "utf8");
+    expect(admin.slice(admin.indexOf("export function placeTaken("), admin.indexOf("export function streamPlaceName("))).toMatch(/placeOverlap\(dir, place\)/);
+    // Ledger.placeHolder is the holder half, not a lookup of its own.
+    expect(readFileSync(path.join(SRC, "ledger/ledger.ts"), "utf8")).toMatch(/placeHolder\(id: string, dir: string\): string \| undefined \{\s*return this\.claimHolder\(\{ id, worktree: dir \}\)\?\.holder\.id;/);
+    // Mutation: a one-way check put back in the rule is caught, however it is spelled.
+    for (const oneWay of ["d.startsWith(r + path.sep)", "d.startsWith(`${r}${sep}`)", 'd.startsWith(r + "/")', "within(wt, h.worktree)", "samePlaceOrInside(wt, h.worktree)"]) {
+      expect(handMade(rule + `\nconst x = ${oneWay};\n`), oneWay).toHaveLength(1);
+    }
   });
 
   it("no command judges a place's checked-out branch on its own: only the rule reads it, through gate-read, outside any write transaction", () => {

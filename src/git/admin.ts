@@ -2,6 +2,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
+import { placeOverlap } from "../authority/real-path.js";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
 import { GIT_LINE } from "../text/lines.js";
@@ -150,26 +151,26 @@ function copyInto(root: string, dir: string): { excludeSkipped?: string } {
 }
 
 /**
- * Why `dir` cannot be a stream's worktree: it is, or lies inside, the main checkout, the
- * orchestrator's place, or the place of another stream in `others` (live streams). Links followed.
+ * Why `dir` cannot be a stream's worktree: it is, lies inside, or holds the main checkout or the
+ * orchestrator's place (placeOverlap, links followed). Another stream's place is the rule's holder
+ * half (src/ledger/stream-place.ts holderConflict), asked before this.
  */
-export function placeTaken(root: string, dir: string, others: { id: string; worktree: string | null }[] = []): string | undefined {
-  const d = realOr(dir);
-  const within = (p: string) => {
-    const r = realOr(p);
-    return d === r || d.startsWith(r + path.sep);
-  };
-  if (within(root)) return `${dir} is in the main checkout ${root}`;
-  if (within(orchestratorPlace(root))) return `${dir} is in the orchestrator's place`;
-  const owner = others.find((s) => s.worktree && within(s.worktree));
-  if (owner) return `${dir} is in stream ${owner.id}'s place`;
+export function placeTaken(root: string, dir: string): string | undefined {
+  for (const [place, name] of [
+    [root, `the main checkout ${root}`],
+    [orchestratorPlace(root), "the orchestrator's place"],
+  ] as const) {
+    const overlap = placeOverlap(dir, place);
+    if (overlap === "contains") return `${dir} holds ${name}`;
+    if (overlap) return `${dir} is in ${name}`;
+  }
   return undefined;
 }
 
 /** The place name in `dir`, which must be `<project>-worktrees/<name>` and not taken (placeTaken); else why not. */
-export function streamPlaceName(root: string, dir: string, others: { id: string; worktree: string | null }[] = []): { name: string } | { problem: string } {
+export function streamPlaceName(root: string, dir: string): { name: string } | { problem: string } {
   const name = path.basename(dir);
-  const taken = placeTaken(root, dir, others);
+  const taken = placeTaken(root, dir);
   if (taken) return { problem: taken };
   if (path.resolve(path.dirname(dir)) !== path.resolve(worktreesRoot(root)) || !PLACE_NAME.test(name)) return { problem: `a stream's worktree is ${worktreesRoot(root)}/<name>, with a name of letters, digits, ".", "-" and "_" (not starting with "-"); Orchid makes it` };
   return { name };
