@@ -36,6 +36,8 @@ import { normalizePath } from "../git/worktrees.js";
 import type { Project } from "../ledger/project.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnAgent, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
+import { settingsRefusal, spawnModelRefusal } from "../models/pick.js";
+import { envModelOverride } from "../models/subagent.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { hookAgent, hookCaller } from "./hook-agent.js";
 
@@ -739,9 +741,23 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       ctx.project.ledger.logEvent("guard.denied", { tool, rule: "supervised_spawn", type: String(input.subagent_type ?? "") }, "hook");
       return deny(`Orchid: ${problem}`);
     }
-    // An Explore or Plan subagent: no worker, so no ledger entry and no idle hold (agent start has those).
-    return OK;
   }
+
+  // Every role: while Orchid picks models per role, a spawn doesn't name its own (#256).
+  // Settings that would move a subagent off the orchestrator's model are read from the files, and,
+  // in a session Orchid started, from the environment Claude Code gives its hooks (settings applied).
+  // Gated on the call before any read: a tool that isn't a spawn, or no `models`, costs nothing here.
+  const judgesModel = !!ctx.config.models && SPAWN_TOOLS.has(tool);
+  const spawnInput = input as Record<string, unknown>;
+  const envOverride = judgesModel && ctx.env.ORCHID_SUPERVISED === "1" ? envModelOverride(ctx.env) : undefined;
+  const modelRefusal = judgesModel ? (spawnModelRefusal(ctx.config, tool, spawnInput, { dirs: [payload.cwd, ctx.project.paths.root].filter((d): d is string => Boolean(d)), env: ctx.env }) ?? (envOverride ? settingsRefusal(envOverride) : undefined)) : undefined;
+  if (modelRefusal) {
+    ctx.project.ledger.logEvent("guard.denied", { tool, rule: "spawn_model", ...(spawnInput.model !== undefined ? { model: String(spawnInput.model) } : {}), ...(envOverride ? { variable: envOverride } : {}) }, "hook");
+    return deny(modelRefusal);
+  }
+
+  // An Explore or Plan subagent under the supervisor: no worker, so no ledger entry and no idle hold (agent start has those).
+  if (SPAWN_TOOLS.has(tool) && ctx.env.ORCHID_SUPERVISED === "1") return OK;
 
   if (hookRole(payload, ctx) !== "orchestrator") return tagged(OK);
 

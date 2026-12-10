@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
+import { linksUnder, linkText, oneLook, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { foundFolderWord, handed, programWrites, runnerCommands, sedReads, type Written } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
@@ -20,6 +20,7 @@ import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
+import { spawnModelRefusal } from "../models/pick.js";
 
 /**
  * Orchid's own permission policy for supervised sessions. Claude Code ignores a
@@ -1034,6 +1035,11 @@ const overReason = (shown: string, kind: "glob" | "braces", what = readable(show
     : `Orchid denied this: the glob ${what} matches more than ${MATCH_CAP} entries (or reads more than ${DIR_CAP} folders, or one Orchid cannot list); name the folder or use the Grep/Glob tool.`;
 
 export function decidePermission(tool: string, input: Record<string, unknown>, context: PermissionContext, config: OrchidConfig): PermissionDecision {
+  // One look at the disk for the whole decision (real-path.ts oneLook, #442).
+  return oneLook(() => decision(tool, input, context, config));
+}
+
+function decision(tool: string, input: Record<string, unknown>, context: PermissionContext, config: OrchidConfig): PermissionDecision {
   const worker = Boolean(context.agentId);
   const extraDeny = config.agentSandbox?.extraDenyRead ?? [];
   // A drive-relative path (`C:..\..\.ssh\id_rsa`) is relative to drive C's own current folder,
@@ -1101,7 +1107,11 @@ export function decidePermission(tool: string, input: Record<string, unknown>, c
 
   // Only the orchestrator spawns workers; the PreToolUse hook checks the ledger entry.
   if (tool === "Agent" || tool === "Task") {
-    return worker ? { allow: false, reason: "Workers do not spawn their own subagents." } : { allow: true };
+    if (worker) return { allow: false, reason: "Workers do not spawn their own subagents." };
+    // Project settings come from the session's folder and the project root (src/models/subagent.ts).
+    const dirs = [context.cwd, context.root].filter((d): d is string => Boolean(d));
+    const refusal = spawnModelRefusal(config, tool, input, { dirs, env: context.env ?? process.env });
+    return refusal ? { allow: false, reason: refusal } : { allow: true };
   }
 
   if (tool === "Bash") return bashDecision(String(input.command ?? ""), context, config);

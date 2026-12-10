@@ -46,7 +46,9 @@ Run it on a machine that stays awake. The supervisor answers the orchestrator's 
 requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
 `orchid.config.json`, and [Agent commands](operations.md#agent-commands)), so the project
 folder does not need to be trusted first, and every refusal shows up in #alerts. The board
-there ends with one line of warning counts per gate. In Discord, every command is under `/orchid`, so
+there ends with one line of warning counts per gate. A stream whose work runs in a session of its own shows its model as a
+badge after its name, and its thread gets one line when its implementer's model changes
+([Models per role](models.md)). In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`, `usage`. `/orchid usage` shows how usage pacing is set and
 what holds work back; `/orchid usage set:free` spends freely until the next weekly reset, and

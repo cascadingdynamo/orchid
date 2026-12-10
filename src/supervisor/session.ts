@@ -22,6 +22,12 @@ export type SessionEvent =
   /** The session ended. `error` is set when it ended without being asked to. */
   | { type: "exit"; error?: string };
 
+/**
+ * The session's model, as Claude Code reports it: the one it runs on (at its start), or one that
+ * declined a request (its refusal fallback), with the model it went on with, if any.
+ */
+export type ModelEvent = { type: "running"; model: string } | { type: "declined"; from: string; to?: string; category?: string | null };
+
 export interface UsageLimitInfo {
   status: "allowed" | "allowed_warning" | "rejected";
   /** When the window resets, in ms since the epoch, if Claude Code said. */
@@ -71,6 +77,10 @@ export interface StartOptions {
   env: Record<string, string | undefined>;
   permissionMode?: string;
   model?: string;
+  /** The model Claude Code switches to when `model` fails (src/models/: the tier below the top tier). */
+  fallbackModel?: string;
+  /** Told the model the session really runs on, and of each model that declined its work (src/models/session.ts). */
+  onModel?: (event: ModelEvent) => void;
   /** The Claude Code CLI to run. Default: the SDK's bundled copy. */
   claudeExecutable?: string;
   /** Tools allowed without asking, in Claude Code rule syntax. */
