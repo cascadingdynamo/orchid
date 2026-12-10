@@ -193,27 +193,32 @@ export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, 
     const q = consumeAnswer(ledger, asked);
     if (!q || q.status !== "answered" || !q.answer?.trim()) continue;
     const text = q.answer.trim();
-    // The caller's own authority, checked above: never asserted here for whoever called (#495).
-    const who: Who = { owner: caller.kind === "owner", actor: by };
-    // The answer is applied in the ledger whatever happens to the file, and reported once
-    // (`fileProblem`), so the next pass does not apply it again (#506 review).
-    let fileProblem: string | undefined;
-    if (kind === "purpose") {
-      const r = setPurpose(ledger, roadmapFile, text, undefined, who);
-      if (r.set) fileProblem = r.fileProblem;
-    }
-    if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-      try {
-        rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
-      } catch (err) {
-        fileProblem = fileProblemOf(err);
+    // One answer applies whole or not at all: Orchid stopped part-way (a crash, a kill) leaves it
+    // unapplied, and the next pass applies it once, never twice (#506 lifecycle).
+    const applied = ledger.transaction((): IntentApplied => {
+      // The caller's own authority, checked above: never asserted here for whoever called (#495).
+      const who: Who = { owner: caller.kind === "owner", actor: by };
+      // The answer is applied in the ledger whatever happens to the file, and reported once
+      // (`fileProblem`), so the next pass does not apply it again (#506 review).
+      let fileProblem: string | undefined;
+      if (kind === "purpose") {
+        const r = setPurpose(ledger, roadmapFile, text, undefined, who);
+        if (r.set) fileProblem = r.fileProblem;
       }
-    }
-    if (fileProblem) markSectionPending(ledger, kind);
-    const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
-    ledger.setSetting(KEY(kind), JSON.stringify(answer));
-    ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
-    done.push({ kind, text, question: q.id, ...(fileProblem ? { fileProblem } : {}) });
+      if (kind === "out-of-scope" && !rulesNothingOut(text)) {
+        try {
+          rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+        } catch (err) {
+          fileProblem = fileProblemOf(err);
+        }
+      }
+      if (fileProblem) markSectionPending(ledger, kind);
+      const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
+      ledger.setSetting(KEY(kind), JSON.stringify(answer));
+      ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
+      return { kind, text, question: q.id, ...(fileProblem ? { fileProblem } : {}) };
+    });
+    done.push(applied);
   }
   return done;
 }

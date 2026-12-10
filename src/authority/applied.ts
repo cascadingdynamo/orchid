@@ -93,6 +93,28 @@ export function isOwnerSetting(key: string): boolean {
   return (OWNER_SETTINGS as readonly string[]).includes(key) || key.startsWith("goal:") || key.startsWith("intent:");
 }
 
+/** Where the plan's pieces are kept (src/direction/plan-pieces.ts): `piece:<id>`. */
+export const PIECE_PREFIX = "piece:";
+
+/**
+ * Whether a plan piece's row records the owner's decision on it: accepted or dropped. Only the
+ * owner's answer settles a piece (applyPieces, for the owner's authority only); agents draft pieces
+ * and can never write a settled one (refuseTaken). So a piece moving into or out of a settled
+ * status is an owner decision, which the daemon's watch puts back unless it made it (#507): a forged
+ * Accept left in place would mark the owner's answer as applied for good once the watch put the
+ * goal back, and the owner's real Accept would never apply.
+ */
+export function isOwnerPiece(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  try {
+    const status = (JSON.parse(value) as { status?: unknown }).status;
+    return status === "accepted" || status === "dropped";
+  } catch {
+    // Unreadable: not a piece anyone settled, and nothing applyPieces would act on.
+    return false;
+  }
+}
+
 /** The actor label only the daemon writes, for what the owner did in Discord. */
 export const DISCORD_OWNER_LABEL = "owner (Discord)";
 

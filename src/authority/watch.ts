@@ -3,7 +3,7 @@ import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
 import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
-import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
+import { ANSWER_USED_EVENT, isOwnerPiece, nextRound, PIECE_PREFIX, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
@@ -49,6 +49,8 @@ export interface Forgery {
 interface Snapshot {
   questions: Map<number, OwnerQuestionRow>;
   settings: Map<string, string>;
+  /** Every plan piece's row, by key (`piece:<id>`). */
+  pieces: Map<string, string>;
   lastEvent: number;
   config: Record<string, unknown> | undefined;
   tasks: Map<string, string>;
@@ -104,6 +106,8 @@ export function plainSetting(key: string): string {
   };
   if (named[key]) return named[key]!;
   if (key.startsWith("goal:")) return `the release goal "${key.slice("goal:".length)}"`;
+  if (key.startsWith(`${PIECE_PREFIX}goal/`)) return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;
+  if (key.startsWith(`${PIECE_PREFIX}task/`)) return `your answer about the task ${key.slice(`${PIECE_PREFIX}task/`.length)}`;
   return "an owner setting";
 }
 
@@ -324,6 +328,7 @@ export class OwnerWatch {
     return {
       questions: new Map(state.questions.map((q) => [q.id, q])),
       settings: new Map(state.settings.map((s) => [s.key, s.value])),
+      pieces: new Map(state.pieces.map((s) => [s.key, s.value])),
       lastEvent: state.lastEvent,
       config: this.readConfig(),
       tasks: new Map(state.tasks.map((t) => [t.id, t.status])),
@@ -409,6 +414,20 @@ export class OwnerWatch {
       if (was === undefined) next.settings.delete(key);
       else next.settings.set(key, was);
       if ((ROADMAP_SECTION_SETTINGS as readonly string[]).includes(key)) this.roadmapDue.add(key);
+    }
+    // A plan piece the owner settles (accepted, dropped) is theirs, like a setting: one the daemon did
+    // not settle (or unsettle) itself goes back whole, so the owner's real answer still applies (#507).
+    // Drafts and their asking are anyone's, and are taken as they are.
+    const pieces = new Map(now.pieces.map((s) => [s.key, s.value]));
+    for (const key of new Set([...base.pieces.keys(), ...pieces.keys()])) {
+      const was = base.pieces.get(key);
+      const is = pieces.get(key);
+      if (was === is || !(isOwnerPiece(was) || isOwnerPiece(is)) || taken(`setting:${key}`)) continue;
+      found.push({ what: `setting ${key}`, plain: plainSetting(key), at });
+      this.ledger.setSetting(key, was);
+      taken(`setting:${key}`);
+      if (was === undefined) next.pieces.delete(key);
+      else next.pieces.set(key, was);
     }
     // What the forged setting wrote into ROADMAP.md goes back with it, so the file says what the ledger says (#495).
     if (this.roadmapDue.size) {

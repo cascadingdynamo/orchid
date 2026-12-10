@@ -621,7 +621,10 @@ not make is put back, logged as `authority.forgery_detected`, reported once in #
 terminal without Discord) with what changed and when, and Idle goes on so no new work starts. A
 put-back purpose or out-of-scope answer takes its section of ROADMAP.md back with it, so the file
 and the ledger agree. A put-back answer about the intent is not lost: Orchid's own pass applies
-your real answer to that question within a minute. The alert ends with what to do if it was you: from Discord with
+your real answer to that question within a minute. The same holds for the first plan: a goal or task
+marked accepted or dropped that Orchid did not settle itself goes back to waiting on you, and your
+real answer applies once; a task you accept while its goal still waits on you waits with it
+instead of being dropped. The alert ends with what to do if it was you: from Discord with
 Discord, otherwise stop Orchid, do it again in your terminal, run `orchid idle off` and start Orchid
 again. A gate that read a forged answer in the seconds before it was put back may already have
 moved; the alert names it so you can look.
@@ -629,7 +632,9 @@ moved; the alert names it so you can look.
 Your decisions about the purpose, the goals and the first plan become owner decisions only in
 Orchid's own approvals pass (every minute, in the daemon's process) or in your own terminal with
 Orchid stopped. `orchid plan apply` from an agent, or from a terminal while Orchid runs agents,
-applies nothing and says Orchid will apply your answers on its next pass.
+applies nothing and says Orchid will apply your answers on its next pass. Answers you give with Orchid
+stopped are part of what Orchid starts from, never taken for forged; an answer Orchid stopped
+part-way through applying is applied once on its next start.
 
 It watches actions as well as state, so changing a decision, acting on it and changing it back
 between two checks is still seen:
