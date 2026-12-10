@@ -71,7 +71,7 @@ import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
-import { oneLine, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
+import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -2034,16 +2034,18 @@ export async function runCli(argv, deps) {
     question
         .command("answer <id> [answer]")
         .description("Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).")
-        .option("--choice <n>", "pick a choice by its number in orchid question list (several, comma-separated, for a poll that takes more than one)")
+        .option("--choice <n>", "pick a choice by its number in orchid question list; repeat it for a poll that takes more than one", collect, [])
+        .option("--of <stamp>", "the choices' stamp printed with the command; refused if the question's choices changed since")
         .action((id, typed, opts) => {
         const ledger = open().ledger;
         // A choice is answered by number, so an option's text (an agent's words) is never part of a command the owner runs (#495).
-        const answer = opts.choice === undefined ? typed : choiceAnswer(ledger.getQuestion(parseIntStrict(id)), opts.choice, typed);
+        const answer = opts.choice.length ? choiceAnswer(ledger.getQuestion(parseIntStrict(id)), opts.choice, typed, opts.of) : typed;
         if (answer === undefined)
             throw new Error(`Give the answer, or --choice <n> for a choice: orchid question list shows both for #${id}.`);
         ledger.answerQuestion(parseIntStrict(id), answer, who());
         refresh();
-        deps.out(`#${id} answered`);
+        // Which option a number recorded, said back (one line, no control characters).
+        deps.out(opts.choice.length ? `#${id} answered: ${oneLine(answer).slice(0, 200)}` : `#${id} answered`);
     });
     program
         .command("checkpoint")
@@ -3063,22 +3065,14 @@ export function orchidVersion() {
     }
     return version;
 }
-/** The option `--choice` picks, by its 1-based number in `orchid question list`; several for a multi poll. */
-export function choiceAnswer(q, choice, typed) {
+/** The option(s) `--choice` picks, by 1-based number in `orchid question list` (pickChoices), checked against the --of stamp. */
+export function choiceAnswer(q, choice, typed, stamp) {
     if (!q)
         throw new Error("No such question.");
     if (typed !== undefined)
         throw new Error("Give either the answer or --choice, not both.");
-    if (q.kind !== "choose" && q.kind !== "poll")
-        throw new Error(`#${q.id} is not a choice (it takes ${q.kind === "confirm" ? "Approved or Rejected" : q.kind === "action" ? "Done or Declined" : "a typed answer"}).`);
-    const picks = choice.split(",").map((n) => n.trim());
-    if (picks.length > 1 && !q.multi)
-        throw new Error(`#${q.id} takes one choice.`);
-    const options = picks.map((n) => {
-        const i = /^\d+$/.test(n) ? Number(n) : NaN;
-        if (!(i >= 1 && i <= q.options.length))
-            throw new Error(`--choice is a number from 1 to ${q.options.length} for #${q.id} (got "${oneLine(n).slice(0, 20)}").`);
-        return q.options[i - 1];
-    });
-    return [...new Set(options)].join(", ");
+    const r = pickChoices(q, choice, stamp);
+    if ("problem" in r)
+        throw new Error(r.problem);
+    return r.answer;
 }
