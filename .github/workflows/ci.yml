@@ -103,12 +103,13 @@ jobs:
         run: npm ci
       - run: npm run typecheck
       # The real sandbox test (test/supervisor/workers-sandbox.test.ts) needs bubblewrap, socat and
-      # ripgrep (sandbox-runtime finds the files it must protect with rg on Linux); Ubuntu 24.04's
+      # ripgrep (sandbox-runtime finds the files it must protect with rg on Linux), and tmux for its
+      # multiplexer guard (#536: it fails rather than skips without tmux here); Ubuntu 24.04's
       # AppArmor blocks bubblewrap's user namespace unless this is switched off.
       - name: Sandbox tools for the real worker-sandbox test
         if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt-get install -y -qq bubblewrap socat ripgrep || (sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep)
+          sudo apt-get install -y -qq bubblewrap socat ripgrep tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep tmux)
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test -- --shard=${{ matrix.shard }}/${{ matrix.shards }} --reporter=default --reporter=json --outputFile.json=vitest-report.json
         env:
