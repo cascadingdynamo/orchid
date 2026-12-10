@@ -51,6 +51,7 @@ import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
+import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD } from "./ledger/answer-how.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -114,6 +115,9 @@ export async function startDaemon(options) {
     const checks = [];
     /** Resume advice for halts, on the surface the owner uses. */
     const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
+    const startCommand = options.startCommand ?? START_NO_DISCORD;
+    /** Without Discord: per project, the last ledger event whose question the terminal has shown. */
+    const told = new Map();
     for (const [i, entry] of options.projects.entries()) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
@@ -208,7 +212,19 @@ export async function startDaemon(options) {
             }
         }
         if (supervisor) {
-            supervisor.on({ alert: (t) => log(`[${entry.name}] ${options.chat ? t : plainTimestamps(t)}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
+            supervisor.on({
+                alert: (t, o) => {
+                    if (options.chat)
+                        return log(`[${entry.name}] ${t}`);
+                    // The terminal is the owner's interface here: what needs them is marked, routine lines stay one line (#495).
+                    // With a log for the full text, a routine line is one line here; without one, nothing is dropped.
+                    const brief = o?.brief && options.detail ? `${o.brief} Full text: ${options.detail.where}` : undefined;
+                    if (brief)
+                        options.detail.write(`[${entry.name}] ${plainTimestamps(t)}`);
+                    log(`${o?.owner ? `${NEEDS_YOU} ` : ""}[${entry.name}] ${brief ?? plainTimestamps(t)}`);
+                },
+                state: (s) => log(`[${entry.name}] state: ${s}`),
+            });
             // Without Discord the terminal is the only place to see the orchestrator talk.
             if (!options.chat)
                 supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
@@ -277,15 +293,24 @@ export async function startDaemon(options) {
         }
         running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
         // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
+        const needs = options.chat ? "" : `${NEEDS_YOU} `;
         if (supervisor?.state === "halted")
-            log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+            log(`${needs}[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
         else if (supervisor?.state === "paused")
-            log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+            log(`${needs}[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
         else
             log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
         // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
         if (fixesAllowed(project.ledger))
             log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
+        // Without Discord the terminal is where questions reach the owner: what is open, once per start,
+        // and each new one as it is asked (tellOwner). Discord's inbox does both when it runs (#495).
+        if (!options.chat) {
+            const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open"), { running: !!supervisor, start: startCommand });
+            if (block)
+                log(block);
+            told.set(project, project.ledger.lastEventId());
+        }
     }
     // Live updates: announce what the last update did, and restart for a requested one at a task boundary.
     const env = options.env ?? process.env;
@@ -752,6 +777,25 @@ export async function startDaemon(options) {
             }
         }
     };
+    const tellOwner = () => {
+        for (const r of running) {
+            const since = told.get(r.project);
+            if (since === undefined || !r.project.ledger.isOpen)
+                continue;
+            // Up to the newest event now, so one another process writes meanwhile is seen next time, not skipped.
+            const top = r.project.ledger.lastEventId();
+            for (const e of r.project.ledger.eventsSince(since, "question.asked")) {
+                if (e.id > top)
+                    break;
+                const q = r.project.ledger.getQuestion(Number(e.payload.question.id));
+                if (q?.status === "open")
+                    log(questionBlock(r.entry.name, q, { running: !!r.supervisor, start: startCommand }));
+            }
+            told.set(r.project, top);
+        }
+    };
+    if (!options.chat && (options.questionMs ?? 2000) > 0)
+        timers.push(everyTick("daemon terminal questions", tellOwner, options.questionMs ?? 2000, { live, onError: onError("daemon terminal questions") }));
     timers.push(everyTick("daemon schedules", () => {
         hoursTick();
         schedules();
@@ -777,6 +821,7 @@ export async function startDaemon(options) {
         land,
         tidyBranches: tidy,
         checkOwners: () => checks.forEach((c) => c()),
+        tellOwner,
         async stop() {
             stopping = true;
             for (const t of timers)

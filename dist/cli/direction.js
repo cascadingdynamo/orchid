@@ -4,6 +4,7 @@ import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
 import { applyIntent } from "../direction/intent.js";
+import { awaitedIntents, intentTag } from "../direction/intent.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, proposeGoal, proposeTask } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
@@ -28,8 +29,17 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         .command("show", { isDefault: true })
         .description("The purpose, its test, and who set it.")
         .action(() => {
-        const pur = getPurpose(ctx.open().ledger);
-        deps.out(pur ? [`${pur.sentence} (set by ${pur.set_by}, ${pur.set_at.slice(0, 10)})`, ...(pur.test ? [`Test: ${pur.test}`] : [])].join("\n") : "No purpose yet. The owner sets it: orchid purpose set \"<one sentence>\".");
+        const ledger = ctx.open().ledger;
+        const pur = getPurpose(ledger);
+        if (pur)
+            return deps.out([`${pur.sentence} (set by ${pur.set_by}, ${pur.set_at.slice(0, 10)})`, ...(pur.test ? [`Test: ${pur.test}`] : [])].join("\n"));
+        // A purpose question on its way in is the way to set it: pointing at `purpose set` would set it twice (#495).
+        const asked = awaitedIntents(ledger).find((q) => q.agent_id === intentTag("purpose"));
+        if (asked?.status === "answered")
+            return deps.out(`No purpose yet: you answered #${asked.id} ("${asked.answer}"). Orchid sets it as the purpose within a minute of orchid supervise running.`);
+        if (asked?.status === "open")
+            return deps.out(`No purpose yet: question #${asked.id} asks you for it. Answer it: orchid question answer ${asked.id} "<one sentence>"`);
+        deps.out("No purpose yet. The owner sets it: orchid purpose set \"<one sentence>\".");
     });
     roadmap
         .command("show", { isDefault: true })

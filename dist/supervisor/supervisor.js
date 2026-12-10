@@ -173,7 +173,7 @@ export class Supervisor {
                 this.ledger.setSetting(HALT_KEY, text);
         };
         if (!repeat && !this.answering)
-            this.emit("alert", text, { told, delivered });
+            this.emit("alert", text, { told, delivered, owner: true });
     }
     /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
     answer(run) {
@@ -499,7 +499,7 @@ export class Supervisor {
         if (isPaused(this.ledger)) {
             this.setState("paused");
             // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
-            this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+            this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.", { owner: true });
             return;
         }
         if (this.limit?.kind === "budget") {
@@ -690,11 +690,14 @@ export class Supervisor {
                     return allowed();
                 return { allow: false, message: r.message };
             }
-            this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
+            this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
             const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
             if (!this.deniedKeys.has(key)) {
                 this.deniedKeys.add(key);
-                this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`);
+                const program = tool === "Bash" ? String(input.command ?? "").trim().split(/\s+/)[0] : "";
+                // The terminal gets one line; the reason, in full, goes to the daemon's log and the ledger's permission.denied event.
+                const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${who}'s`} ${tool}${program ? ` (${program.slice(0, 40)})` : ""}${skill ? ` in the ${skill} skill` : ""}; the agent was told why.`;
+                this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`, { brief });
             }
             return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
         };
@@ -1074,7 +1077,7 @@ export class Supervisor {
         const main = allowed > 0
             ? `may compact ${allowed} time(s), then is checkpointed and cleared`
             : `clears at ${k(threshold)} tokens (${Math.round(threshold * 100)}%) and after any compaction`;
-        this.emit("alert", `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`);
+        this.emit("alert", `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`, { brief: `Context window ${k(1)}: the orchestrator uses ${k(usage.fraction)}, clears at ${k(threshold)}.` });
     }
     /**
      * A delegation round has finished: some agent reached a final status during this

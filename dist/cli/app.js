@@ -71,6 +71,7 @@ import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
+import { questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -96,7 +97,7 @@ import { admittedLock, assignStream, streamLock } from "../direction/record.js";
 import { markPromoted } from "../direction/serves.js";
 import { fileTask } from "../direction/admit.js";
 import { registerDocsCommands } from "./docs.js";
-import { registerSetupCommands } from "./setup.js";
+import { askOwnerIntent, registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
 import { escalateRatchet, escalationTag, ratchetFailures } from "../maintenance/ratchet.js";
@@ -1981,6 +1982,19 @@ export async function runCli(argv, deps) {
     });
     const question = program.command("question").description("Questions waiting on you.");
     question
+        .command("list", { isDefault: true })
+        .description("The open questions, each with the exact command that answers it. Read-only: agents may run it too; only the owner answers.")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const waiting = open().ledger.listQuestions("open");
+        if (opts.json)
+            return json(waiting);
+        deps.out(questionList(waiting, { running: sup.running && !sup.discord }));
+        // With Discord, the inbox is where an answer counts while agents run; a terminal answer asks there first.
+        if (waiting.length && sup.running && sup.discord)
+            deps.out("Orchid is running with Discord: answer in #inbox. A command typed here asks you to confirm it there.");
+    });
+    question
         .command("ask <text>")
         .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.")
         .option("--agent <agentId>", "the owner only: who the question is from; an agent's question carries its own identity, and Orchid's tags (selfcheck:, plan:, landing: ...) are refused")
@@ -2198,6 +2212,10 @@ export async function runCli(argv, deps) {
         for (const n of report.notes)
             deps.out(n);
         deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+        // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
+        const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
+        if (asked)
+            deps.out(asked);
     });
     program
         .command("catalog")
@@ -2912,12 +2930,18 @@ export async function runCli(argv, deps) {
             deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
         }
         let restart;
+        // Without Discord, routine lines are one line in the terminal and in full in Orchid's log (#495).
+        const { orchidHome } = await import("../update/update.js");
+        const { appendLog } = await import("./pipes.js");
+        const logFile = path.join(orchidHome(deps.env), "supervise.log");
         const daemon = await startDaemon({
             projects,
             runner: new SdkSessionRunner(),
             chat,
             notifier,
             log: deps.out,
+            startCommand: `${START_NO_DISCORD}${opts.projects ? ` --projects ${shellArg(opts.projects)}` : ""}${opts.watchOnly ? " --watch-only" : ""}`,
+            detail: chat ? undefined : { write: (t) => appendLog(logFile, `${new Date().toISOString()} ${t}`), where: logFile },
             claudeExecutable: claude,
             // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
             login,

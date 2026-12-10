@@ -1,4 +1,5 @@
 import { idleStatus, isPaused } from "./actors/index.js";
+import { shellArg } from "./ledger/answer-how.js";
 import { loadConfig } from "./config.js";
 import { questionTaskId, tasksWithOpenQuestion } from "./ledger/questions.js";
 import { prRequired } from "./streams/merge.js";
@@ -51,8 +52,8 @@ export function healthBadges(h) {
 }
 const oneLine = (s) => s.split(LINE_BREAK)[0].trim();
 const minutesSince = (iso, now) => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
-/** A command argument, quoted only when the shell needs it. */
-const arg = (s) => (/^[\w.:/@%+=-]+$/.test(s) ? s : `"${s.replace(/(["\\$`])/g, "\\$1")}"`);
+/** A command argument, quoted only when the shell needs it (one rule for every place that prints a command). */
+const arg = shellArg;
 function questionCommand(q) {
     if (q.kind === "action" && q.action?.length)
         return `orchid ${q.action.map(arg).join(" ")}`;
