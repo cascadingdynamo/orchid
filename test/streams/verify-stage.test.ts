@@ -539,6 +539,29 @@ describe("a required check no runner took (#260)", () => {
     expect(JSON.parse(env.ledger.getSetting("land.stage:parser") ?? "{}").noRunner).toBeUndefined();
   });
 
+  it("guard: where the forge gives run and job ids, the newest run's newest job decides every check, as GitHub's merge box does (re-review of #530)", () => {
+    const run = (id: number, runId: number, conclusion: string, more: Record<string, unknown> = {}) => ({ name: "ci", status: "completed", conclusion, started: true, id, run: runId, ...more });
+    // An older run passed, a newer run on the same commit failed: not green.
+    expect(checksState([run(1, 55, "success"), run(2, 56, "failure")], ["ci"])).toMatchObject({ green: false, failed: ["ci"] });
+    // A job passed, then its rerun in the same run failed: not green.
+    expect(checksState([run(1, 55, "success"), run(2, 55, "failure")], ["ci"])).toMatchObject({ green: false, failed: ["ci"] });
+    // An older run failed, a newer one passed: green, in either order of the list.
+    expect(checksState([run(1, 55, "failure"), run(2, 56, "success")], ["ci"]).green).toBe(true);
+    expect(checksState([run(2, 56, "success"), run(1, 55, "failure")], ["ci"]).green).toBe(true);
+    // A failed job whose rerun passed: green.
+    expect(checksState([run(1, 55, "failure"), run(2, 55, "success")], ["ci"]).green).toBe(true);
+    // An older run no runner took and a newer run that failed: failed, never rerun as capacity.
+    expect(checksState([run(1, 55, "cancelled", { started: false }), run(2, 56, "failure")], ["ci"])).toMatchObject({ failed: ["ci"], noRunner: [], noRunnerJobs: [] });
+    // An older failure and a newer run no runner took: capacity, and the rerun is the newer job.
+    expect(checksState([run(1, 55, "failure"), run(2, 56, "cancelled", { started: false })], ["ci"])).toMatchObject({ failed: [], noRunner: ["ci"], noRunnerJobs: [{ id: 2 }] });
+    // Accepted: a newer skipped run overrides an older pass.
+    expect(checksState([run(1, 55, "success"), run(2, 56, "skipped")], ["ci"])).toMatchObject({ green: false, skipped: ["ci"] });
+    // GitLab- and Gitea-shaped checks carry no ids: any run that passed still counts, as before.
+    const bare = (conclusion: string) => ({ name: "ci", status: "completed", conclusion });
+    expect(checksState([bare("success"), bare("failure")], ["ci"]).green).toBe(true);
+    expect(checksState([bare("failure"), bare("success")], ["ci"]).green).toBe(true);
+  });
+
   it("guard: a part missing from the run, with another no runner took, is a failure: the parts must number what their names say (review of #530)", async () => {
     const PART3 = `${MAC} · part 3 of 3`;
     const of3 = (n: number) => `${MAC} · part ${n} of 3`;
