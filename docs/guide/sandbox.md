@@ -475,6 +475,8 @@ Snapshots are what save you from a command Orchid did not see as destructive. Fo
   command that also writes the work first. One command both writing and destroying new work is
   inside the window.
 - ignored files and files over the size limit;
+- files under `.orchid/` (plans, stream notes): snapshots leave them out, and a restore never
+  writes them, even from a snapshot an older Orchid stored with them in it (#457);
 - anything older than the retention;
 - anything outside the project's worktrees.
 
