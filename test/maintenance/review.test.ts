@@ -7,7 +7,7 @@ import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { commentFindings, commentProblem } from "../../src/maintenance/comments.js";
 import { modularityFindings } from "../../src/maintenance/modularity.js";
-import { FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
 function write(repo: string, file: string, text: string) {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -142,10 +142,10 @@ describe("modularity", () => {
     write(repo, "src/ui/a.ts", 'import { table } from "../parse/table.js";\n// TODO: cache it\nexport const a = table;\n');
     commit(repo, "feat: a\n\nDocs: unaffected — no docs for ui yet");
     const err: string[] = [];
-    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "j.db") };
+    const env = testEnv({ ORCHID_JOBS_DB: path.join(tempDir(), "j.db") });
     const cli = (e: NodeJS.ProcessEnv, ...a: string[]) => runCli(a, { cwd: repo, env: { ...env, ...e }, out: () => undefined, err: (s) => err.push(s), echoRuns: false });
     await cli({}, "task", "add", "T1", "x", "--status", "verifying");
-    await cli({}, "run", "test", "--task", "T1", "--", "true");
+    await runPassed(cli({}, "run", "test", "--task", "T1", "--", "true"), err);
     expect(await cli({ ORCHID_ROLE: "worker" }, "task", "done", "T1")).not.toBe(0);
     const text = err.join("\n");
     expect(text).toMatch(/T1 has 2 warning\(s\) with no reason given/);

@@ -9,7 +9,7 @@ import { recordVerification } from "../../src/streams/verify.js";
 import { runCli } from "../../src/cli/app.js";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testEnv } from "../helpers.js";
 
 const BODY = "- tabs count as one column\n- errors name the column\n";
 
@@ -58,7 +58,7 @@ describe("finding 3, #433: only the verifier Orchid registered for the task, or 
     const repo = tempRepo();
     const run = async (argv: string[], env: NodeJS.ProcessEnv) => {
       const err: string[] = [];
-      const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: () => {}, err: (t) => err.push(t) });
+      const code = await runCli(argv, { cwd: repo, env: testEnv(env), out: () => {}, err: (t) => err.push(t) });
       return { code, err: err.join("\n") };
     };
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));

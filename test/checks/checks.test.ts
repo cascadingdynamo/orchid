@@ -6,7 +6,7 @@ import { addedLines, boundaryFindings, editedLines, patternFindings, PATTERN_PRE
 import { loadConfig } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
   const out: string[] = [];
@@ -14,7 +14,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH, ...env },
+    env: testEnv(env),
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,
@@ -227,9 +227,9 @@ describe("orchid check", () => {
     await orchid(r, ["task", "add", "T1", "x", "--status", "verifying"]);
     await orchid(r, ["check", "--task", "T1"]);
     expect((await orchid(r, ["task", "done", "T1"])).err).toMatch(/no passing run/);
-    await orchid(r, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(r, ["run", "test", "--task", "T1", "--", "true"]));
     await orchid(r, ["task", "add", "T2", "y", "--status", "verifying"]);
-    await orchid(r, ["run", "test", "--task", "T2", "--", "true"]);
+    await runPassed(orchid(r, ["run", "test", "--task", "T2", "--", "true"]));
     expect((await orchid(r, ["task", "done", "T2"])).err).toMatch(/also needs a passing check run.*orchid check --task T2/);
     expect((await orchid(r, ["task", "done", "T1"])).out).toBe("T1: built");
   });

@@ -4,7 +4,7 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { DISCORD_DIRECT } from "../../src/hooks/handlers.js";
 import { normalizeQuestion, pollAnswer, widgetFor } from "../../src/ledger/questions.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -103,7 +103,7 @@ describe("question types", () => {
     const run = async (argv: string[]) => {
       const out: string[] = [];
       const err: string[] = [];
-      const code = await runCli(argv, { cwd: t.repo, env: { PATH: process.env.PATH }, out: (x) => out.push(x), err: (x) => err.push(x) });
+      const code = await runCli(argv, { cwd: t.repo, env: testEnv(), out: (x) => out.push(x), err: (x) => err.push(x) });
       return { code, out: out.join("\n"), err: err.join("\n") };
     };
     expect((await run(["question", "ask", "Which way?", "--type", "poll", "--options", "a,b", "--expires", "3", "--recommend", "a", "--why", "Test reason."])).out).toBe("1");

@@ -6,7 +6,7 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { normalizeQuestion, recommendationLine, recommendationRates, tookRecommendation } from "../../src/ledger/questions.js";
 import { buildBoard } from "../../src/streams/board.js";
 import { loadConfig } from "../../src/config.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 const OWNER = "owner-1";
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-act" };
@@ -18,7 +18,7 @@ function setup() {
   const run = async (argv: string[]) => {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH }, out: (x) => out.push(x), err: (x) => err.push(x) });
+    const code = await runCli(argv, { cwd: repo, env: testEnv(), out: (x) => out.push(x), err: (x) => err.push(x) });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
   return { repo, project, ledger: project.ledger, run };

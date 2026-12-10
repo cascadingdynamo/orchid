@@ -6,14 +6,14 @@ import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { effectivePriorities, ownsPath, usageBudget } from "../../src/streams/next.js";
 import { MAINTENANCE_LANE } from "../../src/maintenance/sweep.js";
-import { git, tempRepo, testLedger } from "../helpers.js";
+import { git, tempRepo, testLedger, testEnv } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH, ...env },
+    env: testEnv(env),
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     stdin: async () => (stdin === undefined ? "" : JSON.stringify(stdin)),

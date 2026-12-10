@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { doctorSteps, runDoctorSteps, runSteps, type Check, type DoctorOptions } from "../../src/setup/doctor.js";
 import type { Shell } from "../../src/update/update.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testEnv } from "../helpers.js";
 
 /**
  * #303 review, round 4: no check can stop the doctor. A bad secrets file made `gh auth status`
@@ -88,7 +88,7 @@ describe.skipIf(process.platform === "win32")("orchid doctor with gh on PATH and
       mkdirSync(path.dirname(file), { recursive: true });
       make(file);
       const out: string[] = [];
-      const code = await runCli(["doctor"], { cwd: project(), env: { ORCHID_ENV_FILE: file, PATH: process.env.PATH }, out: (s) => out.push(s), err: (s) => out.push(s), shell: fakeShell(), echoRuns: false });
+      const code = await runCli(["doctor"], { cwd: project(), env: testEnv({ ORCHID_ENV_FILE: file }), out: (s) => out.push(s), err: (s) => out.push(s), shell: fakeShell(), echoRuns: false });
       const text = out.join("\n");
       expect(code).toBe(1);
       for (const name of ["Node.js", "git", "Claude Code", "Claude login", "GitHub CLI", "Discord", "Dashboard", "Project", "GitHub login", "Plugins"]) expect(text, name).toMatch(new RegExp(`^[✓!✗] ${name}:`, "m"));
@@ -106,7 +106,7 @@ describe.skipIf(process.platform === "win32")("orchid supervise on a bad secrets
     const file = path.join(tempDir(), "orchid", ".env");
     mkdirSync(file, { recursive: true });
     const err: string[] = [];
-    const code = await runCli(["supervise", "--no-keeper", "--no-discord"], { cwd: tempRepo(), env: { ORCHID_ENV_FILE: file, PATH: process.env.PATH }, home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
+    const code = await runCli(["supervise", "--no-keeper", "--no-discord"], { cwd: tempRepo(), env: testEnv({ ORCHID_ENV_FILE: file }), home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
     expect(code).toBe(EXIT_CONFIG);
     expect(err.join("\n")).toContain("Orchid reads its secrets only from a regular file");
     expect(err.join("\n")).toContain("Orchid stopped");
@@ -114,7 +114,7 @@ describe.skipIf(process.platform === "win32")("orchid supervise on a bad secrets
 
   it("a plain error still exits 1, for the keeper to restart", async () => {
     const err: string[] = [];
-    const code = await runCli(["supervise", "--no-keeper", "--no-discord", "--projects", path.join(tempDir(), "missing.json")], { cwd: tempRepo(), env: { PATH: process.env.PATH }, home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
+    const code = await runCli(["supervise", "--no-keeper", "--no-discord", "--projects", path.join(tempDir(), "missing.json")], { cwd: tempRepo(), env: testEnv(), home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
     expect(code).toBe(1);
   });
 });

@@ -7,7 +7,7 @@ import { applyPieces, askPieces, getPiece, goalPieceId, proposeGoal, proposeTask
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FIX_LANE_TABLE, type FixLaneState } from "../../src/orchestrator/fix-lane.js";
 import { firstPlanSection } from "../../src/orchestrator/prompt.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 /** A project whose owner answered the next-release question with a bug report, and whose goal v0.2 is accepted. */
 function bugProject() {
@@ -59,7 +59,7 @@ function accept({ ledger, paths }: ReturnType<typeof bugProject>, task: string) 
 async function orchid(cwd: string, argv: string[]) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator" }, out: (t) => out.push(t), err: (t) => err.push(t) }).catch((e: Error) => {
+  const code = await runCli(argv, { cwd, env: testEnv({ ORCHID_ROLE: "orchestrator" }), out: (t) => out.push(t), err: (t) => err.push(t) }).catch((e: Error) => {
     err.push(e.message);
     return 1;
   });

@@ -9,7 +9,7 @@ import { formatGatesReport, GATES, gatesReport, reviewSlotLines, streamPromotion
 import { effectiveMode, setStreamMode, setTaskMode, streamMode } from "../../src/ledger/modes.js";
 import { buildBoard } from "../../src/streams/board.js";
 import path from "node:path";
-import { selfChecked, tempDir, tempRepo, testProject } from "../helpers.js";
+import { selfChecked, tempDir, tempRepo, testProject, testEnv, runPassed } from "../helpers.js";
 
 function setup(config: Partial<OrchidConfig> = {}) {
   const repo = tempRepo();
@@ -145,7 +145,7 @@ describe("gate modes per project, stream and task", () => {
     const repo = tempRepo();
     const run = async (argv: string[]) => {
       const err: string[] = [];
-      const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t) });
+      const code = await runCli(argv, { cwd: repo, env: testEnv(), out: () => {}, err: (t) => err.push(t) });
       return { code, err: err.join("\n") };
     };
     expect((await run(["stream", "open", "s1", "--lane", "fix"])).code).toBe(0);
@@ -192,11 +192,11 @@ describe("gate modes per project, stream and task", () => {
     const t = setup({ enforcement: "block" });
     const out: string[] = [];
     const err: string[] = [];
-    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const env = testEnv({ ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") });
     const cli = (...args: string[]) => runCli(args, { cwd: t.repo, env, out: (s) => out.push(s), err: (s) => err.push(s), echoRuns: false });
     t.ledger.addTask({ id: "T9", title: "Risky", status: "verifying", risk: "high" });
     selfChecked(t.ledger, "T9");
-    await cli("run", "test", "--task", "T9", "--", "true");
+    await runPassed(cli("run", "test", "--task", "T9", "--", "true"), err);
     expect(await cli("task", "done", "T9")).not.toBe(0);
     expect(err.join("\n")).toContain("needs a clean adversarial review");
     await cli("task", "review", "T9", "--adversarial", "--verdict", "issues", "--summary", "undo path untested");

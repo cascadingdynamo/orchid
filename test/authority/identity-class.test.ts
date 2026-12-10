@@ -11,7 +11,7 @@ import { serveAgents, workerSocketPath, type AgentServer } from "../../src/daemo
 import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
 import { agentIdProblem, Ledger } from "../../src/ledger/ledger.js";
 import { streamLane, taskLane } from "../../src/streams/lane.js";
-import { tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
+import { tempDir, tempRepo, testLedger, testQueue, testEnv } from "../helpers.js";
 
 /**
  * #317 class 5, as one class (docs/decisions/2026-12-09-identity-from-orchids-records.md): who
@@ -47,7 +47,7 @@ async function onSocket(repo: string, bound: BoundCaller | (() => BoundCaller | 
   servers.push(server);
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runThroughDaemon(argv, { cwd: repo, env: { PATH: process.env.PATH, ORCHID_DAEMON_SOCKET: server.path, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runThroughDaemon(argv, { cwd: repo, env: testEnv({ ORCHID_DAEMON_SOCKET: server.path, ...env }), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -55,7 +55,7 @@ async function onSocket(repo: string, bound: BoundCaller | (() => BoundCaller | 
 async function inSession(repo: string, argv: string[], env: NodeJS.ProcessEnv) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ORCHID_SUPERVISED: "1", ...env }, out: (t) => out.push(t), err: (t) => err.push(t), supervision: () => RUNNING });
+  const code = await runCli(argv, { cwd: repo, env: testEnv({ ORCHID_SUPERVISED: "1", ...env }), out: (t) => out.push(t), err: (t) => err.push(t), supervision: () => RUNNING });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -192,7 +192,7 @@ describe("the lane comes from the task, not the caller (#315)", () => {
     const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" };
     const run = async (...argv: string[]) => {
       const err: string[] = [];
-      const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ...orch }, out: () => {}, err: (t) => err.push(t) });
+      const code = await runCli(argv, { cwd: repo, env: testEnv(orch), out: () => {}, err: (t) => err.push(t) });
       return { code, err: err.join("\n") };
     };
     const claimed = await run("stream", "open", "s1", "--lane", "fix", "--task", "F");
@@ -230,7 +230,7 @@ describe("fails closed where Orchid can't tell (review of #351)", () => {
     const err: string[] = [];
     await runCli(["agent", "start", "B", "--type", "orchid:implementer", "--prompt", "go"], {
       cwd: tempDir(),
-      env: { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch", ORCHID_ROOT: path.join(tempDir(), "no", "such", "project") },
+      env: testEnv({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch", ORCHID_ROOT: path.join(tempDir(), "no", "such", "project") }),
       out: () => {},
       err: (t) => err.push(t),
     });
@@ -288,7 +288,7 @@ describe("no lane an agent chooses (review of #351, #315)", () => {
     l.close();
     const run = async (env: NodeJS.ProcessEnv, ...argv: string[]) => {
       const err: string[] = [];
-      const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: () => {}, err: (t) => err.push(t) });
+      const code = await runCli(argv, { cwd: repo, env: testEnv(env), out: () => {}, err: (t) => err.push(t) });
       return { code, err: err.join("\n") };
     };
     const orch = { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" };
@@ -317,7 +317,7 @@ describe("no lane an agent chooses (review of #351, #315)", () => {
     expect(taskLane({ wording: ["Add an export button"] }, "fix", { owner: true })).toBe("fix");
     const repo = tempRepo();
     const err: string[] = [];
-    const code = await runCli(["task", "add", "F9", "Add an export button", "--lane", "fix"], { cwd: repo, env: { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" }, out: () => {}, err: (t) => err.push(t) });
+    const code = await runCli(["task", "add", "F9", "Add an export button", "--lane", "fix"], { cwd: repo, env: testEnv({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" }), out: () => {}, err: (t) => err.push(t) });
     expect(code).not.toBe(0);
     expect(err.join("\n")).toMatch(/takes its lane from what it is/);
     const l = ledgerOf(repo);

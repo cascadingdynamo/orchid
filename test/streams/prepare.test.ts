@@ -7,7 +7,7 @@ import { JobQueue, osProcessProbe, type ProcessProbe } from "../../src/jobs/queu
 import { Ledger } from "../../src/ledger/ledger.js";
 import { EXIT_SETUP_FAILED, prepareWorktree, settingKey, setupRecord, worktreeIdentity, type SetupRecord } from "../../src/streams/prepare.js";
 import { loadConfig } from "../../src/config.js";
-import { addWorktree, git, legacyStream, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
+import { addWorktree, git, legacyStream, tempDir, tempRepo, testLedger, testQueue, testEnv, runPassed } from "../helpers.js";
 
 /**
  * A stand-in for `npm ci`: counts its runs in node_modules/count, takes a moment (so two runs can
@@ -52,7 +52,7 @@ async function orchidWith(extra: { processes?: ProcessProbe; onErr?: (line: stri
   const err: string[] = [];
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH },
+    env: testEnv(),
     out: (t) => out.push(t),
     err: (t) => {
       err.push(t);
@@ -139,7 +139,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     const run = await orchid(t.repo, t.jobs, "run", "test", "--stream", "ui", "--", "test", "-d", "node_modules");
     expect(run.code).toBe(0);
     expect(run.err).not.toMatch(/Set up stream/);
-    await orchid(wt, t.jobs, "run", "test", "--", "true"); // started inside the worktree
+    await runPassed(orchid(wt, t.jobs, "run", "test", "--", "true")); // started inside the worktree
     // A place is one live stream's at a time (#94): the first stream is dropped before the second opens there.
     expect((await orchid(t.repo, t.jobs, "stream", "update", "ui", "--status", "dropped")).code).toBe(0);
     expect((await orchid(t.repo, t.jobs, "stream", "open", "ui-two", "--worktree", wt)).code).toBe(0);
@@ -156,7 +156,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     const first = await orchid(t.repo, t.jobs, "run", "test", "--stream", "late", "--", "test", "-d", "node_modules");
     expect(first.code).toBe(0);
     expect(first.err).toMatch(/Set up stream late's worktree/);
-    await orchid(t.repo, t.jobs, "run", "test", "--stream", "late", "--", "true");
+    await runPassed(orchid(t.repo, t.jobs, "run", "test", "--stream", "late", "--", "true"));
     expect(installs(wt)).toBe(1);
   });
 
@@ -361,7 +361,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
     const now = () => new Date(Date.now() + offset);
     const wt = addWorktree(t.repo, "wt-long");
     const ledger = t.ledger();
-    const run = prepareWorktree({ worktree: wt, project: t.repo, logDir: path.join(t.repo, ".orchid", "runs"), config: loadConfig(t.repo), ledger, queue: t.jobs, env: { PATH: process.env.PATH }, pollMs: 10, echo: false, now, heartbeatMs: 10 });
+    const run = prepareWorktree({ worktree: wt, project: t.repo, logDir: path.join(t.repo, ".orchid", "runs"), config: loadConfig(t.repo), ledger, queue: t.jobs, env: testEnv(), pollMs: 10, echo: false, now, heartbeatMs: 10 });
     await until(() => installs(wt) === 1, "the setup command");
     // One `npm ci` runs for an hour, past 2 x 20 + 10 minutes from the claim.
     offset = 60 * 60_000;
@@ -373,7 +373,7 @@ describe("preparing a fresh stream worktree (bug #1)", () => {
       lines.push(line);
       if (line.includes("waiting up to")) writeFileSync(path.join(wt, "go-1"), "");
     };
-    const other = await prepareWorktree({ worktree: wt, project: t.repo, logDir: path.join(t.repo, ".orchid", "runs"), config: loadConfig(t.repo), ledger, queue: t.jobs, env: { PATH: process.env.PATH }, pollMs: 10, echo: false, now, probe: fakeProbe(true), log });
+    const other = await prepareWorktree({ worktree: wt, project: t.repo, logDir: path.join(t.repo, ".orchid", "runs"), config: loadConfig(t.repo), ledger, queue: t.jobs, env: testEnv(), pollMs: 10, echo: false, now, probe: fakeProbe(true), log });
     expect(lines.join("\n")).not.toContain("Taking over");
     expect(other.state).toBe("recorded");
     expect(await run).toMatchObject({ state: "ran", record: { status: "passed" } });

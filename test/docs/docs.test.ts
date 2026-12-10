@@ -8,7 +8,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { blockingDocFindings, checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { dropObject, FakeSessionProbe, git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, FakeSessionProbe, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
 function write(repo: string, file: string, text: string) {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -165,9 +165,9 @@ describe("docs in the workflow", () => {
     write(repo, "src/parser/index.ts", "export const a = 3;\n");
     commit(repo);
     const err: string[] = [];
-    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const env = testEnv({ ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") });
     const cli = (...a: string[]) => runCli(a, { cwd: repo, env, out: () => undefined, err: (s) => err.push(s), echoRuns: false });
-    await cli("run", "test", "--task", "T1", "--", "true");
+    await runPassed(cli("run", "test", "--task", "T1", "--", "true"), err);
     expect(await cli("task", "done", "T1")).toBe(0);
     expect(err.join("\n")).toMatch(/Warning.*none of its docs/);
     project.close();
