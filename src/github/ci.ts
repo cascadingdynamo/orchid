@@ -13,6 +13,13 @@ export interface CheckRun {
   url?: string;
   /** The forge's id for the run, to read its annotations. */
   id?: number;
+  /**
+   * The CI run the check belongs to (a GitHub Actions workflow run, a GitLab pipeline), where the
+   * forge says. Reruns of a run keep its id. latestPerCheck ranks by it first: a superseded run's
+   * checks, even ones created later (GitHub creates a cancelled run's never-started jobs at cancel
+   * time), never outweigh a newer run's.
+   */
+  runId?: number;
   /** The commit the forge says the check ran on, where it reports one (GitHub's head_sha). */
   sha?: string;
   /**
@@ -23,7 +30,7 @@ export interface CheckRun {
   started?: boolean;
   /**
    * When the check finished (ISO 8601), where the forge says. Orders several results of one check
-   * name (#446) only where either has no id (latestPerCheck).
+   * name (#446) only where either has no id and they share no run (latestPerCheck).
    */
   completedAt?: string;
 }
@@ -70,12 +77,14 @@ export interface CiSource {
 /**
  * The latest result of each check name, one run per name in first-seen order (#446). Several
  * results of one name are reruns or retries, and only the newest one says what the head's CI is:
- * an older success never outweighs a newer failure, nor an older failure a newer pass. Latest means
- * most recently created: a rerun or retry is always created after the run it repeats, while an
- * older run (another pipeline or suite on the same commit) can finish after a newer one. A run that
- * has not finished is newer than every finished one (a rerun in flight), the one in progress before
- * one still queued. Finished runs are ordered by the forge's id; only where either has no id, by
- * completion time; else by the forge's order (the later one). Every verdict over a commit's checks
+ * an older success never outweighs a newer failure, nor an older failure a newer pass. The one rule:
+ * the newest CI run first (CheckRun.runId, where both have one), then within a run the newest
+ * attempt, then the newest check run. A superseded run never decides, even for checks created after
+ * the newer run's (GitHub creates a cancelled run's never-started jobs at cancel time, with higher
+ * ids). Within a run, or where either has no run id: one not finished is newer than every finished
+ * one (a rerun in flight), the one in progress before one still queued; finished ones are ordered by
+ * the forge's id, which a rerun attempt always raises; only where either has no id, by completion
+ * time; else by the forge's order (the later one). Every verdict over a commit's checks
  * reads through this, never some()/every() over the raw list (guard: test/github/latest-check.test.ts).
  */
 export function latestPerCheck(runs: CheckRun[]): CheckRun[] {
@@ -103,6 +112,7 @@ export const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 
 /** Whether `b` is a later result of its check than `a`, which came before it in the forge's list. */
 function newer(b: CheckRun, a: CheckRun): boolean {
+  if (a.runId !== undefined && b.runId !== undefined && a.runId !== b.runId) return b.runId > a.runId;
   const live = (r: CheckRun) => (r.status === "completed" ? 0 : WAITING.has(r.status) ? 1 : 2);
   if (live(a) !== live(b)) return live(b) > live(a);
   if (a.id !== undefined && b.id !== undefined) return a.id === b.id || b.id > a.id;
@@ -126,7 +136,13 @@ export class GhCiSource implements CiSource {
     for (let page = 1; page <= 5; page++) {
       const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
       const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string; head_sha?: string; completed_at?: string | null }[] };
-      out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}), ...(c.completed_at ? { completedAt: c.completed_at } : {}) })));
+      out.push(
+        ...body.check_runs.map((c) => {
+          // An Actions job's page is /actions/runs/<workflow run>/job/<job>; other apps' checks have no run.
+          const run = /\/actions\/runs\/(\d+)\/job\//.exec(c.html_url ?? "")?.[1];
+          return { id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(run ? { runId: Number(run) } : {}), ...(c.head_sha ? { sha: c.head_sha } : {}), ...(c.completed_at ? { completedAt: c.completed_at } : {}) };
+        }),
+      );
       if (body.check_runs.length < 100) break;
     }
     // A cancelled check: did any step start (#260)? An Actions check run's id is its job's id. A

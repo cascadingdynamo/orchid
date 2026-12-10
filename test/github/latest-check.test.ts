@@ -57,6 +57,30 @@ describe("only the latest result of a check counts (#446)", () => {
     expect(checksState([{ ...started, id: 1, completedAt: "2026-12-09T10:00:00Z" }, never], ["test"])).toMatchObject({ failed: [], noRunner: ["test"] });
   });
 
+  it("a newer workflow run outweighs an older run's later-created checks (superseded run cancelled)", () => {
+    // PR #528 head aa8e30a1: GitHub cancelled the superseded run 48611580461 and created check
+    // runs for its never-started jobs at cancel time, with ids above the live run 48611640587's.
+    const cancelledOld: CheckRun = { name: "ubuntu-latest · Node 22", status: "completed", conclusion: "cancelled", id: 149385219500, runId: 48611580461, started: false };
+    const passedNew: CheckRun = { name: "ubuntu-latest · Node 22", status: "completed", conclusion: "success", id: 149334405787, runId: 48611640587 };
+    expect(latestPerCheck([passedNew, cancelledOld])).toEqual([passedNew]);
+    expect(latestPerCheck([cancelledOld, passedNew])).toEqual([passedNew]);
+    expect(checksState([passedNew, cancelledOld], ["ubuntu-latest · Node 22"])).toMatchObject({ green: true, failed: [], noRunner: [] });
+    // The older run still going does not hold back the newer run's result either.
+    const runningOld: CheckRun = { ...cancelledOld, status: "in_progress", conclusion: null, started: undefined };
+    expect(latestPerCheck([passedNew, runningOld])).toEqual([passedNew]);
+  });
+
+  it("within one workflow run, a rerun attempt (higher id) is the latest", () => {
+    const first: CheckRun = { name: "test", status: "completed", conclusion: "failure", id: 100, runId: 7 };
+    const rerun: CheckRun = { name: "test", status: "completed", conclusion: "success", id: 200, runId: 7 };
+    expect(latestPerCheck([rerun, first])).toEqual([rerun]);
+    expect(latestPerCheck([first, { ...rerun, conclusion: "failure" }, { ...first, id: 50, conclusion: "success" }])[0]!.id).toBe(200);
+    // A rerun in flight in the same run is the latest.
+    expect(latestPerCheck([{ ...rerun, status: "queued", conclusion: null }, { ...first, id: 300 }])[0]!.status).toBe("queued");
+    // A check with no run id (not an Actions job) keeps the id rule.
+    expect(latestPerCheck([{ ...first, id: 300 }, { ...rerun, runId: undefined }])[0]!.id).toBe(300);
+  });
+
   it("orchid ci sync's verdict reads only the latest result of each check", () => {
     expect(ciVerdict([done("failure", "2026-12-09T10:00:00Z"), done("success", "2026-12-09T11:00:00Z")])).toEqual({ state: "passed", names: ["test"] });
     expect(ciVerdict([done("success", "2026-12-09T10:00:00Z"), done("failure", "2026-12-09T11:00:00Z")])).toMatchObject({ state: "failed", failed: [{ conclusion: "failure" }] });
@@ -75,6 +99,24 @@ describe("each forge adapter gives what the latest result needs (#446)", () => {
     // Two suites on one commit: the run created last failed first, the older one passed later.
     const newerFailedFirst = new GhCiSource("me/app", "gh", fake({ check_runs: [check(7, "success", "2026-12-09T10:05:00Z"), check(8, "failure", "2026-12-09T10:00:00Z")] }));
     expect(await verdicts(newerFailedFirst)).toMatchObject({ green: false, failed: ["test"] });
+  });
+
+  it("GitHub: the workflow run from html_url, so a superseded run's late cancellations don't count", async () => {
+    const check = (id: number, run: number, conclusion: string) => ({ id, name: "test", status: "completed", conclusion, completed_at: "2026-12-09T10:00:00Z", head_sha: SHA, html_url: `https://github.com/me/app/actions/runs/${run}/job/${id}` });
+    const ci = new GhCiSource("me/app", "gh", fake({ check_runs: [check(90, 2, "success"), check(95, 1, "cancelled")] }));
+    const runs = await ci.checkRuns(SHA);
+    expect(runs.map((r) => r.runId)).toEqual([2, 1]);
+    expect(await verdicts(ci)).toMatchObject({ green: true, passed: ["test"] });
+    // A check that is not an Actions job has no run id.
+    const app = new GhCiSource("me/app", "gh", fake({ check_runs: [{ id: 1, name: "test", status: "completed", conclusion: "success", html_url: "https://ci.example.com/build/1" }] }));
+    expect((await app.checkRuns(SHA))[0]!.runId).toBeUndefined();
+  });
+
+  it("GitLab: the pipeline id, so a retry in an older pipeline doesn't outweigh a newer pipeline", async () => {
+    const status = (id: number, pipeline: number, s: string) => ({ id, pipeline_id: pipeline, name: "test", status: s, finished_at: "2026-12-09T10:00:00Z" });
+    const ci = new GlabCiSource("g/app", undefined, fake([status(10, 2, "success"), status(20, 1, "failed")]));
+    expect((await ci.checkRuns(SHA)).map((r) => r.runId)).toEqual([2, 1]);
+    expect(await verdicts(ci)).toMatchObject({ green: true, passed: ["test"] });
   });
 
   it("GitLab: every status of the commit, with finished_at and the job's id", async () => {
@@ -138,6 +180,18 @@ describe("guard: one reader of a commit's checks (#446 class)", () => {
           .split("\n")
           .flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && raw.test(l) && !/^\s*async checkRuns\s*\(sha: string\): Promise<CheckRun\[\]> \{$/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])),
       );
+    expect(found).toEqual([]);
+  });
+
+  it("only latestPerCheck orders a check's results: no other code compares or sorts by check run ids", () => {
+    // One rule (newest run, then newest attempt, then newest check run) lives in src/github/ci.ts.
+    const found = sources
+      .filter((f) => f !== "src/github/ci.ts")
+      .flatMap((f) => {
+        const text = readFileSync(path.join(root, f), "utf8");
+        if (!/\bCheckRun\b/.test(text)) return [];
+        return text.split("\n").flatMap((l, i) => (/\.(id|runId)\s*([<>]=?|-(?!-))\s*\w/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : []));
+      });
     expect(found).toEqual([]);
   });
 
