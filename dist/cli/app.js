@@ -2936,7 +2936,25 @@ export async function runCli(argv, deps) {
             login = loginKind(status);
             deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
         }
-        let restart;
+        // How this run ends: a stop (Ctrl+C, SIGTERM, the dashboard's Stop) or a restart for an update.
+        // The stop signals are listened for from here, before the daemon starts and writes its lock:
+        // a signal during the start stops it once the start is done, never mid-way. A stop signal can
+        // come twice (a terminal's Ctrl-C reaches this child and its keeper, which sends it on): the
+        // handlers stay installed and only the first acts, so a repeat can't kill this process in
+        // the middle of the stop below (#517, src/cli/stop-signals.ts).
+        const { onStopSignals } = await import("./stop-signals.js");
+        let end;
+        const ended = new Promise((resolve) => (end = resolve));
+        const signals = onStopSignals(() => end(false));
+        // A stop begun from the dashboard or for an update: a signal after it is a no-op too.
+        const stop = () => {
+            signals.begin();
+            end(false);
+        };
+        const restart = () => {
+            signals.begin();
+            end(true);
+        };
         const daemon = await startDaemon({
             projects,
             runner: new SdkSessionRunner(),
@@ -2947,13 +2965,12 @@ export async function runCli(argv, deps) {
             // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
             login,
             env: deps.env,
-            onRestart: opts.child ? () => restart?.() : undefined,
+            onRestart: opts.child ? restart : undefined,
             checkUpdates: true,
         });
         let server;
         let follower;
         // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
-        let stop;
         let jobQueue;
         // Loaded only when a dashboard starts: off, none of its code runs.
         // Its one-time link goes to a file only the owner can read, never here: this output may
@@ -2964,7 +2981,7 @@ export async function runCli(argv, deps) {
             return startDashboard(daemon.projects, port, host, (jobQueue ??= new JobQueue(defaultJobsDbPath(deps.env))), {
                 onStop: () => {
                     deps.out("Stop asked from the dashboard.");
-                    stop?.();
+                    stop();
                 },
                 log: deps.out,
                 linkFile: dashboardLinkFile(deps.env),
@@ -2985,12 +3002,7 @@ export async function runCli(argv, deps) {
             follower = followDashboardSetting({ settingsFile: dashboardSettingsFile(deps.env), log: deps.out, start: (plan) => serve(plan.port, plan.host, { allowHosts: plan.allowHosts, accessKey: plan.accessKey }) });
             await follower.check();
         }
-        const restarting = await new Promise((resolve) => {
-            process.once("SIGINT", () => resolve(false));
-            process.once("SIGTERM", () => resolve(false));
-            stop = () => resolve(false);
-            restart = () => resolve(true);
-        });
+        const restarting = await ended;
         deps.out(restarting ? "Stopping for the update..." : "Stopping...");
         if (restarting)
             hookExit = RESTART_CODE;
