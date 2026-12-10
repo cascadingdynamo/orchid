@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import { CLOSED_PIPE_EXIT } from "../cli/pipes.js";
-import { EXIT_CONFIG } from "../setup/setup-problem.js";
+import { EXIT_CONFIG, EXIT_START } from "../setup/setup-problem.js";
 import { currentUpdateRecord } from "./record.js";
 import { knownLedgers, newestBackupSince } from "./schema-guard.js";
 import { applyUpdate, RESTART_CODE, rollback, writeUpdateState, type Shell, type UpdateState } from "./update.js";
@@ -29,7 +29,36 @@ export interface KeeperDeps {
   maxCrashRestarts?: number;
   /** The project roots the daemon runs: their ledgers count, with every project the account database knows, before a rollback (#488). */
   projects?: string[];
+  /** Wait this long before a restart, ending early when `stop` aborts (tests pass their own). */
+  wait?: (ms: number, stop?: AbortSignal) => Promise<void>;
+  /**
+   * Aborted when the keeper is asked to stop (SIGINT, SIGTERM): a child that then exits is not
+   * restarted, and a wait before a restart ends at once with no new child (#489 review:
+   * `systemctl stop` during a backoff waited for the give-up and spawned children meanwhile).
+   */
+  stop?: AbortSignal;
 }
+
+/** Wait `ms`, or less when `stop` aborts. */
+function sleep(ms: number, stop?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (stop?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      stop?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    stop?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * How long to wait before restarting after the `crashes`-th crash in a row: at once the first time,
+ * then 2 s, 4 s, 8 s and on, at most a minute. A failure that clears on its own (a network blip at
+ * Discord's login, a ledger another Orchid held for a moment) gets time to clear (#489).
+ */
+export const restartDelay = (crashes: number): number => (crashes <= 1 ? 0 : Math.min(60_000, 1000 * 2 ** (crashes - 1)));
 
 /** Copy back the newest backup of each ledger taken after `since` (a migration the old version cannot read). */
 export function restoreLedgerBackups(projects: string[], since: number, log: (t: string) => void): void {
@@ -52,8 +81,11 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
   const healthyMs = deps.healthyMs ?? 120_000;
   let crashes = 0;
   for (;;) {
+    if (deps.stop?.aborted) return 0;
     const started = now();
     const code = await deps.spawnChild();
+    // Asked to stop: the child was told too, and is never started again, whatever it exited with.
+    if (deps.stop?.aborted && code !== EXIT_CONFIG && code !== EXIT_START) return 0;
     // Only a record that still describes the install is acted on; a stale one is dropped and said once (#488).
     const record = currentUpdateRecord(deps.shell, deps.root, deps.env, { drop: true });
     for (const note of [record.dropped, record.unverified]) if (note) deps.log(note);
@@ -79,6 +111,12 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
       if (!back.ok) return 1;
       continue;
     }
+    // A start that failed for a reason that stays (the agent CLI missing, no Claude login) stops the
+    // keeper too: starting again would fail the same way (#489). Any other failure is a crash, below.
+    if (code === EXIT_START) {
+      deps.log("Orchid could not start, and starting again would fail the same way, so the keeper does not restart it.");
+      return EXIT_START;
+    }
     if (state?.status === "applied" && now() - started >= healthyMs) writeUpdateState({ ...state, status: "done" }, deps.env);
     if (code === RESTART_CODE) {
       crashes = 0;
@@ -86,12 +124,16 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
       continue;
     }
     if (code === 0 || code === null) return 0;
-    // A crash with no update in flight: restart a few times, then give up.
+    // A crash with no update in flight: restart a few times, waiting longer each time, then give
+    // up. One that ran healthy for a while starts the count again.
+    if (now() - started >= healthyMs) crashes = 0;
     if (++crashes > (deps.maxCrashRestarts ?? 5)) {
       deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);
       return code;
     }
-    deps.log(code === CLOSED_PIPE_EXIT ? `Orchid exited with ${code}: its output pipe closed; restarting (${crashes}).` : `Orchid exited with ${code}; restarting (${crashes}).`);
+    const delay = restartDelay(crashes);
+    deps.log(code === CLOSED_PIPE_EXIT ? `Orchid exited with ${code}: its output pipe closed; restarting (${crashes}).` : `Orchid exited with ${code}; restarting (${crashes})${delay ? ` in ${delay / 1000} s` : ""}.`);
+    if (delay) await (deps.wait ?? sleep)(delay, deps.stop);
   }
 }
 

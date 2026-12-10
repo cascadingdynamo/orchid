@@ -1,5 +1,6 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { failureOf } from "../git/process.js";
+import { IDENTITY_FIX, NO_IDENTITY_SAID } from "../git/unborn.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -64,6 +65,9 @@ export function shellGit(shell, args, cwd, o = {}) {
         return { ok: true, out: r.stdout, status: 0 };
     if ((o.answers ?? []).includes(r.code) && said.every((l) => o.quiet?.test(l)))
         return { ok: true, out: r.stdout, status: r.code };
+    // No name and email to commit with: said plainly, with what to set, never git's own lines (#489).
+    if (NO_IDENTITY_SAID.test(r.stderr))
+        return { ok: false, why: `${what} failed: git has no name and email to commit with. ${IDENTITY_FIX}`, fix: IDENTITY_FIX, kind: "no-identity", detail: `${r.stderr}\n${r.stdout}`.trim() };
     return { ok: false, why: `${what} failed: ${said[0] ?? `exit ${r.code}`}`, fix: "Run the same git command in the checkout to see what is wrong.", kind: "error", detail: `${r.stderr}\n${r.stdout}`.trim() };
 }
 /** shellGit's output, or a throw with why: for a step that can't go on without it. */
