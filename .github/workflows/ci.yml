@@ -189,8 +189,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREFIX: "${{ matrix.os }} · Node ${{ matrix.node }} · part "
         run: |
-          gh api --paginate "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
-            --jq '.jobs[] | select(.name | startswith(env.PREFIX)) | "\(.conclusion)\t\(.name)"' > parts.txt
+          # A part that has just finished can still read as null for a few seconds; this job
+          # starts the moment the last part ends, so wait for every conclusion (#533: a passing
+          # part 1 read as null 4 s after it ended and failed this check).
+          for i in $(seq 1 12); do
+            gh api --paginate "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
+              --jq '.jobs[] | select(.name | startswith(env.PREFIX)) | "\(.conclusion)\t\(.name)"' > parts.txt
+            grep -q '^null' parts.txt || break
+            sleep 5
+          done
           cat parts.txt
           if [ "$(wc -l < parts.txt)" -lt ${{ matrix.shards }} ]; then echo "::error::Expected ${{ matrix.shards }} parts for ${{ matrix.os }} Node ${{ matrix.node }}, found $(wc -l < parts.txt)."; exit 1; fi
           if grep -qv '^success' parts.txt; then echo "::error::A part of the ${{ matrix.os }} Node ${{ matrix.node }} run did not pass."; exit 1; fi
