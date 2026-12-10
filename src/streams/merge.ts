@@ -7,7 +7,7 @@ import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import type { OrchidConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { checksState, describeChecks, OPEN_THREADS, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
+import { checksState, describeChecks, neverRan, OPEN_THREADS, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
 import type { CheckRun, CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
@@ -318,7 +318,8 @@ export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Con
   // on for a rerun only when it is all that stands in the way: no required check failed, skipped,
   // still running or queued, so a rerun can't run anything else again or land on a run still going.
   const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
-  const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
+  // The jobs to rerun: the check's own, or a joined check's parts no runner took (#527).
+  const noRunner = alone ? runs.filter((r) => state.noRunnerJobs.includes(r.name) && neverRan(r)) : [];
   return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 

@@ -51,6 +51,8 @@ export class FakeCi implements CiSource {
   readonly runOfJob = new Map<number, number>();
   /** Jobs started again one by one (#260). */
   readonly rerunJobIds: number[] = [];
+  /** The jobs that need each job: a job rerun starts them again too, as GitHub's does (#527). */
+  readonly dependents = new Map<number, number[]>();
   /** Queue a new attempt of the check with job id `job`, where it is. */
   private restartJob(job: number) {
     for (const [sha, list] of this.runs) {
@@ -67,7 +69,7 @@ export class FakeCi implements CiSource {
   async rerunJobs(ids: number[]) {
     this.rerunJobIds.push(...ids);
     const started = ids.filter((id) => !this.refuseRerun.has(id));
-    for (const id of started) this.restartJob(id);
+    for (const id of started) for (const job of [id, ...(this.dependents.get(id) ?? [])]) this.restartJob(job);
     return started;
   }
 }

@@ -320,6 +320,37 @@ export interface ChecksState {
    * That is runner capacity, not a result, so they are neither failed nor passed.
    */
   noRunner: string[];
+  /**
+   * The checks to rerun for `noRunner`, by name: the check itself, or for a joined check (#527)
+   * its parts no runner took. Rerunning those starts the joined job again as their dependent;
+   * rerunning the joined job alone would not start its parts.
+   */
+  noRunnerJobs: string[];
+}
+
+/** The name a part of a joined check carries (#525): `<check> · part i of n`. */
+const partPrefix = (name: string) => `${name} · part `;
+
+/**
+ * The parts of joined check `name` no runner took (#527), when that is all that kept it from
+ * passing: a job that joins the parts of a split platform fails when any part did not pass, so
+ * its own failure says nothing about why. Every part must have finished, each either passed or
+ * never started (CheckRun.started === false); one part that really failed, or started and was
+ * cancelled, makes the check failed. Parts come from the same workflow run as the joined job
+ * where the forge says which run that is. Undefined when that does not hold.
+ */
+function partsNoRunner(name: string, mine: CheckRun[], runs: CheckRun[], passing: (r: CheckRun) => boolean): string[] | undefined {
+  const joinedRuns = new Set(mine.map((r) => r.run));
+  const parts = new Map<string, CheckRun[]>();
+  for (const r of runs) if (r.name.startsWith(partPrefix(name)) && (r.run === undefined || joinedRuns.has(r.run))) parts.set(r.name, [...(parts.get(r.name) ?? []), r]);
+  const stuck: string[] = [];
+  for (const [part, list] of parts) {
+    if (list.some((r) => r.status !== "completed")) return undefined;
+    if (list.some(passing)) continue;
+    if (!list.every(neverRan)) return undefined;
+    stuck.push(part);
+  }
+  return stuck.length ? stuck : undefined;
 }
 
 /** A run cancelled before any of its steps started, as the forge's step data says (never a guess). */
@@ -336,7 +367,7 @@ export function checksState(runs: CheckRun[], required?: string[]): ChecksState 
   const byName = new Map<string, CheckRun[]>();
   for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
   const names = required?.length ? required : [...byName.keys()];
-  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [], noRunnerJobs: [] };
   const passing = (r: CheckRun) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
   for (const name of names) {
     const mine = byName.get(name);
@@ -346,8 +377,17 @@ export function checksState(runs: CheckRun[], required?: string[]): ChecksState 
     else if (required?.length && mine.every((r) => r.conclusion === "skipped")) s.skipped.push(name);
     // A run that started and was then cancelled or timed out is a real result: only runs that
     // never started a step are capacity. One run that started makes the check failed.
-    else if (mine.every(neverRan)) s.noRunner.push(name);
-    else s.failed.push(name);
+    else if (mine.every(neverRan)) {
+      s.noRunner.push(name);
+      s.noRunnerJobs.push(name);
+    } else {
+      // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
+      const parts = partsNoRunner(name, mine, runs, passing);
+      if (parts) {
+        s.noRunner.push(name);
+        s.noRunnerJobs.push(...parts);
+      } else s.failed.push(name);
+    }
   }
   s.green = names.length > 0 && s.passed.length === names.length;
   return s;
