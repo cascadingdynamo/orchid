@@ -247,6 +247,21 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   side of a hardened fetch from or push into a clone still reads that clone's config; it runs
   nothing from it, because no filter, diff driver, alias or URL rewrite is used there and gc, hooks
   and lazy fetch are off.
+#### Merges Orchid makes to find conflicts
+
+The land pass merges pairs of Orchid's own open PRs in memory (`git merge-tree --write-tree`, in
+your main repository, through the checked reader src/git/gate-read.ts and its timeout, #429) to tell a real conflict from two PRs that only touch the same file. It
+writes the merged objects, never a ref, the index or your checkout. A merge runs the merge driver
+an attribute picks (`merge.<driver>.driver`, a named key no override can reach), so:
+
+- While any config git reads there names a merge driver, Orchid merges no pair at all. Every pair
+  is judged by the files it shares, and the event log says so once
+  (`stream.conflicts_unchecked`). The same holds when git can't list the drivers.
+- Attributes come from the empty tree (`--attr-source`), so a `.gitattributes` in your checkout
+  can't change a merge's answer. `$GIT_DIR/info/attributes` and `core.attributesFile`, which only
+  you write, still apply. `--attr-source` needs git 2.40; an older git refuses it, and every pair
+  is then judged by its shared files.
+
 #### Your global config, and agents' commands
 
 - The owner's global config is read as data with every file it includes, `includeIf` too, as git

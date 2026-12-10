@@ -52,14 +52,19 @@ so nothing tied new starts to how much unmerged work was piling up.
 - **Real conflicts between Orchid's PRs** (#429). File overlap is the cheap filter, and git
   decides: at the end of the land pass, `checkConflicts` (src/streams/conflicts.ts) runs
   `merge-tree --write-tree` through gate-read, under its budget, only for pairs of Orchid's open
-  PR heads whose changed files overlap outside generated output. A real conflict adds the
-  `conflict` wait to the later PR, which counts as stuck (it holds work in its files) but needs no
-  fix-round slot until the earlier PR lands. The answer is kept in the ledger (`land.pairs`) by the
-  sorted pair of heads, so each pair runs git once, a restart does not repeat it, and an answer is
-  dropped when either head moves. A failed or timed-out read, or git older than 2.38, is unknown:
-  it is not kept, never read as clean or as a conflict, and the pair keeps the overlap rule. Bug
-  class ended: a false hold from files that merge cleanly. Guards: only conflicts.ts calls the
-  merge read, and only the land pass calls `checkConflicts`, so no scheduling decision runs git.
+  PR heads whose changed files overlap outside generated output (`dist/`, node_modules,
+  minified `.js`; the owner's `generated` setting, #463, becomes the source once it lands). A
+  real conflict adds the `conflict` wait, with the conflicting paths, to the later PR. It counts
+  as stuck, but it holds only work in those paths (`blockedBy` never widens it to the stream's
+  folders) and is not actionable, so no fix-round slot is kept for it. Generated files never hold
+  work for any stuck PR. Answers are kept in the ledger (`land.pairs`) by the sorted pair of
+  heads, so each pair runs git once, a restart does not repeat it, and an answer is dropped when
+  either head moves. A failed or timed-out read, or a git too old for the options (exit 129), is
+  unknown: never read as clean or as a conflict, the pair keeps the overlap rule, and it is asked
+  again after 2, 4, 8, then every 12 land passes. While git config names any merge driver, no
+  pair is merged (logged once). Bug classes ended: a false hold from files that merge cleanly, and
+  a costly git read repeated per scheduling decision. Guards: only conflicts.ts calls the merge
+  read, and only the land pass calls `checkConflicts`.
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.
 
 **Left for later** (follow-up issues): `orchid next` naming a finishing action for a stuck PR with

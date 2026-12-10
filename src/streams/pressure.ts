@@ -74,6 +74,8 @@ interface WaitRecord {
   pass?: number;
   /** The PR's infrastructure blocker, from its waits (#260). */
   blocker?: string;
+  /** With a `conflict` wait: the paths where it really conflicts with another of Orchid's PRs (conflicts.ts). */
+  conflicts?: string[];
 }
 
 const waitKey = (stream: string) => `land.wait:${stream}`;
@@ -118,6 +120,7 @@ export function recordWait(ledger: Ledger, o: { root: string; config: OrchidConf
     files: changed,
     pass: passesDone(ledger) + 1,
     blocker: waits.find((w) => w.blocker)?.blocker,
+    conflicts: kinds.includes("conflict") ? old?.conflicts : undefined,
   };
   ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
@@ -133,7 +136,7 @@ export const LAND_PASS_MS = 5 * 60_000;
 const STALE_PASSES = 3;
 const PASSES_KEY = "land.passes";
 
-const passesDone = (ledger: Ledger) => Number(ledger.getSetting(PASSES_KEY) ?? 0) || 0;
+export const passesDone = (ledger: Ledger) => Number(ledger.getSetting(PASSES_KEY) ?? 0) || 0;
 
 /** The daemon's land pass for this project has ended, whatever it did (landing off, held, failed). */
 export function landPassDone(ledger: Ledger): void {
@@ -248,7 +251,8 @@ export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "
     }
     if (!known || !awaitingMerge(ledger, s)) continue;
     if (known.kinds.some(isActionable)) stuck.push({ ...base, state: "actionable", since: known.actionableSince });
-    else if (known.kinds.includes("conflict")) stuck.push({ ...base, state: "conflict" });
+    // It holds only the paths where it really collides, never its folders (#429).
+    else if (known.kinds.includes("conflict")) stuck.push({ ...base, files: known.conflicts ?? [], state: "conflict" });
     else if (known.externalSince) {
       const waited = now - Date.parse(known.externalSince);
       const prolonged = history.p90Ms !== undefined && waited > history.p90Ms;
@@ -259,9 +263,20 @@ export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "
 }
 
 /**
+ * Files tooling rebuilds, which never hold work and never make a real conflict: a change to them is
+ * regenerated after the other lands. Narrow on purpose, since a project's hand-written `.d.ts` or
+ * patched vendor code is real work. When the owner-only `generated` setting (#463) lands, it is the
+ * source of this list.
+ */
+const GENERATED = ["**/dist/**", "**/node_modules/**", "**/*.min.js"];
+export const authored = (file: string) => !ownsPath(GENERATED, file);
+
+/**
  * Why `task` would worsen the jam: it changes files a stuck PR changes or works in, or it depends on
- * a task in one. Undefined when it is independent. Critical work is never held here (canOpen's
- * exception), and a task with no plan files is judged by its dependencies alone.
+ * a task in one. Undefined when it is independent. A PR stuck only on a conflict with another of
+ * Orchid's PRs holds only the paths that conflict (#429). Generated files never hold. Critical work
+ * is never held here (canOpen's exception), and a task with no plan files is judged by its
+ * dependencies alone.
  */
 export function blockedBy(ledger: Ledger, task: Task, p: Pressure): string | undefined {
   if (!p.stuck.length || task.severity === "critical") return undefined;
@@ -272,8 +287,9 @@ export function blockedBy(ledger: Ledger, task: Task, p: Pressure): string | und
     const dep = task.depends_on.find((id) => ledger.getTask(id)?.stream_id === w.stream);
     if (dep) return `${task.id} waits for ${pr} to land: it depends on ${dep}, which is in that PR`;
     const s = ledger.getStream(w.stream);
-    const area = [...(s ? streamArea(ledger, s) : []), ...w.files];
-    const shared = files.find((f) => ownsPath(area, f) || w.files.some((x) => ownsPath([f], x)));
+    const own = w.files.filter(authored);
+    const area = w.state === "conflict" ? own : [...(s ? streamArea(ledger, s) : []), ...own];
+    const shared = files.find((f) => ownsPath(area, f) || own.some((x) => ownsPath([f], x)));
     if (shared) return `${task.id} waits for ${pr} to land: both change ${shared}`;
   }
   return undefined;
@@ -337,10 +353,14 @@ export function recordedHeads(ledger: Ledger): { stream: string; pr: number; hea
   return out;
 }
 
-/** Add or take away the `conflict` wait on the stream's record, as the end-of-pass check found it (conflicts.ts). */
-export function markConflict(ledger: Ledger, stream: string, on: boolean): void {
+/**
+ * Set the `conflict` wait on the stream's record to the paths where it really conflicts, or take it
+ * away (none given), as the end-of-pass check found it (conflicts.ts).
+ */
+export function markConflict(ledger: Ledger, stream: string, paths?: string[]): void {
   const rec = readWait(ledger, stream);
-  if (!rec || rec.kinds.includes("conflict") === on) return;
-  rec.kinds = on ? [...rec.kinds, "conflict"] : rec.kinds.filter((k) => k !== "conflict");
-  ledger.setSetting(waitKey(stream), JSON.stringify(rec));
+  if (!rec) return;
+  const kinds = rec.kinds.filter((k) => k !== "conflict");
+  const next: WaitRecord = { ...rec, kinds: paths?.length ? [...kinds, "conflict"] : kinds, conflicts: paths?.length ? paths : undefined };
+  if (JSON.stringify(next) !== JSON.stringify(rec)) ledger.setSetting(waitKey(stream), JSON.stringify(next));
 }

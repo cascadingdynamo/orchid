@@ -121,13 +121,17 @@ streams can worsen a backlog too.
   changes files that PR changes or works in, or whose task depends on a task in it, waits for it
   to land. Independent work still starts. Critical work keeps its exception.
 - **Real conflicts, not shared files.** Two of Orchid's PRs that change the same file may still
-  merge cleanly. At the end of each land pass, git checks each pair of Orchid's open PRs that
-  share a file (`git merge-tree`, git 2.38 or newer). The later PR of a pair that really conflicts
-  waits on `conflict`, which holds new work in its files like a stuck PR. A pair that merges cleanly
-  holds nothing. Conflicts only in generated files (`dist/`, the doc map) don't count. Pairs that
-  share no file never run git. Each pair of heads is checked once and the answer is kept, so
-  `orchid next`, status and later passes don't run git. A check git can't make (a lock, a timeout,
-  an older git) is asked again next pass, and until then only the shared files count.
+  merge cleanly. At the end of each land pass, git merges each pair of Orchid's open PRs that
+  share a file in memory (`git merge-tree`). The later PR of a pair that really conflicts waits on
+  `conflict`. Like a stuck PR, it holds new work, but only work in the paths that conflict, not
+  its other files or folders, and it takes no fix-round slot. A pair that merges cleanly holds
+  nothing. Generated output (`dist/`, node_modules, minified `.js`) never holds work and never
+  makes a conflict real; everything else counts, the hand-written `docs/doc-map.json` included.
+  Pairs that share no other file never run git. Each pair of heads is merged once and the answer
+  is kept, so `orchid next`, status and later passes don't run git. A merge git can't make (a
+  lock, a timeout, a git older than 2.40) leaves the pair with the hold by shared files, and is
+  tried again after 2, 4, 8, then every 12 passes. While your git config names a merge driver,
+  Orchid merges no pair at all ([sandbox](sandbox.md#merges-orchid-makes-to-find-conflicts)).
 - **A floor for fix rounds.** When more PRs are stuck than this project normally has waiting at
   once, a slot is kept for each fix round they need (critical work is never held by it), and
   `orchid next` continues streams with an open PR before others. The norm is the project's own landing rate times its median time to
