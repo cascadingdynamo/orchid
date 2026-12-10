@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -8,6 +8,7 @@ import { addStreamWorktree } from "../../src/git/admin.js";
 import { execGit, runGit } from "../../src/git/daemon-git.js";
 import { firstRun, firstRunProblem, hasIdentity } from "../../src/git/first-run.js";
 import { commitAt } from "../../src/git/gate-read.js";
+import { readKept } from "../../src/git/base-branch.js";
 import { readGitState } from "../../src/git/git-state.js";
 import { isUnborn, UnbornHead } from "../../src/git/process.js";
 import { FIRST_COMMIT, FIRST_COMMIT_STEPS, IDENTITY_FIX } from "../../src/git/unborn.js";
@@ -378,7 +379,8 @@ describe("the rest of the first-run path (#489)", () => {
     expect(init.out).toContain(`p has no commits yet, and Orchid needs one to start. Run: ${FIRST_COMMIT}`);
     // Resolved (#497) and kept in .orchid, never written into the owner's config.
     expect(init.out).toContain("Orchid will land work on master (the branch this new repository is on).");
-    expect((JSON.parse(execFileSync("cat", ["orchid.config.json"], { cwd: repo, encoding: "utf8" })) as { release: Record<string, unknown> }).release.branch).toBeUndefined();
+    expect((JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")) as { release: Record<string, unknown> }).release.branch).toBeUndefined();
+    expect(readKept(repo)).toEqual({ branch: "master", source: "unborn" });
     const { loadConfig } = await import("../../src/config.js");
     const { baseOf } = await import("../../src/streams/landed.js");
     expect(baseOf(loadConfig(repo))).toBe("master");
@@ -402,7 +404,7 @@ describe("the rest of the first-run path (#489)", () => {
     const init = await orchid(repo, home, "init");
     // The base is the branch the first commit was made on, not the checked-out try-orchid (#497).
     expect(init.out).toContain("Orchid will land work on main (the branch this repository's first commit was made on).");
-    const written = JSON.parse(execFileSync("cat", ["orchid.config.json"], { cwd: repo, encoding: "utf8" })) as { release: Record<string, unknown> };
+    const written = JSON.parse(readFileSync(path.join(repo, "orchid.config.json"), "utf8")) as { release: Record<string, unknown> };
     expect(written.release.branch).toBeUndefined();
   });
 
