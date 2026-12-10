@@ -23,7 +23,7 @@ import { withoutAgentGitEnv } from "../src/git/safe.js";
 export const PROTECTED_VAR = "VITEST_ORCHID_PROTECTED";
 /** The suite's own state folder, standing in for ~/.local/state and ~/.config. */
 export const SANDBOX_VAR = "VITEST_ORCHID_SANDBOX";
-/** The run's root for workers' temp folders (src/authority/worker-tmp.ts, useWorkerTmpRootForTests). */
+/** The run's root for workers' temp folders (src/authority/worker-tmp-root.ts, useWorkerTmpRootForTests). */
 export const WORKER_TMP_VAR = "VITEST_ORCHID_WORKER_TMP";
 
 /**

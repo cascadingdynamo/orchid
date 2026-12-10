@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { privateFolderProblem, socketFits, socketLimit, thisHost, type SocketHost } from "../daemon/socket-path.js";
 import { sessionCacheDir } from "./sandbox.js";
+import { workerTmpRootForTests } from "./worker-tmp-root.js";
 
 /**
  * Where a worker session's temp folder (its TMPDIR) goes (#498, #317 class 4: a path Orchid chooses
@@ -48,14 +49,6 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0
 /** An agent id that can be a folder name as it is. */
 const PLAIN = /^[A-Za-z0-9_.-]{1,64}$/;
 
-/** Tests only (test/setup-env.ts): the one root the suite gives workers' temp folders instead of the per-user ones. */
-let rootForTests: string | undefined;
-
-/** Tests only: put workers' temp folders under `root` (a fresh folder of the run's), or back with undefined. */
-export function useWorkerTmpRootForTests(root: string | undefined): void {
-  rootForTests = root;
-}
-
 /**
  * The per-user folders workers' temp folders go in when the agent cache's is too long (Unix):
  * `orchid-tmp-<uid>` in the daemon's temp folder and in /tmp, both real paths. None on Windows.
@@ -64,7 +57,8 @@ export function useWorkerTmpRootForTests(root: string | undefined): void {
 export function workerTmpRoots(host?: SocketHost): string[] {
   const h = host ?? thisHost();
   if (h.platform === "win32") return [];
-  if (!host && rootForTests) return [rootForTests];
+  const forTests = host ? undefined : workerTmpRootForTests();
+  if (forTests) return [forTests];
   const user = `orchid-tmp-${h.uid ?? "user"}`;
   return [...new Set([path.posix.join(h.real(h.tmpdir), user), path.posix.join(h.real("/tmp"), user)])];
 }

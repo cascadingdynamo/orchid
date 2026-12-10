@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { runningTicks } from "../src/db/ticks.js";
-import { useWorkerTmpRootForTests } from "../src/authority/worker-tmp.js";
+import { useWorkerTmpRootForTests } from "../src/authority/worker-tmp-root.js";
 import { takeForceClosed } from "./open-databases.js";
 import { isProtected, prepare, PROTECTED_VAR, WORKER_TMP_VAR } from "./global-setup.js";
 import { budgetProblem, guardAction, nominalBudget } from "./time-budget.js";

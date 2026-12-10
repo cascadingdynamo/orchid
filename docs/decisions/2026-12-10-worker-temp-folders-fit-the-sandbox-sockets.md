@@ -63,7 +63,7 @@ sandbox-runtime with the worker's TMPDIR, and runs `git status` in its place. It
 old folder. `test/supervisor/sandbox-failed.test.ts` checks the event and the messages.
 
 Tests use a root of their own run (`/tmp/orchid-wt-XXXXXX`, test/global-setup.ts,
-`useWorkerTmpRootForTests`), never the machine's `orchid-tmp-<uid>`.
+`useWorkerTmpRootForTests` in src/authority/worker-tmp-root.ts), never the machine's `orchid-tmp-<uid>`.
 
 Checked: sandbox-runtime 0.0.83 in node_modules (linux-sandbox-utils.js, mux-proxy.js,
 linux-violation-monitor.js), and the names `claude-http-` and `claude-socks-` in the installed
