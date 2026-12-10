@@ -6,6 +6,8 @@ A fresh orchestrator starts from a prompt Orchid rebuilds from the ledger (`orch
 it), and `.orchid/STATE.md` holds the same view. Both stay about the same size however long the
 project's history: the ledger keeps every task, and the prompt lists only what the next piece of
 work needs. The reasons are in [the decision](../decisions/2026-12-08-bounded-initial-context.md).
+Its planning rules include landing a new shared foundation as its own small PR before the batch
+that needs it, and batching by tier ([Foundations](building-well.md#foundations)).
 
 ## The task list
 
