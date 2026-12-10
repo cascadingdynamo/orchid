@@ -171,10 +171,13 @@ each refusal with its reason. A refusal's line names the setting in `orchid.conf
 would allow it, when there is one. No other line in the window starts with `>>`.
 
 The asker's words are quoted line by line with `| `, and the recommendation and its reason stay
-on their label's line, so nothing an agent writes can look like one of Orchid's own lines; every
-command argument is single-quoted, so the shell expands nothing in it. A question with a control
-character (an escape sequence, a carriage return, a zero-width or direction mark) is refused when
-it is asked; the question's text may break lines with plain newlines only. A question asked again
+on their label's line, so nothing an agent writes can look like one of Orchid's own lines. No
+command you copy ever contains an agent's words, since no quoting is safe in every shell (bash,
+zsh, fish, PowerShell): a choice is listed as `Choice 2: <its text>` and answered by number,
+`orchid question answer 7 --choice 2`, a typed answer gets a placeholder, and an owner action's
+command is printed only when every word of it is plain. A question with a control character (an
+escape sequence, a carriage return, a zero-width or direction mark, a Unicode line separator) is
+refused when it is asked; the question's text may break lines with plain newlines only. A question asked again
 with new text or choices is printed again, marked "(changed)".
 
 `orchid question list` (or just `orchid question`) prints the open questions with the same

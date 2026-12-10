@@ -46,10 +46,12 @@ describe("orchid question list (#495)", () => {
         "",
         "#2, a choice:",
         "  | Which parser?",
+        "  Choice 1: peg",
+        "  Choice 2: hand-written",
         "  Why: Smaller.",
         "  Answer with one of:",
-        "    orchid question answer 2 peg   (recommended)",
-        "    orchid question answer 2 hand-written",
+        "    orchid question answer 2 --choice 1   (recommended)",
+        "    orchid question answer 2 --choice 2",
         "",
         "#3, a typed answer:",
         "  | What is it for?",
@@ -87,6 +89,24 @@ describe("orchid question list (#495)", () => {
     expect((await orchid(repo, ["question", "answer", "1", "Approved"], { ORCHID_ROLE: "orchestrator" })).code).toBe(1);
     const after = ledgerOf(repo);
     expect(after.getQuestion(1)!.status).toBe("open");
+    after.close();
+  });
+});
+
+describe("answering a choice by number (#503 review)", () => {
+  it("records the option --choice names, and refuses a bad number, a non-choice or both forms", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.askQuestion({ text: "Which parser?", options: ["peg", "hand-written"], recommend: "peg", why: "Smaller." });
+    l.askQuestion({ text: "What is it for?", kind: "text" });
+    l.close();
+    expect((await orchid(repo, ["question", "answer", "1", "--choice", "3"])).err).toContain("--choice is a number from 1 to 2 for #1");
+    expect((await orchid(repo, ["question", "answer", "1", "peg", "--choice", "1"])).err).toContain("either the answer or --choice");
+    expect((await orchid(repo, ["question", "answer", "2", "--choice", "1"])).err).toContain("#2 is not a choice (it takes a typed answer)");
+    expect((await orchid(repo, ["question", "answer", "1"])).err).toContain("--choice <n> for a choice");
+    expect(await orchid(repo, ["question", "answer", "1", "--choice", "2"])).toMatchObject({ code: 0, out: "#1 answered" });
+    const after = ledgerOf(repo);
+    expect(after.getQuestion(1)!.answer).toBe("hand-written");
     after.close();
   });
 });

@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
 import { gitState } from "../git/git-state.js";
-import type { AgentPatch, Ledger, Run, Task } from "../ledger/ledger.js";
+import type { AgentPatch, Ledger, Question, Run, Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
@@ -2016,10 +2016,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   question
-    .command("answer <id> <answer>")
+    .command("answer <id> [answer]")
     .description("Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).")
-    .action((id: string, answer: string) => {
-      open().ledger.answerQuestion(parseIntStrict(id), answer, who());
+    .option("--choice <n>", "pick a choice by its number in orchid question list (several, comma-separated, for a poll that takes more than one)")
+    .action((id: string, typed: string | undefined, opts: { choice?: string }) => {
+      const ledger = open().ledger;
+      // A choice is answered by number, so an option's text (an agent's words) is never part of a command the owner runs (#495).
+      const answer = opts.choice === undefined ? typed : choiceAnswer(ledger.getQuestion(parseIntStrict(id)), opts.choice, typed);
+      if (answer === undefined) throw new Error(`Give the answer, or --choice <n> for a choice: orchid question list shows both for #${id}.`);
+      ledger.answerQuestion(parseIntStrict(id), answer, who());
       refresh();
       deps.out(`#${id} answered`);
     });
@@ -2976,4 +2981,19 @@ export function orchidVersion(): string {
     // Installed from a package, not a checkout.
   }
   return version;
+}
+
+/** The option `--choice` picks, by its 1-based number in `orchid question list`; several for a multi poll. */
+export function choiceAnswer(q: Question | undefined, choice: string, typed: string | undefined): string {
+  if (!q) throw new Error("No such question.");
+  if (typed !== undefined) throw new Error("Give either the answer or --choice, not both.");
+  if (q.kind !== "choose" && q.kind !== "poll") throw new Error(`#${q.id} is not a choice (it takes ${q.kind === "confirm" ? "Approved or Rejected" : q.kind === "action" ? "Done or Declined" : "a typed answer"}).`);
+  const picks = choice.split(",").map((n) => n.trim());
+  if (picks.length > 1 && !q.multi) throw new Error(`#${q.id} takes one choice.`);
+  const options = picks.map((n) => {
+    const i = /^\d+$/.test(n) ? Number(n) : NaN;
+    if (!(i >= 1 && i <= q.options.length)) throw new Error(`--choice is a number from 1 to ${q.options.length} for #${q.id} (got "${oneLine(n).slice(0, 20)}").`);
+    return q.options[i - 1]!;
+  });
+  return [...new Set(options)].join(", ");
 }
