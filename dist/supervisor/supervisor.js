@@ -1829,12 +1829,17 @@ export class Supervisor {
         const task = agent.task_id ? this.ledger.getTask(agent.task_id) : undefined;
         if (!task)
             return false;
-        if (task.owner_agent && task.owner_agent !== agent.id)
-            return true;
         const live = new Set(this.workers.list().map((w) => w.agent));
-        return this.ledger
-            .listAgents()
-            .some((a) => a.id !== agent.id && a.task_id === task.id && (live.has(a.id) || a.status === "running" || (a.kind === "implementer" && a.started_at > agent.started_at)));
+        const others = this.ledger.listAgents().filter((a) => a.id !== agent.id && a.task_id === task.id);
+        // Someone works the task now: never pause it under them.
+        if (others.some((a) => live.has(a.id) || a.status === "running"))
+            return true;
+        // Still its owner, and no one works it: the step runs, or the task would sit stuck under a failed agent.
+        if (task.owner_agent === agent.id || !task.owner_agent) {
+            // Only a later implementer that actually ran took it over; one registered and refused (queued, no session) did not.
+            return others.some((a) => a.kind === "implementer" && a.started_at > agent.started_at && (!!a.session_id || a.status !== "queued"));
+        }
+        return true;
     }
     /** One worker that stalled or failed: a fresh agent for its task (up to the budget) or the owner asked. Returns whether to interrupt the turn. */
     healOne(agent, status, messages) {
