@@ -64,7 +64,9 @@ refused), at most 30 waiting at once. A piece whose wording would ask you to run
 refused when it is proposed; one whose question still can't be asked shows as failed in
 `orchid plan`, with the reason, and the others are asked. Unanswered pieces stay drafts, and nothing starts work on
 them. `orchid plan` shows each piece and where it stands; the daemon applies your answers every
-minute (`orchid plan apply` does it now).
+minute. With Orchid stopped, `orchid plan apply` in your own terminal does it now; from an agent,
+or from a terminal while Orchid runs agents, it applies nothing (only Orchid's own pass or your
+own terminal turns your answers into decisions).
 
 An accepted task goes to the fix lane when the orchestrator drafted it with `--lane fix`, or when
 its own wording reads as a bug report ("Bug: ...", "fix the crash on export"), so a bug you asked

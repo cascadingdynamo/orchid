@@ -140,7 +140,7 @@ describe("the working-hours trigger never leaves an Idle it did not enter (#415)
     ["the owner's Idle from Discord", "owner (Discord)"],
     ["idle.after", "idle.after (v1.0.0)"],
     ["roadmap done (Maintenance)", ROADMAP_DONE],
-    ["a forgery's Idle", "Orchid (a change made as you, not from Discord)"],
+    ["a forgery's Idle", "Orchid, after an owner decision (setting purpose) was written outside Orchid's own process"],
   ] as const) {
     it(`leaves ${name} alone, inside and outside working hours`, () => {
       const l = ledger();

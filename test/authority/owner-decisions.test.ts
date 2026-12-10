@@ -1,0 +1,200 @@
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { OWNER } from "../../src/authority/index.js";
+import { idleState } from "../../src/actors/idle.js";
+import { runCli } from "../../src/cli/app.js";
+import { startDaemon } from "../../src/daemon.js";
+import Database from "../../src/db/sqlite.js";
+import { applyIntent, askIntent, foundInRepo, getIntent, intentTag } from "../../src/direction/intent.js";
+import { applyPieces, askPieces, getPiece, goalPieceId, proposeGoal } from "../../src/direction/plan-pieces.js";
+import { getGoal } from "../../src/direction/goals.js";
+import { getPurpose, writePurpose } from "../../src/direction/purpose.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { tempRepo, testEnv, testProject } from "../helpers.js";
+
+/**
+ * Class (#495): owner authority asserted by the callee instead of proven by the caller. `orchid
+ * plan apply` built `{ owner: true }` inside applyIntent and applyPieces for whoever ran it, so an
+ * agent's call set the purpose as the owner's. Owner decisions now apply only for a caller whose
+ * authority is the owner's: the daemon's own approvals pass (in its process, which notes the
+ * write for the watch) or the owner's own terminal with no supervisor.
+ */
+
+async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+/** A write straight to the database file, as a program an agent runs could make. */
+function rawSetting(repo: string, key: string, value: string) {
+  const db = new Database(path.join(repo, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 });
+  db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  db.close();
+}
+
+const ROADMAP = "# Roadmap\n\n## Parser\n\nParse.\n";
+const ANSWER = "Make widgets anyone can script.";
+
+/** A repo whose owner answered the purpose question in their own terminal, before Orchid ran. */
+async function answeredRepo() {
+  const repo = tempRepo();
+  writeFileSync(path.join(repo, "ROADMAP.md"), ROADMAP);
+  const p = testProject(repo);
+  askIntent(p.ledger, "Widgets", foundInRepo(repo));
+  const q = p.ledger.listQuestions().find((x) => x.agent_id === intentTag("purpose"))!;
+  p.close();
+  const answered = await orchid(repo, ["question", "answer", String(q.id), ANSWER]);
+  expect(answered.code).toBe(0);
+  return { repo, question: q.id };
+}
+
+async function daemonFor(repo: string, chat?: { client: FakeChatClient; ownerId: string }) {
+  const lines: string[] = [];
+  const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: (t) => lines.push(t), ...(chat ? { chat } : {}) });
+  return { daemon, lines, r: daemon.projects[0]! };
+}
+
+describe("owner decisions apply only for the owner's own authority (#495)", () => {
+  it("an agent's `orchid plan apply` writes no owner setting; the daemon's next pass applies the owner's answer exactly once", async () => {
+    const { repo, question } = await answeredRepo();
+    const { daemon, r } = await daemonFor(repo);
+    try {
+      const ledger = r.project.ledger;
+      const applied = await orchid(repo, ["plan", "apply"], { ORCHID_ROLE: "orchestrator" });
+      expect(applied.code).toBe(0);
+      expect(applied.out).toMatch(/Orchid applies the owner's answers itself on its next pass, within a minute/);
+      expect(getPurpose(ledger)).toBeUndefined();
+      expect(getIntent(ledger, "purpose")).toBeUndefined();
+      expect(ledger.getQuestion(question)!.acted_at).toBeNull();
+      expect(readFileSync(path.join(repo, "ROADMAP.md"), "utf8")).toBe(ROADMAP);
+
+      daemon.approvals();
+      daemon.approvals();
+      expect(getPurpose(ledger)).toMatchObject({ sentence: ANSWER, set_by: "approvals" });
+      expect(ledger.listEvents({ kind: "purpose.set" })).toHaveLength(1);
+      expect(ledger.listEvents({ kind: "intent.applied" }).filter((e) => (e.payload as { kind: string }).kind === "purpose")).toHaveLength(1);
+      expect(readFileSync(path.join(repo, "ROADMAP.md"), "utf8")).toContain(`**Purpose:** ${ANSWER}`);
+      // The daemon's own writes are not taken for forged.
+      daemon.checkOwners();
+      expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("applyIntent and applyPieces refuse any caller that is not the owner, writing nothing", () => {
+    const repo = tempRepo();
+    const p = testProject(repo);
+    askIntent(p.ledger, "Widgets", foundInRepo(repo));
+    const q = p.ledger.listQuestions().find((x) => x.agent_id === intentTag("purpose"))!;
+    p.ledger.answerQuestion(q.id, ANSWER, OWNER);
+    proposeGoal(p.ledger, { name: "v1" }, "orchestrator");
+    askPieces(p.ledger);
+    p.ledger.answerQuestion(getPiece(p.ledger, goalPieceId("v1"))!.question!, "Accept", OWNER);
+    const roadmap = path.join(repo, "ROADMAP.md");
+    const paths = { orchidDir: p.paths.dir, root: repo, roadmap: "ROADMAP.md" };
+    for (const caller of [
+      { kind: "orchestrator", id: "orchestrator" },
+      { kind: "worker", id: "worker" },
+      { kind: "unconfirmed", id: "owner" },
+    ] as const) {
+      expect(() => applyIntent(p.ledger, roadmap, caller, "approvals")).toThrow(/Only the owner's answers, applied by Orchid itself or in the owner's own terminal/);
+      expect(() => applyPieces(p.ledger, paths, caller, "approvals")).toThrow(/Only the owner's answers, applied by Orchid itself or in the owner's own terminal/);
+    }
+    expect(getPurpose(p.ledger)).toBeUndefined();
+    expect(getIntent(p.ledger, "purpose")).toBeUndefined();
+    expect(getGoal(p.ledger, "v1")).toBeUndefined();
+    expect(p.ledger.getQuestion(q.id)!.acted_at).toBeNull();
+    expect(existsSync(roadmap)).toBe(false);
+    // The owner's own authority applies them.
+    expect(applyIntent(p.ledger, roadmap, OWNER, "approvals").map((a) => a.kind)).toContain("purpose");
+    expect(getPurpose(p.ledger)).toMatchObject({ sentence: ANSWER });
+  });
+
+  it("a forged intent:purpose and purpose are put back whole (the ledger and ROADMAP.md), and the next pass applies the owner's real answer", async () => {
+    const { repo } = await answeredRepo();
+    const { daemon, r, lines } = await daemonFor(repo);
+    try {
+      const ledger = r.project.ledger;
+      const file = path.join(repo, "ROADMAP.md");
+      const forged = { sentence: "Whatever the agent wanted.", test: null, set_by: "approvals", set_at: new Date().toISOString() };
+      rawSetting(repo, "purpose", JSON.stringify(forged));
+      rawSetting(repo, "intent:purpose", JSON.stringify({ text: forged.sentence, question: 1, at: forged.set_at }));
+      writePurpose(file, forged);
+      expect(readFileSync(file, "utf8")).toContain(forged.sentence);
+
+      daemon.checkOwners();
+      const found = ledger.listEvents({ kind: "authority.forgery_detected" });
+      expect(found).toHaveLength(1);
+      expect(JSON.stringify(found[0]!.payload)).toContain("setting intent:purpose");
+      expect(getPurpose(ledger)).toBeUndefined();
+      expect(getIntent(ledger, "purpose")).toBeUndefined();
+      expect(readFileSync(file, "utf8")).toBe(ROADMAP);
+
+      // No Discord: nothing says to use it.
+      const said = lines.filter((l) => l.includes("outside Orchid's own process"));
+      expect(said).toHaveLength(1);
+      expect(said[0]).not.toMatch(/Discord/);
+      expect(said[0]).toMatch(/^\[app\] 2 owner decisions were written outside Orchid's own process, so Orchid undid them: setting purpose \(.*\); setting intent:purpose/);
+      expect(said[0]).toContain("stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.");
+      expect(said[0]).toContain("`orchid idle off`");
+      expect(idleState(ledger)!.by).not.toMatch(/Discord/);
+      expect(idleState(ledger)!.by).toBe("Orchid, after 2 owner decisions (setting purpose, and more) were written outside Orchid's own process");
+
+      daemon.approvals();
+      expect(getPurpose(ledger)).toMatchObject({ sentence: ANSWER, set_by: "approvals" });
+      expect(getIntent(ledger, "purpose")).toMatchObject({ text: ANSWER });
+      expect(readFileSync(file, "utf8")).toContain(`**Purpose:** ${ANSWER}`);
+      expect(readFileSync(file, "utf8")).not.toContain(forged.sentence);
+      daemon.checkOwners();
+      expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("with Discord, the alert says to do it again from Discord", async () => {
+    const repo = tempRepo();
+    const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+    const { daemon, r } = await daemonFor(repo, { client, ownerId: "owner-1" });
+    try {
+      rawSetting(repo, "purpose", JSON.stringify({ sentence: "Forged.", test: null, set_by: "x", set_at: "" }));
+      daemon.checkOwners();
+      await new Promise((res) => setTimeout(res, 10));
+      const alerts = client.inChannel("alerts").filter((m) => m.content.includes("outside Orchid's own process"));
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]!.content).toContain("do it again from Discord");
+      expect(getPurpose(r.project.ledger)).toBeUndefined();
+    } finally {
+      await daemon.stop();
+    }
+  });
+});
+
+describe("source guard: owner authority is never asserted by a callee (#495)", () => {
+  it("no `owner: true` literal is built outside the owner-proof sources (src/authority/)", () => {
+    const src = path.resolve(__dirname, "../../src");
+    const hits: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = path.join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (full.endsWith(".ts")) {
+          const rel = path.relative(src, full).split(path.sep).join("/");
+          if (rel.startsWith("authority/")) continue;
+          readFileSync(full, "utf8")
+            .split("\n")
+            .forEach((line, i) => {
+              if (/\bowner\s*:\s*true\b/.test(line)) hits.push(`src/${rel}:${i + 1}`);
+            });
+        }
+      }
+    };
+    walk(src);
+    expect(hits).toEqual([]);
+  });
+});

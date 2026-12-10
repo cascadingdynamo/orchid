@@ -71,6 +71,53 @@ export function withMarkedSection(roadmap: string, start: string, end: string, s
   return `${section}\n\n${roadmap}`;
 }
 
+/**
+ * `roadmap` without the section between `start` and `end`, and without the blank line that set it
+ * apart: the text it was before withMarkedSection added it. Unchanged when it has no such section.
+ */
+export function withoutMarkedSection(roadmap: string, start: string, end: string): string {
+  const at = roadmap.indexOf(start);
+  const stop = roadmap.indexOf(end);
+  if (at < 0 || stop < at) return roadmap;
+  let from = at;
+  let to = stop + end.length;
+  if (roadmap.startsWith("\n\n", to)) to += 2;
+  else if (from >= 2 && roadmap.slice(from - 2, from) === "\n\n") from -= 2;
+  return roadmap.slice(0, from) + roadmap.slice(to);
+}
+
+const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
+
+/** Whether an out-of-scope answer rules nothing out. */
+export const rulesNothingOut = (text: string) => NOTHING.test(text.trim());
+
+const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
+const OUT_END = "<!-- /orchid:out-of-scope -->";
+
+/** ROADMAP.md with the out-of-scope section, right after the purpose's. */
+export function withOutOfScope(roadmap: string, text: string): string {
+  return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), END);
+}
+
+/** The owner settings that have a section in ROADMAP.md: the purpose, and the owner's answer about what is out of scope (intent.ts). */
+export const ROADMAP_SECTION_SETTINGS = ["purpose", "intent:out-of-scope"] as const;
+
+/**
+ * `roadmap` (LF text) with the section of the owner setting `key` as the ledger's value `raw` says:
+ * the section for a value, none when there is no value (or an out-of-scope answer that rules
+ * nothing out). Other keys leave it as it is. The daemon's watch puts a forged purpose or
+ * out-of-scope answer back in the ledger, then ROADMAP.md with this (#495), so the file and the
+ * ledger never disagree.
+ */
+export function withOwnerSection(roadmap: string, key: string, raw: string | undefined): string {
+  if (key === KEY) return raw ? withPurposeSection(roadmap, JSON.parse(raw) as Purpose) : withoutMarkedSection(roadmap, START, END);
+  if (key === "intent:out-of-scope") {
+    const text = raw ? (JSON.parse(raw) as { text?: string }).text?.trim() : undefined;
+    return text && !rulesNothingOut(text) ? withOutOfScope(roadmap, text) : withoutMarkedSection(roadmap, OUT_START, OUT_END);
+  }
+  return roadmap;
+}
+
 /** Write the purpose into the roadmap file, making the file if there is none yet. */
 export function writePurpose(roadmapFile: string, p: Purpose): void {
   rewriteText(roadmapFile, (before) => withPurposeSection(before, p), { missing: "# Roadmap\n" });

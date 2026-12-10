@@ -7,7 +7,8 @@ import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applie
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
-import { readText } from "../text/lines.js";
+import { eolOf, readText, toLf, withEol } from "../text/lines.js";
+import { ROADMAP_SECTION_SETTINGS, withOwnerSection } from "../direction/purpose.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -83,6 +84,8 @@ export class OwnerWatch {
 
   /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
   private readonly stuck = new Set<string>();
+  /** Owner settings put back whose ROADMAP.md section is still to put back (a failed write is tried again on the next look). */
+  private readonly roadmapDue = new Set<string>();
 
   /** Put `text` back at a protected name, replacing a link with a plain file (never writing through one); a replaced link is told to the owner once. */
   private putBack(file: string, text: string, found: Forgery[], at: string): boolean {
@@ -90,6 +93,30 @@ export class OwnerWatch {
       const replaced = restoreFile(file, text, this.root);
       if (replaced) found.push({ what: replacedLinkNotice(path.relative(this.root, file).split(path.sep).join("/"), replaced), at });
     });
+  }
+
+  /**
+   * Put back ROADMAP.md's sections for the owner settings put back (the purpose, the owner's answer
+   * about what is out of scope): each as the setting now says, through the same link-safe write as
+   * every put-back. The rest of the file is left as it is.
+   */
+  private restoreRoadmap(next: Snapshot, found: Forgery[], at: string): void {
+    const name = typeof next.config?.roadmap === "string" ? next.config.roadmap : "ROADMAP.md";
+    const file = path.resolve(this.root, name);
+    const rel = path.relative(this.root, file);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      this.roadmapDue.clear();
+      return;
+    }
+    const raw = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    const before = raw === undefined ? undefined : toLf(raw);
+    let after = before ?? "# Roadmap\n";
+    for (const key of this.roadmapDue) after = withOwnerSection(after, key, next.settings.get(key));
+    if (after === (before ?? "# Roadmap\n")) {
+      this.roadmapDue.clear();
+      return;
+    }
+    if (this.putBack(file, raw === undefined ? after : withEol(after, eolOf(raw)), found, at)) this.roadmapDue.clear();
   }
 
   /** Remove a protected name that did not exist in the baseline (a link is removed itself, never followed). */
@@ -297,7 +324,10 @@ export class OwnerWatch {
       const was = base.settings.get(key);
       if (was === undefined) next.settings.delete(key);
       else next.settings.set(key, was);
+      if ((ROADMAP_SECTION_SETTINGS as readonly string[]).includes(key)) this.roadmapDue.add(key);
     }
+    // What the forged setting wrote into ROADMAP.md goes back with it, so the file says what the ledger says (#495).
+    if (this.roadmapDue.size) this.restoreRoadmap(next, found, at);
 
     for (const e of now.events) {
       const mine = taken(`event:${e.id}`);

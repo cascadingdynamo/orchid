@@ -166,7 +166,7 @@ describe("B: forged owner writes are detected, put back and reported", () => {
       // The daemon's own timer path, run once by hand.
       daemon.checkOwners();
       await new Promise((res) => setTimeout(res, 10));
-      const alerts = client.inChannel("alerts").filter((m) => m.content.includes("put them back"));
+      const alerts = client.inChannel("alerts").filter((m) => m.content.includes("outside Orchid's own process"));
       expect(alerts).toHaveLength(1);
       expect(alerts[0]!.content).toContain(`question #${q.id} answered "Approved" as the owner`);
       expect(r.project.ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);

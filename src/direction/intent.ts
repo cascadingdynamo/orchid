@@ -1,11 +1,13 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { Actor } from "../authority/actor.js";
+import { requireOwnerDecision } from "../authority/owner-only.js";
 import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { roadmapLeaves } from "../ledger/plans.js";
 import { listGoals, type Who } from "./goals.js";
-import { findPurpose, getPurpose, PURPOSE_END, setPurpose, withMarkedSection } from "./purpose.js";
+import { findPurpose, getPurpose, rulesNothingOut, setPurpose, withOutOfScope } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
 
 /**
@@ -34,7 +36,6 @@ export interface IntentAnswer {
 }
 
 const KEY = (kind: IntentKind) => `intent:${kind}`;
-const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
 const NOTHING_YET = "Nothing yet";
 
 /** What the repo already says, offered as input to the questions. */
@@ -162,24 +163,19 @@ export function getIntent(ledger: Ledger, kind: IntentKind): IntentAnswer | unde
   return raw ? (JSON.parse(raw) as IntentAnswer) : undefined;
 }
 
-/** Whether an out-of-scope answer rules nothing out. */
-export const rulesNothingOut = (text: string) => NOTHING.test(text.trim());
-
-const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
-const OUT_END = "<!-- /orchid:out-of-scope -->";
-
-/** ROADMAP.md with the out-of-scope section, right after the purpose's. */
-export function withOutOfScope(roadmap: string, text: string): string {
-  return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), PURPOSE_END);
-}
+// The out-of-scope section lives beside the purpose's (purpose.ts), where the watch can put it back.
+export { rulesNothingOut, withOutOfScope };
 
 /**
  * Apply the owner's answers to the intent questions. The purpose answer sets the purpose (the
  * ledger and ROADMAP.md); the next release is kept for the orchestrator; out of scope is kept and
- * written under the purpose in ROADMAP.md. Only the owner's answer counts (consumeAnswer). `by`
- * carries it out, as the archive's approvals do. Returns what was applied.
+ * written under the purpose in ROADMAP.md. Only the owner's answer counts (consumeAnswer), and
+ * only a caller with the owner's authority applies it (requireOwnerDecision): the daemon's
+ * approvals pass or the owner's own terminal. `by` carries it out, as the archive's approvals do.
+ * Returns what was applied.
  */
-export function applyIntent(ledger: Ledger, roadmapFile: string, by: string, now = new Date()): { kind: IntentKind; text: string; question: number }[] {
+export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, by: string, now = new Date()): { kind: IntentKind; text: string; question: number }[] {
+  requireOwnerDecision(caller);
   const done: { kind: IntentKind; text: string; question: number }[] = [];
   for (const kind of INTENT_KINDS) {
     if (getIntent(ledger, kind)) continue;
@@ -188,7 +184,8 @@ export function applyIntent(ledger: Ledger, roadmapFile: string, by: string, now
     const q = consumeAnswer(ledger, asked);
     if (!q || q.status !== "answered" || !q.answer?.trim()) continue;
     const text = q.answer.trim();
-    const who: Who = { owner: true, actor: by };
+    // The caller's own authority, checked above: never asserted here for whoever called (#495).
+    const who: Who = { owner: caller.kind === "owner", actor: by };
     if (kind === "purpose") setPurpose(ledger, roadmapFile, text, undefined, who);
     if (kind === "out-of-scope" && !rulesNothingOut(text)) {
       rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
