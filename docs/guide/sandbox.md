@@ -264,9 +264,12 @@ an attribute picks (`merge.<driver>.driver`, a named key no override can reach),
   pair is judged by the files it shares, and the event log says so once
   (`stream.conflicts_unchecked`). The same holds when git can't list the drivers or read the
   attributes, and for two heads with more than one merge base (git would merge the bases too, on
-  other files). A driver no attribute picks for the pair's files stops nothing. Renames are found
-  as `git diff -M` finds them; a rename merge-ort pairs differently could still name a file
-  otherwise.
+  other files). A driver no attribute picks for the pair's files stops nothing.
+- Whatever that check misses (renames are found as `git diff -M` finds them, and merge-ort may
+  pair them differently), no driver runs: every merge Orchid makes passes `-c
+  merge.<name>.driver=exit 1` for each driver your config defines (src/git/gate-read.ts,
+  `mergeConflicts`, the one place Orchid runs `merge-tree`). A configured driver's paths always
+  read as conflicts there; the driver itself never runs in Orchid.
 - The empty tree's attributes leave out the PRs' own `.gitattributes`, which a real merge reads.
   So each file both PRs change is also read with each head's attributes (`check-attr --source`),
   and one they keep from a text merge (`binary`, `-merge`, a driver) counts as a conflict, never

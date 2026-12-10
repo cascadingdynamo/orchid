@@ -71,8 +71,11 @@ so nothing tied new starts to how much unmerged work was piling up.
   driver in the owner's global config once stopped every merge in every project, declared
   `generated` paths still held work, renames hid a driver's path, and the heads' own binary
   attributes were ignored; all came from detection inputs that differed from what the real merge
-  uses, so detection now reads the merge's own sources. Residual: renames are found as `git diff
-  -M` finds them, which can pair files differently from merge-ort. Bug classes ended: a false hold from files that merge cleanly, and
+  uses, so detection now reads the merge's own sources. And so that no pairing merge-ort picks can
+  run the owner's program in the daemon, the merge itself passes `-c merge.<name>.driver=exit 1`
+  for every configured driver: a configured driver's paths always read as conflicts in detection;
+  the driver itself never runs in Orchid. The attribute check stays as the cheap test of whether
+  to try. Bug classes ended: a false hold from files that merge cleanly, and
   a costly git read repeated per scheduling decision. Guards: only conflicts.ts calls the merge
   read, and only the land pass calls `checkConflicts`.
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.
