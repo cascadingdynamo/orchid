@@ -123,11 +123,15 @@ export function accountFromEnv(env = process.env) {
 export function accountFor(options = {}) {
     return accountFromEnv({ ...process.env, ...options.env });
 }
-/** Each active project's fair share of `total` slots, by weight. Active: it holds a slot or wants one. */
-export function fairShares(total, claims) {
+/**
+ * Each active project's fair share of `total` slots, by weight. Active: it holds a slot or wants
+ * one. `scaled` (the line) weighs each by its pressure scale too; the finishing floor does not.
+ */
+export function fairShares(total, claims, scaled = true) {
     const active = claims.filter((c) => c.open > 0 || c.wanting || (c.finishing ?? 0) > 0);
-    const weight = active.reduce((s, c) => s + Math.max(0, c.share), 0) || 1;
-    return new Map(active.map((c) => [c.root, (total * Math.max(0, c.share)) / weight]));
+    const w = (c) => Math.max(0, c.share) * (scaled ? Math.max(0, c.scale ?? 1) : 1);
+    const weight = active.reduce((s, c) => s + w(c), 0) || 1;
+    return new Map(active.map((c) => [c.root, (total * w(c)) / weight]));
 }
 /**
  * May project `me` open one more stream, given every project's claim? Slots are shared up to
@@ -141,8 +145,10 @@ export function accountAllows(me, claims, total, o = {}) {
     const used = all.reduce((s, c) => s + c.open, 0);
     // Every project's finishing floor stays out of reach of new work, its own included (#319), but
     // never more than its fair share of the account leaves after what it runs, so a backlogged
-    // project can't starve the others. Critical work is never held by it.
-    const floorShares = fairShares(total, all);
+    // project can't starve the others. Critical work is never held by it. That share is the
+    // configured one: pressure already lowers its place in the line, and lowering the floor's cap
+    // by it too would cut the floor twice (#434).
+    const floorShares = fairShares(total, all, false);
     const kept = o.critical ? 0 : all.reduce((s, c) => s + Math.min(Math.max(0, c.finishing ?? 0), Math.max(0, Math.floor((floorShares.get(c.root) ?? 0) - c.open))), 0);
     const free = total - used - kept;
     if (free <= 0) {

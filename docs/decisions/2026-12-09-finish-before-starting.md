@@ -37,14 +37,18 @@ so nothing tied new starts to how much unmerged work was piling up.
   need, and `orchid next` continues streams with an open PR first (without pressure its order is
   taskOrder's alone). Critical work skips the floor, locally and on the account.
 - **Cross-project** (clarification 2). The claim gains `finishing` (the fix-round floor). Its
-  `wanting` counts only work that `blockedBy` lets through, and its share is scaled by
-  norm / stuck. `accountAllows` subtracts every project's floor from the free slots, so freed
+  `wanting` counts only work that `blockedBy` lets through, and its place in the line is scaled
+  by norm / stuck (`scale`). `accountAllows` subtracts every project's floor from the free slots, so freed
   slots flow to other projects through the existing line, and come back as the project lands. The
   floor is bounded twice: the claim keeps at most `maxStreams − open`, and `accountAllows` keeps
   at most the project's fair share less what it runs, so one backlog can't starve the account.
+  That fair share is the configured one: pressure is applied once, to the line, and never cuts
+  the floor a second time (#434).
 - **Records age out.** The land pass rewrites each record every pass (`LAND_PASS_MS`, which the
   daemon's landing timer uses too). One not refreshed for 3 passes is ignored, and a closed PR's
-  record is cleared, so a wait no pass watches never holds work.
+  record is cleared, so a wait no pass watches never holds work. Age is counted in the daemon's
+  completed passes (`landPassDone`, whatever the pass did), never in wall-clock time, so a slow
+  pass, a daemon that was down or a machine that slept drops no stuck PR (#434).
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.
 
 **Left for later** (follow-up issues): `orchid next` naming a finishing action for a stuck PR with
