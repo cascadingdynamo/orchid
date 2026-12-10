@@ -452,6 +452,45 @@ export function treeFiles(root, rev, rel) {
         return fail(r, `git could not list ${rel} at ${short(rev)}`);
     return ok(r.out.split("\0").filter(Boolean));
 }
+/** The parents of the commit `rev`, first parent first: none for a root commit. */
+export function parentsOf(root, rev) {
+    const r = run(root, ["rev-list", "--parents", "-n", "1", "--end-of-options", `${rev}^{commit}`, "--"]);
+    if (!r.ok)
+        return fail(r, `git could not read the parents of ${short(rev)}`);
+    const ids = (r.out.split(GIT_OUTPUT)[0] ?? "").trim().split(" ");
+    if (!ids.every((id) => FULL_SHA.test(id)))
+        return failed(`git could not read the parents of ${short(rev)}`, REFETCH);
+    return ok(ids.slice(1));
+}
+/**
+ * The lines holding one of `words` (fixed strings) in the files matching `globs` at the commit
+ * `sha` (a full id), by file, in order: one `git grep`, not one read per file. A file with no
+ * such line is not in the map. A name or a line git can't hand over whole (a name with a line
+ * break) makes the read fail, never a shorter answer.
+ */
+export function linesWith(root, sha, globs, words) {
+    if (!FULL_SHA.test(sha))
+        return failed(`${short(sha)} is not a full commit id`, REFETCH);
+    const args = ["grep", "-a", "-z", "--no-color", "--no-line-number", "--no-column", "-F", ...words.flatMap((w) => ["-e", w]), "--end-of-options", sha, "--", ...globs];
+    // grep's 1 is "no line matched"; the globs are patterns, so the pathspecs aren't literal here.
+    const r = run(root, args, [1], false);
+    if (!r.ok)
+        return fail(r, `git could not read the files at ${short(sha)}`);
+    const out = new Map();
+    if (r.status === 1)
+        return ok(out);
+    const prefix = `${sha}:`;
+    for (const rec of r.out.split(GIT_OUTPUT)) {
+        if (!rec)
+            continue;
+        const cut = rec.indexOf("\0");
+        if (!rec.startsWith(prefix) || cut < 0)
+            return failed(`git's lines of the files at ${short(sha)} could not be read`, REFETCH);
+        const file = rec.slice(prefix.length, cut);
+        out.set(file, [...(out.get(file) ?? []), rec.slice(cut + 1)]);
+    }
+    return ok(out);
+}
 /** The remote-tracking branches whose history holds `sha`. */
 export function remoteBranchesWith(root, sha) {
     const r = run(root, ["for-each-ref", "--format=%(refname)", "--contains", sha, "refs/remotes/"]);
