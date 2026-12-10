@@ -357,16 +357,18 @@ export class Ledger {
                 // A finding on Orchid's shared card keeps Orchid's lead line and options, quotes the finding
                 // and says whose it is (#285 F3).
                 const text = plan.finding ? withFinding(before.text, plan.finding, q.text) : q.text;
+                // An override's key moves with its text: the updated question asks about the new key only.
+                const overrideKey = plan.finding ? before.override_key : q.override_key;
                 this.db
-                    .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?")
-                    .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
+                    .prepare("UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ?, override_key = ? WHERE id = ?")
+                    .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, overrideKey, plan.id);
                 const question = this.getQuestion(plan.id);
                 this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
-                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why);
+                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why, override_key) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, q.override_key);
             const question = this.getQuestion(Number(info.lastInsertRowid));
             this.event("question.asked", { question });
             return { question, outcome: "new" };
@@ -1095,6 +1097,7 @@ function parseQuestion(row) {
         notes: JSON.parse(row.notes ?? "[]"),
         recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
         answered_by: row.answered_by ?? null,
+        override_key: row.override_key ?? null,
     };
 }
 /** The recommend_taken column for an answer: 1, 0, or null when the question had no recommendation. */
