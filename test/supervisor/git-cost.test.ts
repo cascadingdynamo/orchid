@@ -123,9 +123,9 @@ describe("git processes per session launch and per judged command (#284, #193)",
     let ask = t.runner.current!.options.canUseTool!;
     await ask("Bash", { command: "ls" }, {});
     await t.supervisor.stop();
-    // Was 20 git.
+    // Was 20 git; 14 with the one read of the owner's git name and email the new place is given (#489).
     const relaunch = await gitsOf(() => t.supervisor.start());
-    expect(relaunch.length, relaunch.join("\n")).toBeLessThanOrEqual(13);
+    expect(relaunch.length, relaunch.join("\n")).toBeLessThanOrEqual(14);
     // The new place's mirror is made at its first command (was 38 git with the snapshots).
     ask = t.runner.current!.options.canUseTool!;
     const first = await gitsOf(() => ask("Bash", { command: "ls" }, {}));

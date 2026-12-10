@@ -6,6 +6,7 @@ import { CONFIG_FILE } from "../config.js";
 import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
 import { initProject, ORCHID_REPO } from "../init.js";
+import { firstRunProblem } from "../git/first-run.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { TEMPLATES } from "../templates.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
@@ -103,8 +104,13 @@ export async function runWizard(o) {
         if (code)
             return code;
     }
-    o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin })));
-    o.out(`\nDone. Start it here with: orchid supervise${wantDiscord || configured ? "" : " --no-discord"}\nCheck everything again any time with: orchid doctor`);
+    // A repository with no commits, or no git name and email, is said once, as the last thing setup
+    // says, with what to run before supervise can start (#489); doctor's Commits line says the same,
+    // so it is left out of the list here.
+    const first = firstRunProblem(o.root);
+    o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin }).filter((c) => !first || c.name !== "Commits")));
+    const start = `orchid supervise${wantDiscord || configured ? "" : " --no-discord"}`;
+    o.out(first ? `\nNot ready to start yet. ${first}\nThen start it here with: ${start}\nCheck everything again any time with: orchid doctor` : `\nDone. Start it here with: ${start}\nCheck everything again any time with: orchid doctor`);
     return 0;
 }
 /**

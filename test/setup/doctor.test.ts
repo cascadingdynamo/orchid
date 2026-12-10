@@ -88,7 +88,8 @@ describe("orchid doctor and the project config", () => {
   });
 
   it("with allowApiBilling and an API key in the environment, no subscription login is needed (#223)", () => {
-    const shell = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: false }) } });
+    // The real CLI exits 1 when logged out, with its answer on stdout (2.1.341, #489).
+    const shell = fakeShell({ "claude auth status": { code: 1, stdout: JSON.stringify({ loggedIn: false }) } });
     // A fake key: only its presence counts.
     const withKey = { ...env(), ANTHROPIC_API_KEY: "fake-key" };
     const ok = machineChecks({ root: repoWithConfig({ allowApiBilling: true, apiBudget: { monthlyUsd: 10 } }), env: withKey, shell }).find((c) => c.name === "Claude login");
