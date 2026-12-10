@@ -1196,7 +1196,7 @@ export class ControlBot {
             const hold = taskHold(this.ledger, task.id);
             if (hold) {
                 if (shortcut.text)
-                    await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot retried: ${statusLabel(this.ledger, task)}.`).catch(() => { });
+                    await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot retried: ${statusLabel(this.ledger, task, this.hookCommand())}.`).catch(() => { });
                 return;
             }
             this.ledger.updateTask(task.id, { status: "ready" });
@@ -1262,6 +1262,15 @@ export class ControlBot {
             else if (code === DISCORD_ERRORS.archivedThread || status === 403)
                 this.ledger.setSetting(stopKey, new Date().toISOString());
             console.error("tagging a forum post failed:", err.message);
+        }
+    }
+    /** The command name the owner runs Orchid by, for what a status tells them to run (#500). */
+    hookCommand() {
+        try {
+            return loadConfig(this.options.project.paths.root).hookCommand;
+        }
+        catch {
+            return "orchid";
         }
     }
     /** The board: one message in #orchestrator, edited in place (and pinned when the bot may). */
@@ -1870,7 +1879,7 @@ export class ControlBot {
                 }
             }
             if (to.status && !(to.status === "blocked" && this.escalated(id)))
-                await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
+                await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask, this.hookCommand())}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
             return;
         }
         // Inbox items live as cards in #inbox; they get a forum post once promoted.
@@ -1897,7 +1906,7 @@ export class ControlBot {
             await this.client.setPostArchived(threadId, false);
             await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
             if (!(to.status === "blocked" && this.escalated(task.id)))
-                await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
+                await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task, this.hookCommand())}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
             if (to.status === "done" || to.status === "dropped")
                 await this.client.setPostArchived(threadId, true);
         }

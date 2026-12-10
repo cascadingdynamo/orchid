@@ -47,7 +47,15 @@ export function envHolds(ledger) {
 export function taskHold(ledger, taskId) {
     if (!taskId || ledger.getTask(taskId)?.status !== "paused")
         return undefined;
-    return envHolds(ledger).find((h) => h.tasks.includes(taskId));
+    const h = envHolds(ledger).find((x) => x.tasks.includes(taskId));
+    return h && withLiveQuestion(ledger, h);
+}
+/** The hold as shown: it names its question only while that question is open (never an answered one). */
+function withLiveQuestion(ledger, h) {
+    if (h.question === undefined || ledger.getQuestion(h.question)?.status === "open")
+        return h;
+    const { question: _gone, ...rest } = h;
+    return rest;
 }
 /**
  * Record that `cause` stopped a worker. `opened`: the hold is new (the owner is told once);
@@ -61,6 +69,8 @@ export function openEnvHold(ledger, cause, detail, taskId, said, now = new Date(
         hold.said = said;
     const checkFailed = !!before?.checking;
     delete hold.checking;
+    if (checkFailed)
+        hold.note = "Checked again: it still fails.";
     if (taskId && !hold.tasks.includes(taskId))
         hold.tasks.push(taskId);
     holds[cause] = hold;
@@ -77,30 +87,106 @@ export function setHoldQuestion(ledger, cause, question) {
     if (!h)
         return;
     h.question = question;
+    delete h.note;
     write(ledger, holds);
 }
 /**
+ * Put a probe's task back under its hold (#500): paused, owned by no one, held. Every way a probe ends
+ * without a verdict comes here (probeUnresolved), and so does a probe that met the cause again.
+ */
+function holdProbeTask(ledger, h) {
+    const ids = new Set();
+    if (h.checking?.task)
+        ids.add(h.checking.task);
+    const probe = h.checking?.agent ? ledger.getAgent(h.checking.agent) : undefined;
+    if (probe?.task_id)
+        ids.add(probe.task_id);
+    for (const id of ids) {
+        const t = ledger.getTask(id);
+        if (!t || (t.status !== "ready" && t.status !== "running" && t.status !== "paused" && t.status !== "verifying"))
+            continue;
+        // A task another live agent took up meanwhile is that agent's.
+        const owner = t.owner_agent ? ledger.getAgent(t.owner_agent) : undefined;
+        if (t.status === "running" && owner && owner.id !== probe?.id && owner.status === "running")
+            continue;
+        if (t.status !== "paused")
+            ledger.updateTask(id, { status: "paused" });
+        ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(id);
+        if (!h.tasks.includes(id))
+            h.tasks.push(id);
+    }
+}
+/**
  * Start a re-check of every open hold: one worker start is let through as the probe, and the first
- * held task is made ready for it. Returns the holds being checked, with that task.
+ * held task is made ready for it. A probe from before (a restart mid-check) is over: its task is held
+ * again first. Returns the holds being checked, with that task.
  */
 export function startEnvCheck(ledger, by, now = new Date()) {
-    const holds = read(ledger);
     const out = [];
-    for (const c of ENV_CAUSES) {
-        const h = holds[c];
-        if (!h)
-            continue;
-        h.checking = { by, at: now.toISOString() };
-        const task = h.tasks.find((t) => ledger.getTask(t)?.status === "paused");
-        if (task)
-            ledger.updateTask(task, { status: "ready" });
-        out.push({ hold: h, ...(task ? { task } : {}) });
-    }
-    if (out.length) {
-        write(ledger, holds);
-        ledger.logEvent("env.check_started", { causes: out.map((o) => o.hold.cause), by }, "supervisor");
-    }
+    ledger.transaction(() => {
+        const holds = read(ledger);
+        for (const c of ENV_CAUSES) {
+            const h = holds[c];
+            if (!h)
+                continue;
+            if (h.checking)
+                holdProbeTask(ledger, h);
+            const task = h.tasks.find((t) => ledger.getTask(t)?.status === "paused");
+            h.checking = { by, at: now.toISOString(), ...(task ? { task } : {}) };
+            if (task)
+                ledger.updateTask(task, { status: "ready" });
+            out.push({ hold: h, ...(task ? { task } : {}) });
+        }
+        if (out.length) {
+            write(ledger, holds);
+            ledger.logEvent("env.check_started", { causes: out.map((o) => o.hold.cause), by }, "supervisor");
+        }
+    });
     return out;
+}
+/**
+ * A re-check ended without a verdict (#500): the probe was refused by the machine, ended before a
+ * command ran, failed its turn, stalled or was lost in a restart. Its task goes back under the hold,
+ * the slot is free, and the hold waits for the owner again. Returns the holds it was checking.
+ */
+export function probeUnresolved(ledger, agent, why) {
+    const out = [];
+    ledger.transaction(() => {
+        const holds = read(ledger);
+        for (const c of ENV_CAUSES) {
+            const h = holds[c];
+            if (!h?.checking || (agent !== undefined && h.checking.agent !== agent))
+                continue;
+            const probe = h.checking.agent ? ledger.getAgent(h.checking.agent) : undefined;
+            // Not the work's failure either: no verdict on the machine, so it is not counted (endedByEnvironment).
+            if (probe?.session_id)
+                ledger.logEvent("worker.probe_unresolved", { agent: probe.id, session: probe.session_id, ...(probe.task_id ? { task: probe.task_id } : {}), why }, "supervisor");
+            holdProbeTask(ledger, h);
+            delete h.checking;
+            h.note = `The check did not finish (${why}), so the work is still held.`;
+            out.push(h);
+        }
+        if (out.length) {
+            write(ledger, holds);
+            ledger.logEvent("env.check_unresolved", { causes: out.map((h) => h.cause), agent: agent ?? null, why }, "supervisor");
+        }
+    });
+    return out;
+}
+/** A probe met the cause again: its task is held again and the slot is free (openEnvHold records the end). */
+export function probeFailed(ledger, cause, detail, agent) {
+    let hold;
+    ledger.transaction(() => {
+        const holds = read(ledger);
+        const h = holds[cause];
+        if (!h?.checking)
+            return;
+        h.checking.agent ??= agent;
+        holdProbeTask(ledger, h);
+        write(ledger, holds);
+        hold = openEnvHold(ledger, cause, detail, undefined).hold;
+    });
+    return hold;
 }
 /** Clear a hold: it no longer stops anything. Returns it. */
 export function clearEnvHold(ledger, cause, why) {
@@ -119,18 +205,46 @@ export function probePassed(ledger, agent) {
         .filter((h) => h.checking?.agent === agent)
         .map((h) => h.cause);
 }
-/** The probe `agent` ended without showing either way: the next start probes instead. */
-export function releaseProbe(ledger, agent) {
+/**
+ * Claim the probe's slot for `agent`, as its session is about to start: after every refusal, so a
+ * refused start never holds the slot. Returns why not, when another probe holds it.
+ */
+export function claimProbe(ledger, agent, cmd = "orchid") {
+    const problem = envStartProblem(ledger, agent, cmd);
+    if (problem)
+        return problem;
     const holds = read(ledger);
-    let changed = false;
-    for (const h of Object.values(holds)) {
-        if (h?.checking?.agent === agent) {
-            delete h.checking.agent;
-            changed = true;
-        }
+    const claimed = ENV_CAUSES.map((c) => holds[c]).filter((h) => !!h?.checking && h.checking.agent !== agent);
+    if (!claimed.length)
+        return undefined;
+    for (const h of claimed)
+        h.checking.agent = agent;
+    write(ledger, holds);
+    ledger.logEvent("env.probe_started", { agent, causes: claimed.map((h) => h.cause) }, "supervisor");
+    return undefined;
+}
+/** Heal steps put off while a hold was open, to run when it clears: agent ids and the status they reached. */
+const DEFERRED_KEY = "env.deferredHeal";
+export function deferHeal(ledger, agent, status) {
+    const list = takeDeferredHeal(ledger);
+    if (!list.some((d) => d.agent === agent))
+        list.push({ agent, status });
+    ledger.setSetting(DEFERRED_KEY, JSON.stringify(list));
+}
+export function takeDeferredHeal(ledger) {
+    try {
+        const list = JSON.parse(ledger.getSetting(DEFERRED_KEY) ?? "[]");
+        ledger.setSetting(DEFERRED_KEY, undefined);
+        return Array.isArray(list) ? list : [];
     }
-    if (changed)
-        write(ledger, holds);
+    catch {
+        ledger.setSetting(DEFERRED_KEY, undefined);
+        return [];
+    }
+}
+/** Whether `answer` is "Fixed, check again", however it was typed. */
+export function isCheckAgain(answer) {
+    return (answer ?? "").trim().replace(/[.!]+$/, "").toLowerCase() === CHECK_AGAIN.toLowerCase();
 }
 /** "07:40": when a hold started, in the machine's local time. */
 export function sinceText(iso) {
@@ -139,8 +253,10 @@ export function sinceText(iso) {
 }
 /** What the owner does about it, in one short clause. */
 export function envRecovery(hold, cmd = "orchid") {
+    if (hold.checking)
+        return "Orchid is checking whether it is fixed, with one worker";
     const fix = /this is a bug/.test(hold.detail) ? "update Orchid (Orchid chose a folder that is too long: a bug)" : `run \`${cmd} doctor\` and fix what it reports`;
-    return `${fix}, then answer ${hold.question !== undefined ? `question #${hold.question}` : "its question"} "${CHECK_AGAIN}"`;
+    return `${fix}, then answer ${hold.question !== undefined ? `question #${hold.question}` : "Orchid's question about it"} "${CHECK_AGAIN}"`;
 }
 /** A held task's status: "waiting: worker sandbox can't start (since 07:40) — <what to do>". */
 export function heldLabel(hold, cmd = "orchid") {
@@ -148,39 +264,16 @@ export function heldLabel(hold, cmd = "orchid") {
 }
 /**
  * Why no worker may start now, or undefined (#500): the one check every start path asks, through
- * spawnProblem and WorkerPool.start. While a re-check is under way the first start is let through as
- * the probe, and claims it; a later start of that same agent passes too. Worded without a
- * "Refused:" prefix: callers add it once (#334).
+ * spawnProblem and WorkerPool.start. While a re-check is under way one start is let through as the
+ * probe; the pool claims the slot (claimProbe) only once nothing else refuses it, and a later start
+ * of that same agent passes too. Reads only. Worded without a "Refused:" prefix: callers add it once (#334).
  */
 export function envStartProblem(ledger, agentId, cmd = "orchid") {
-    const holds = read(ledger);
-    const open = ENV_CAUSES.map((c) => holds[c]).filter((h) => !!h);
-    if (!open.length)
+    const open = envHolds(ledger);
+    const found = open.find((x) => !x.checking || (x.checking.agent !== undefined && x.checking.agent !== agentId));
+    if (!found)
         return undefined;
-    const blocking = open.filter((h) => {
-        if (!h.checking)
-            return true;
-        const probe = h.checking.agent ? ledger.getAgent(h.checking.agent) : undefined;
-        // A probe that never got going (its start failed, it ended) frees the slot.
-        if (h.checking.agent && h.checking.agent !== agentId && probe && (probe.status === "queued" || probe.status === "running"))
-            return true;
-        return false;
-    });
-    if (!blocking.length) {
-        let claimed = false;
-        for (const h of open) {
-            if (h.checking && h.checking.agent !== agentId) {
-                h.checking.agent = agentId;
-                claimed = true;
-            }
-        }
-        if (claimed) {
-            write(ledger, holds);
-            ledger.logEvent("env.probe_started", { agent: agentId, causes: open.map((h) => h.cause) }, "supervisor");
-        }
-        return undefined;
-    }
-    const h = blocking[0];
+    const h = withLiveQuestion(ledger, found);
     const checking = h.checking?.agent ? ` ${h.checking.agent} is checking whether it is fixed; the rest wait for its result.` : "";
     return `not starting ${agentId}: ${WHAT[h.cause]} (since ${sinceText(h.since)}), so every worker would fail the same way.${checking} To go on: ${envRecovery(h, cmd)}.`;
 }
