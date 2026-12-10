@@ -1,3 +1,4 @@
+import { reservedIdReason } from "../ledger/task-ids.js";
 import { setTaskKind } from "../ledger/spec.js";
 import { kindMix } from "../streams/spike.js";
 import { rememberGit } from "./evidence.js";
@@ -22,6 +23,9 @@ export function fileTask(ledger, input) {
         const t = input.task;
         if (ledger.getTask(t.id))
             throw new Error(`Task ${t.id} already exists`);
+        const reserved = reservedIdReason(t.id);
+        if (reserved)
+            throw new Error(`Refused: ${reserved}.`);
         let status = t.status;
         let milestone = t.milestone;
         let stream = t.stream_id;

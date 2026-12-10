@@ -1,3 +1,4 @@
+import { reservedIdReason } from "../ledger/task-ids.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { asksToRunCommand } from "../ledger/questions.js";
 import { draftPlan } from "../ledger/plans.js";
@@ -132,6 +133,9 @@ export function proposeTask(ledger, input, by) {
     const lane = input.lane?.trim() ? checkLane(input.lane, input.lanes) : undefined;
     if (ledger.getTask(task))
         throw new Error(`There is already a task ${task}.`);
+    const reserved = reservedIdReason(task);
+    if (reserved)
+        throw new Error(`Refused: ${reserved}.`);
     const goal = getGoal(ledger, input.goal);
     const goalPiece = getPiece(ledger, goalPieceId(input.goal));
     if (!goal) {

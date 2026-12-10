@@ -159,7 +159,7 @@ export function planFiles(task) {
 function depsDone(ledger, t) {
     return t.depends_on.every((id) => ledger.getTask(id)?.status === "done");
 }
-function unstreamedReady(ledger) {
+export function unstreamedReady(ledger) {
     return ledger.tasksWithStatus(["ready"]).filter((t) => !t.stream_id && depsDone(ledger, t));
 }
 const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
@@ -257,10 +257,9 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
         return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };
     }
     // 1a. Under integration pressure, a stuck PR with no fix round gets one (finish.ts, #428): the
-    // slot the floor keeps for it is used for finishing, never for new work. Not in Maintenance,
-    // where only reproduced fixes start. Critical work still goes first (step 2 opens it).
-    const critical = unstreamedReady(ledger).some((t) => t.severity === "critical" && allowed(t));
-    const finish = fixOnly || critical ? undefined : finishOffer(ledger, config);
+    // slot the floor keeps for it is used for finishing, never for new work. finishOffer holds the
+    // rest: not in Maintenance, and critical work first.
+    const finish = finishOffer(ledger, config);
     if (finish)
         return { action: "finish", stream: finish.stream, pr: finish.pr, kinds: finish.kinds, authorisedBy: finish.authorisedBy };
     // 1b. An idle open stream takes a ready task in its own area (by the files its plan names)
