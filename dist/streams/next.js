@@ -12,6 +12,7 @@ import { taskOrder } from "../ledger/rank.js";
 import { blockedBy, floorReason, integrationPressure, pressureLines } from "./pressure.js";
 import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
+import { roadmapPath } from "../authority/owner-files.js";
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
  * what to do next; it asks `orchid next`, which works this out from the ledger.
@@ -305,7 +306,7 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
     // 4. Roadmap sections nobody has turned into tasks yet (not when the roadmap is done: a new
     // section resumes work first, in src/streams/roadmap-done.ts).
     if (root && !fixOnly) {
-        const file = path.resolve(root, config.roadmap);
+        const file = roadmapPath(root, config);
         let text;
         try {
             text = readText(file);

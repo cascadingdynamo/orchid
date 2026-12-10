@@ -51,6 +51,7 @@ import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
+import { roadmapPath } from "./authority/owner-files.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -625,7 +626,7 @@ export async function startDaemon(options) {
                     for (const m of applyMerges(ledger, root, cfg.docs, now, by))
                         act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
                     // The owner's intent and the plan's pieces (#97): one answer applies to one piece.
-                    for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), by, now))
+                    for (const a of applyIntent(ledger, roadmapPath(root, cfg), by, now))
                         act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
                     for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, by)) {
                         // Drop and Change are the owner's own click (Change asks for their wording): no second notice.

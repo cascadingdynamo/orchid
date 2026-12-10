@@ -6,6 +6,7 @@ import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
 import { AGENT_STATE } from "./authority/paths.js";
+import { DEFAULT_ROADMAP, roadmapRel } from "./authority/owner-files.js";
 import { DEFAULT_BUGS } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
@@ -32,7 +33,7 @@ export class ConfigError extends Error {
 }
 export const CONFIG_FILE = "orchid.config.json";
 export const DEFAULT_CONFIG = {
-    roadmap: "ROADMAP.md",
+    roadmap: DEFAULT_ROADMAP,
     rules: ["CLAUDE.md"],
     contextThreshold: 0.6,
     compactionsAllowed: { orchestrator: 1, stream: 2 },
@@ -120,6 +121,8 @@ export function loadConfig(root) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
         throw new Error(`${CONFIG_FILE} must hold a JSON object`);
     const config = { ...DEFAULT_CONFIG, ...raw };
+    // The roadmap as one path, the reading the protected paths use too (#343).
+    config.roadmap = roadmapRel(config.roadmap);
     if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
         throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
     }

@@ -3,6 +3,7 @@ import path from "node:path";
 import { HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE } from "./spec.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
  * is ready, but nothing wrote one, so roadmap work never started. Orchid now drafts the plan
@@ -135,7 +136,7 @@ export function draftPlan(orchidDir, root, roadmapFile, task, kind = "normal") {
         return { path: file, created: false };
     let roadmap;
     try {
-        roadmap = readText(path.resolve(root, roadmapFile));
+        roadmap = readText(roadmapPath(root, { roadmap: roadmapFile }));
     }
     catch {
         roadmap = undefined;
