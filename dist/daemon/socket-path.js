@@ -49,7 +49,9 @@ export function socketRoots(host = thisHost()) {
  * denies only from it, so the two can't drift apart (#393).
  */
 function socketPlaces(root, host) {
-    const run = path.posix.join(root, ".orchid", "run");
+    // In the host's own path form: a Windows root joined the posix way (C:\...\proj/.orchid/run) is a
+    // path the sandbox's other rules never match. On Windows it holds no socket but is still hidden.
+    const run = (host.platform === "win32" ? path.win32 : path.posix).join(root, ".orchid", "run");
     const project = hash(host.real(root));
     return [{ dir: run, folder: run }, ...socketRoots(host).map((r) => ({ dir: path.posix.join(r, project), folder: r }))];
 }
