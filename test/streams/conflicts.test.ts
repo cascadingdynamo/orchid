@@ -3,9 +3,11 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { mergeConflicts, mergeDrivers } from "../../src/git/gate-read.js";
+import { emptyTree, mergeConflicts, mergeDrivers } from "../../src/git/gate-read.js";
 import type { Ledger, Task } from "../../src/ledger/ledger.js";
 import { checkConflicts } from "../../src/streams/conflicts.js";
+import { landReady } from "../../src/streams/land.js";
+import { finish, landEnv, world as landWorld } from "./merge-world.js";
 import { blockedBy, integrationPressure, landPassDone, recordWait, waitLabel, type WaitKind } from "../../src/streams/pressure.js";
 import { commitTree, git, onCleanup, tempDir, tempRepo, testLedger } from "../helpers.js";
 
@@ -17,8 +19,10 @@ import { commitTree, git, onCleanup, tempDir, tempRepo, testLedger } from "../he
 const BASE = ["one", "two", "three", "four", "five", "six", "seven", "eight"].join("\n") + "\n";
 const edit = (line: number, to: string) => BASE.split("\n").map((l, i) => (i === line ? to : l)).join("\n");
 
-function world() {
-  const repo = tempRepo();
+/** Empty trees: the SHA-1 one, as every repository here but the SHA-256 one uses. */
+const SHA1_EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+function world(repo = tempRepo()) {
   const base = commitTree(repo, { "src/a.ts": BASE, "src/b.ts": "b\n", "docs/doc-map.json": BASE }, { ref: "refs/heads/main" });
   let n = 0;
   const head = (entries: Record<string, string>) => commitTree(repo, entries, { parent: base, ref: `refs/heads/t${++n}` });
@@ -29,10 +33,11 @@ function world() {
   let driverReads = 0;
   let fail = false;
   const reads = {
-    merge: ((root, a, b) => {
+    merge: ((root, a, b, empty) => {
       calls.push([a, b]);
-      return fail ? mergeConflicts(root, "no-such-commit", b) : mergeConflicts(root, a, b);
+      return fail ? mergeConflicts(root, "no-such-commit", b, empty) : mergeConflicts(root, a, b, empty);
     }) as typeof mergeConflicts,
+    tree: emptyTree,
     drivers: ((root) => {
       driverReads++;
       return mergeDrivers(root);
@@ -225,11 +230,11 @@ describe("real conflicts between Orchid's own PRs (#429)", () => {
     onCleanup(() => {
       vi.unstubAllEnvs();
     });
-    const r = mergeConflicts(w.repo, a, a);
+    const r = mergeConflicts(w.repo, a, a, SHA1_EMPTY);
     expect(r.ok).toBe(false);
     expect(r.ok ? "" : r.why).toMatch(/could not merge/);
     vi.unstubAllEnvs();
-    expect(mergeConflicts(w.repo, a, a)).toMatchObject({ ok: true, out: [] });
+    expect(mergeConflicts(w.repo, a, a, SHA1_EMPTY)).toMatchObject({ ok: true, out: [] });
   });
 
   it("(f) a configured merge driver: no pair is merged, every pair keeps the hold by files, and the log says why once", () => {
@@ -257,7 +262,83 @@ describe("real conflicts between Orchid's own PRs (#429)", () => {
     const a = w.head({ "src/a.ts": edit(0, "ONE") });
     const b = w.head({ "src/a.ts": edit(0, "uno") });
     writeFileSync(path.join(w.repo, ".gitattributes"), "src/a.ts merge=union\n");
-    expect(mergeConflicts(w.repo, a, b)).toMatchObject({ ok: true, out: ["src/a.ts"] });
+    expect(mergeConflicts(w.repo, a, b, SHA1_EMPTY)).toMatchObject({ ok: true, out: ["src/a.ts"] });
+  });
+
+  it("a conflict found in a SHA-256 repository is real: the empty tree follows the object format", (ctx) => {
+    const repo = path.join(tempDir(), "repo256");
+    try {
+      execFileSync("git", ["init", "-q", "--object-format=sha256", "-b", "main", repo], { stdio: "pipe" });
+    } catch {
+      ctx.skip("this git can't make a SHA-256 repository (git init --object-format=sha256 failed)");
+    }
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test");
+    writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "init");
+    const w = world(repo);
+    expect(emptyTree(repo)).toMatchObject({ ok: true, out: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" });
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    w.pr("b", 11, w.head({ "src/a.ts": edit(0, "uno") }), ["src/a.ts"]);
+    w.pass();
+    expect(stuck(w).stuck.map((s) => [s.stream, s.state, s.files])).toEqual([["b", "conflict", ["src/a.ts"]]]);
+  });
+
+  it("a conflict that is gone leaves no conflicting paths on the record, by the check or by a new head", () => {
+    const w = world();
+    const raw = (s: string) => JSON.parse(w.ledger.getSetting(`land.wait:${s}`)!) as { kinds: string[]; conflicts?: string[] };
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    const b = w.head({ "src/a.ts": edit(0, "uno") });
+    w.pr("b", 11, b, ["src/a.ts"]);
+    w.pass();
+    expect(raw("b")).toMatchObject({ kinds: ["ci-queued", "conflict"], conflicts: ["src/a.ts"] });
+    // The check finds it gone (a's head moved to one that merges cleanly).
+    w.pr("a", 10, w.head({ "src/a.ts": edit(7, "EIGHT") }), ["src/a.ts"]);
+    w.pass();
+    expect(raw("b").kinds).toEqual(["ci-queued"]);
+    expect(raw("b")).not.toHaveProperty("conflicts");
+    // The land pass records a new head: the old head's conflict and its paths go with it.
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    w.pass();
+    expect(raw("b")).toHaveProperty("conflicts");
+    w.pr("b", 11, w.head({ "src/b.ts": "B\n" }), ["src/b.ts"]);
+    expect(raw("b").kinds).toEqual(["ci-queued"]);
+    expect(raw("b")).not.toHaveProperty("conflicts");
+  });
+
+  it("the land pass goes on when the conflict check throws, logs it once, and stops only for a closed ledger", async () => {
+    for (const message of ["boom", "database is not open"]) {
+      const w = await landWorld();
+      const env = landEnv(w);
+      finish(w);
+      const order: string[] = [];
+      const ledger = new Proxy(env.ledger, {
+        get(target, key) {
+          const v = Reflect.get(target, key, target) as unknown;
+          if (typeof v !== "function") return v;
+          return (...args: unknown[]) => {
+            if (key === "getSetting" && args[0] === "land.pairs") {
+              order.push("check");
+              throw new Error(message);
+            }
+            if (key === "listStreams" && order.includes("check")) order.push("after");
+            return (v as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+      const pass = landReady({ ...env, ledger });
+      if (message === "boom") {
+        await pass;
+        // syncVerifyStages, after the check, still ran.
+        expect(order).toEqual(["check", "after"]);
+        const logged = env.ledger.listEvents({ kind: "stream.conflicts_failed", limit: 10 });
+        expect(logged.map((e) => e.payload.why)).toEqual(["boom"]);
+      } else {
+        await expect(pass).rejects.toThrow(/database is not open/);
+        expect(order).toEqual(["check"]);
+      }
+    }
   });
 
   it("guard: only the land pass asks git to merge, and nothing but conflicts.ts calls it", () => {

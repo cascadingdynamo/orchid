@@ -1,4 +1,4 @@
-import { mergeConflicts, mergeDrivers } from "../git/gate-read.js";
+import { emptyTree, mergeConflicts, mergeDrivers, type GateRead } from "../git/gate-read.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { authored, markConflict, passesDone, recordedHeads } from "./pressure.js";
 
@@ -35,8 +35,10 @@ interface Pairs {
 export const retryAfter = (fails: number) => Math.min(2 ** fails, 12);
 
 function readPairs(ledger: Ledger): Pairs {
+  // A ledger that can't be read is the caller's failure, never "no answers".
+  const text = ledger.getSetting(PAIRS);
   try {
-    const v = JSON.parse(ledger.getSetting(PAIRS) ?? "{}") as Partial<Pairs>;
+    const v = JSON.parse(text ?? "{}") as Partial<Pairs>;
     // An answer not in this shape is asked again, never read.
     const pairs = Object.entries(v.pairs && typeof v.pairs === "object" && !Array.isArray(v.pairs) ? v.pairs : {}).filter(([, x]) => x !== null && typeof x === "object" && ("clean" in x || ("conflict" in x && Array.isArray(x.conflict)) || ("fails" in x && typeof x.retry === "number")));
     return { pairs: Object.fromEntries(pairs), drivers: typeof v.drivers === "string" ? v.drivers : undefined };
@@ -47,9 +49,9 @@ function readPairs(ledger: Ledger): Pairs {
 
 /**
  * Mark which of Orchid's open PRs really conflict with another, from the records the land pass
- * just wrote. `git` is the two reads (tests count or fail them).
+ * just wrote. `git` is the reads (tests count or fail them).
  */
-export function checkConflicts(ledger: Ledger, root: string, git: { merge: typeof mergeConflicts; drivers: typeof mergeDrivers } = { merge: mergeConflicts, drivers: mergeDrivers }): void {
+export function checkConflicts(ledger: Ledger, root: string, git: { merge: typeof mergeConflicts; drivers: typeof mergeDrivers; tree: typeof emptyTree } = { merge: mergeConflicts, drivers: mergeDrivers, tree: emptyTree }): void {
   const heads = recordedHeads(ledger);
   const old = readPairs(ledger);
   const pass = passesDone(ledger);
@@ -64,6 +66,8 @@ export function checkConflicts(ledger: Ledger, root: string, git: { merge: typeo
     }
     return drivers !== "";
   };
+  // The empty tree in this repository's object format, read once a pass when a pair needs git.
+  let tree: GateRead<string> | undefined;
   for (const [i, a] of heads.entries()) {
     for (const b of heads.slice(i + 1)) {
       if (a.head === b.head || !a.files.some((f) => authored(f) && b.files.includes(f))) continue;
@@ -72,7 +76,8 @@ export function checkConflicts(ledger: Ledger, root: string, git: { merge: typeo
       if (answer && "fails" in answer && pass >= answer.retry) answer = mergesOff() ? answer : undefined;
       if (!answer) {
         if (mergesOff()) continue;
-        const r = git.merge(root, a.head, b.head);
+        tree ??= git.tree(root);
+        const r = tree.ok ? git.merge(root, a.head, b.head, tree.out) : tree;
         const was = old.pairs[key];
         const fails = (was && "fails" in was ? was.fails : 0) + 1;
         if (!r.ok) answer = { fails, retry: pass + retryAfter(fails) };

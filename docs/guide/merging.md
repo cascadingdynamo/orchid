@@ -114,7 +114,8 @@ At the end of each pass, the land pass checks whether any two of Orchid's open P
 same file really conflict, by merging them in memory with git (src/streams/conflicts.ts). It merges
 nothing for real and changes no PR. The later PR of a conflicting pair waits on `conflict`, which
 holds only new work in the conflicting paths ([integration pressure](operations.md)). Each pair of
-heads is merged once.
+heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
+and the rest of the pass still runs.
 
 ## The main-landing refusal
 

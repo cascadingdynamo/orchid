@@ -257,7 +257,8 @@ an attribute picks (`merge.<driver>.driver`, a named key no override can reach),
 - While any config git reads there names a merge driver, Orchid merges no pair at all. Every pair
   is judged by the files it shares, and the event log says so once
   (`stream.conflicts_unchecked`). The same holds when git can't list the drivers.
-- Attributes come from the empty tree (`--attr-source`), so a `.gitattributes` in your checkout
+- Attributes come from the empty tree (`--attr-source`, the SHA-1 or SHA-256 one as the
+  repository names its objects), so a `.gitattributes` in your checkout
   can't change a merge's answer. `$GIT_DIR/info/attributes` and `core.attributesFile`, which only
   you write, still apply. `--attr-source` needs git 2.40; an older git refuses it, and every pair
   is then judged by its shared files.

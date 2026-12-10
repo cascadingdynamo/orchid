@@ -14,6 +14,7 @@ import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { checkConflicts } from "./conflicts.js";
+import { isClosedDbError } from "../db/ticks.js";
 import { clearWait, recordWait, type Wait, type WaitKind } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { cancelledByOrchid, clearStage, noRunnerWait, syncVerifyStages } from "./verify-stage.js";
@@ -325,8 +326,14 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
     if (report.action === "waiting") ledger.logEvent("stream.land_waiting", { stream: s.id, pr: report.pr ?? null, why: report.lines }, "supervisor");
     out.push(report);
   }
-  // Which of Orchid's open PRs really conflict, once per pair of heads (conflicts.ts, #429).
-  checkConflicts(ledger, root);
+  // Which of Orchid's open PRs really conflict, once per pair of heads (conflicts.ts, #429). A
+  // failure there is logged and never stops the rest of the pass; a closed ledger ends it.
+  try {
+    checkConflicts(ledger, root);
+  } catch (err) {
+    if (isClosedDbError(err)) throw err;
+    ledger.logEvent("stream.conflicts_failed", { why: (err as Error).message.split(LINE_BREAK)[0] ?? String(err) }, "supervisor");
+  }
   // Each of Orchid's PRs is marked ready to land or not, from the waits just recorded, and a head
   // sent back for fixes has its CI runs cancelled (verify-stage.ts, #339). Logged, not reported.
   await syncVerifyStages(env);
