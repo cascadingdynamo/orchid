@@ -152,6 +152,59 @@ describe("records, order and closed PRs", () => {
     expect(integrationPressure(p.ledger, p.config, later).stuck).toHaveLength(1);
   });
 
+  it("#434: a record the daemon's own pass writes is counted from the end of that pass, and ages out after 3 more", async () => {
+    const { startDaemon } = await import("../../src/daemon.js");
+    const { FakeSessionRunner } = await import("../../src/supervisor/fake.js");
+    const repo = tempRepo();
+    let calls = 0;
+    const daemon = await startDaemon({
+      projects: [{ name: "app", root: repo }],
+      runner: new FakeSessionRunner(),
+      log: () => {},
+      // Inside the pass, before landing: the first pass records a wait, then this forge fails every pass.
+      forge: () => {
+        if (calls++ === 0) recordWait(daemon.projects[0]!.project.ledger, { root: repo, config: DEFAULT_CONFIG }, "a", { number: 11, headSha: "a-head" }, [{ kind: "changes", text: "changes" }], Date.now(), ["src/a.ts"]);
+        throw new Error("no forge");
+      },
+    });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      ledger.addStream({ id: "a", lane: "feature", branch: "orchid/a" });
+      ledger.addTask({ id: "a-t", title: "Work of a", status: "done", lane: "feature", stream_id: "a" });
+      ledger.setSetting("github.pr:a", JSON.stringify({ number: 11, url: "https://forge.test/pr/11" }));
+      const config = { ...DEFAULT_CONFIG, maxStreams: 4 };
+      for (let i = 0; i < 3; i++) await daemon.land(); // the pass that wrote it, then 2 that did not
+      expect(calls).toBe(3);
+      expect(integrationPressure(ledger, config).stuck).toHaveLength(1);
+      await daemon.land(); // the 3rd pass that did not refresh it
+      expect(integrationPressure(ledger, config).stuck).toEqual([]);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("#434: a pass count that fails to save for one project does not stop the next project's pass", async () => {
+    const { startDaemon } = await import("../../src/daemon.js");
+    const { FakeSessionRunner } = await import("../../src/supervisor/fake.js");
+    const repos = [tempRepo(), tempRepo()];
+    for (const r of repos) writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ actors: { autoLand: false } }));
+    const logged: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "one", root: repos[0]! }, { name: "two", root: repos[1]! }], runner: new FakeSessionRunner(), log: (l) => logged.push(l), forge: () => { throw new Error("no forge"); } });
+    try {
+      const [one, two] = daemon.projects.map((r) => r.project.ledger);
+      const set = one!.setSetting.bind(one);
+      one!.setSetting = (key: string, value: string | undefined) => {
+        if (key === "land.passes") throw new Error("SQLITE_BUSY: database is locked");
+        set(key, value);
+      };
+      await daemon.land();
+      expect(two!.getSetting("land.passes")).toBe("1");
+      expect(logged.filter((l) => l.includes("SQLITE_BUSY"))).toEqual(["[one] could not count the landing pass: SQLITE_BUSY: database is locked"]);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it("#434: the daemon's land pass counts as a pass when landing is off, so a record no pass refreshes still ages out", async () => {
     const { startDaemon } = await import("../../src/daemon.js");
     const { FakeSessionRunner } = await import("../../src/supervisor/fake.js");
@@ -364,6 +417,12 @@ describe("scenario tests (owner, #319)", () => {
     // The line still uses the lowered share: with A wanting too, B is ahead of it.
     const shares = fairShares(4, [{ ...a, wanting: true, scale: 0.25 }, b]);
     expect(shares.get("b")!).toBeGreaterThan(shares.get("a")!);
+    // And accountAllows' line reads the scale: a lowered claim falls behind an equal one.
+    const base = { open: 0, wanting: true, share: 1, priority: 0, maxStreams: 4, updated: "" };
+    const at = (scale: number) => ({ ...base, root: "a", name: "a", scale });
+    const others = [{ ...base, root: "b", name: "b" }, { ...base, root: "c", name: "c", open: 2, wanting: false }];
+    expect(accountAllows(at(1), others, 3).ok).toBe(true);
+    expect(accountAllows(at(0.25), others, 3).ok).toBe(false);
   });
 
   it("5b. A backlog larger than the project could run never starves the other project", () => {
