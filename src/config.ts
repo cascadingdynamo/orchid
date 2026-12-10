@@ -34,6 +34,12 @@ export class ConfigError extends Error {
 }
 
 /** A kind of test, build or check run through `orchid run`. */
+/** Committed files built from others, and the command that rebuilds them (`generated`, #339 P8). */
+export interface GeneratedRule {
+  paths: string[];
+  command: string;
+}
+
 export interface JobKind {
   /** Pool whose slots this kind uses. */
   pool: string;
@@ -231,6 +237,13 @@ export interface OrchidConfig {
   jobKinds: Record<string, JobKind>;
   /** Installs a fresh stream worktree needs, since `git worktree add` copies no node_modules (src/streams/prepare.ts). */
   worktreeSetup: string[];
+  /**
+   * Files the project commits but builds from other files, with the command that rebuilds them
+   * (#339 P8): `[{ "paths": ["dist/**"], "command": "npm run compile" }]`. A merge whose conflicts
+   * are all in these paths is resolved by running the command (`orchid stream regenerate`), never
+   * by hand; CI's own check that the built files match their sources verifies it. Default: none.
+   */
+  generated: GeneratedRule[];
   /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
   claudeCode?: ClaudeCodeConfig;
   /** Live updates (`orchid update`). */
@@ -364,6 +377,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   release: DEFAULT_RELEASE,
   identity: DEFAULT_IDENTITY,
   worktreeSetup: [],
+  generated: [],
   agentSandbox: DEFAULT_AGENT_SANDBOX,
   backups: DEFAULT_BACKUPS,
   jobKinds: {
@@ -461,6 +475,9 @@ export function loadConfig(root: string): OrchidConfig {
   }
   if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
     throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
+  }
+  if (!Array.isArray(config.generated) || !config.generated.every((g) => g && typeof g === "object" && Array.isArray(g.paths) && g.paths.length > 0 && g.paths.every((p) => typeof p === "string" && p.trim() !== "") && typeof g.command === "string" && g.command.trim() !== "")) {
+    throw new Error(`${CONFIG_FILE}: generated must be a list of { "paths": [globs], "command": "..." }, such as [{ "paths": ["dist/**"], "command": "npm run compile" }]`);
   }
   if (config.forge !== undefined) {
     const f = config.forge;
@@ -638,6 +655,7 @@ export function configPaths(config: OrchidConfig): [string, string][] {
     many("docs.map.docs", area.docs);
   }
   many("identity.ui", config.identity.ui);
+  for (const g of config.generated ?? []) many("generated.paths", g.paths);
   return out.filter(([, v]) => typeof v === "string");
 }
 

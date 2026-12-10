@@ -8,6 +8,8 @@
   `orchid run test --task <task> --stream <stream> -- npm test`. It runs in your stream's
   worktree wherever you start it, so you never need to cd. Only a pass on your final commit
   from a clean tree counts; report the run number.
+- A merge of main that stops on conflicts only in generated files (config `generated`, such as
+  dist/): run `orchid stream regenerate`, which rebuilds them; never resolve them by hand.
 - Add anything the next agent in this area should know: `orchid stream note <stream> "..."`.
 - Before you write a new component, icon, style, token or helper, look at what exists:
   `orchid catalog --stream <stream>` (or `--query <words>`). Reuse it, or extend it. In

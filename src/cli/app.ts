@@ -72,6 +72,7 @@ import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller
 import { confirmInDiscord } from "./owner-confirm.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
+import { registerRegenerateCommand } from "./regenerate.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -2584,6 +2585,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerSetupCommands(program, deps, (code) => (hookExit = code));
   registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+  registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
   registerActorCommands(program, { deps, open, json });
   registerUndoCommands(program, { deps, open });
 
