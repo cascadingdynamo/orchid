@@ -163,7 +163,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
       const asked = askPieces(p.ledger);
       ctx.refresh();
       const lines = [
-        ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question})${a.fileProblem ? `, but ${a.fileProblem}` : ""}.`),
+        ...intent.map((a) => `Applied your answer about ${a.kind === "release" ? "the next release" : a.kind === "purpose" ? "the purpose" : "what is out of scope"} (#${a.question})${a.fileProblem ? `, but ${cfg.roadmap} ${a.fileProblem}, so its section isn't there; Orchid writes it once ${cfg.roadmap} is a plain file again` : ""}.`),
         ...pieces.map((o) => `${o.piece.kind === "goal" ? `Goal "${o.piece.name}"` : `Task ${o.piece.task} "${o.piece.name}"`}: ${o.outcome === "change-asked" ? "asked for your wording" : o.outcome === "unclear" ? "asked again: the answer was not Accept, Change or Drop" : o.outcome}${o.tasks?.length ? `, with ${o.tasks.join(", ")}` : ""}${o.reason ? ` (${o.reason})` : ""}.`),
         ...(asked.length ? [`Asked about ${asked.length} more piece(s): ${asked.map((x) => `#${x.question}`).join(", ")}.`] : []),
       ];

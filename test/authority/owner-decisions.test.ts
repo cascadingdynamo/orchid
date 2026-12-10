@@ -250,7 +250,7 @@ describe("nothing an agent puts on the watch's path stops the watch (#506 review
   }
   for (const [what, make] of kinds.filter(([w]) => w !== "a file Orchid can't read")) {
     it.skipIf(skip)(`the owner's purpose answer with ROADMAP.md as ${what}: set once across three passes, told once, and plan pieces still apply`, async () => {
-      const { repo } = await answeredRepo();
+      const { repo, question } = await answeredRepo();
       const p = testProject(repo);
       proposeGoal(p.ledger, { name: "v1" }, "orchestrator");
       askPieces(p.ledger);
@@ -267,12 +267,23 @@ describe("nothing an agent puts on the watch's path stops the watch (#506 review
         expect(ledger.listEvents({ kind: "purpose.set" })).toHaveLength(1);
         expect(getIntent(ledger, "purpose")).toMatchObject({ text: ANSWER });
         expect(getGoal(ledger, "v1")).toBeDefined();
-        const told = lines.filter((l) => l.includes("ROADMAP.md could not be written"));
+        const told = lines.filter((l) => l.includes("ROADMAP.md isn't a plain file"));
         expect(told).toHaveLength(1);
-        expect(told[0]).toContain("Set the purpose from your answer");
+        expect(told[0]).toContain(`Set the purpose from your answer (#${question}), but ROADMAP.md isn't a plain file, so its section isn't there. Once ROADMAP.md is a plain file again, Orchid writes the missing section into it on its next pass, within a minute, and changes nothing else in it.`);
+        expect(told[0]).not.toContain(repo);
         expect(lines.filter((l) => l.includes("approvals failed"))).toEqual([]);
         daemon.checkOwners();
         expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
+        // A plain file again: the next pass writes the missing section once, keeping the owner's text.
+        rmSync(file, { recursive: true });
+        writeFileSync(file, "# Roadmap\n\n## Owner's own notes\n");
+        daemon.approvals();
+        daemon.approvals();
+        const text = readFileSync(file, "utf8");
+        expect(text.split(`**Purpose:** ${ANSWER}`)).toHaveLength(2);
+        expect(text).toContain("## Owner's own notes");
+        expect(lines.filter((l) => l.includes("Wrote the purpose into ROADMAP.md, now that it is a plain file again"))).toHaveLength(1);
+        expect(ledger.listEvents({ kind: "purpose.set" })).toHaveLength(1);
       } finally {
         await daemon.stop();
       }

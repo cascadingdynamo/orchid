@@ -7,7 +7,8 @@ import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { roadmapLeaves } from "../ledger/plans.js";
 import { listGoals, type Who } from "./goals.js";
-import { findPurpose, getPurpose, rulesNothingOut, setPurpose, withOutOfScope } from "./purpose.js";
+import { lstatSync } from "node:fs";
+import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
 
 /**
@@ -205,13 +206,78 @@ export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, 
       try {
         rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
       } catch (err) {
-        fileProblem = `${path.basename(roadmapFile)} could not be written: ${(err as Error).message}`;
+        fileProblem = fileProblemOf(err);
       }
     }
+    if (fileProblem) markSectionPending(ledger, kind);
     const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
     ledger.setSetting(KEY(kind), JSON.stringify(answer));
     ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
     done.push({ kind, text, question: q.id, ...(fileProblem ? { fileProblem } : {}) });
   }
   return done;
+}
+
+/** The answers whose section could not be written into the roadmap file, to write once it can be. */
+const PENDING = "intent.sections.pending";
+
+function pendingSections(ledger: Ledger): IntentKind[] {
+  try {
+    const raw = JSON.parse(ledger.getSetting(PENDING) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((k): k is IntentKind => k === "purpose" || k === "out-of-scope") : [];
+  } catch {
+    return [];
+  }
+}
+
+function markSectionPending(ledger: Ledger, kind: IntentKind): void {
+  const now = pendingSections(ledger);
+  if (!now.includes(kind)) ledger.setSetting(PENDING, JSON.stringify([...now, kind]));
+}
+
+/**
+ * Write the sections an earlier pass could not (the roadmap file was not a plain file then), once
+ * it is a plain file again: each from the ledger, and only when the file has no such section, so
+ * nothing the owner wrote there is replaced. Returns the kinds written. All stay pending while the
+ * file can't be read and written; once it can, none do. Runs in the daemon's approvals pass (#506 review).
+ */
+export function writePendingSections(ledger: Ledger, roadmapFile: string): IntentKind[] {
+  const pending = pendingSections(ledger);
+  if (!pending.length) return [];
+  try {
+    if (!lstatSync(roadmapFile).isFile()) return [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return [];
+  }
+  const written: IntentKind[] = [];
+  try {
+    rewriteText(
+      roadmapFile,
+      (before) => {
+        let text = before;
+        for (const kind of pending) {
+          if (kind === "purpose") {
+            const p = getPurpose(ledger);
+            if (p && !hasPurposeSection(text)) {
+              text = withPurposeSection(text, p);
+              written.push(kind);
+            }
+          } else {
+            const a = getIntent(ledger, "out-of-scope");
+            if (a && !rulesNothingOut(a.text) && !hasOutOfScopeSection(text)) {
+              text = withOutOfScope(text, a.text);
+              written.push(kind);
+            }
+          }
+        }
+        return text;
+      },
+      { missing: "# Roadmap\n" },
+    );
+  } catch {
+    // Still not a file Orchid can write: tried again on the next pass.
+    return [];
+  }
+  ledger.setSetting(PENDING, undefined);
+  return written;
 }

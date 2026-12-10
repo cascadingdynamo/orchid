@@ -44,7 +44,7 @@ import type { ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
 import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
-import { applyIntent, type IntentKind } from "./direction/intent.js";
+import { applyIntent, writePendingSections, type IntentKind } from "./direction/intent.js";
 import { applyPieces, askPieces } from "./direction/plan-pieces.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule.js";
@@ -684,11 +684,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
               continue;
             }
-            // Applied in the ledger, once; the file is the owner's to fix (told once, not every minute).
-            const text = `${INTENT_KEPT[a.kind]} (#${a.question}), but ${a.fileProblem}. Put a plain file back at ${cfg.roadmap}; the next change to it writes the section again.`;
+            // Applied in the ledger, once; the section follows once the file is plain again (told once, not every minute).
+            const text = `${INTENT_KEPT[a.kind]} (#${a.question}), but ${cfg.roadmap} ${a.fileProblem}, so its section isn't there. Once ${cfg.roadmap} is a plain file again, Orchid writes the missing section into it on its next pass, within a minute, and changes nothing else in it.`;
             act(r, "approvals", text);
             void r.bot?.alert(text);
           }
+          for (const kind of writePendingSections(ledger, path.join(root, cfg.roadmap))) act(r, "approvals", `Wrote ${kind === "purpose" ? "the purpose" : "what is out of scope"} into ${cfg.roadmap}, now that it is a plain file again`);
           for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, OWNER, by)) {
             // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
             if (o.outcome === "dropped" || o.outcome === "change-asked") continue;

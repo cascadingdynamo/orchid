@@ -94,6 +94,9 @@ export const rulesNothingOut = (text: string) => NOTHING.test(text.trim());
 const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
 const OUT_END = "<!-- /orchid:out-of-scope -->";
 
+/** Whether `roadmap` has the out-of-scope section. */
+export const hasOutOfScopeSection = (roadmap: string) => roadmap.includes(OUT_START) && roadmap.includes(OUT_END);
+
 /** ROADMAP.md with the out-of-scope section, right after the purpose's. */
 export function withOutOfScope(roadmap: string, text: string): string {
   return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), END);
@@ -123,7 +126,20 @@ export function writePurpose(roadmapFile: string, p: Purpose): void {
   rewriteText(roadmapFile, (before) => withPurposeSection(before, p), { missing: "# Roadmap\n" });
 }
 
-/** `fileProblem`: the purpose is set in the ledger, but the roadmap file could not be written (an agent may have put a folder or a named pipe at its name). */
+/**
+ * Why a roadmap file could not be written, after its name: "isn't a plain file" (an agent may have
+ * put a folder or a named pipe there), or "couldn't be written (EACCES)". Never the absolute path.
+ */
+export function fileProblemOf(err: unknown): string {
+  const e = err as NodeJS.ErrnoException;
+  if (e?.code === "EISDIR" || e?.code === "ELOOP" || /not a regular file/.test(String(e?.message))) return "isn't a plain file";
+  return `couldn't be written (${e?.code ?? "unknown error"})`;
+}
+
+/** Whether `roadmap` has the purpose's marked section. */
+export const hasPurposeSection = (roadmap: string) => roadmap.includes(START) && roadmap.includes(END);
+
+/** `fileProblem`: the purpose is set in the ledger, but the roadmap file could not be written (fileProblemOf). */
 export type PurposeOutcome = { set: true; purpose: Purpose; message: string; fileProblem?: string } | { set: false; question: number; message: string };
 
 /** Set the purpose: the owner's applies at once (ledger and ROADMAP.md); anyone else's asks the owner. */
@@ -155,8 +171,9 @@ export function setPurpose(ledger: Ledger, roadmapFile: string, sentence: string
   try {
     writePurpose(roadmapFile, purpose);
   } catch (err) {
-    const fileProblem = `${path.basename(roadmapFile)} could not be written: ${(err as Error).message}`;
-    return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${fileProblem}. Fix the file, then set the purpose again to write it there.` };
+    const fileProblem = fileProblemOf(err);
+    const name = path.basename(roadmapFile);
+    return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${name} ${fileProblem}, so the purpose isn't in it. Make ${name} a plain file again, then run this again to write it there.` };
   }
   return { set: true, purpose, message: `${before ? "Changed" : "Set"} the purpose; ${path.basename(roadmapFile)} has it at the top. Commit it.` };
 }
