@@ -1,4 +1,5 @@
 import { billingKind, type LoginKind } from "./supervisor/auth.js";
+import { SetupProblem } from "./setup/setup-problem.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { verifiedBase } from "./authority/real-base.js";
 import type { PullRequests } from "./forge/pulls.js";
@@ -77,13 +78,19 @@ export interface ProjectEntry {
  * Relative roots resolve against the file's folder.
  */
 export function loadProjects(file: string): ProjectEntry[] {
-  if (!existsSync(file)) throw new Error(`No projects file at ${file}`);
-  const raw = JSON.parse(readFileSync(file, "utf8"));
-  if (!Array.isArray(raw) || raw.length === 0) throw new Error(`${file} must hold a non-empty JSON list of projects`);
+  // A projects file that is missing or wrong is the owner's to fix: a setup problem, never restarted (#489).
+  if (!existsSync(file)) throw new SetupProblem(`No projects file at ${file}`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new SetupProblem(`${file} is not valid JSON: ${(err as Error).message}`);
+  }
+  if (!Array.isArray(raw) || raw.length === 0) throw new SetupProblem(`${file} must hold a non-empty JSON list of projects`);
   const seen = new Set<string>();
   return raw.map((p: ProjectEntry, i: number) => {
-    if (!p?.name || !p?.root) throw new Error(`Project ${i + 1} in ${file} needs a name and a root`);
-    if (seen.has(p.name)) throw new Error(`Project name ${p.name} appears twice in ${file}`);
+    if (!p?.name || !p?.root) throw new SetupProblem(`Project ${i + 1} in ${file} needs a name and a root`);
+    if (seen.has(p.name)) throw new SetupProblem(`Project name ${p.name} appears twice in ${file}`);
     seen.add(p.name);
     const root = p.root.startsWith("~/") ? path.join(homedir(), p.root.slice(2)) : p.root;
     return { ...p, root: mainRepoRoot(path.resolve(path.dirname(file), root)) };
@@ -227,26 +234,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const stopProjects = async (list: RunningProject[], failed?: string) => {
     stopping = true;
+    // After a failed start, nothing here may replace the error that stopped it, or skip a project.
+    const quietly = async (what: () => unknown) => {
+      try {
+        await what();
+      } catch (err) {
+        if (!failed) throw err;
+      }
+    };
     for (const t of timers) t.stop();
     for (const r of list) {
-      const quietly = async (what: () => unknown) => {
-        try {
-          await what();
-        } catch (err) {
-          if (!failed) throw err;
-        }
-      };
       await quietly(() => r.supervisor?.stop());
       await quietly(() => r.bot?.stop());
       await quietly(() => r.watch?.stop());
       await quietly(() => r.agents?.close());
-      if (r.supervisor || failed) clearSupervisorLock(r.project.paths.dir);
-      if (failed && r.project.ledger.isOpen) r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor");
-      r.project.close();
+      if (r.supervisor || failed) await quietly(() => clearSupervisorLock(r.project.paths.dir));
+      if (failed) await quietly(() => r.project.ledger.isOpen && r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor"));
+      await quietly(() => r.project.close());
     }
-    if (multi) await options.chat?.client.disconnect();
+    if (multi) await quietly(() => options.chat?.client.disconnect());
     // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
-    if (discordProjects && !options.discordProjects) discordProjects.close();
+    if (discordProjects && !options.discordProjects) await quietly(() => discordProjects.close());
   };
   try {
     for (const [i, entry] of options.projects.entries()) {

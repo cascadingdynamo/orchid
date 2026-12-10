@@ -431,6 +431,17 @@ export function symbolicTarget(root: string, ref: string): GateRead<string | und
 }
 
 /**
+ * A branch of `root` that has commits, local first, then a remote's (never a remote's HEAD), or
+ * undefined when the repository has none (a new one). For HEAD on a branch with no commits: a
+ * commit there would start an unrelated history when one exists (#489).
+ */
+export function branchWithCommits(root: string): GateRead<string | undefined> {
+  const r = run(root, ["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+  if (!r.ok) return fail(r, "git could not list this repository's branches");
+  return ok(r.out.split(GIT_OUTPUT).find((ref) => ref && !ref.endsWith("/HEAD")));
+}
+
+/**
  * Whether git can commit in `root` as things are (#489): `git var` works out the author and the
  * committer the way a commit does (config, the environment, then the machine's user and host
  * name), so it fails exactly where a commit would. False only on git's own identity error; any

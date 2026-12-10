@@ -595,7 +595,7 @@ export function unbornOr(err: unknown, args: string[], cwd: string, env: NodeJS.
   const said = String((err as { stderr?: unknown }).stderr ?? "");
   if (!NO_COMMITS_SAID.test(said) && !(args.slice(at + 1).some((a) => HEAD_WORD.test(a)) && UNRESOLVED_SAID.test(said))) return err;
   const unborn = unbornAt(args.slice(0, at), cwd, env);
-  return unborn ? new UnbornHead(unborn.repo, unborn.branch) : err;
+  return unborn ? new UnbornHead(unborn.repo, unborn.branch, unborn.existing) : err;
 }
 
 /**
@@ -604,7 +604,7 @@ export function unbornOr(err: unknown, args: string[], cwd: string, env: NodeJS.
  * folder, or undefined when that is not proven (a detached HEAD, a branch that exists, any read
  * that fails). Helper reads, timed with the helper budget.
  */
-function unbornAt(global: string[], cwd: string, env: NodeJS.ProcessEnv): { repo: string; branch: string } | undefined {
+function unbornAt(global: string[], cwd: string, env: NodeJS.ProcessEnv): { repo: string; branch: string; existing?: string } | undefined {
   const read = (args: string[]) => gitProcess([...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: helperBudget() });
   const sym = read(["symbolic-ref", "--quiet", "HEAD"]);
   const branch = sym.status === 0 ? sym.stdout.trim() : "";
@@ -617,7 +617,10 @@ function unbornAt(global: string[], cwd: string, env: NodeJS.ProcessEnv): { repo
   const top = read(["rev-parse", "--absolute-git-dir"]);
   if (top.status !== 0) return undefined;
   const gitDir = fromGit(top.stdout.trim());
-  return { repo: path.basename(gitDir) === ".git" ? path.dirname(gitDir) : gitDir, branch };
+  // A branch with commits elsewhere (a fetched origin/main): the fix is to switch to it, not to commit.
+  const others = read(["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+  const existing = others.status === 0 ? others.stdout.split(GIT_OUTPUT).find((r) => r && !r.endsWith("/HEAD")) : undefined;
+  return { repo: path.basename(gitDir) === ".git" ? path.dirname(gitDir) : gitDir, branch, ...(existing ? { existing } : {}) };
 }
 
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */

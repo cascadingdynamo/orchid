@@ -28,15 +28,18 @@ to five times in a row. A setup problem that only you can fix is different: a se
 must not read (a symlink, a named pipe or a folder where the file should be), a config that does
 not load, missing Discord values, a project with no commits yet, or no git name and email. The
 daemon prints what is wrong and exits with code 78 (`EX_CONFIG`), and the keeper stops instead of
-restarting it. Any other failure before the daemon is up (the agent CLI missing, say) exits with
-code 70 (`EX_SOFTWARE`), and the keeper stops too, unless an update just applied, which it rolls
-back. Fix it, then start Orchid again.
+restarting it. A start that can't work on this machine as it is (the `claude` CLI missing, no
+Claude login) exits with code 70 (`EX_SOFTWARE`), and the keeper stops too, unless an update just
+applied, which it rolls back. Fix it, then start Orchid again. Every other failure, at start or
+later (a network blip at Discord's login, a ledger another Orchid held for a moment), is a crash:
+the keeper restarts it at once, then after 2, 4, 8 and 16 seconds, and stops after five in a row.
 
 ### Running Orchid as a service
 
 A service manager restarts on its own rules. For a systemd unit with `Restart=on-failure`, add
-`RestartPreventExitStatus=78 70` under `[Service]`, so systemd doesn't restart Orchid on a setup
-problem or a failed start every `RestartSec`:
+`RestartPreventExitStatus=78 70` under `[Service]`, so systemd doesn't restart Orchid every
+`RestartSec` on a setup problem or a start that can't work; a crash still exits 1, so systemd
+restarts it as before:
 
 ```ini
 [Service]

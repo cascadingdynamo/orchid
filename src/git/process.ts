@@ -3,7 +3,7 @@ import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
 import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
-import { FIRST_COMMIT, IDENTITY_FIX, NO_IDENTITY_SAID, unbornText } from "./unborn.js";
+import { FIRST_COMMIT, IDENTITY_FIX, NO_IDENTITY_SAID, shortBranch, unbornText } from "./unborn.js";
 
 /**
  * The one place a git process starts (#364, #375; #317 class 5: a rule in one path only). Every
@@ -144,8 +144,10 @@ export class UnbornHead extends GitRefusal {
   constructor(
     readonly repo: string,
     readonly branch: string,
+    /** A ref with commits, when the repository has one: the fix is to switch to it, not to commit. */
+    readonly existing?: string,
   ) {
-    super(unbornText(repo), "unborn", `Run: ${FIRST_COMMIT}`);
+    super(unbornText(repo, branch, existing), "unborn", existing ? `Check out a branch with commits: git switch ${shortBranch(existing)}` : `Run: ${FIRST_COMMIT}`);
     this.name = "UnbornHead";
   }
 }

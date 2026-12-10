@@ -20,8 +20,8 @@ name or email.
    is in the folder. Only `orchid setup`, when it runs `git init` itself, makes a first commit, as
    it already documented. Conservative choice; the owner may revisit it (#489 PR).
 2. **One sentence, the command to run.** In a repository with no commits, `orchid init` (and
-   `setup`) ends with "<project> has no commits yet, and Orchid needs one to start. Run: git add -A
-   && git commit -m 'chore: initial commit'". With no git identity it says to set one first, here
+   `setup`) ends with "<project> has no commits yet, and Orchid needs one to start. Run: git add -A,
+   then git commit -m "chore: initial commit"". With no git identity it says to set one first, here
    or with `--global`. `orchid doctor` shows the same as its Commits line. No message mentions
    Discord; each names a terminal command.
 3. **Supervise checks first.** `orchid supervise` checks every supervised project for both before
@@ -38,16 +38,26 @@ name or email.
    none of the main repository's own config.
 
 6. **A start that fails ends.** A failure while the daemon starts stops all it started (sockets,
-   timers, bots, supervisors), clears each project's `.orchid/supervisor.json`, records one
-   `orchid.start_failed` event per project, and exits with EXIT_START (70), which the keeper does
-   not restart unless an update just applied (then it rolls back as before). A failed `supervise`
-   process also ends within a second whatever it left open. Before this, the child sat silent with
-   its socket open and the keeper waited on it.
+   timers, bots, supervisors), each step guarded so one failing skips none of the rest, clears each
+   project's `.orchid/supervisor.json` and records one `orchid.start_failed` event per project. A
+   failed `supervise` process also ends within a second whatever it left open. What happens next
+   depends on the failure: a setup problem (78, including a missing or bad projects file) and a
+   start that can't work on the machine (70: no `claude` CLI, no login; typed StartProblem) stop
+   the keeper; every other failure is a crash it restarts with backoff (0, 2, 4, 8, 16 s), since a
+   network blip or a briefly held ledger clears on its own.
 7. **setup says it last.** With no first commit (or no identity), setup ends with "Not ready to
    start yet." and the commands, `git add -A` included, instead of "Done."; the mid-setup line only
    says the commit is missing.
-8. **No branch is assumed.** A new config records the branch HEAD names when it is not `main`
-   (a plain `git init` makes `master`), so streams branch from and land on the branch that exists.
+8. **No branch is assumed, none is invented.** init records `release.branch` only for a brand-new
+   repository (HEAD on a branch with no commits, no other branch) not on `main`, and says so.
+   Any other repository gets no branch from init: which branch Orchid works against is resolved by
+   #497 (owner config, the forge's default, then the checked-out branch).
+9. **History elsewhere.** When HEAD names a branch with no commits but another branch has some
+   (a fetched origin/main), a first commit would start an unrelated history: Orchid says to switch
+   to that branch instead (`git switch <name>`).
+10. **Commands every shell runs.** The commands are given one by one with double quotes (`git add
+   -A`, then `git commit -m "chore: initial commit"`), since PowerShell 5.1 and cmd have no `&&`
+   and no single quotes.
 
 ## Guards
 

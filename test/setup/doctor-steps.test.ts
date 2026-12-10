@@ -112,14 +112,15 @@ describe.skipIf(process.platform === "win32")("orchid supervise on a bad secrets
     expect(err.join("\n")).toContain("Orchid stopped");
   });
 
-  // #489: any other failure before the daemon is up ends Orchid with EXIT_START, which the keeper
-  // does not restart either: starting again would fail the same way, and a child left waiting hung.
-  it("any other failure to start exits EXIT_START, which the keeper does not restart", async () => {
-    const { EXIT_START } = await import("../../src/setup/setup-problem.js");
+  // #489 review: a plain failure to start is a crash the keeper restarts (exit 1); a missing
+  // projects file is the owner's to fix (EXIT_CONFIG), covered in test/git/first-run.test.ts.
+  it("a projects file that is not JSON is a setup problem too", async () => {
+    const { EXIT_CONFIG } = await import("../../src/setup/setup-problem.js");
+    const file = path.join(tempDir(), "projects.json");
+    writeFileSync(file, "{ not json");
     const err: string[] = [];
-    const code = await runCli(["supervise", "--no-keeper", "--no-discord", "--projects", path.join(tempDir(), "missing.json")], { cwd: tempRepo(), env: testEnv(), home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
-    expect(code).toBe(EXIT_START);
-    expect(err.join("\n")).toContain("No projects file at");
-    expect(err.join("\n")).toContain("Orchid could not start");
+    const code = await runCli(["supervise", "--no-keeper", "--no-discord", "--projects", file], { cwd: tempRepo(), env: testEnv(), home: tempDir(), out: () => {}, err: (s) => err.push(s), echoRuns: false });
+    expect(code).toBe(EXIT_CONFIG);
+    expect(err.join("\n")).toContain("is not valid JSON");
   });
 });
