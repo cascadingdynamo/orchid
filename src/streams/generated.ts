@@ -1,4 +1,6 @@
+import path from "node:path";
 import type { GeneratedRule } from "../config.js";
+import { removeName } from "../fs/daemon-write.js";
 import type { GitRun } from "../git/daemon-git.js";
 import { ownsPath } from "./next.js";
 
@@ -34,57 +36,78 @@ export function regenerateOnly(conflicted: readonly string[], rules: readonly Ge
 }
 
 export interface RegenerateDeps {
-  /** git in the worktree (checked: a failed run is never read as "nothing"). */
-  git: (args: string[]) => GitRun;
+  /** The worktree the merge stopped in. */
+  cwd: string;
+  /** git in the worktree (checked: a failed run is never read as "nothing"); `answers` as runGit's. */
+  git: (args: string[], answers?: number[]) => GitRun;
   /** Run one rule's command in the worktree; its exit code. */
   run: (command: string) => Promise<number>;
 }
 
 export type RegenerateOutcome =
   | { state: "none" }
-  | { state: "mixed"; generated: string[]; others: string[] }
+  | { state: "no-merge" }
+  | { state: "mixed"; generated: string[]; others: string[]; links: string[] }
   | { state: "failed"; why: string; paths: string[] }
   | { state: "resolved"; paths: string[]; commands: string[]; staged: string[] };
 
 const nulList = (out: string) => out.split("\0").filter(Boolean);
 
-/**
- * The paths git still has unmerged in this worktree, from the index's conflict stages: unlike a
- * porcelain diff (which leaves submodules out), it lists a conflicted submodule link too.
- */
-function unmerged(deps: RegenerateDeps): string[] | { why: string } {
+/** The index's conflict entries ("mode sha stage\tpath"), by path: their modes. */
+function unmerged(deps: RegenerateDeps): Map<string, string[]> | { why: string } {
   const r = deps.git(["ls-files", "-u", "-z"]);
-  return r.ok ? [...new Set(nulList(r.out).map((l) => l.slice(l.indexOf("\t") + 1)))] : { why: r.why };
+  if (!r.ok) return { why: r.why };
+  const out = new Map<string, string[]>();
+  for (const l of nulList(r.out)) {
+    const tab = l.indexOf("\t");
+    const file = l.slice(tab + 1);
+    out.set(file, [...(out.get(file) ?? []), l.split(" ")[0]!]);
+  }
+  return out;
 }
 
 /**
- * Resolve a stopped merge (in the worktree deps.git runs in) whose conflicts are all generated: take this branch's side of
- * each conflicted file (or drop it when this branch has none), run each rule's command once, then
- * stage everything under the rules' paths. Anything else conflicting leaves the merge untouched.
+ * Resolve a stopped merge in `deps.cwd` whose conflicts are all generated files: remove each
+ * conflicted file, run each rule's command once, then stage what the commands wrote under the
+ * rules' paths; a conflicted file the commands did not make again is staged as deleted, never left
+ * as either side's old copy. Only git subcommands checked for agents' places run (ls-files,
+ * rev-parse, status, add); files are removed without following a link.
+ *
+ * Refused, with the merge untouched: no merge in progress (a rebase, cherry-pick or stash pop
+ * stops with conflicts too, and has no "main's side" to rebuild against), a conflict outside the
+ * rules, or a submodule link among the conflicts (no build makes one).
  */
 export async function regenerateConflicts(rules: readonly GeneratedRule[], deps: RegenerateDeps): Promise<RegenerateOutcome> {
-  const conflicted = unmerged(deps);
-  if (!Array.isArray(conflicted)) return { state: "failed", why: conflicted.why, paths: [] };
+  const merging = deps.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], [1]);
+  if (!merging.ok) return { state: "failed", why: merging.why, paths: [] };
+  const stages = unmerged(deps);
+  if (!(stages instanceof Map)) return { state: "failed", why: stages.why, paths: [] };
+  if (merging.status !== 0) return stages.size ? { state: "no-merge" } : { state: "none" };
+  const conflicted = [...stages.keys()];
   if (!conflicted.length) return { state: "none" };
   const needed = regenerateOnly(conflicted, rules);
-  if (!needed) {
-    const generated = conflicted.filter((f) => rules.some((r) => ownsPath(r.paths, f)));
-    return { state: "mixed", generated, others: conflicted.filter((f) => !generated.includes(f)) };
+  // A submodule link (mode 160000) is a commit id, not built output: no command makes it.
+  const links = conflicted.filter((f) => stages.get(f)!.includes("160000"));
+  if (!needed || links.length) {
+    const generated = conflicted.filter((f) => rules.some((r) => ownsPath(r.paths, f)) && !links.includes(f));
+    return { state: "mixed", generated, others: conflicted.filter((f) => !generated.includes(f) && !links.includes(f)), links };
   }
   const fail = (why: string): RegenerateOutcome => ({ state: "failed", why, paths: conflicted });
-  // A clean starting point: no file with conflict markers is left for a command that doesn't rewrite it.
+  // No old copy is left for a command that doesn't rewrite it. The index keeps the conflict until the add.
   for (const file of conflicted) {
-    const stages = deps.git(["--literal-pathspecs", "ls-files", "-u", "-z", "--", file]);
-    if (!stages.ok) return fail(stages.why);
-    const ours = nulList(stages.out).some((l) => /^\d+ [0-9a-f]+ 2\t/.test(l));
-    // Through git, never a direct delete: git refuses a path that runs through a link.
-    const r = deps.git(ours ? ["--literal-pathspecs", "checkout", "--ours", "--", file] : ["--literal-pathspecs", "rm", "-q", "-f", "--", file]);
-    if (!r.ok) return fail(r.why);
+    try {
+      removeName(path.join(deps.cwd, file), deps.cwd);
+    } catch (err) {
+      // A folder that is gone holds no copy; a link or a file on the way is refused.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return fail(`${file} was not removed: ${(err as Error).message}`);
+    }
   }
   const commands = [...new Set(needed.map((r) => r.command))];
   for (const command of commands) {
     const code = await deps.run(command);
-    if (code !== 0) return fail(`\`${command}\` exited ${code}; the conflicted files hold this branch's side and nothing was staged`);
+    if (code !== 0) {
+      return fail(`\`${command}\` exited ${code}. Nothing was staged: ${conflicted.join(", ")} ${conflicted.length > 1 ? "are" : "is"} still unmerged in the index, and the work tree holds what the command left there (the conflicted copies were removed). Fix the build and run this again, or get the conflict back with \`git checkout -m -- <file>\``);
+    }
   }
   const status = deps.git(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   if (!status.ok) return fail(status.why);
@@ -96,14 +119,12 @@ export async function regenerateConflicts(rules: readonly GeneratedRule[], deps:
     changed.push(e.slice(3));
     if (/^[RC]/.test(e)) changed.push(entries[++i] ?? "");
   }
-  // Still-unmerged files show here too ("UU"); one git removed and the rebuild did not make again is done.
+  // Status lists every unmerged path too, so each conflicted file is staged as the command left it: made again, or deleted.
   const staged = [...new Set(changed.filter((f) => f && needed.some((r) => ownsPath(r.paths, f))))].sort();
-  if (staged.length) {
-    const add = deps.git(["--literal-pathspecs", "add", "-A", "--", ...staged]);
-    if (!add.ok) return fail(add.why);
-  }
+  const add = deps.git(["--literal-pathspecs", "add", "-A", "--", ...staged]);
+  if (!add.ok) return fail(add.why);
   const left = unmerged(deps);
-  if (!Array.isArray(left)) return fail(left.why);
-  if (left.length) return fail(`still unmerged after the rebuild: ${left.join(", ")}`);
+  if (!(left instanceof Map)) return fail(left.why);
+  if (left.size) return fail(`still unmerged after the rebuild: ${[...left.keys()].join(", ")}`);
   return { state: "resolved", paths: conflicted, commands, staged };
 }

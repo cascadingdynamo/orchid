@@ -4,63 +4,85 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import type { GeneratedRule } from "../../src/config.js";
 import { runGit } from "../../src/git/daemon-git.js";
-import { regenerateConflicts, regenerateOnly } from "../../src/streams/generated.js";
+import { regenerateConflicts, regenerateOnly, type RegenerateDeps } from "../../src/streams/generated.js";
 import { git, tempDir, tempRepo, testEnv, testProject, testQueue } from "../helpers.js";
 
 /**
  * Class: a generated file committed where parallel changes collide (#339 P8). A merge whose
  * conflicts are all in declared generated paths is resolved by rebuilding them, never by hand; one
  * conflict anywhere else is not regenerate-only and stays the agent's.
+ *
+ * Every case runs in a real stream worktree inside the project's agent area
+ * (`<root>-worktrees/<name>`), where Orchid's git runs only the subcommands checked for agents'
+ * places: a resolution that works only in a plain checkout fails here.
  */
 const DIST: GeneratedRule = { paths: ["dist/**"], command: "build" };
 
 /** The "build": dist/all.txt is every src file, in order. */
-function build(repo: string): void {
-  const files = git(repo, "ls-files", "src").split("\n").filter(Boolean).sort();
-  writeFileSync(path.join(repo, "dist/all.txt"), files.map((f) => readFileSync(path.join(repo, f), "utf8")).join(""));
+function build(dir: string): void {
+  const files = git(dir, "ls-files", "src").split("\n").filter(Boolean).sort();
+  writeFileSync(path.join(dir, "dist/all.txt"), files.map((f) => readFileSync(path.join(dir, f), "utf8")).join(""));
 }
 
-function write(repo: string, file: string, text: string): void {
-  writeFileSync(path.join(repo, file), text);
+function write(dir: string, file: string, text: string): void {
+  mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  writeFileSync(path.join(dir, file), text);
+}
+
+interface Diverged {
+  repo: string;
+  /** The stream's worktree, in the agent area, with a merge of main stopped in it. */
+  wt: string;
 }
 
 /**
- * main and feat each change a different source and commit its own build, so merging main into
- * feat conflicts in dist/all.txt only. With `alsoSource`, both change src/a.txt too.
+ * main and the stream each change a different source and commit their own build, so merging main
+ * into the stream conflicts in dist/all.txt. The hooks add more to each side before its commit.
  */
-function divergedRepo(alsoSource = false): string {
+function diverged(o: { onFeat?: (wt: string) => void; onMain?: (repo: string) => void; base?: (repo: string) => void; cherryPick?: boolean; staged?: (dir: string, side: "base" | "feat" | "main") => void } = {}): Diverged {
   const repo = tempRepo();
   git(repo, "checkout", "-q", "-B", "main");
-  mkdirSync(path.join(repo, "src"));
-  mkdirSync(path.join(repo, "dist"));
   write(repo, "src/a.txt", "a\n");
   write(repo, "src/b.txt", "b\n");
+  write(repo, "dist/all.txt", "");
+  build(repo);
+  o.base?.(repo);
+  git(repo, "add", "-A");
+  o.staged?.(repo, "base");
+  git(repo, "commit", "-q", "-m", "chore: base");
+  const wt = path.join(path.dirname(repo), `${path.basename(repo)}-worktrees`, "s1");
+  mkdirSync(path.dirname(wt), { recursive: true });
+  git(repo, "worktree", "add", "-q", "-b", "feat/s1", wt);
+  write(wt, "src/b.txt", "b from feat\n");
+  o.onFeat?.(wt);
+  build(wt);
+  git(wt, "add", "-A");
+  o.staged?.(wt, "feat");
+  git(wt, "commit", "-q", "-m", "feat: b");
+  write(repo, "src/a.txt", "a from main\n");
+  o.onMain?.(repo);
   build(repo);
   git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "chore: base");
-  git(repo, "checkout", "-q", "-b", "feat");
-  write(repo, "src/b.txt", "b from feat\n");
-  if (alsoSource) write(repo, "src/a.txt", "a from feat\n");
-  build(repo);
-  git(repo, "commit", "-q", "-am", "feat: b");
-  git(repo, "checkout", "-q", "main");
-  write(repo, "src/a.txt", "a from main\n");
-  build(repo);
-  git(repo, "commit", "-q", "-am", "feat: a");
-  git(repo, "checkout", "-q", "feat");
+  o.staged?.(repo, "main");
+  git(repo, "commit", "-q", "-m", "feat: a");
   try {
-    git(repo, "merge", "-q", "--no-edit", "main");
+    // Stops on the conflict, as the agent's own merge would.
+    if (o.cherryPick) git(wt, "cherry-pick", "main");
+    else git(wt, "merge", "-q", "--no-edit", "main");
   } catch {
-    // Stops on the conflict, as the agent's merge would.
+    // expected
   }
-  return repo;
+  return { repo, wt };
 }
 
-const deps = (repo: string, ran: string[] = []) => ({
-  git: (args: string[]) => runGit(args, { cwd: repo, agentRepo: true }),
-  run: async (command: string) => {
+const unmergedIn = (wt: string) => [...new Set(git(wt, "ls-files", "-u").split("\n").filter(Boolean).map((l) => l.split("\t")[1]!))].sort();
+
+const deps = (wt: string, ran: string[] = [], rebuild: (wt: string) => void = build): RegenerateDeps => ({
+  cwd: wt,
+  git: (args, answers) => runGit(args, { cwd: wt, agentRepo: true, answers }),
+  run: async (command) => {
     ran.push(command);
-    build(repo);
+    rebuild(wt);
     return 0;
   },
 });
@@ -81,46 +103,100 @@ describe("a conflict only in generated files is rebuilt, never resolved by hand 
     expect(regenerateOnly(["docs/generated/x.md", "dist/a.js", "dist/b.js"], [DIST, docs])).toEqual([DIST, docs]);
   });
 
-  it("rebuilds and stages a dist-only conflict; the merge commits with built files matching the merged sources", async () => {
-    const repo = divergedRepo();
-    expect(git(repo, "diff", "--name-only", "--diff-filter=U")).toBe("dist/all.txt");
+  it("rebuilds and stages a dist-only conflict in a stream worktree; the merge commits with built files matching the merged sources", async () => {
+    const { wt } = diverged();
+    expect(unmergedIn(wt)).toEqual(["dist/all.txt"]);
     const ran: string[] = [];
-    const outcome = await regenerateConflicts([DIST], deps(repo, ran));
+    const outcome = await regenerateConflicts([DIST], deps(wt, ran));
     expect(outcome).toMatchObject({ state: "resolved", paths: ["dist/all.txt"], commands: ["build"] });
     expect(ran).toEqual(["build"]);
-    expect(git(repo, "diff", "--name-only", "--diff-filter=U")).toBe("");
-    git(repo, "commit", "-q", "--no-edit");
-    expect(git(repo, "show", "HEAD:dist/all.txt")).toBe("a from main\nb from feat");
+    expect(unmergedIn(wt)).toEqual([]);
+    git(wt, "commit", "-q", "--no-edit");
+    expect(git(wt, "show", "HEAD:dist/all.txt")).toBe("a from main\nb from feat");
   });
 
   it("leaves a conflict that also touches a source to the agent, untouched and with no build", async () => {
-    const repo = divergedRepo(true);
+    const { wt } = diverged({ onFeat: (w) => write(w, "src/a.txt", "a from feat\n") });
+    const before = readFileSync(path.join(wt, "dist/all.txt"), "utf8");
     const ran: string[] = [];
-    const outcome = await regenerateConflicts([DIST], deps(repo, ran));
-    expect(outcome).toEqual({ state: "mixed", generated: ["dist/all.txt"], others: ["src/a.txt"] });
+    const outcome = await regenerateConflicts([DIST], deps(wt, ran));
+    expect(outcome).toEqual({ state: "mixed", generated: ["dist/all.txt"], others: ["src/a.txt"], links: [] });
     expect(ran).toEqual([]);
-    expect(git(repo, "diff", "--name-only", "--diff-filter=U").split("\n").sort()).toEqual(["dist/all.txt", "src/a.txt"]);
+    expect(unmergedIn(wt)).toEqual(["dist/all.txt", "src/a.txt"]);
+    expect(readFileSync(path.join(wt, "dist/all.txt"), "utf8")).toBe(before);
   });
 
-  it("stages nothing when the build fails", async () => {
-    const repo = divergedRepo();
-    const outcome = await regenerateConflicts([DIST], { ...deps(repo), run: async () => 2 });
-    expect(outcome).toMatchObject({ state: "failed", why: expect.stringContaining("exited 2") });
-    expect(git(repo, "diff", "--name-only", "--diff-filter=U")).toBe("dist/all.txt");
+  it("stages nothing when the build fails: the conflict stays in the index", async () => {
+    const { wt } = diverged();
+    const outcome = await regenerateConflicts([DIST], { ...deps(wt), run: async () => 2 });
+    expect(outcome).toMatchObject({ state: "failed", why: expect.stringMatching(/exited 2\. Nothing was staged: dist\/all\.txt is still unmerged/) });
+    expect(unmergedIn(wt)).toEqual(["dist/all.txt"]);
   });
 
-  it("orchid stream regenerate runs the project's declared command through the queue and records the event", async () => {
-    const repo = divergedRepo();
-    // The command comes from config (generated), not from Orchid: here a node one-liner.
+  it("stages a conflicted file the build did not make again as deleted, never the branch's old copy", async () => {
+    const { wt } = diverged();
+    // A build that writes elsewhere: dist/all.txt is not made again.
+    const outcome = await regenerateConflicts([DIST], deps(wt, [], (w) => write(w, "dist/other.txt", "x\n")));
+    expect(outcome).toMatchObject({ state: "resolved", staged: ["dist/all.txt", "dist/other.txt"] });
+    expect(git(wt, "ls-files", "dist")).toBe("dist/other.txt");
+  });
+
+  it("resolves a modify/delete conflict (no side on the branch) by what the build makes", async () => {
+    const { wt } = diverged({
+      base: (r) => write(r, "dist/old.txt", "old\n"),
+      onFeat: (w) => git(w, "rm", "-q", "dist/old.txt"),
+      onMain: (r) => write(r, "dist/old.txt", "old, changed on main\n"),
+    });
+    expect(unmergedIn(wt)).toEqual(["dist/all.txt", "dist/old.txt"]);
+    const outcome = await regenerateConflicts([DIST], deps(wt));
+    expect(outcome).toMatchObject({ state: "resolved", paths: ["dist/all.txt", "dist/old.txt"] });
+    expect(unmergedIn(wt)).toEqual([]);
+    expect(git(wt, "ls-files", "dist")).toBe("dist/all.txt");
+    git(wt, "commit", "-q", "--no-edit");
+    expect(git(wt, "show", "HEAD:dist/all.txt")).toBe("a from main\nb from feat");
+  });
+
+  it("refuses a submodule link conflict under generated paths: no build makes one", async () => {
+    // A link written straight into the index, after each side's add, with a different commit on each side.
+    const n = { base: "1", feat: "2", main: "3" };
+    const { wt } = diverged({ staged: (dir, side) => git(dir, "update-index", "--add", "--cacheinfo", `160000,${n[side].repeat(40)},dist/sub`) });
+    expect(unmergedIn(wt)).toContain("dist/sub");
+    const ran: string[] = [];
+    const outcome = await regenerateConflicts([DIST], deps(wt, ran));
+    expect(outcome).toMatchObject({ state: "mixed", links: ["dist/sub"], others: [] });
+    expect(ran).toEqual([]);
+    expect(unmergedIn(wt)).toContain("dist/sub");
+  });
+
+  it("refuses conflicts that no merge left (a cherry-pick): nothing changes", async () => {
+    const { wt } = diverged({ cherryPick: true });
+    expect(unmergedIn(wt)).toEqual(["dist/all.txt"]);
+    const ran: string[] = [];
+    expect(await regenerateConflicts([DIST], deps(wt, ran))).toEqual({ state: "no-merge" });
+    expect(ran).toEqual([]);
+    expect(unmergedIn(wt)).toEqual(["dist/all.txt"]);
+  });
+
+  it("fails, never reports resolved, when the add leaves a path unmerged", async () => {
+    const { wt } = diverged();
+    const real = deps(wt);
+    // An add that does nothing: the final check is what notices.
+    const outcome = await regenerateConflicts([DIST], { ...real, git: (args, answers) => (args.includes("add") ? { ok: true, out: "", status: 0 } : real.git(args, answers)) });
+    expect(outcome).toMatchObject({ state: "failed", why: "still unmerged after the rebuild: dist/all.txt" });
+  });
+
+  it("orchid stream regenerate, run in the stream worktree, runs the project's declared command through the queue and records the event", async () => {
+    const { repo, wt } = diverged();
+    // The command comes from the project's config (generated), not from Orchid: here a node one-liner.
     const script = "const fs=require('fs');const f=['src/a.txt','src/b.txt'];fs.writeFileSync('dist/all.txt',f.map(x=>fs.readFileSync(x,'utf8')).join(''))";
     write(repo, "orchid.config.json", JSON.stringify({ generated: [{ paths: ["dist/**"], command: `node -e "${script}"` }] }));
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(["stream", "regenerate"], { cwd: repo, env: testEnv(), out: (t) => out.push(t), err: (t) => err.push(t), jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10, echoRuns: false });
+    const code = await runCli(["stream", "regenerate"], { cwd: wt, env: testEnv(), out: (t) => out.push(t), err: (t) => err.push(t), jobs: testQueue(path.join(tempDir(), "jobs.db")), jobPollMs: 10, echoRuns: false });
     expect({ code, err }).toMatchObject({ code: 0 });
-    expect(out.join("\n")).toContain("Rebuilt 1 conflicted generated file(s)");
-    expect(git(repo, "diff", "--name-only", "--diff-filter=U")).toBe("");
-    expect(git(repo, "show", ":dist/all.txt")).toBe("a from main\nb from feat");
+    expect(out.join("\n")).toContain("Rebuilt 1 conflicted generated file with");
+    expect(unmergedIn(wt)).toEqual([]);
+    expect(git(wt, "show", ":dist/all.txt")).toBe("a from main\nb from feat");
     const p = testProject(repo);
     expect(p.ledger.listEvents({ kind: "merge.regenerated" }).map((e) => e.payload)).toMatchObject([{ paths: ["dist/all.txt"], commands: [expect.stringMatching(/^node -e/)] }]);
   });

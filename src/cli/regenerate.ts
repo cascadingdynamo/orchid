@@ -43,7 +43,8 @@ export function registerRegenerateCommand(stream: Command, ctx: Ctx): void {
         const sb = streamSandbox(p.ledger, config, where.stream);
         const sandbox = sb ? { ...sb, worktree: p.ledger.getStream(where.stream!)?.worktree ?? where.cwd, repo: p.paths.root } : undefined;
         const outcome = await regenerateConflicts(config.generated, {
-          git: (args) => runGit(args, { cwd: where.cwd, agentRepo: true }),
+          cwd: where.cwd,
+          git: (args, answers) => runGit(args, { cwd: where.cwd, agentRepo: true, answers }),
           run: async (command) =>
             (
               await runJob({ kind: "build", command, cwd: where.cwd, project: p.paths.root, logDir: path.join(p.paths.dir, "runs"), config, ledger: p.ledger, queue, task_id: taskId, stream_id: where.stream, env: deps.env, pollMs: deps.jobPollMs, log: deps.err, echo: deps.echoRuns, sandbox })
@@ -52,9 +53,17 @@ export function registerRegenerateCommand(stream: Command, ctx: Ctx): void {
         switch (outcome.state) {
           case "none":
             return deps.out("No merge conflicts here.");
-          case "mixed":
-            deps.err(`Not regenerate-only: ${outcome.others.join(", ")} ${outcome.others.length > 1 ? "are" : "is"} not generated. Resolve ${outcome.others.length > 1 ? "them" : "it"} yourself first${outcome.generated.length ? `, then run this again for ${outcome.generated.join(", ")}` : ""}.`);
+          case "no-merge":
+            deps.err("No merge is in progress here. Only a merge of main stopped on conflicts is rebuilt; finish a rebase, cherry-pick or stash pop yourself.");
             return ctx.setExit(1);
+          case "mixed": {
+            const why = [
+              outcome.others.length ? `${outcome.others.join(", ")} ${outcome.others.length > 1 ? "are" : "is"} not generated` : "",
+              outcome.links.length ? `${outcome.links.join(", ")} ${outcome.links.length > 1 ? "are submodule links" : "is a submodule link"}, which no build makes` : "",
+            ].filter(Boolean);
+            deps.err(`Not regenerate-only: ${why.join("; ")}. Nothing was changed. Resolve ${outcome.others.length + outcome.links.length > 1 ? "them" : "it"} yourself first${outcome.generated.length ? `, then run this again for ${outcome.generated.join(", ")}` : ""}.`);
+            return ctx.setExit(1);
+          }
           case "failed":
             p.ledger.logEvent("merge.regenerate_failed", { stream: where.stream ?? null, task: taskId ?? null, paths: outcome.paths, why: outcome.why });
             deps.err(`Could not rebuild the generated files: ${outcome.why}.`);
@@ -62,7 +71,7 @@ export function registerRegenerateCommand(stream: Command, ctx: Ctx): void {
           case "resolved":
             // How often this happens is the count of these events (#339 P8: record it).
             p.ledger.logEvent("merge.regenerated", { stream: where.stream ?? null, task: taskId ?? null, paths: outcome.paths, commands: outcome.commands, staged: outcome.staged.length });
-            return deps.out(`Rebuilt ${outcome.paths.length} conflicted generated file(s) with ${outcome.commands.map((c) => `\`${c}\``).join(", ")} and staged ${outcome.staged.length}. Commit the merge; CI's check that built files match their sources verifies it.`);
+            return deps.out(`Rebuilt ${outcome.paths.length === 1 ? "1 conflicted generated file" : `${outcome.paths.length} conflicted generated files`} with ${outcome.commands.map((c) => `\`${c}\``).join(", ")} and staged ${outcome.staged.length}. Commit the merge; CI's check that built files match their sources verifies it.`);
         }
       } finally {
         if (!deps.jobs) queue.close();

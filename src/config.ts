@@ -33,13 +33,13 @@ export class ConfigError extends Error {
   }
 }
 
-/** A kind of test, build or check run through `orchid run`. */
 /** Committed files built from others, and the command that rebuilds them (`generated`, #339 P8). */
 export interface GeneratedRule {
   paths: string[];
   command: string;
 }
 
+/** A kind of test, build or check run through `orchid run`. */
 export interface JobKind {
   /** Pool whose slots this kind uses. */
   pool: string;
@@ -242,6 +242,7 @@ export interface OrchidConfig {
    * (#339 P8): `[{ "paths": ["dist/**"], "command": "npm run compile" }]`. A merge whose conflicts
    * are all in these paths is resolved by running the command (`orchid stream regenerate`), never
    * by hand; CI's own check that the built files match their sources verifies it. Default: none.
+   * Owner-only (OWNER_CONFIG_KEYS): a merge settles these paths by rebuilding them.
    */
   generated: GeneratedRule[];
   /** Claude Code CLI version rules for new sessions: a minimum, or a pinned version. Default: any. */
