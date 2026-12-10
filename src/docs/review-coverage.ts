@@ -33,7 +33,6 @@ export const SECURITY_CODE: SecurityCode[] = [
   { code: ["src/streams/bring-back.ts"], why: "the only way agents' work reaches the main repository: one stream can't move another's branch or the base" },
   { code: ["src/streams/landing.ts"], why: "refuses landing work on main outside a PR" },
   { code: ["src/streams/land.ts", "src/streams/merge.ts", "src/streams/pre-merge.ts", "src/streams/blind-review.ts", "src/streams/rereview.ts"], why: "the landing check and the holds a PR passes before it merges" },
-  { code: ["src/maintenance/imports.ts"], why: "the import reader that decides whether a passed pre-merge review still covers a head that merges the base (rereview.ts)" },
   { code: ["src/streams/next.ts"], why: "ownsPath, the glob matcher that decides which before-merge areas a PR touches" },
   { code: ["src/streams/lane.ts"], why: "which lane a task and a stream work in, which usage pacing and the roadmap-done Idle judge (#315)" },
   { code: ["src/docs/docs-config.ts", "src/docs/review-coverage.ts"], why: "the review field's meaning, and this list" },

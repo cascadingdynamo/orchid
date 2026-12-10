@@ -1,7 +1,8 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
+import { setTaskMode } from "../../src/ledger/modes.js";
 import { landReady } from "../../src/streams/land.js";
 import { mapAt } from "../../src/streams/pre-merge.js";
 import { finishBlindReview, preMergeReview, type BlindReview } from "../../src/streams/blind-review.js";
@@ -12,7 +13,7 @@ import { critical, landEnv } from "./merge-world.js";
 /**
  * Scoped re-reviews (#339 P6). Class: review effort spent again on unchanged work, and the danger
  * of reused review evidence going stale. Guard: one table, a row per condition (a)–(e) of
- * src/streams/rereview.ts, each failing it alone; every row but the first must run a full review.
+ * src/streams/rereview.ts, each failing it alone; every row but the reuse rows runs a full review.
  */
 
 const write = (repo: string, file: string, text: string) => {
@@ -24,31 +25,29 @@ const commitAll = (repo: string, msg: string) => {
   git(repo, "commit", "-q", "-m", msg);
 };
 
-/**
- * main holds a small module graph; the branch `pr` changes src/a.ts (which imports src/util.ts and,
- * through src/barrel.ts, src/deep.ts; src/user.ts imports it). A full review passed the branch head.
- */
+/** main with code and documentation; the branch `pr` changes src/a.ts and docs/guide/pr.md. A full review passed its head. */
 function repoWithReviewedPr() {
   const repo = tempRepo();
-  const map = { areas: [{ name: "authority", code: ["src/authority/**"], docs: ["docs/a.md"], review: "before-merge" }, { name: "app", code: ["src/**"], docs: ["README.md"] }] };
+  const map = {
+    areas: [
+      { name: "authority", code: ["src/authority/**"], docs: ["docs/a.md"], review: "before-merge" },
+      { name: "held-docs", code: ["docs/guide/held/**"], docs: ["docs/a.md"], review: "before-merge" },
+      { name: "app", code: ["src/**"], docs: ["README.md"] },
+    ],
+  };
   write(repo, "docs/doc-map.json", JSON.stringify(map));
-  write(repo, "package.json", JSON.stringify({ name: "app", dependencies: { lodash: "1" } }));
-  write(repo, "README.md", "# app\n");
-  write(repo, "src/util.ts", "export const util = 1;\n");
-  write(repo, "src/deep.ts", "export const deep = 1;\n");
-  write(repo, "src/barrel.ts", 'export * from "./deep.js";\n');
-  write(repo, "src/a.ts", 'import { util } from "./util.js";\nimport { deep } from "./barrel.js";\nimport fs from "node:fs";\nexport const a = util + deep;\n');
-  write(repo, "src/user.ts", 'import { a } from "./a.js";\nexport const user = a;\n');
-  write(repo, "src/other.ts", 'import _ from "lodash";\nexport const other = 1;\n');
-  write(repo, "src/authority/grant.ts", "export const grant = 1;\n");
+  for (const f of ["README.md", "ROADMAP.md", "CHANGELOG.md", "CLAUDE.md", ".orchid-rules/worker.md", "docs/principles.md", "docs/decisions/d.md", "docs/guide/use.md", "docs/guide/held/x.md"]) write(repo, f, `# ${f}\n`);
+  write(repo, "docs/guide/pr.md", "# pr\n\none\n\ntwo\n\nthree\n");
+  write(repo, "src/a.ts", "export const a = 1;\n");
+  write(repo, "src/other.ts", "export const other = 1;\n");
   commitAll(repo, "init");
   git(repo, "checkout", "-q", "-b", "pr");
-  write(repo, "src/a.ts", 'import { util } from "./util.js";\nimport { deep } from "./barrel.js";\nimport fs from "node:fs";\nexport const a = util + deep + 1;\n');
+  write(repo, "src/a.ts", "export const a = 2;\n");
+  write(repo, "docs/guide/pr.md", "# pr\n\none\n\ntwo\n\nthree, said by the PR\n");
   commitAll(repo, "feat: a");
   const reviewed = git(repo, "rev-parse", "HEAD");
   git(repo, "checkout", "-q", "main");
-  const project = testProject(repo);
-  const ledger = project.ledger;
+  const ledger = testProject(repo).ledger;
   ledger.addStream({ id: "s" });
   ledger.addTask({ id: "T1", title: "a", status: "done", stream_id: "s" });
   const prior: BlindReview = { stream: "s", when: "before-merge", start: git(repo, "rev-parse", "main"), head: reviewed, status: "done", findings: [], verdict: "clean", round: 1 };
@@ -78,29 +77,38 @@ function mergeMain(repo: string, change: (repo: string) => void, inMerge?: (repo
 type World = ReturnType<typeof repoWithReviewedPr>;
 type Row = [name: string, change: (repo: string) => void, expect: RegExp | "reuse", o?: { inMerge?: (repo: string) => void; setup?: (w: World) => void; prior?: (w: World) => BlindReview; base?: (w: World) => string; head?: (w: World) => string }];
 
+const guideEdit = (r: string) => write(r, "docs/guide/use.md", "# use, clearer\n");
+
 const ROWS: Row[] = [
-  ["reuse: main changes a module the PR neither uses nor is used by", (r) => write(r, "src/other.ts", "export const other = 2;\n"), "reuse"],
-  // (a) The merge commit is not the clean merge: it hides an edit of its own.
-  ["(a) an edit made inside the merge commit", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /not a clean merge: it changes src\/util\.ts/, { inMerge: (r) => write(r, "src/util.ts", "export const util = 2;\n") }],
-  // (a) A conflict, resolved by hand: the file both sides changed fails (b) before (a) can be asked.
-  ["(a) a conflict resolved in the merge", (r) => write(r, "src/a.ts", "export const a = 0;\n"), /main changed files the PR changes too \(src\/a\.ts\)/, { inMerge: (r) => write(r, "src/a.ts", "export const a = 9;\n") }],
+  ["reuse: main changes only a user guide", guideEdit, "reuse"],
+  ["reuse: main adds a guide in a subfolder", (r) => write(r, "docs/guide/more/new.md", "# new\n"), "reuse"],
+  // (a) The merge commit is not the clean merge.
+  ["(a) an edit made inside the merge commit", guideEdit, /not a clean merge: it changes src\/other\.ts/, { inMerge: (r) => write(r, "src/other.ts", "export const other = 2;\n") }],
+  ["(a) a conflict resolved in the merge", (r) => write(r, "docs/guide/pr.md", "# pr\n\none\n\ntwo\n\nthree, said by main\n"), /main changed files the PR changes too \(docs\/guide\/pr\.md\)/, { inMerge: (r) => write(r, "docs/guide/pr.md", "# pr\n") }],
   // (b) main changed a PR file, and the merge was clean.
-  ["(b) main changes a file the PR changes, without a conflict", (r) => write(r, "src/a.ts", '// header\nimport { util } from "./util.js";\nimport { deep } from "./barrel.js";\nimport fs from "node:fs";\nexport const a = util + deep;\n'), /main changed files the PR changes too \(src\/a\.ts\)/],
-  // (c) What the PR's code imports changed.
-  ["(c) main changes a file the PR's code imports", (r) => write(r, "src/util.ts", "export const util = 2;\n"), /the PR's src\/a\.ts uses src\/util\.ts, which the base changed/],
-  ["(c) main changes a file the PR's code imports through a re-export", (r) => write(r, "src/deep.ts", "export const deep = 2;\n"), /the PR's src\/a\.ts uses src\/deep\.ts/],
-  ["(c) main changes a file that imports the PR's code", (r) => write(r, "src/user.ts", 'import { a } from "./a.js";\nexport const user = a + 1;\n'), /the base's src\/user\.ts uses src\/a\.ts, which the PR changed/],
-  ["(c) main adds a file that imports the PR's code", (r) => write(r, "src/new.ts", 'export { a } from "./a.js";\n'), /the base's src\/new\.ts uses src\/a\.ts/],
-  ["(c) main changes a file that isn't a module", (r) => write(r, "README.md", "# app 2\n"), /README\.md is not a JS or TS module/],
-  ["(c) main's code imports by a computed name", (r) => write(r, "src/other.ts", "export const load = (n: string) => import(n);\n"), /src\/other\.ts imports a module by a computed name/],
-  ["(c) main's code imports a package that is no dependency", (r) => write(r, "src/other.ts", 'import x from "@/lib/x";\nexport const other = x;\n'), /src\/other\.ts imports @\/lib\/x, which is no Node built-in or dependency/],
+  ["(b) main changes a file the PR changes, without a conflict", (r) => write(r, "docs/guide/pr.md", "# pr, retitled\n\none\n\ntwo\n\nthree\n"), /main changed files the PR changes too \(docs\/guide\/pr\.md\)/],
+  // (c) Anything but a user guide.
+  ["(c) main changes one .ts file", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /main changed src\/other\.ts, which is not documentation/],
+  ["(c) main changes agents' rules (.orchid-rules/)", (r) => write(r, ".orchid-rules/worker.md", "# new rules\n"), /main changed \.orchid-rules\/worker\.md, which is not documentation/],
+  ["(c) main changes the doc map", (r) => write(r, "docs/doc-map.json", JSON.stringify({ areas: [] })), /main changed docs\/doc-map\.json, which is not documentation/],
+  ["(c) main changes a decision record", (r) => write(r, "docs/decisions/d.md", "# d2\n"), /main changed docs\/decisions\/d\.md/],
+  ["(c) main changes the principles", (r) => write(r, "docs/principles.md", "# p2\n"), /main changed docs\/principles\.md/],
+  ["(c) main changes README.md", (r) => write(r, "README.md", "# app 2\n"), /main changed README\.md/],
+  ["(c) main changes ROADMAP.md", (r) => write(r, "ROADMAP.md", "# r2\n"), /main changed ROADMAP\.md/],
+  ["(c) main changes CHANGELOG.md", (r) => write(r, "CHANGELOG.md", "# c2\n"), /main changed CHANGELOG\.md/],
+  ["(c) main changes CLAUDE.md", (r) => write(r, "CLAUDE.md", "# c2\n"), /main changed CLAUDE\.md/],
+  ["(c) main adds a guide that is not markdown", (r) => write(r, "docs/guide/run.sh", "echo\n"), /main changed docs\/guide\/run\.sh/],
+  ["(c) main puts a symlink at a guide's name", (r) => symlinkSync("../../src/a.ts", path.join(r, "docs/guide/link.md")), /docs\/guide\/link\.md is a symlink on main/],
   // (d) Risk and critical areas.
-  ["(d) the stream has high-risk work", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /high-risk or strict work \(T1\)/, { setup: (w) => w.ledger.updateTask("T1", { risk: "high" }) }],
-  ["(d) main's changes touch a before-merge area", (r) => write(r, "src/authority/grant.ts", "export const grant = 2;\n"), /main's changes touch before-merge areas \(authority\)/],
-  // (e) The review reused must have passed on the exact parent, and been a full review.
-  ["(e) the passed review is of another head than the merge's first parent", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /is not one merge on top of the reviewed/, { prior: (w) => ({ ...w.prior, head: w.prior.start }) }],
-  ["(e) the earlier review was itself a reuse", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /was itself reused/, { prior: (w) => ({ ...w.prior, reused: { from: w.prior.start!, merge: w.prior.start!, files: [] } }) }],
-  ["(e) a head that adds a commit after the merge", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /is not one merge on top of the reviewed/, {
+  ["(d) the stream has high-risk work", guideEdit, /high-risk or strict work \(T1\)/, { setup: (w) => w.ledger.updateTask("T1", { risk: "high" }) }],
+  ["(d) a task is strict for one gate", guideEdit, /high-risk or strict work \(T1\)/, { setup: (w) => setTaskMode(w.ledger, loadConfig(w.repo), "T1", "regression", "strict", "owner") }],
+  ["(d) a task is strict for every gate", guideEdit, /high-risk or strict work \(T1\)/, { setup: (w) => setTaskMode(w.ledger, loadConfig(w.repo), "T1", "all", "strict", "owner") }],
+  ["(d) main's changes touch a before-merge area", (r) => write(r, "docs/guide/held/x.md", "# held 2\n"), /main's changes touch before-merge areas \(held-docs\)/],
+  // (e) The review reused must be a reviewer's full review that passed on the exact parent.
+  ["(e) the passed review is of another head than the merge's first parent", guideEdit, /is not one merge on top of the reviewed/, { prior: (w) => ({ ...w.prior, head: w.prior.start }) }],
+  ["(e) the earlier review was itself a reuse", guideEdit, /was itself reused/, { prior: (w) => ({ ...w.prior, reused: { from: w.prior.start!, merge: w.prior.start!, files: [] } }) }],
+  ["(e) the earlier review was the owner's own", guideEdit, /was the owner's own, which covers that commit only/, { prior: (w) => ({ ...w.prior, byOwner: true }) }],
+  ["(e) a head that adds a commit after the merge", guideEdit, /is not one merge on top of the reviewed/, {
     head: (w) => {
       git(w.repo, "checkout", "-q", "pr");
       git(w.repo, "commit", "-q", "--allow-empty", "-m", "fix: more");
@@ -109,12 +117,12 @@ const ROWS: Row[] = [
       return h;
     },
   }],
-  ["(e) the merged commit is not on the forge's base", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /is not on main/, { base: (w) => w.prior.start! }],
+  ["(e) the merged commit is not on the forge's base", guideEdit, /is not on main/, { base: (w) => w.prior.start! }],
   // Fail closed: a git read that fails is "not certain".
-  ["a failed git read", (r) => write(r, "src/other.ts", "export const other = 2;\n"), /can't tell whether the review of .* still holds/, { base: () => "f".repeat(40) }],
+  ["a failed git read", guideEdit, /can't tell whether the review of .* still holds/, { base: () => "f".repeat(40) }],
 ];
 
-describe("scoped re-reviews: a passed review covers a clean, unrelated main merge, and nothing else (#339 P6)", () => {
+describe("scoped re-reviews: a passed review covers a clean main merge of user guides only (#339 P6)", () => {
   it.each(ROWS)("%s", (_name, change, want, o = {}) => {
     const w = repoWithReviewedPr();
     o.setup?.(w);
@@ -123,7 +131,7 @@ describe("scoped re-reviews: a passed review covers a clean, unrelated main merg
     const head = o.head ? o.head(w) : merged.head;
     const prior = o.prior ? o.prior(w) : w.prior;
     const d = reviewReuse(w.ledger, w.repo, loadConfig(w.repo), "s", prior, { headSha: head, baseSha: base }, mapAt(w.repo, merged.base));
-    if (want === "reuse") expect(d).toMatchObject({ reuse: true, merge: merged.base, files: ["src/other.ts"] });
+    if (want === "reuse") expect(d).toMatchObject({ reuse: true, merge: merged.base, files: [expect.stringMatching(/^docs\/guide\//)] });
     else {
       expect(d?.reuse).toBe(false);
       expect(d && !d.reuse ? d.why : "").toMatch(want);
@@ -132,7 +140,7 @@ describe("scoped re-reviews: a passed review covers a clean, unrelated main merg
 
   it("reuses nothing when there is no passed review of an earlier head", () => {
     const w = repoWithReviewedPr();
-    const merged = mergeMain(w.repo, (r) => write(r, "src/other.ts", "export const other = 2;\n"));
+    const merged = mergeMain(w.repo, guideEdit);
     const at = { headSha: merged.head, baseSha: merged.base };
     const map = mapAt(w.repo, merged.base);
     expect(reviewReuse(w.ledger, w.repo, loadConfig(w.repo), "s", undefined, at, map)).toBeUndefined();
@@ -142,14 +150,14 @@ describe("scoped re-reviews: a passed review covers a clean, unrelated main merg
 
   it("runs a full review when the merge's objects can't be read", () => {
     const w = repoWithReviewedPr();
-    const merged = mergeMain(w.repo, (r) => write(r, "src/other.ts", "export const other = 2;\n"));
+    const merged = mergeMain(w.repo, guideEdit);
     dropObject(w.repo, `${merged.head}^{tree}`);
     const d = reviewReuse(w.ledger, w.repo, loadConfig(w.repo), "s", w.prior, { headSha: merged.head, baseSha: merged.base }, mapAt(w.repo, merged.base));
     expect(d).toMatchObject({ reuse: false, why: expect.stringContaining("can't tell whether the review of") });
   });
 });
 
-describe("the landing check reuses a passed pre-merge review for a clean, unrelated main merge (#339 P6)", () => {
+describe("the landing check reuses a passed pre-merge review for a guides-only main merge (#339 P6)", () => {
   /** A critical PR whose pre-merge review passed; then main moves with `file` and the branch merges main. */
   async function passedThenMerged(file: string, text: string) {
     const w = await critical("src/authority/grant.ts");
@@ -172,25 +180,25 @@ describe("the landing check reuses a passed pre-merge review for a clean, unrela
   }
 
   it("lands the merged head on the review of the head before, recorded as reused and not a new round", async () => {
-    const { w, env, reviewed } = await passedThenMerged("lexer.ts", "export const lex = 1;\n");
+    const { w, env, reviewed } = await passedThenMerged("docs/guide/use.md", "# use\n");
     const r = await landReady(env);
     expect(r[0]!.action).toBe("merged");
-    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "done", verdict: "clean", round: 1, reused: { from: reviewed, files: ["lexer.ts"] } });
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "done", verdict: "clean", round: 1, reused: { from: reviewed, files: ["docs/guide/use.md"] } });
     const ev = env.ledger.listEvents({ kind: "stream.premerge_review_reused" });
     expect(ev).toHaveLength(1);
-    expect(ev[0]!.payload).toMatchObject({ stream: "parser", reviewed_head: reviewed, main_files: ["lexer.ts"], round: 1 });
+    expect(ev[0]!.payload).toMatchObject({ stream: "parser", reviewed_head: reviewed, main_files: ["docs/guide/use.md"], round: 1 });
     // One pre-merge review was asked for, of the head before; the other request is the post-merge review.
     expect(env.ledger.listEvents({ kind: "stream.blind_review_requested" }).filter((e) => (e.payload as { before_merge?: boolean }).before_merge)).toHaveLength(1);
     expect(w.pulls.prs[0]!.merged).toBe(true);
   });
 
-  it("asks for a full review, saying why, when main's changes touch a before-merge area", async () => {
-    const { w, env } = await passedThenMerged("src/authority/helper.ts", "export const h = 1;\n");
+  it("asks for a full review, saying why, when main changed code", async () => {
+    const { w, env } = await passedThenMerged("lexer.ts", "export const lex = 1;\n");
     const r = await landReady(env);
     expect(r[0]!.lines.join(" ")).toContain(`waits for a blind review of ${w.head().slice(0, 7)}`);
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", round: 2 });
     const asked = env.ledger.listEvents({ kind: "stream.blind_review_requested" }).at(-1)!.payload as { full_because?: string };
-    expect(asked.full_because).toMatch(/before-merge areas \(authority\)/);
+    expect(asked.full_because).toMatch(/main changed lexer\.ts, which is not documentation/);
     expect(env.ledger.listEvents({ kind: "stream.premerge_review_reused" })).toHaveLength(0);
   });
 });

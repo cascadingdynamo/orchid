@@ -60,8 +60,8 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
      ([Review before merge](honesty.md#review-before-merge-for-critical-areas)); this holds when
      you run `stream merge` too. Each finding goes back to the stream as a fix task whose test
      must name it, and from round three each fix is a class round. A head that only merges main
-     cleanly, changing nothing the PR's code is or relies on, keeps the passed review of the head
-     before it, recorded as reused with why; high-risk work never does;
+     cleanly, bringing user guides (`docs/guide/**.md`) and nothing else, keeps the passed review
+     of the head before it, recorded as reused with why; high-risk work never does;
    - Orchid can read what the branch changes. It lists the changed files by their exact names
      (a name with an accent, a quote or a tab is read as it is) and reads only the protected
      ones, so a submodule bump or a large file elsewhere never holds a PR. When git can't list

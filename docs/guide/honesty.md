@@ -188,18 +188,21 @@ go unheld (#340).
   on your yes for that exact commit: the worker's `--reason` asks you, and never passes the
   gate itself.
 - A review with no findings passes the PR; the rest of the landing check goes on as before.
-- A new head gets a fresh full review, with one exception (#339 P6): a head that only merges
-  the base into the head a full review passed keeps that review, when all of these hold. The
-  merge is the clean merge (no file changed on both sides, and nothing else changed in the merge
-  commit); the base's changes touch none of the PR's files and no before-merge area; none of the
-  base's changed files imports a PR file and no PR file imports one of them, read from both
-  heads and followed through re-exports; and no task in the stream is high-risk or strict.
-  Orchid reads imports only in JS and TS modules, so any other changed file, an import by a
-  computed name or a package import that isn't a Node built-in or a dependency in
-  `package.json` means a full review. So does any git read that fails. A review kept this way is
-  recorded on the head with what was reused (event `stream.premerge_review_reused`, with why),
-  is never kept again for a later head, and isn't a new round. When a passed review can't be
-  kept, the request for the new review says why (`full_because`).
+- A new head gets a fresh full review, with one exception (#339 P6): a head that only merges the
+  base into the head a full review passed keeps that review when every file the base changed is
+  a user guide (`docs/guide/**.md`, a regular file), and all of these hold. The merge is the clean
+  merge (no file changed on both sides, and nothing else changed in the merge commit). The base
+  changed none of the PR's files and no before-merge area. No task in the stream is high-risk or
+  strict. The kept review was a reviewer's full review, not your own record (your yes covers one
+  commit) and not itself a kept one. Any other file on the base side means a full review: code,
+  decision records, `docs/principles.md`, the doc map, README, ROADMAP, CHANGELOG, CLAUDE.md and
+  `.orchid-rules/`, because Orchid's code or agents decide on them. So does any git read that
+  fails. A kept review is recorded on the head with what was kept (event
+  `stream.premerge_review_reused`, with why) and isn't a new round; when a passed review can't be
+  kept, the request for the new review says why (`full_because`). Judging code changes by which
+  files import which was tried and rejected: code also relies on what no import shows (an event
+  name, a ledger key, an environment variable), so that could never be certain
+  ([decision](../decisions/2026-12-09-reuse-a-review-only-across-guide-only-merges.md)).
 - Only the reviewer registered for that stream records the review (`review finding` and
   `review done`), and only for the head it was registered for: a push while the review is
   pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The
