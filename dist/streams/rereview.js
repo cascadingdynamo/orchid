@@ -93,9 +93,13 @@ export function reviewReuse(ledger, root, config, stream, prior, pr, map) {
     // (d) The base's changes touch no before-merge area.
     if (map.problem)
         return unsure(map.problem);
-    const critical = map.areas.filter((a) => a.review === "before-merge" && mainFiles.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
+    const critical = map.areas.filter((a) => a.review === "before-merge" && mainFiles.some((f) => ownsPath([...(a.code ?? []), ...(a.docs ?? [])], f))).map((a) => a.name);
     if (critical.length)
         return no(`${base}'s changes touch before-merge areas (${critical.join(", ")})`);
+    // (d) A guide may state a promise the PR's code was never reviewed against: the PR's own areas' docs.
+    const own = map.areas.filter((a) => prFiles.some((f) => ownsPath(a.code ?? [], f)) && mainFiles.some((f) => ownsPath(a.docs ?? [], f))).map((a) => a.name);
+    if (own.length)
+        return no(`${base} changed the docs of the PR's own areas (${own.join(", ")}), which may promise something of its code`);
     // (c) The base changed only documentation no Orchid code decides on.
     const code = mainFiles.filter((f) => !isReadOnlyDoc(f));
     if (code.length)
