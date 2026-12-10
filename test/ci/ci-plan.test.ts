@@ -139,6 +139,18 @@ describe("which checks run on a head", () => {
  * is when the plan runs (the pulls API, written to a file by the workflow), and a state it can't
  * read counts as a landing candidate: costly, never wrong.
  */
+/** The workflow's reads of the event payload beyond the PR's number and head SHA (#476's guard). */
+function payloadReads(text: string): string[] {
+  const seg = (name: string) => `\\s*(?:\\.\\s*${name}|\\[\\s*['"]${name}['"]\\s*\\])`;
+  const allowed = new RegExp(`github\\.event${seg("pull_request")}(?:${seg("number")}|${seg("head")}${seg("sha")})(?![\\w.\\[])`, "g");
+  const rest = text.replace(allowed, "");
+  return [
+    ...(rest.match(/github\.event\s*(?:\.|\[)\s*['"]?(?:pull_request|label)\b[^\n]*/g) ?? []),
+    // The whole event, e.g. toJSON(github.event): `\b` keeps github.event_name out.
+    ...(rest.match(/github\.event\b(?!\s*[.[])[^\n]*/g) ?? []),
+  ];
+}
+
 describe("the PR's state is read when the plan runs, not from the event (#476)", () => {
   const changedNothingCostly: Record<string, string | undefined> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": "M\0src/streams/next.ts\0", "l.txt": "+const a = 1;\n" };
   const base = { EVENT_NAME: "pull_request", CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" };
@@ -181,9 +193,25 @@ describe("the PR's state is read when the plan runs, not from the event (#476)",
 
   it("guard: nothing in the workflow or the planner takes the PR's draft state or labels from the event", () => {
     // The event's PR fields that change after the event: a run that reads them can act on the past.
-    expect(workflow).not.toMatch(/github\.event\.pull_request\.(draft|labels|state|merged)\b/);
-    expect(workflow).not.toMatch(/github\.event\.label\b/);
-    expect(workflow).not.toMatch(/toJSON\(github\.event/);
+    // Every use of the PR payload is banned except the two that can't go stale for the run: its
+    // number and the head it is about. Either access form counts: `.x` and `['x']`.
+    expect(payloadReads(workflow)).toEqual([]);
+    // Positive controls: the matcher catches each way around a name-based ban.
+    for (const bypass of [
+      "${{ github.event.pull_request.draft }}",
+      "${{ github.event['pull_request'].draft }}",
+      '${{ github.event["pull_request"]["labels"] }}',
+      "${{ github.event [ 'pull_request' ] .labels }}",
+      "${{ fromJSON(github.event.pull_request.labels) }}",
+      "${{ toJSON(github.event.pull_request) }}",
+      "${{ github.event.pull_request }}",
+      "${{ github.event.pull_request.number.foo }}",
+      "${{ github.event.label.name }}",
+      "${{ github.event['label'] }}",
+      "${{ toJSON(github.event) }}",
+    ])
+      expect(payloadReads(bypass), bypass).not.toEqual([]);
+    for (const allowed of ["${{ github.event.pull_request.number }}", "${{ github.event['pull_request']['head'][\"sha\"] }}", "${{ github.event_name }}"]) expect(payloadReads(allowed), allowed).toEqual([]);
     const src = readFileSync(path.join(root, "scripts", "ci-plan.ts"), "utf8").replace(/\/\*\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     expect(src).not.toMatch(/PR_DRAFT|PR_LABELS|GITHUB_EVENT_PATH/);
     // The plan job reads the PR from the API, with the permission that takes, into the file the planner reads.
