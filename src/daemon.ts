@@ -35,7 +35,8 @@ import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { WorkerStart } from "./supervisor/workers.js";
 import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
+import { checkForUpdate, installIdentity, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
+import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
 import { accountFor } from "./streams/account.js";
@@ -422,9 +423,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       void Promise.all(running.map((r) => r.bot?.alert(text))).catch(() => undefined);
     };
+    let unverified: string | undefined;
     const checkUpdate = async () => {
-      const state = readUpdateState(env);
-      if (!state || restarting) return;
+      if (restarting) return;
+      // Only a record that still describes this install is acted on or announced; a stale one is
+      // dropped, and only the process that drops it says so (#488).
+      const record = currentUpdateRecord(options.shell ?? realShell, options.orchidRoot ?? orchidRoot(), env, { drop: true });
+      if (record.dropped) alertAll(record.dropped);
+      if (record.unverified !== unverified && record.unverified) log(record.unverified);
+      unverified = record.unverified;
+      const state = record.state;
+      if (!state) return;
       if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart"))) return;
       if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
         writeUpdateState({ ...state, announced: true }, env);
@@ -636,7 +645,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const plan = planInstallUpdate(shell, root, tag);
         if (plan.upToDate) return;
         writeUpdateState(
-          { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
+          { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
           env,
         );
         trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });

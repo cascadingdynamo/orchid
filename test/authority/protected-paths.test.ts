@@ -108,8 +108,8 @@ describe("the supervisor's own environment names what is hidden (#221, #226)", (
     mkdirSync(q);
     const env = { ...process.env, ORCHID_JOBS_DB: path.join(q, "jobs.db"), ORCHID_ACCOUNT_DB: path.join(q, "acct", "account.db") };
     // The update, keeper and update-check files follow the job queue out of the state folder.
-    expect(credentialPaths(env)).toEqual(expect.arrayContaining(["jobs.db", "jobs.db-wal", "update.json", "daemon.json", "update-check.json"].map((f) => path.join(q, f))));
-    for (const f of ["jobs.db", "jobs.db-shm", "update.json", "daemon.json", "update-check.json", path.join("acct", "account.db")]) expectHidden(path.join(q, f), env);
+    expect(credentialPaths(env)).toEqual(expect.arrayContaining(["jobs.db", "jobs.db-wal", "update.json", "daemon.json", "update-check.json", "update-stale"].map((f) => path.join(q, f))));
+    for (const f of ["jobs.db", "jobs.db-shm", "update.json", "daemon.json", "update-check.json", path.join("update-stale", "update-x.json"), path.join("acct", "account.db")]) expectHidden(path.join(q, f), env);
     // This process's environment names none of them: judged by it, they are ordinary files.
     const place = tempDir();
     expect(decidePermission("Read", { file_path: path.join(q, "update.json") }, { root: place, cwd: place }, DEFAULT_CONFIG)).toEqual({ allow: true });
