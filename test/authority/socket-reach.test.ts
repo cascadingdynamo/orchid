@@ -95,6 +95,19 @@ describe("every session's sandbox hides every other session's socket, in every s
     }
   });
 
+  it("names the project's socket folder in the host's own path form, on Windows too", () => {
+    // The folder is joined in the host's flavour: a Windows root with posix joins gave
+    // C:\...\proj/.orchid/run, which matches no path the rest of the plan makes (Windows CI, #482).
+    const win: SocketHost = { platform: "win32", tmpdir: "C:\\Users\\u\\AppData\\Local\\Temp", uid: undefined, real: (p) => p };
+    const winRoot = "C:\\Users\\u\\p\\proj";
+    expect(socketFolders(winRoot, win)).toEqual(["C:\\Users\\u\\p\\proj\\.orchid\\run"]);
+    expect(socketFolders(winRoot, win)).toEqual([path.win32.join(winRoot, ".orchid", "run")]);
+    for (const platform of ["linux", "darwin"] as const) {
+      const h = host(platform, "/var/tmp/x");
+      expect(socketFolders("/home/u/p/proj", h)[0]).toBe("/home/u/p/proj/.orchid/run");
+    }
+  });
+
   it("catches what it is meant to catch", () => {
     // The orchestrator's plan as it was before #393: .orchid/run left readable.
     const run = "/home/u/p/proj/.orchid/run";
