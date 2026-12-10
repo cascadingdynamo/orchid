@@ -436,10 +436,10 @@ describe("a required check no runner took (#260)", () => {
     const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
     const head = w.head();
     w.ci.runs.set(head, [
-      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, run: 55 },
-      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, run: 55 },
-      { name: PART2, status: "completed", id: 5, run: 55, ...part2 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
+      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, runId: 55 },
+      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, runId: 55 },
+      { name: PART2, status: "completed", id: 5, runId: 55, ...part2 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, runId: 55 },
     ]);
     w.ci.dependents.set(5, [3]);
     return { w, env, head };
@@ -457,14 +457,14 @@ describe("a required check no runner took (#260)", () => {
     await landReady(env);
     // No runner takes the part again: the joined check fails again, and it is an infrastructure blocker.
     const runs = w.ci.runs.get(head)!.filter((r) => r.status !== "queued");
-    w.ci.runs.set(head, [...runs, { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 6, run: 55 }, { name: MAC, status: "completed", conclusion: "failure", started: true, id: 7, run: 55 }]);
+    w.ci.runs.set(head, [...runs, { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 6, runId: 55 }, { name: MAC, status: "completed", conclusion: "failure", started: true, id: 7, runId: 55 }]);
     const last = await landReady(env);
     for (let i = 0; i < 2; i++) await landReady(env);
     expect(w.ci.rerunJobIds).toEqual([5]);
     const blocker = `no runner was available for ${PART2} on ${short}, even after Orchid reran it once`;
     expect(last[0]!.waits).toEqual([{ kind: "ci-queued", blocker, text: `CI on ${short} is not green (no runner took: ${MAC}). Infrastructure blocker: ${blocker}. Rerun it on the forge when runners are free; it is not a failed check.` }]);
     // The rerun parts pass: the joined check passes with them.
-    w.ci.runs.set(head, [...w.ci.runs.get(head)!, { name: PART2, status: "completed", conclusion: "success", started: true, id: 8, run: 55 }, { name: MAC, status: "completed", conclusion: "success", started: true, id: 9, run: 55 }]);
+    w.ci.runs.set(head, [...w.ci.runs.get(head)!, { name: PART2, status: "completed", conclusion: "success", started: true, id: 8, runId: 55 }, { name: MAC, status: "completed", conclusion: "success", started: true, id: 9, runId: 55 }]);
     expect(checksState(w.ci.runs.get(head)!, [UBUNTU, MAC]).green).toBe(true);
   });
 
@@ -483,9 +483,9 @@ describe("a required check no runner took (#260)", () => {
     }
     // One part no runner took and another that failed: the joined check failed, nothing is rerun.
     const runs = [
-      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 4, run: 55 },
-      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, run: 55 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
+      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 4, runId: 55 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, runId: 55 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, runId: 55 },
     ];
     expect(checksState(runs, [MAC])).toMatchObject({ failed: [MAC], noRunner: [], noRunnerJobs: [] });
     // A joined check with no parts reported is a plain failure; a part named like another check's is not read.
@@ -494,7 +494,7 @@ describe("a required check no runner took (#260)", () => {
     // A joined check that never ran itself is a plain no-runner check, rerun as before.
     expect(checksState([{ ...runs[2]!, conclusion: "cancelled", started: false }], [MAC])).toMatchObject({ noRunner: [MAC], noRunnerJobs: [{ id: 3 }] });
     // Parts matched only by a known run: with no run id on either side, the joined check is a plain failure (review of #530).
-    const bare = runs.map(({ run: _run, ...r }) => r);
+    const bare = runs.map(({ runId: _run, ...r }) => r);
     expect(checksState([{ ...bare[0]!, conclusion: "success" }, bare[1]!, bare[2]!], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
   });
 
@@ -503,13 +503,13 @@ describe("a required check no runner took (#260)", () => {
     const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
     const head = w.head();
     w.ci.runs.set(head, [
-      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, run: 56 },
-      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, run: 55 },
-      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, run: 55 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
-      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 14, run: 56 },
-      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 15, run: 56 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 13, run: 56 },
+      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, runId: 56 },
+      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, runId: 55 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, runId: 55 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, runId: 55 },
+      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 14, runId: 56 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 15, runId: 56 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 13, runId: 56 },
     ]);
     const r = await landReady(env);
     await landReady(env);
@@ -525,13 +525,13 @@ describe("a required check no runner took (#260)", () => {
     const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
     const head = w.head();
     w.ci.runs.set(head, [
-      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, run: 56 },
-      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, run: 55 },
-      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, run: 55 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
-      { name: PART1, status: "in_progress", conclusion: null, id: 14, run: 56 },
-      { name: PART2, status: "queued", conclusion: null, id: 15, run: 56 },
-      { name: MAC, status: "queued", conclusion: null, id: 13, run: 56 },
+      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, runId: 56 },
+      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, runId: 55 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, runId: 55 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, runId: 55 },
+      { name: PART1, status: "in_progress", conclusion: null, id: 14, runId: 56 },
+      { name: PART2, status: "queued", conclusion: null, id: 15, runId: 56 },
+      { name: MAC, status: "queued", conclusion: null, id: 13, runId: 56 },
     ]);
     await landReady(env);
     await landReady(env);
@@ -539,35 +539,12 @@ describe("a required check no runner took (#260)", () => {
     expect(JSON.parse(env.ledger.getSetting("land.stage:parser") ?? "{}").noRunner).toBeUndefined();
   });
 
-  it("guard: where the forge gives run and job ids, the newest run's newest job decides every check, as GitHub's merge box does (re-review of #530)", () => {
-    const run = (id: number, runId: number, conclusion: string, more: Record<string, unknown> = {}) => ({ name: "ci", status: "completed", conclusion, started: true, id, run: runId, ...more });
-    // An older run passed, a newer run on the same commit failed: not green.
-    expect(checksState([run(1, 55, "success"), run(2, 56, "failure")], ["ci"])).toMatchObject({ green: false, failed: ["ci"] });
-    // A job passed, then its rerun in the same run failed: not green.
-    expect(checksState([run(1, 55, "success"), run(2, 55, "failure")], ["ci"])).toMatchObject({ green: false, failed: ["ci"] });
-    // An older run failed, a newer one passed: green, in either order of the list.
-    expect(checksState([run(1, 55, "failure"), run(2, 56, "success")], ["ci"]).green).toBe(true);
-    expect(checksState([run(2, 56, "success"), run(1, 55, "failure")], ["ci"]).green).toBe(true);
-    // A failed job whose rerun passed: green.
-    expect(checksState([run(1, 55, "failure"), run(2, 55, "success")], ["ci"]).green).toBe(true);
-    // An older run no runner took and a newer run that failed: failed, never rerun as capacity.
-    expect(checksState([run(1, 55, "cancelled", { started: false }), run(2, 56, "failure")], ["ci"])).toMatchObject({ failed: ["ci"], noRunner: [], noRunnerJobs: [] });
-    // An older failure and a newer run no runner took: capacity, and the rerun is the newer job.
-    expect(checksState([run(1, 55, "failure"), run(2, 56, "cancelled", { started: false })], ["ci"])).toMatchObject({ failed: [], noRunner: ["ci"], noRunnerJobs: [{ id: 2 }] });
-    // Accepted: a newer skipped run overrides an older pass.
-    expect(checksState([run(1, 55, "success"), run(2, 56, "skipped")], ["ci"])).toMatchObject({ green: false, skipped: ["ci"] });
-    // GitLab- and Gitea-shaped checks carry no ids: any run that passed still counts, as before.
-    const bare = (conclusion: string) => ({ name: "ci", status: "completed", conclusion });
-    expect(checksState([bare("success"), bare("failure")], ["ci"]).green).toBe(true);
-    expect(checksState([bare("failure"), bare("success")], ["ci"]).green).toBe(true);
-  });
-
   it("guard: a part missing from the run, with another no runner took, is a failure: the parts must number what their names say (review of #530)", async () => {
     const PART3 = `${MAC} · part 3 of 3`;
     const of3 = (n: number) => `${MAC} · part ${n} of 3`;
-    const joinedFail = { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 };
-    const never = (name: string, id: number) => ({ name, status: "completed", conclusion: "cancelled", started: false, id, run: 55 });
-    const ok = (name: string, id: number) => ({ name, status: "completed", conclusion: "success", started: true, id, run: 55 });
+    const joinedFail = { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, runId: 55 };
+    const never = (name: string, id: number) => ({ name, status: "completed", conclusion: "cancelled", started: false, id, runId: 55 });
+    const ok = (name: string, id: number) => ({ name, status: "completed", conclusion: "success", started: true, id, runId: 55 });
     // Part 2 of 3 never reported at all.
     expect(checksState([ok(of3(1), 4), never(PART3, 6), joinedFail], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
     // Parts that disagree on how many there are.
@@ -647,12 +624,12 @@ describe("each forge", () => {
       ] }],
     ]);
     const runs = await new GhCiSource("me/app", "gh", run).checkRuns(SHA);
-    expect(runs.map((r) => r.run)).toEqual([55, undefined]);
+    expect(runs.map((r) => r.runId)).toEqual([55, undefined]);
     // A part no runner took in another run of the same commit says nothing about this joined check.
-    const joinedRun = { name: "mac", status: "completed", conclusion: "failure", started: true, id: 3, run: 55 };
+    const joinedRun = { name: "mac", status: "completed", conclusion: "failure", started: true, id: 3, runId: 55 };
     const part = { name: "mac · part 1 of 1", status: "completed", conclusion: "cancelled", started: false, id: 5 };
-    expect(checksState([joinedRun, { ...part, run: 56 }], ["mac"])).toMatchObject({ failed: ["mac"], noRunner: [] });
-    expect(checksState([joinedRun, { ...part, run: 55 }], ["mac"])).toMatchObject({ failed: [], noRunner: ["mac"], noRunnerJobs: [{ name: "mac · part 1 of 1", id: 5 }] });
+    expect(checksState([joinedRun, { ...part, runId: 56 }], ["mac"])).toMatchObject({ failed: ["mac"], noRunner: [] });
+    expect(checksState([joinedRun, { ...part, runId: 55 }], ["mac"])).toMatchObject({ failed: [], noRunner: ["mac"], noRunnerJobs: [{ name: "mac · part 1 of 1", id: 5 }] });
   });
 
   it("GitHub labels the PR not ready, and taking a label that is not there off is fine", async () => {

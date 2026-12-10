@@ -47,7 +47,7 @@ function checkout() {
     git(origin, "commit", "-q", "-m", msg);
     return git(origin, "rev-parse", "HEAD");
   };
-  return { root, origin, commit, env: { ORCHID_JOBS_DB: path.join(dir, "state", "jobs.db") } as NodeJS.ProcessEnv };
+  return { root, origin, commit, env: { ORCHID_JOBS_DB: path.join(dir, "state", "jobs.db"), ORCHID_ACCOUNT_DB: path.join(dir, "state", "account.db") } as NodeJS.ProcessEnv };
 }
 
 describe("Claude Code versions", () => {
@@ -86,7 +86,7 @@ describe("orchid update", () => {
     c.commit("src/a.ts", "export const a = 1;\n", "feature");
     const ok = shell();
     const plan = planUpdate(ok.s, c.root);
-    const r = applyUpdate(ok.s, plan);
+    const r = applyUpdate(ok.s, plan, () => []);
     expect(r.ok).toBe(true);
     expect(git(c.root, "rev-parse", "HEAD")).toBe(plan.to);
     expect(ok.calls).toEqual(["npm install --no-audit --no-fund", "node main.js --version"]);
@@ -94,7 +94,7 @@ describe("orchid update", () => {
     const to = c.commit("src/b.ts", "broken\n", "broken");
     const bad = shell({ failInstall: () => git(c.root, "rev-parse", "HEAD") === to });
     const plan2 = planUpdate(bad.s, c.root);
-    const r2 = applyUpdate(bad.s, plan2);
+    const r2 = applyUpdate(bad.s, plan2, () => []);
     expect(r2).toMatchObject({ ok: false, rolledBack: true });
     expect(r2.error).toContain("ETARGET");
     expect(git(c.root, "rev-parse", "HEAD")).toBe(plan.to);
@@ -165,6 +165,8 @@ describe("keeper", () => {
     const from = git(c.root, "rev-parse", "HEAD");
     const to = c.commit("src/a.ts", "x\n", "feature");
     git(c.root, "fetch", "-q", "origin");
+    // Applied: the checkout is on `to`, as an applied record expects (#488).
+    git(c.root, "merge", "-q", "--ff-only", to);
     const { s, calls } = shell();
     writeUpdateState({ status: "applied", from, to, allowMigration: false, pluginOnly: false, requestedAt: "", appliedAt: new Date().toISOString(), projects: [] }, c.env);
     const logs: string[] = [];
@@ -181,6 +183,8 @@ describe("keeper", () => {
     const c = checkout();
     const from = git(c.root, "rev-parse", "HEAD");
     const to = c.commit("src/a.ts", "x\n", "feature");
+    git(c.root, "fetch", "-q", "origin");
+    git(c.root, "merge", "-q", "--ff-only", to);
     writeUpdateState({ status: "applied", from, to, allowMigration: false, pluginOnly: false, requestedAt: new Date().toISOString(), appliedAt: new Date().toISOString(), projects: [] }, c.env);
     const exits = [141, 0];
     const logs: string[] = [];
@@ -197,7 +201,8 @@ describe("keeper", () => {
     });
     expect(runs).toBe(2);
     expect(code).toBe(0);
-    expect(readUpdateState(c.env)?.status).not.toBe("rolled-back");
+    expect(readUpdateState(c.env)?.status).toBe("applied");
+    expect(git(c.root, "rev-parse", "HEAD")).toBe(to);
     expect(logs.join("\n")).toMatch(/output pipe closed; restarting/);
   });
 

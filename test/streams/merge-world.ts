@@ -57,7 +57,7 @@ export class FakeCi implements CiSource {
   private restartJob(job: number) {
     for (const [sha, list] of this.runs) {
       const r = list.find((x) => x.id === job);
-      if (r) this.runs.set(sha, [...list, { name: r.name, status: "queued", conclusion: null, ...(r.run !== undefined ? { run: r.run } : {}) }]);
+      if (r) this.runs.set(sha, [...list, { name: r.name, status: "queued", conclusion: null, ...(r.runId !== undefined ? { runId: r.runId } : {}) }]);
     }
   }
   async rerunRuns(ids: number[]) {

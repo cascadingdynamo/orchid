@@ -16,7 +16,9 @@ import { describe, expect, it } from "vitest";
  *    socket file, which runs on Unix only. On Windows the path is a named pipe, and probing it opens
  *    it as a client, taking one of the daemon's waiting pipe instances: probes in a row made a
  *    listening pipe look gone (#304, Windows CI). Lists of paths that may hold a socket keep it
- *    without probing it (test/authority/sandbox-plan.test.ts checks the sandbox plan's).
+ *    without probing it (test/authority/sandbox-plan.test.ts checks the sandbox plan's). This layer
+ *    knows a probe by "socket" in its argument; test/authority/socket-no-probe.test.ts records
+ *    every file-system call the sandbox plan makes, so a probe of the own socket under any name fails.
  *
  * TypeScript then holds every caller: a plain string is not a SocketPath.
  */

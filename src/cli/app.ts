@@ -84,7 +84,7 @@ import { integrationPressure, pressureLines, waitLabel } from "../streams/pressu
 import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
-import { ciVerdict, type CiSource } from "../github/ci.js";
+import { ciVerdict, latestRuns, type CiSource } from "../github/ci.js";
 import { forgeRunsOn, isForgeRun, markForgeRun, recordedUnder } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
@@ -1447,7 +1447,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("open <name>")
-    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
+    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from the base branch's head on the forge, and opening is refused while the base branch here is past it.")
     .option("--lane <lane>", "fix or feature; with --task, the tasks' own lane (a different one is refused); else feature")
     .option("--display <name>", "name shown in Discord and the board")
     .option("--branch <branch>")
@@ -2057,6 +2057,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   let hookExit = 0;
   /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
   let supervising = false;
+  /** The daemon `orchid supervise` started here: a failure after its start stops it, so its hold lets the process end (#515). */
+  let startedDaemon: import("../daemon.js").Daemon | undefined;
 
   program
     .command("run [kind] [command...]")
@@ -2177,7 +2179,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.created.length) deps.out(`Created: ${report.created.join(", ")}`);
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
-      for (const n of report.notes) deps.out(n);
+      for (const n of [...report.base, ...report.notes]) deps.out(n);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
       // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
       const first = firstRunProblem(root);
@@ -2216,7 +2218,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
     .option("--task <id>", "the task (default: the task you work on); runs in its worktree from the main checkout")
     .option("--stream <id>", "run in this stream's worktree")
-    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--base <ref>", "compare with this ref (default: the base branch)")
     .option("--presets", "list the ready-made pattern rules")
     .option("--json", "print JSON")
     .action((opts: { task?: string; stream?: string; base?: string; presets?: boolean; json?: boolean }) => {
@@ -2264,7 +2266,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       } else if (failedRead) {
         deps.err(`Orchid can't check what this branch adds: ${failedRead.why}. ${failedRead.fix}`);
       } else {
-        if (!result.base) deps.err("No main or master branch to compare with; pass --base <ref>.");
+        if (!result.base) deps.err(`No ${opts.base ?? baseOf(config)} branch to compare with; pass --base <ref>.`);
         if (result.findings.length) {
           deps.out(formatFindings(result.findings));
           const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);
@@ -2419,7 +2421,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const sha = fullCommit([p.paths.root, where.cwd], asked);
       if (!sha) throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id, or a branch as refs/heads/<name> or refs/remotes/<remote>/<name>.`);
       const source = deps.ci ?? requireForge(p.paths.root, config).ci();
-      const checks = await source.checkRuns(sha);
+      const checks = await latestRuns(source, sha);
       const short = sha.slice(0, 10);
       const elsewhere = checks.find((c) => c.sha && c.sha.toLowerCase() !== sha);
       if (elsewhere) throw new Error(`The forge reported checks on ${elsewhere.sha!.slice(0, 10)}, not ${short}; nothing recorded.`);
@@ -2809,6 +2811,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           root: deps.orchidRoot ?? orchidRoot(),
           env: deps.env,
           log: deps.out,
+          // The daemon's projects, whose ledgers a rollback must not move below (#488); best effort, the child reports a bad projects file itself.
+          projects: await (async () => {
+            try {
+              if (!opts.projects) return [projectPaths(deps.cwd, deps.env).root];
+              const { loadProjects } = await import("../daemon.js");
+              return loadProjects(path.resolve(deps.cwd, opts.projects)).map((p) => p.root);
+            } catch {
+              return [];
+            }
+          })(),
           stop: stopping.signal,
         });
         return;
@@ -2875,6 +2887,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         onRestart: opts.child ? () => restart?.() : undefined,
         checkUpdates: true,
       });
+      startedDaemon = daemon;
       let server: import("node:http").Server | undefined;
       let follower: import("../dashboard-host.js").Follower | undefined;
       // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
@@ -2958,6 +2971,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return 1;
   } finally {
     project?.close();
+    // A failure after the daemon started (a dashboard port in use, say) stops it too: its hold
+    // would otherwise keep this process up with nothing running. A clean stop has let it go already.
+    if (startedDaemon?.held()) await startedDaemon.stop().catch((err: unknown) => deps.err(`orchid: stopping after the failure: ${(err as Error).message}`));
   }
 }
 

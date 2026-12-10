@@ -10,10 +10,11 @@ import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { loadConfig } from "./config.js";
+import { loadConfig, projectBase } from "./config.js";
+import { baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, releaseHeldBase } from "./git/base-branch.js";
 import type { ChatClient } from "./discord/chat.js";
 import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
 import { DiscordProjects } from "./discord/projects.js";
@@ -25,6 +26,7 @@ import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LAB
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
+import { holdOpen } from "./daemon/keep-alive.js";
 import { makeProcessGitSafe } from "./git/safe.js";
 import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
@@ -35,7 +37,8 @@ import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { WorkerStart } from "./supervisor/workers.js";
 import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
+import { checkForUpdate, installIdentity, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
+import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
 import { accountFor } from "./streams/account.js";
@@ -183,6 +186,10 @@ export interface Daemon {
   offerUpdates(now?: number): void;
   /** Check every supervised project for owner writes the daemon did not make (also every watchMs). */
   checkOwners(): void;
+  /** True while the daemon holds its process open: from start until stop() (#515). */
+  held(): boolean;
+  /** Settles once stop() has finished: the daemon's lifetime, whatever its projects run. */
+  stopped: Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -250,20 +257,45 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await quietly(() => r.agents?.close());
       if (r.supervisor || failed) await quietly(() => clearSupervisorLock(r.project.paths.dir));
       if (failed) await quietly(() => r.project.ledger.isOpen && r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor"));
+      releaseHeldBase(r.entry.root);
       await quietly(() => r.project.close());
     }
     if (multi) await quietly(() => options.chat?.client.disconnect());
     // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
     if (discordProjects && !options.discordProjects) await quietly(() => discordProjects.close());
   };
+  const skipped = new Set<string>();
   try {
+    // The base branch, resolved once here before anything starts (#497): a config naming a branch the
+    // repository doesn't have stops Orchid with what to change, never a guess or a rename.
+    // The answer is kept (.orchid/base-branch.json) and held for this process and its sessions: nothing
+    // resolves it again until Orchid restarts. In a multi-project daemon a project with a problem is
+    // left out with its message; the others start. Inside the try: a throw here is torn down like any
+    // failed start, every held base let go.
+    for (const entry of options.projects) {
+      if (entry.supervise === false) continue;
+      const base = projectBase(entry.root);
+      const problem = baseBranchProblem(entry.root, base);
+      if (problem && !multi) throw new SetupProblem(problem);
+      if (problem) {
+        log(`[${entry.name}] Not started: ${problem}`);
+        skipped.add(entry.root);
+        continue;
+      }
+      for (const line of [baseMoved(entry.root, base), baseNotice(base)]) if (line) log(`[${entry.name}] ${line}`);
+      mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
+      keepBase(entry.root, base);
+      holdBase(entry.root, base.branch);
+    }
     for (const [i, entry] of options.projects.entries()) {
+      if (skipped.has(entry.root)) continue;
       const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
       starting = { entry, project };
       // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
       const forgotten = forgetAllSessions(project.ledger);
       if (forgotten) log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
       const config = loadConfig(project.paths.root);
+      if (entry.supervise !== false) log(`[${entry.name}] ${describeBase(projectBase(project.paths.root))}`);
       // Agents' orchid commands come here, over a socket only the owner's user can reach; their
       // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have
       // sockets of their own, so every call on this one is the orchestrator session the supervisor
@@ -422,9 +454,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       void Promise.all(running.map((r) => r.bot?.alert(text))).catch(() => undefined);
     };
+    let unverified: string | undefined;
     const checkUpdate = async () => {
-      const state = readUpdateState(env);
-      if (!state || restarting) return;
+      if (restarting) return;
+      // Only a record that still describes this install is acted on or announced; a stale one is
+      // dropped, and only the process that drops it says so (#488).
+      const record = currentUpdateRecord(options.shell ?? realShell, options.orchidRoot ?? orchidRoot(), env, { drop: true });
+      if (record.dropped) alertAll(record.dropped);
+      if (record.unverified !== unverified && record.unverified) log(record.unverified);
+      unverified = record.unverified;
+      const state = record.state;
+      if (!state) return;
       if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart"))) return;
       if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
         writeUpdateState({ ...state, announced: true }, env);
@@ -501,7 +541,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
                 setup: cfg.worktreeSetup,
                 compare: projectForge(root, cfg)?.compareUrl,
                 publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
-                docs: () => blockingDocFindings(checkDocs(root, cfg.docs)).map((f) => ({ file: f.file, message: f.message })),
+                docs: () => blockingDocFindings(checkDocs(root, cfg.docs, { base: baseOf(cfg) })).map((f) => ({ file: f.file, message: f.message })),
                 ...releaseGates(root, cfg, () => {
                   const forge = options.forge?.(root) ?? requireForge(root, cfg);
                   return { pulls: forge.pulls(), ci: forge.ci() };
@@ -636,7 +676,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const plan = planInstallUpdate(shell, root, tag);
         if (plan.upToDate) return;
         writeUpdateState(
-          { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
+          { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
           env,
         );
         trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });
@@ -838,6 +878,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       return [tidy(), releases()];
     }, 3_600_000, { live, onError: onError("daemon sweep") }));
 
+    // The daemon runs until stopped, whatever its projects do: its timers are unref'd, and a
+    // watch-only project runs no supervisor, session or bot that would hold the process (#515).
+    const alive = holdOpen();
+    let stopped!: () => void;
+    const done = new Promise<void>((resolve) => (stopped = resolve));
+
     return {
       projects: running,
       checkUpdate,
@@ -850,12 +896,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       land,
       tidyBranches: tidy,
       checkOwners: () => checks.forEach((c) => c()),
-      stop: () => stopProjects(running),
+      held: () => alive.held,
+      stopped: done,
+      async stop() {
+        try {
+          await stopProjects(running);
+        } finally {
+          // Last, and even when a step above failed: the process may now end once its caller is done.
+          alive.release();
+          stopped();
+        }
+      },
     };
   } catch (err) {
     // A start that failed stops all it started, records why once in each project's ledger, and
     // passes the error on: the caller says it and exits (src/cli/app.ts).
     await stopProjects([...running, ...(starting ? [starting] : [])], err instanceof Error ? err.message : String(err));
+    // Bases held for projects the start never reached are let go too.
+    for (const entry of options.projects) releaseHeldBase(entry.root);
     throw err;
   }
 }

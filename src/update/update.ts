@@ -2,7 +2,7 @@ import { spawnGit } from "../git/daemon-git.js";
 import { failureOf, type Checked, type FailureKind } from "../git/process.js";
 import { IDENTITY_FIX, NO_IDENTITY_SAID } from "../git/unborn.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
@@ -10,6 +10,7 @@ import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { programPath } from "../fs/program.js";
+import { countMigrations, SCHEMA_SOURCE, schemaRefusal, type LedgerAt } from "./schema-guard.js";
 
 /**
  * Safe live updates (design doc, "Live updates"). `orchid update` moves the Orchid checkout to
@@ -134,6 +135,22 @@ export interface UpdateState {
   announced?: boolean;
   /** How Orchid is installed: a git checkout (default) or a global npm install, which moves by reinstalling. */
   kind?: InstallKind;
+  /**
+   * The install this record moves (installIdentity): several Orchid checkouts can share one state
+   * folder, and only this one may act on it (#488). Records written before it have none.
+   */
+  root?: string;
+}
+
+/** An install's identity for update records: its real path, case-folded where the file system ignores case. */
+export function installIdentity(root: string): string {
+  let real: string;
+  try {
+    real = realpathSync.native(root);
+  } catch {
+    real = path.resolve(root);
+  }
+  return process.platform === "win32" || process.platform === "darwin" ? real.toLowerCase() : real;
 }
 
 export type InstallKind = "checkout" | "npm";
@@ -246,8 +263,11 @@ function installAndSmoke(shell: Shell, root: string, expectSha: string, log: str
   if (!out.includes(expectSha.slice(0, 7))) throw new Error(`smoke test: the new build reports "${out}", not ${expectSha.slice(0, 7)}`);
 }
 
-/** Fast-forward to the plan's target, install and smoke test; on failure go back to where it was. */
-export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from" | "to" | "pluginOnly" | "kind">): ApplyResult {
+/**
+ * Fast-forward to the plan's target, install and smoke test; on failure go back to where it was,
+ * unless that would move below a ledger (`ledgers`, read only if it goes back: see rollback).
+ */
+export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from" | "to" | "pluginOnly" | "kind">, ledgers: () => LedgerAt[]): ApplyResult {
   if (plan.kind === "npm") return applyNpmUpdate(shell, plan.root, plan.from, plan.to);
   const log: string[] = [];
   try {
@@ -258,9 +278,9 @@ export function applyUpdate(shell: Shell, plan: Pick<UpdatePlan, "root" | "from"
   } catch (err) {
     const error = (err as Error).message;
     log.push(`failed: ${error}`);
-    const back = rollback(shell, plan.root, plan.from, plan.pluginOnly);
+    const back = rollback(shell, plan.root, plan.from, { skipBuild: plan.pluginOnly, ledgers });
     log.push(...back.log);
-    return { ok: false, error, rolledBack: back.ok, log };
+    return { ok: false, error: back.refused ? `${error}\n${back.refused}` : error, rolledBack: back.ok, log };
   }
 }
 
@@ -290,12 +310,41 @@ function applyNpmUpdate(shell: Shell, root: string, from: string, to: string): A
   }
 }
 
-/** Put the checkout back on `sha`, reinstall and smoke test it. */
-export function rollback(shell: Shell, root: string, sha: string, skipBuild = false): ApplyResult {
+/**
+ * The ledger schema the code at `sha` reads (its SCHEMA_VERSION), from its source and without
+ * running it: the length of the MIGRATIONS list in its src/ledger/schema.ts (#488).
+ */
+export function schemaVersionAt(shell: Shell, root: string, sha: string): { version: number } | { why: string } {
+  const r = shellGit(shell, ["show", `${sha}:${SCHEMA_SOURCE}`], root, { what: "git show" });
+  if (!r.ok) return { why: r.why };
+  const version = countMigrations(r.out);
+  return version === undefined ? { why: `${SCHEMA_SOURCE} at ${sha.slice(0, 7)} has no MIGRATIONS list Orchid can read` } : { version };
+}
+
+/**
+ * Why moving the checkout back to `sha` must not happen, or undefined when it may: a known ledger
+ * (`ledgers`, as the rollback would leave them) is at a schema `sha`'s code cannot open (#488).
+ */
+export function rollbackRefusal(shell: Shell, root: string, sha: string, ledgers: LedgerAt[]): string | undefined {
+  // Nothing to protect: no need to read the target's schema at all.
+  if (!ledgers.some((l) => l.unreadable || (l.version ?? 0) > 0)) return undefined;
+  const at = schemaVersionAt(shell, root, sha);
+  const head = shellGit(shell, ["rev-parse", "HEAD"], root);
+  return schemaRefusal({ root, sha, target: "version" in at ? at.version : undefined, why: "why" in at ? at.why : undefined, ledgers, stays: head.ok ? head.out.trim() : undefined });
+}
+
+/**
+ * Put the checkout back on `sha`, reinstall and smoke test it. The one way Orchid moves its install
+ * backwards, so it is where a move below a ledger is refused (`refused`): `ledgers` lists every known
+ * ledger as the rollback would leave it (src/update/schema-guard.ts), read only now.
+ */
+export function rollback(shell: Shell, root: string, sha: string, o: { skipBuild?: boolean; ledgers: () => LedgerAt[] }): ApplyResult & { refused?: string } {
+  const refused = rollbackRefusal(shell, root, sha, o.ledgers());
+  if (refused) return { ok: false, error: refused, refused, log: [`rollback refused: ${refused}`] };
   const log = [`rollback: git reset --keep ${sha.slice(0, 7)}`];
   try {
     must(shell, "git", ["reset", "--keep", sha], root, "git reset --keep");
-    if (!skipBuild) installAndSmoke(shell, root, sha, log);
+    if (!o.skipBuild) installAndSmoke(shell, root, sha, log);
     return { ok: true, log };
   } catch (err) {
     log.push(`rollback failed: ${(err as Error).message}`);

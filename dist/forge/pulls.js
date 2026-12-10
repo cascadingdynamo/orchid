@@ -1,3 +1,4 @@
+import { latestPerCheck, WAITING } from "../github/ci.js";
 import { ghComments } from "../github/issues.js";
 import { execRunner } from "./cli.js";
 /**
@@ -222,120 +223,37 @@ export function protectedRejection(text) {
     return /protected branch|GH006|GH013|repository rule|must be made through a pull request|pre-receive hook declined|not allowed to push/i.test(text);
 }
 const PASSING = new Set(["success", "neutral", "skipped"]);
-/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
-const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
-/**
- * The newest attempt of one check within one run: the highest job id, since a rerun is a new job.
- * Where the forge gives no ids every attempt is kept, as before.
- */
-const latest = (list) => (list.every((r) => r.id !== undefined) ? [list.reduce((a, b) => (b.id > a.id ? b : a))] : list);
-/** A check's runs in its newest workflow run (the highest run id), or all of them where no run id is known. */
-function newestRun(list) {
-    const ids = list.map((r) => r.run).filter((n) => n !== undefined);
-    if (!ids.length)
-        return { runs: list };
-    const run = Math.max(...ids);
-    return { run, runs: list.filter((r) => r.run === run) };
-}
-/** A part of a joined check (#525): `<check> · part i of n`. */
-const partOf = (name, check) => {
-    const prefix = `${check} · part `;
-    if (!name.startsWith(prefix))
-        return undefined;
-    const m = /^(\d+) of (\d+)$/.exec(name.slice(prefix.length));
-    return m ? { i: Number(m[1]), n: Number(m[2]) } : { i: 0, n: 0 };
-};
-/**
- * The jobs of joined check `name`'s parts no runner took (#527), when that is all that kept it
- * from passing: a job that joins the parts of a split platform fails when any part did not pass,
- * so its own failure says nothing about why. The newest workflow run of the check decides, and
- * only the parts of that run count (matched by the forge's run id, never by name alone): a
- * superseded run on the same commit never explains away or rescues anything. The parts must be
- * all there, as many as their names say; each part's newest attempt must have finished and
- * either passed or never started (CheckRun.started === false). One part that really failed, or
- * started and was cancelled, or a part missing, makes the check failed. Undefined then.
- */
-function partsNoRunner(name, mine, runs, passing) {
-    const { run } = newestRun(mine);
-    if (run === undefined)
-        return undefined;
-    const parts = new Map();
-    let count;
-    const seen = new Set();
-    for (const r of runs) {
-        const p = partOf(r.name, name);
-        if (!p || r.run !== run)
-            continue;
-        // A part name that does not parse, or parts that disagree on how many there are: not a split Orchid can read.
-        if (!p.n || p.i < 1 || p.i > p.n || (count !== undefined && count !== p.n))
-            return undefined;
-        count = p.n;
-        seen.add(p.i);
-        parts.set(r.name, [...(parts.get(r.name) ?? []), r]);
-    }
-    if (count === undefined || seen.size !== count)
-        return undefined;
-    const stuck = [];
-    for (const list of parts.values()) {
-        const now = latest(list);
-        if (now.some((r) => r.status !== "completed"))
-            return undefined;
-        if (now.some(passing))
-            continue;
-        if (!now.every(neverRan))
-            return undefined;
-        stuck.push(...now);
-    }
-    return stuck.length ? stuck : undefined;
-}
 /** A run cancelled before any of its steps started, as the forge's step data says (never a guess). */
 export const neverRan = (r) => r.status === "completed" && r.conclusion === "cancelled" && r.started === false;
 /**
- * Whether a commit's checks allow it into main. With a required list, each named check must
- * have passed and others are ignored; without one, every check that ran must pass, and at least
- * one must have run. Where the forge gives run and job ids, a check is its newest run's newest
- * job (a rerun that passed counts, and so does one that failed); without them, any run of it
- * that passed counts. A required check that only skipped has not
- * passed (#339): CI that holds costly checks for a landing candidate must leave them out, never
- * skip them, and a skip is never evidence that the check ran on the commit that lands.
+ * Whether a commit's checks allow it into main. Only the latest result of each check name counts
+ * (#446, latestPerCheck): a rerun that passed after a failure passes, and a rerun that failed after
+ * a pass fails. With a required list, each named check must have passed and others are ignored;
+ * without one, every check that ran must pass, and at least one must have run. A required check
+ * whose latest result is a skip has not passed (#339): CI that holds costly checks for a landing
+ * candidate must leave them out, never skip them, and a skip is never evidence that the check ran
+ * on the commit that lands.
  */
 export function checksState(runs, required) {
-    const byName = new Map();
-    for (const r of runs)
-        byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+    const byName = new Map(latestPerCheck(runs).map((r) => [r.name, r]));
     const names = required?.length ? required : [...byName.keys()];
-    const s = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [], noRunnerJobs: [] };
-    const passing = (r) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
+    const s = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
     for (const name of names) {
-        // Latest wins where the forge says which run and job is newest: the newest run's newest job
-        // decides, as GitHub's merge box does, so an older pass never hides a newer failure (review of
-        // #530). Without ids (GitLab, Gitea) every run is kept and any one that passed counts.
-        const all = byName.get(name);
-        const mine = all?.length ? latest(newestRun(all).runs) : all;
-        if (!mine?.length)
+        const r = byName.get(name);
+        if (!r)
             s.missing.push(name);
-        else if (mine.some((r) => r.status !== "completed"))
-            (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
-        else if (mine.some(passing))
-            s.passed.push(name);
-        else if (required?.length && mine.every((r) => r.conclusion === "skipped"))
+        else if (r.status !== "completed")
+            (WAITING.has(r.status) ? s.queued : s.pending).push(name);
+        else if (r.conclusion === "skipped" && required?.length)
             s.skipped.push(name);
-        // A run that started and was then cancelled or timed out is a real result: only runs that
-        // never started a step are capacity. One run that started makes the check failed.
-        else if (mine.every(neverRan)) {
+        else if (PASSING.has(r.conclusion ?? ""))
+            s.passed.push(name);
+        // A run that started and was then cancelled or timed out is a real result: only a latest run
+        // that never started a step is capacity (#260).
+        else if (neverRan(r))
             s.noRunner.push(name);
-            s.noRunnerJobs.push(...mine);
-        }
-        else {
-            // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
-            const parts = partsNoRunner(name, mine, runs, passing);
-            if (parts) {
-                s.noRunner.push(name);
-                s.noRunnerJobs.push(...parts);
-            }
-            else
-                s.failed.push(name);
-        }
+        else
+            s.failed.push(name);
     }
     s.green = names.length > 0 && s.passed.length === names.length;
     return s;

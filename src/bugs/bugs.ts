@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import { baseOf } from "../streams/landed.js";
 import { changes, mergeBase } from "../git/gate-read.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
@@ -266,8 +267,8 @@ function rootCauseTask(ledger: Ledger, bug: Bug, seenIn: string[], why: string):
  * there is no main line, and a `problem` when git found the branch point but could not list the
  * files (#293), which a gate reading them fails closed on.
  */
-export function branchFiles(cwd: string, base = "main"): { files?: string[]; problem?: string } {
-  const from = mergeBase(cwd, baseRefs(base === "main" ? undefined : base));
+export function branchFiles(cwd: string, base: string): { files?: string[]; problem?: string } {
+  const from = mergeBase(cwd, baseRefs(base));
   // A base git can't read is not "no main line": the gate reading this fails closed on it (#322).
   if (!from.ok) return { problem: from.why };
   if (!from.out) return {};
@@ -284,7 +285,7 @@ export const findingTestTag = (task: string) => `finding-test:${task}`;
  * the reproduced case stays in the suite, preferably as a guard or table row for its whole class.
  */
 function findingTestCheck(config: OrchidConfig, task: Task, head: string | null, cwd: string): string | undefined {
-  const { files: changed, problem } = branchFiles(cwd);
+  const { files: changed, problem } = branchFiles(cwd, baseOf(config));
   const need = `${task.id} fixes a finding of the pre-merge review${head ? ` of ${head.slice(0, 10)}` : ""}, so it needs a test that fails there and names ${task.id} (in its name or a comment)`;
   if (problem) return `${need}, but Orchid can't tell whether one changed: ${problem}.`;
   if (!changed) return undefined;
@@ -300,7 +301,7 @@ export function regressionTestCheck(ledger: Ledger, config: OrchidConfig, task: 
   if (finding?.when === "before-merge") return findingTestCheck(config, task, finding.head, cwd);
   const bug = bugForTask(ledger, task.id);
   if (!bug) return undefined;
-  const { files: changed, problem } = branchFiles(cwd);
+  const { files: changed, problem } = branchFiles(cwd, baseOf(config));
   if (problem) return `${task.id} fixes bug #${bug.id} (${bug.title.slice(0, 80)}) and needs a regression test, but Orchid can't tell whether one changed: ${problem}.`;
   if (!changed) return undefined; // No main line to compare with; the evidence rule still applies.
   const pattern = new RegExp(config.bugs.testPattern);

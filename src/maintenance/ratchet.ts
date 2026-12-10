@@ -1,3 +1,4 @@
+import { baseOf } from "../streams/landed.js";
 import { baseRefs } from "../git/refs.js";
 import type { GateName } from "../ledger/gate-names.js";
 import { blobAt, changes, commitAt, firstParentOnly, mergeBase, topLevel, WORKTREE, type Checked } from "../git/gate-read.js";
@@ -77,8 +78,8 @@ const must = <T>(r: Checked<T>, what: string): T => {
   return r.out;
 };
 
-/** Where the branch at `cwd` left `base` (main or master by default). */
-export function branchPoint(cwd: string, base?: string): Checked<string | undefined> {
+/** Where the branch at `cwd` left `base`, the base branch (baseOf). */
+export function branchPoint(cwd: string, base: string): Checked<string | undefined> {
   return mergeBase(cwd, baseRefs(base));
 }
 
@@ -88,7 +89,7 @@ export function branchPoint(cwd: string, base?: string): Checked<string | undefi
  * which Orchid does to every open stream after each merge. Undefined on main itself or before
  * the branch has a commit of its own; not ok when git can't say.
  */
-export function branchStart(cwd: string, base?: string): Checked<string | undefined> {
+export function branchStart(cwd: string, base: string): Checked<string | undefined> {
   for (const b of baseRefs(base)) {
     const at = commitAt(cwd, b);
     if (!at.ok) return at;
@@ -101,10 +102,10 @@ export function branchStart(cwd: string, base?: string): Checked<string | undefi
 }
 
 /**
- * Files and areas a branch changed since it left `base` (main or master by default), against the
+ * Files and areas a branch changed since it left `base`, the base branch (baseOf), against the
  * checkout as it is. Throws HealthReadError, one plain line, when git can't say (#307).
  */
-export function touchedScopes(cwd: string, areas: Record<string, string[]>, base?: string): Touched | undefined {
+export function touchedScopes(cwd: string, areas: Record<string, string[]>, base: string): Touched | undefined {
   const point = must(branchPoint(cwd, base), "tell where this branch left the base");
   if (!point) return undefined;
   const what = "tell which files this branch changes";
@@ -306,7 +307,7 @@ export interface HealthCheckResult {
  * is merged into it. On main itself, or before the branch has commits of its own, that is the
  * checkout's file. Exceptions the branch recorded in its own file still count.
  */
-export function branchBaseline(cwd: string, file: string, base?: string): Baseline | undefined {
+export function branchBaseline(cwd: string, file: string, base: string): Baseline | undefined {
   const own = readBaseline(file);
   const point = must(branchStart(cwd, base), "tell where this branch started");
   if (!point) return own;
@@ -330,7 +331,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   const { ledger, config } = input;
   const areas = projectAreas(ledger);
   const file = path.join(input.cwd, config.health.baseline);
-  let baseline = branchBaseline(input.cwd, file, input.base);
+  let baseline = branchBaseline(input.cwd, file, input.base ?? baseOf(config));
   let createdBaseline = false;
   if (!baseline) {
     // First run: today's main sets the bars for what is already over budget, so nothing is flagged retroactively.
@@ -339,7 +340,7 @@ export function runHealthCheck(input: HealthCheckInput): HealthCheckResult {
   }
   baseline = { ...baseline, notes: [...baseline.notes, ...grantedNotes(ledger).filter((n) => !baseline!.notes.some((x) => x.metric === n.metric && x.scope === n.scope && x.value === n.value))] };
   const measured = measure({ cwd: input.cwd, config: config.health, areas, run: input.run }, { duplicateMinLines: config.checks.duplicateMinLines });
-  const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base);
+  const touched = input.all ? undefined : touchedScopes(input.cwd, areas, input.base ?? baseOf(config));
   const planText = input.task?.plan_path && existsSync(input.task.plan_path) ? readText(input.task.plan_path) : "";
   const planned = planText && plannedApproved(ledger, input.task!) ? plannedRegressions(planText) : [];
   const judgement = judge(measured, baseline, config.health, { touched, planned });

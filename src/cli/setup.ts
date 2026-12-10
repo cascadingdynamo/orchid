@@ -68,32 +68,36 @@ function gitRoot(cwd: string): string | undefined {
 
 /**
  * Make `dir` a git repository with a first commit of what is already there (respecting any
- * .gitignore). The branch is main. git's own identity settings are used, never changed: without a
- * name and email to commit with (checked first, #489) the commit is left for the user; setup's
- * project step then says what to set and run (firstRunProblem).
+ * .gitignore). The branch is the one git names (init.defaultBranch). git's own identity settings
+ * are used, never changed: without a name and email to commit with (checked first, #489) the
+ * commit is left for the user; setup's project step then says what to set and run (firstRunProblem).
  */
 export function initRepository(shell: Shell, dir: string): { message: string; error?: string } {
   const git = (...args: string[]) => shellGit(shell, args, dir);
   const version = git("--version");
   if (!version.ok) return { message: "", error: version.kind === "missing" || version.kind === "error" ? `git is not installed. ${GIT_INSTALL}` : `${version.why}. ${version.fix}` };
-  const init = git("init", "-q", "-b", "main");
+  // git names the branch (init.defaultBranch, else its own default); Orchid lands work on whichever it is (#497).
+  const init = git("init", "-q");
   if (!init.ok) return { message: "", error: init.why };
+  const head = git("symbolic-ref", "--short", "HEAD");
+  if (!head.ok) return { message: "", error: head.why };
+  const branch = head.out.trim();
   const added = git("add", "-A");
-  if (!added.ok) return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
+  if (!added.ok) return { message: "", error: `Made ${dir} a git repository (branch ${branch}), but ${added.why}` };
   // Checked before the commit (#489): without a name and email git can't commit, and says so in its own words.
   const noIdentity = ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].some((who) => {
     const r = git("var", who);
     return !r.ok && r.kind === "no-identity";
   });
   // What to set and run next is said once, by setup's project step (firstRunProblem), not here too.
-  const later = `Made ${dir} a git repository (branch main), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
+  const later = `Made ${dir} a git repository (branch ${branch}), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
   if (noIdentity) return { message: later };
   const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
   if (!commit.ok) {
     if (commit.kind === "no-identity") return { message: later };
-    return { message: `Made ${dir} a git repository (branch main), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
+    return { message: `Made ${dir} a git repository (branch ${branch}), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
   }
-  return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
+  return { message: `Made ${dir} a git repository (branch ${branch}) with a first commit of what was here.` };
 }
 
 export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: Ask }, setExit: (code: number) => void): void {
