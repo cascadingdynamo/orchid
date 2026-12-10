@@ -50,6 +50,11 @@ code 5), and never after it.
   lease wait ends near `waitMs` (30 s by default), past it by at most about one ledger busy timeout
   (5 s), instead of after up to ten of them: the lease's `waitMs` is its caller's limit for the
   whole wait, and the ledger wait inside one try must not outlast it.
+- The lease had the same starvation one level up (#549): a holder that released and claimed again
+  at once always beat waiters that read the row every 50 ms, so the third of three busy processes
+  waited out its whole `waitMs` on a slow Windows runner. Waiters now take turns in a line of
+  `lease-wait:<name>:<token>` rows, first come first served, with crashed waiters' places skipped
+  by the same holderGone check as a crashed holder.
 - `get` and `all` only read: in WAL a reader never waits for a writer, so they do not wait for the
   write lock or pay for the extra pragma. They refuse, before running, any SQL that is not a read:
   SELECT, VALUES, EXPLAIN, WITH whose main statement is a SELECT or VALUES, or a PRAGMA from a list

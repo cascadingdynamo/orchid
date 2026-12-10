@@ -228,6 +228,58 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
     },
     budget(60_000, "five child processes start tsx and take the lease 25 times each, with takeovers"),
   );
+  it("lets waiters take turns in line: a free lease goes to the first live waiter, and a crashed waiter's place is skipped (#549)", () => {
+    const ledger = fresh();
+    const place = (pid: number, ticket: number, token: string) => ledger.setSetting(`lease-wait:backup:${token}`, JSON.stringify({ pid, host: os.hostname(), start: "", token, ticket }));
+    // The lease is free, but a live waiter is first in line: this claim waits its turn.
+    place(process.ppid, 1, "aa01");
+    let ran = false;
+    expect(() => withLease(ledger, "backup", () => (ran = true), { waitMs: 200, startOf: () => undefined })).toThrow(/waited 200 ms for the backup lease/);
+    expect(ran).toBe(false);
+    // Giving up leaves no place of its own behind.
+    expect(ledger.settingsWithPrefix("lease-wait:backup:").map((r) => r.key)).toEqual(["lease-wait:backup:aa01"]);
+    // A crashed waiter first in line does not hold up the line: it is skipped, and removed by the claim.
+    ledger.setSetting("lease-wait:backup:aa01", undefined);
+    place(NO_SUCH_PID, 1, "bb02");
+    expect(withLease(ledger, "backup", () => 7, { waitMs: 200 })).toBe(7);
+    expect(ledger.settingsWithPrefix("lease-wait:")).toEqual([]);
+    expect(ledger.getSetting(KEY)).toBeUndefined();
+  });
+
+  it(
+    "gives a waiter its turn though the holder releases and claims again at once, many times over (#549)",
+    async () => {
+      const dir = tempDir();
+      const file = path.join(dir, "orchid.db");
+      testLedger(file).close();
+      // A child takes the lease 40 times back to back, 150 ms each (6 s in all), with no pause between.
+      const script = path.join(tempDir(), "barge.ts");
+      writeFileSync(
+        script,
+        `import { Ledger } from ${JSON.stringify(LEDGER_MODULE)};\nimport { withLease } from ${JSON.stringify(LEASE_MODULE)};\n` +
+          `const ledger = new Ledger(process.argv[2]!);\nfor (let i = 0; i < 40; i++) withLease(ledger, "backup", () => { if (i === 0) console.log("held"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150); }, { waitMs: 60_000 });\nledger.close();\n`,
+      );
+      const child = spawn(process.execPath, [TSX, script, file], { stdio: ["ignore", "pipe", "pipe"] });
+      let stderr = "";
+      child.stderr!.on("data", (d) => (stderr += String(d)));
+      const exited = new Promise<number>((resolve) => child.on("exit", (code) => resolve(code ?? -1)));
+      await new Promise<void>((resolve) => child.stdout!.once("data", () => resolve()));
+      const ledger = testLedger(file);
+      try {
+        // Without a line, each release is taken back by the child before this waiter reads the row
+        // again, and the wait runs out while the child still has rounds to go.
+        let inside = 0;
+        withLease(ledger, "backup", () => (inside = performance.now()), { waitMs: 3_000 });
+        expect(inside).toBeGreaterThan(0);
+        expect(ledger.getSetting(KEY)).toBeUndefined();
+      } finally {
+        ledger.close();
+      }
+      expect({ code: await exited, stderr }).toEqual({ code: 0, stderr: "" });
+    },
+    budget(30_000, "a child process starts tsx and takes the lease 40 times, 150 ms each"),
+  );
+
   it("ends its wait at waitMs even while another writer keeps the ledger's write lock busy (#438)", () => {
     const file = path.join(tempDir(), "orchid.db");
     const ledger = testLedger(file);

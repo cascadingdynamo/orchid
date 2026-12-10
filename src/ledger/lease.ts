@@ -23,6 +23,17 @@ import { inWriteTransaction, waitingUntil } from "./open.js";
  *   until it claims again (its next claim replaces the row, and releases it) or ends.
  * - **Not reentrant:** a claim of a lease this process already holds would wait on itself; it is
  *   refused at once.
+ * - **Waiters take turns, first come first served** (#549). A waiter that finds the lease taken
+ *   writes its place in line: a row `lease-wait:<name>:<token>` naming it, with a number one past
+ *   the line's last. The lease is claimed only by the waiter first in line among those not
+ *   provably gone (holderGone, as for a holder); a claim by a process not in line waits while
+ *   anyone is in line. Without the line the lease barged: a holder that releases and claims again
+ *   at once (a run of snapshot passes) always beat waiters that read the row a few times a second,
+ *   so one waiter could sit out its whole `waitMs` behind two busy processes (#549: a Windows
+ *   runner, each turn a few hundred ms, the third process waited past 20 s). In line, a waiter
+ *   waits for at most the turns of those ahead of it. Its place is removed when it claims, and in
+ *   a `finally` when it gives up; a place a crashed waiter left is skipped and removed (gone), and
+ *   one this process failed to remove is free to it, like a row of a failed release.
  * - **Waiting** reads the row a few times a second, each read its own short read transaction, up
  *   to `waitMs`, timed on the monotonic clock (a wall-clock step neither ends the wait early nor
  *   makes it endless); past that it throws an error with `code` LEASE_WAIT, and the caller fails
@@ -63,6 +74,50 @@ function free(text: string | undefined, startOf: LeaseOptions["startOf"]): boole
   return holderGone(h, startOf);
 }
 
+/** The tokens of this process's places in line now: a place naming this process with any other token is one it failed to remove. */
+const waiting = new Set<string>();
+
+const waitPrefix = (name: string) => `lease-wait:${name}:`;
+
+interface Place {
+  key: string;
+  holder: Holder | undefined;
+  ticket: number;
+}
+
+/** The line for lease `name`, in order. A place that does not parse is never ahead of anyone (only a damaged ledger holds one). */
+function line(ledger: Ledger, name: string): Place[] {
+  return ledger
+    .settingsWithPrefix(waitPrefix(name))
+    .map(({ key, value }) => {
+      let ticket = Number.POSITIVE_INFINITY;
+      try {
+        const t = (JSON.parse(value) as { ticket?: unknown }).ticket;
+        if (typeof t === "number" && Number.isFinite(t)) ticket = t;
+      } catch {
+        /* not a place: never ahead */
+      }
+      return { key, holder: parseHolder(value), ticket };
+    })
+    .sort((a, b) => a.ticket - b.ticket || (a.key < b.key ? -1 : 1));
+}
+
+/** Whether `p` keeps its place: it names a waiter that is not provably gone, and not a place this process left behind. */
+function inLine(p: Place, startOf: LeaseOptions["startOf"]): boolean {
+  if (!p.holder || p.ticket === Number.POSITIVE_INFINITY) return false;
+  if (isOwnProcess(p.holder)) return waiting.has(p.holder.token);
+  return !holderGone(p.holder, startOf);
+}
+
+/** Whether a claim by `token` waits for someone ahead of it in line: anyone in line, when `token` has no place. */
+function behind(places: Place[], token: string, startOf: LeaseOptions["startOf"]): boolean {
+  for (const p of places) {
+    if (p.holder?.token === token && isOwnProcess(p.holder)) return false;
+    if (inLine(p, startOf)) return true;
+  }
+  return false;
+}
+
 /** Whether the row names a lease this process holds now. */
 function heldHere(text: string | undefined): boolean {
   const h = parseHolder(text);
@@ -82,28 +137,62 @@ export function withLease<T>(ledger: Ledger, name: string, fn: () => T, options:
   const waitMs = options.waitMs ?? 30_000;
   const deadline = performance.now() + waitMs;
   let last: string | undefined;
-  for (;;) {
+  // This claim's place in line, once it has one (its key names this claim's token).
+  const place = `${waitPrefix(name)}${self.token}`;
+  let queued = false;
+  const leaveLine = () => {
+    if (!queued) return;
     try {
-      // A ledger write waits while other writers keep committing (src/db/sqlite.ts waitForLock), but
-      // never past this wait's own deadline: then "database is locked" comes back here, and the
-      // deadline check below reports the lease wait.
-      const done = waitingUntil(deadline, () => {
-        last = ledger.getSetting(key);
-        if (heldHere(last)) return true;
-        if (!free(last, options.startOf)) return false;
-        return ledger.transaction(() => {
-          const now = ledger.getSetting(key);
-          if (!free(now, options.startOf)) return false;
-          ledger.setSetting(key, text);
-          return true;
-        });
-      });
-      if (done) break;
-    } catch (err) {
-      if (!busy(err)) throw unavailable(err);
+      ledger.db.prepare("DELETE FROM kv WHERE key = ?").run(place);
+    } catch {
+      /* a place left behind names this live process; it is free to this process, and gone with it */
     }
-    if (performance.now() >= deadline) throw Object.assign(new Error(`Orchid waited ${waitMs} ms for the ${name} lease, held by another Orchid process (${last ?? "unreadable"}).`), { code: LEASE_WAIT });
-    sleep(POLL_MS);
+    waiting.delete(self.token);
+    queued = false;
+  };
+  try {
+    for (;;) {
+      try {
+        // A ledger write waits while other writers keep committing (src/db/sqlite.ts waitForLock), but
+        // never past this wait's own deadline: then "database is locked" comes back here, and the
+        // deadline check below reports the lease wait.
+        const done = waitingUntil(deadline, () => {
+          last = ledger.getSetting(key);
+          if (heldHere(last)) return true;
+          const mayClaim = (row: string | undefined) => free(row, options.startOf) && !behind(line(ledger, name), self.token, options.startOf);
+          if (mayClaim(last)) {
+            const claimed = ledger.transaction(() => {
+              if (!mayClaim(ledger.getSetting(key))) return false;
+              ledger.setSetting(key, text);
+              // Places of waiters that are gone, and this claim's own, leave the line with the claim.
+              for (const p of line(ledger, name)) if (p.key === place || !inLine(p, options.startOf)) ledger.setSetting(p.key, undefined);
+              return true;
+            });
+            if (claimed) {
+              waiting.delete(self.token);
+              queued = false;
+              return true;
+            }
+          }
+          if (!queued) {
+            ledger.transaction(() => {
+              const ticket = line(ledger, name).reduce((max, p) => (p.ticket === Number.POSITIVE_INFINITY ? max : Math.max(max, p.ticket)), 0) + 1;
+              ledger.setSetting(place, JSON.stringify({ ...self, ticket }));
+            });
+            waiting.add(self.token);
+            queued = true;
+          }
+          return false;
+        });
+        if (done) break;
+      } catch (err) {
+        if (!busy(err)) throw unavailable(err);
+      }
+      if (performance.now() >= deadline) throw Object.assign(new Error(`Orchid waited ${waitMs} ms for the ${name} lease, held by another Orchid process (${last ?? "unreadable"}).`), { code: LEASE_WAIT });
+      sleep(POLL_MS);
+    }
+  } finally {
+    leaveLine();
   }
   if (heldHere(last)) throw new Error(`Orchid already holds the ${name} lease in this process; a claim inside its own work would wait on itself.`);
   held.add(self.token);
