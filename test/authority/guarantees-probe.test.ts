@@ -207,7 +207,8 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
     vi.unstubAllEnvs();
   });
 
-  it("holds every kernel row's guarantee for a worker, and shows each known gap", async (ctx) => {
+  // Native Windows has no OS sandbox (realSandboxMissing names it on its first line), so there is no real run to probe.
+  it.skipIf(process.platform === "win32")("holds every kernel row's guarantee for a worker, and shows each known gap", async (ctx) => {
     const missing = realSandboxMissing();
     if (missing) return noRealRun(ctx, missing);
     const mode = currentMode();
