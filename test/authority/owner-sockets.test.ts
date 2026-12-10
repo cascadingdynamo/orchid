@@ -31,7 +31,7 @@ describeUnix("ownerSocketDenies (#536)", () => {
     await new Promise<void>((resolve) => s.listen(p, resolve));
     return p;
   };
-  const uid = process.getuid!();
+  const uid = process.getuid?.() ?? 0; // describe.skip still runs this body on Windows, which has no getuid
 
   it("hides a folder holding the owner's socket at any depth, and a bare socket by itself", async () => {
     const tmp = tempDir();
