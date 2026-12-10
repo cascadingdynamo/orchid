@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   actorRuns,
   enterIdle,
@@ -220,9 +220,30 @@ describe("the owner's Resume outside working hours lasts until the next window s
     enterIdle(l, "owner", at(mon(19)));
     const sup = { state: "running", resume: async () => {} };
     // ownerResume (Discord, the dashboard) passes the config through; outside hours it records the override.
-    expect(await ownerResume(l, sup, "owner (Discord)", { ...WEEKDAYS })).toBe("left-idle");
-    expect(l.getSetting(HOURS_OVERRIDE_KEY)).toBeDefined();
+    expect(await ownerResume(l, sup, "owner (Discord)", { ...WEEKDAYS }, at(mon(20)))).toBe("left-idle");
+    expect(l.getSetting(HOURS_OVERRIDE_KEY)).toBe(new Date(mon(9, 1)).toISOString());
   });
+
+  // #516: the Resume path judges the time it is given, never the wall clock. Run with the system
+  // clock inside working hours and outside them: the outcome must be the same both ways.
+  for (const wall of [{ name: "inside", ms: mon(10, 3) }, { name: "outside", ms: mon(3, 5) }]) {
+    it(`a Resume's outcome is the same with the wall clock ${wall.name} working hours`, async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(wall.ms);
+      try {
+        const out = ledger();
+        enterIdle(out, "owner", at(mon(19)));
+        expect(await ownerResume(out, { state: "running", resume: async () => {} }, "owner", WEEKDAYS, at(mon(20)))).toBe("left-idle");
+        expect(out.getSetting(HOURS_OVERRIDE_KEY)).toBe(new Date(mon(9, 1)).toISOString());
+        const inside = ledger();
+        enterIdle(inside, "owner", at(mon(10)));
+        expect(ownerLeaveIdle(inside, "owner", WEEKDAYS, at(mon(11)))).toBe(true);
+        expect(inside.getSetting(HOURS_OVERRIDE_KEY)).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
 
   it("inside working hours a Resume records nothing", () => {
     const l = ledger();
