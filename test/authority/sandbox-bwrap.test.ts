@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_AGENT_SANDBOX, sandboxPlan, sessionCacheDir, worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
 import { onPath } from "../../src/authority/sandbox.js";
+import { agentSocketPath, prepareSocketFolder, thisHost, workerSocketPath } from "../../src/daemon/socket-path.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -28,7 +29,9 @@ const depth = (p: string) => p.split(path.sep).filter(Boolean).length;
  * bubblewrap arguments for a plan's filesystem rules, as sandbox-runtime builds them: the machine
  * read-only; then, shallowest path first so a deeper rule wins, denied reads hidden (an empty
  * folder, or /dev/null for a file), allowed reads shown read-only, allowed writes bound writable and
- * denied writes read-only. A path that does not exist is skipped, and every path is bound where it
+ * denied writes read-only, except one a denied read hides with no allowed read or write between them
+ * (sandbox-runtime skips that bind: it would show the hidden folder again). A path that does not
+ * exist is skipped, and every path is bound where it
  * really leads: bubblewrap makes its mount points inside the new root, where an absolute link such
  * as Ubuntu's /var/run -> /run points outside it ("Can't mkdir /var/run/dbus").
  */
@@ -45,9 +48,15 @@ function bwrapArgs(fs: SandboxSettings["filesystem"]): string[] {
     ...fs.allowWrite.flatMap(rule(2, (p) => ["--bind", p, p])),
     ...fs.denyWrite.flatMap(rule(3, (p) => ["--ro-bind", p, p])),
   ];
+  const real = (raw: string) => (existsSync(raw) ? [realpathSync(raw)] : []);
+  const inside = (dir: string, p: string) => p === dir || p.startsWith(dir + path.sep);
+  const denied = fs.denyRead.flatMap(real);
+  const shown = [...fs.allowRead, ...fs.allowWrite].flatMap(real);
+  const hidden = (p: string) => denied.some((d) => inside(d, p) && !shown.some((a) => inside(a, p) && inside(d, a) && a !== d));
   // Two paths that lead to one place (/run/dbus and /var/run/dbus) are one rule.
   const seen = new Set<string>();
   const rules = all.filter((r) => {
+    if (r.order === 3 && hidden(r.p)) return false;
     const key = `${r.order}:${r.p}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -126,5 +135,39 @@ describe("one session's sandbox, for real (#106)", () => {
     expect(JSON.parse(r.stdout)).toEqual({ own: true, other: false, tmp: true, ownSock: true, otherSock: false });
     expect(existsSync(path.join(a.place, "probe.txt"))).toBe(true);
     expect(existsSync(path.join(b.place, "probe.txt"))).toBe(false);
+  });
+
+  it("keeps the orchestrator out of a worker's socket and lets it reach its own, wherever they are (#393)", async (ctx) => {
+    if (missing) return ctx.skip(`No real sandbox run: ${missing}.`);
+    const home = tempDir();
+    // The daemon's own temp folder, so a deep project's per-user socket folder is this test's.
+    const host = { ...thisHost(), tmpdir: tempDir() };
+    const tmp = tempDir();
+    // A short project keeps its sockets in .orchid/run (the case #393 found open); a deep one's go
+    // in the per-user folder.
+    for (const [root, inProject] of [[path.join(home, "p", "proj"), true], [path.join(home, "p", "d".repeat(100), "proj"), false]] as const) {
+      const wt = worktreesRoot(root);
+      for (const d of [path.join(wt, "A"), path.join(wt, "B"), tmp]) mkdirSync(d, { recursive: true });
+      const own = agentSocketPath(root, host);
+      const worker = workerSocketPath(root, "A", host);
+      // A host whose temp folder is too deep for a short project's sockets can't run the first case;
+      // the deep case still runs.
+      if (inProject && !own.startsWith(root + path.sep)) {
+        console.warn(`Skipped the short-project case: this temp folder is too deep for a socket in .orchid/run (${own}).`);
+        continue;
+      }
+      expect(worker.startsWith(root + path.sep), worker).toBe(inProject);
+      for (const s of [own, worker]) prepareSocketFolder(s, host);
+      await listen(own);
+      await listen(worker);
+      const plan = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp, platform: "linux", support: { supported: true, missing: [] }, env: {}, socketHost: host });
+      const r = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
+        execFile("bwrap", [...bwrapArgs(plan.settings!.filesystem), process.execPath, "-e", PROBE, path.join(wt, "A"), path.join(wt, "B"), own, worker, tmp], { timeout: 30_000 }, (err, stdout, stderr) =>
+          resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr }),
+        ),
+      );
+      expect(r.code, r.stderr).toBe(0);
+      expect(JSON.parse(r.stdout), root).toMatchObject({ tmp: true, ownSock: true, otherSock: false });
+    }
   });
 });

@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import { baseOf } from "../streams/landed.js";
 import { addedLines as gateAddedLines, mergeBase as gateMergeBase, WORKTREE } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -168,7 +169,7 @@ export function duplicateFindings(root, config, added, before = () => undefined)
 }
 /** Run every check on what the branch in `cwd` adds. */
 export function runChecks(cwd, config, streams, base) {
-    const { base: mergeBase, added: all, problem } = addedLines(cwd, base);
+    const { base: mergeBase, added: all, problem } = addedLines(cwd, base ?? baseOf(config));
     if (problem)
         return { findings: [], stale: [], files: [], base: mergeBase, problem };
     // Build output (Orchid commits its own dist/) mirrors the source; checking it repeats every finding.

@@ -58,9 +58,9 @@ export function restoreHint(file, stages) {
     if (ours && theirs)
         return `\`git checkout -m -- ${file}\` brings the conflict back`;
     if (theirs)
-        return `this branch deleted ${file}: \`git checkout --theirs -- ${file}\` takes main's copy, or \`git rm -- ${file}\` keeps it deleted`;
+        return `this branch deleted ${file}: \`git checkout --theirs -- ${file}\` takes the base branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
     if (ours)
-        return `main deleted ${file}: \`git checkout --ours -- ${file}\` takes this branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
+        return `the base branch deleted ${file}: \`git checkout --ours -- ${file}\` takes this branch's copy, or \`git rm -- ${file}\` keeps it deleted`;
     return `\`git rm -- ${file}\` keeps it deleted`;
 }
 /**

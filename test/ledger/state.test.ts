@@ -54,7 +54,7 @@ describe("renderStateMarkdown", () => {
           notes: [],
           recommended: null,
           recommend_why: null,
-          recommend_taken: null, answered_by: null,
+          recommend_taken: null, answered_by: null, override_key: null,
         },
       ],
       worktrees: [
