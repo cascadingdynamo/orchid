@@ -16,7 +16,7 @@ import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendin
 import { spentKey } from "../ledger/ledger.js";
 import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, draftCommands, firstPlanSection } from "../orchestrator/prompt.js";
 import { sessionStartOptions } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
@@ -584,7 +584,7 @@ export class Supervisor {
         const id = randomUUID();
         // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
         const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
-        const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions" });
+        const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
         const session = runner.start(sessionStartOptions({
             config,
             // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
@@ -664,7 +664,7 @@ export class Supervisor {
             const active = this.activeSkills.get(who);
             const current = active && this.now() - active.at < SKILL_WINDOW_MS ? active : undefined;
             const skill = current?.name;
-            // skillBash only for a skill that bundles code; the skill still names a refusal either way.
+            // skillBash only for a skill that bundles code, and only such a skill is named in a refusal (#495).
             const codeSkill = current?.code ? skill : undefined;
             // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
             const agent = worker ? this.ledger.getAgent(worker.agent) : ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
@@ -694,9 +694,11 @@ export class Supervisor {
             const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
             if (!this.deniedKeys.has(key)) {
                 this.deniedKeys.add(key);
-                this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`);
+                // The owner gets the short line; a skill is named only when it bundles code, the one case skillBash applies to (#495).
+                const shown = d.alert ?? d.reason;
+                this.emit("alert", codeSkill ? `While running the ${codeSkill} skill: ${shown}${shown.includes("skillBash") ? "" : " If the skill needs it, add the program to skillBash in orchid.config.json."}` : shown);
             }
-            return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
+            return { allow: false, message: codeSkill ? `While running the ${codeSkill} skill: ${d.reason}` : d.reason };
         };
     }
     /**
@@ -1720,6 +1722,7 @@ export class Supervisor {
         const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
         const events = ledger.eventsSince(cursor);
         const messages = [];
+        const applied = [];
         let interrupt = false;
         for (const e of events) {
             if (e.kind === "agent.updated") {
@@ -1778,10 +1781,18 @@ export class Supervisor {
             else if (e.kind === "task.retry_requested") {
                 messages.push(`The owner asked to retry ${String(e.payload.task)}; it is ready again. Ask \`${config.hookCommand} next\`.`);
             }
+            else if (e.kind === "intent.applied") {
+                applied.push(`${String(e.payload.kind)} (#${String(e.payload.question)}): ${String(e.payload.text)}`);
+            }
             else if (e.kind === "handoff.requested") {
                 messages.push(`Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
                     "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.");
             }
+        }
+        // The owner's intent answers, once Orchid applied them (#495): one short notice with the drafting commands, so the
+        // orchestrator acts on them now instead of rereading help. Only while the first plan is still being drafted.
+        if (applied.length && firstPlanSection(ledger, config.hookCommand, undefined).length) {
+            messages.push(`Orchid applied the owner's answers: ${applied.join("; ")}. Draft the first plan now, each release goal first, then its tasks:\n${draftCommands(config.hookCommand).join("\n")}`);
         }
         if (events.length)
             ledger.setSetting("heal.lastEvent", String(events.at(-1).id));
