@@ -1629,7 +1629,7 @@ export class Supervisor {
             const messages = [];
             for (const d of takeDeferredHeal(this.ledger)) {
                 const a = this.ledger.getAgent(d.agent);
-                if (a)
+                if (a && !this.healStale(a))
                     this.healOne(a, d.status, messages);
             }
             for (const m of messages)
@@ -1820,6 +1820,21 @@ export class Supervisor {
                 continue;
             this.ledger.logEvent("question.reminded", { id: q.id, minutes }, "supervisor");
         }
+    }
+    /**
+     * Whether a heal step put off during a hold is stale by now (#500): its task has moved on to another
+     * agent (its owner, a live agent on it, or a later implementer), so a fresh agent would trample it.
+     */
+    healStale(agent) {
+        const task = agent.task_id ? this.ledger.getTask(agent.task_id) : undefined;
+        if (!task)
+            return false;
+        if (task.owner_agent && task.owner_agent !== agent.id)
+            return true;
+        const live = new Set(this.workers.list().map((w) => w.agent));
+        return this.ledger
+            .listAgents()
+            .some((a) => a.id !== agent.id && a.task_id === task.id && (live.has(a.id) || a.status === "running" || (a.kind === "implementer" && a.started_at > agent.started_at)));
     }
     /** One worker that stalled or failed: a fresh agent for its task (up to the budget) or the owner asked. Returns whether to interrupt the turn. */
     healOne(agent, status, messages) {

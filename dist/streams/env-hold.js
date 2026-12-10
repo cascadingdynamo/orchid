@@ -94,13 +94,17 @@ export function setHoldQuestion(ledger, cause, question) {
  * Put a probe's task back under its hold (#500): paused, owned by no one, held. Every way a probe ends
  * without a verdict comes here (probeUnresolved), and so does a probe that met the cause again.
  */
-function holdProbeTask(ledger, h) {
+function holdProbeTask(ledger, h, why) {
     const ids = new Set();
     if (h.checking?.task)
         ids.add(h.checking.task);
     const probe = h.checking?.agent ? ledger.getAgent(h.checking.agent) : undefined;
     if (probe?.task_id)
         ids.add(probe.task_id);
+    // Its end is the machine's to judge, not the work's: never counted (endedByEnvironment), however it
+    // ended (no verdict, a restart, the cause again).
+    if (probe?.session_id)
+        ledger.logEvent("worker.probe_unresolved", { agent: probe.id, session: probe.session_id, ...(probe.task_id ? { task: probe.task_id } : {}), why }, "supervisor");
     for (const id of ids) {
         const t = ledger.getTask(id);
         if (!t || (t.status !== "ready" && t.status !== "running" && t.status !== "paused" && t.status !== "verifying"))
@@ -129,8 +133,9 @@ export function startEnvCheck(ledger, by, now = new Date()) {
             const h = holds[c];
             if (!h)
                 continue;
+            // A probe from before (lost in a restart) goes through the same no-verdict path, uncounted.
             if (h.checking)
-                holdProbeTask(ledger, h);
+                holdProbeTask(ledger, h, "a restart ended the check");
             const task = h.tasks.find((t) => ledger.getTask(t)?.status === "paused");
             h.checking = { by, at: now.toISOString(), ...(task ? { task } : {}) };
             if (task)
@@ -157,11 +162,7 @@ export function probeUnresolved(ledger, agent, why) {
             const h = holds[c];
             if (!h?.checking || (agent !== undefined && h.checking.agent !== agent))
                 continue;
-            const probe = h.checking.agent ? ledger.getAgent(h.checking.agent) : undefined;
-            // Not the work's failure either: no verdict on the machine, so it is not counted (endedByEnvironment).
-            if (probe?.session_id)
-                ledger.logEvent("worker.probe_unresolved", { agent: probe.id, session: probe.session_id, ...(probe.task_id ? { task: probe.task_id } : {}), why }, "supervisor");
-            holdProbeTask(ledger, h);
+            holdProbeTask(ledger, h, why);
             delete h.checking;
             h.note = `The check did not finish (${why}), so the work is still held.`;
             out.push(h);
@@ -182,7 +183,7 @@ export function probeFailed(ledger, cause, detail, agent) {
         if (!h?.checking)
             return;
         h.checking.agent ??= agent;
-        holdProbeTask(ledger, h);
+        holdProbeTask(ledger, h, "the cause again");
         write(ledger, holds);
         hold = openEnvHold(ledger, cause, detail, undefined).hold;
     });
