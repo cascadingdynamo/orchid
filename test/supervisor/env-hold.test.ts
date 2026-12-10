@@ -485,6 +485,30 @@ describe("a re-check that ends without a verdict holds the task again (#500 revi
     expect(failedAttempts(t.ledger, "T1")).toEqual([]);
   });
 
+  it("(H) a heal step put off during the hold still runs when a later implementer was only registered and refused", async () => {
+    const t = await setup(["T1", "T2"]);
+    t.setWorker(brokenSandbox);
+    await t.start("T1");
+    await waitFor(() => envHolds(t.ledger).length === 1 && envQuestions(t.project).some((q) => q.status === "open"), "the hold");
+    t.ledger.updateTask("T2", { status: "running" });
+    t.ledger.registerAgent({ id: "w9", role: "worker", task_id: "T2", stream_id: "s-t2", worktree_path: t.places.T2, status: "running" });
+    t.ledger.updateTask("T2", { owner_agent: "w9" });
+    t.ledger.updateAgent("w9", { status: "failed", last_summary: "tests red" }, "supervisor");
+    await settle(60);
+    // w3 is registered for T2 and refused by the hold: queued, never ran.
+    expect((await t.start("T2")).refused).toMatch(/worker sandbox can't start/);
+    // The hold clears through a probe on T1.
+    t.setWorker((s, agent) => {
+      s.bashResult("git status", "On branch feat/s-t1", undefined, false);
+      t.ledger.updateAgent(agent, { status: "done", last_summary: "T1 built." }, agent);
+    });
+    await t.answer(CHECK_AGAIN);
+    expect((await t.start("T1")).refused).toBeUndefined();
+    await waitFor(() => envHolds(t.ledger).length === 0, "the hold cleared");
+    // w9's heal step runs as it would have: a fresh agent for T2.
+    await waitFor(() => t.orchestrator.received.some((m) => /worker w9 failed on T2.*Start a fresh agent/.test(m)), "the heal step");
+  });
+
   it("(F) a heal step put off during the hold is dropped when the task has moved on to the probe", async () => {
     const t = await setup(["T1", "T2"]);
     t.setWorker(brokenSandbox);
