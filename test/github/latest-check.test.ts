@@ -176,16 +176,32 @@ describe("guard: one reader of a commit's checks (#446 class)", () => {
     expect(found).toEqual([]);
   });
 
-  // Comparing, sorting or taking max/min over a check run's id or run id, in any form.
+  // Comparing, sorting or taking max/min over a check run's id, run id or completion time, in any
+  // form, including over a field that names the run some other way (`run`, as #530 first had it).
+  const FIELD = String.raw`\.(id|runId|run|completedAt)\b`;
   const ordersById = (l: string) =>
-    /\.(id|runId)\b!?\s*([<>]=?|-(?!-))\s*[\w(]/.test(l) || // a.id > b.id, b.id! > a.id!, a.id - b.id
-    /[\w)\]!]\s*([<>]=?|-(?!-))\s*[\w.!()]*\.(id|runId)\b/.test(l) || // x > a.id, (b.id ?? 0) - a.id
-    /Math\.(max|min)\(.*\.(id|runId)\b/.test(l) || // Math.max(...runs.map((r) => r.id))
-    /\bsort\(.*\.(id|runId)\b/.test(l); // runs.sort((a, b) => cmp(a.id, b.id))
+    new RegExp(String.raw`${FIELD}!?\s*([<>]=?|-(?!-))\s*[\w(]`).test(l) || // a.id > b.id, b.id! > a.id!, a.id - b.id
+    new RegExp(String.raw`[\w)\]!]\s*([<>]=?|-(?!-))\s*[\w.!()]*${FIELD}`).test(l) || // x > a.id, (b.id ?? 0) - a.id
+    new RegExp(String.raw`Math\.(max|min)\(.*${FIELD}`).test(l) || // Math.max(...runs.map((r) => r.id))
+    new RegExp(String.raw`\bsort\(.*${FIELD}`).test(l); // runs.sort((a, b) => cmp(a.id, b.id))
+  // The same in two steps: the ids gathered into a list on one line, then ordered on another
+  // (`const ids = list.map((r) => r.run)…; Math.max(...ids)`, #530's newestRun before #479).
+  const ordersGathered = (text: string): number[] => {
+    const lines = text.split("\n");
+    const names = lines.flatMap((l) => [...l.matchAll(new RegExp(String.raw`\b(?:const|let|var)\s+(\w+)\s*=.*\.map\(\(?(\w+)\)?(?:\s*:\s*\w+)?\s*=>\s*\2${FIELD}`, "g"))].map((m) => m[1]!));
+    if (!names.length) return [];
+    const use = new RegExp(String.raw`Math\.(max|min)\(\s*(\.\.\.)?(${names.join("|")})\b|\b(${names.join("|")})\s*\.\s*(sort|reduce|toSorted)\(`);
+    return lines.flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && use.test(l) ? [i] : []));
+  };
 
   it("the guard catches every form of ordering by id", () => {
-    for (const l of ["a.id > b.id", "b.id! > a.id!", "if (b.runId! >= a.runId!) x", "a.id - b.id", "best.id < r.id", "(b.id ?? 0) - (a.id ?? 0)", "Math.max(...runs.map((r) => r.id!))", "Math.min(a.runId, b.runId)", "runs.sort((a, b) => cmp(a.id, b.id))", "x > r.id"]) expect(ordersById(l), l).toBe(true);
-    for (const l of ["const latest = new Map<string, CheckRun>();", "runs.map((r) => r.id)", "if (r.id) ids.push(r.id)", "a.id === b.id", "--x.id"]) expect(ordersById(l), l).toBe(false);
+    for (const l of ["a.id > b.id", "b.id! > a.id!", "if (b.runId! >= a.runId!) x", "a.id - b.id", "best.id < r.id", "(b.id ?? 0) - (a.id ?? 0)", "Math.max(...runs.map((r) => r.id!))", "Math.min(a.runId, b.runId)", "runs.sort((a, b) => cmp(a.id, b.id))", "x > r.id", "b.run > a.run", "Math.max(...list.map((r) => r.run ?? 0))", "Date.parse(b.completedAt) - Date.parse(a.completedAt)"]) expect(ordersById(l), l).toBe(true);
+    for (const l of ["const latest = new Map<string, CheckRun>();", "runs.map((r) => r.id)", "if (r.id) ids.push(r.id)", "a.id === b.id", "--x.id", "r.run !== run", "this.run(this.gh, args)"]) expect(ordersById(l), l).toBe(false);
+    // Two steps, as #530's newestRun first had it: caught on the line that orders.
+    const twoStep = ["const ids = list.map((r) => r.run).filter((n): n is number => n !== undefined);", "if (!ids.length) return { runs: list };", "const run = Math.max(...ids);"].join("\n");
+    expect(ordersGathered(twoStep)).toEqual([2]);
+    expect(ordersGathered(["const ids = runs.map((r) => r.id);", "ids.sort((a, b) => a - b);"].join("\n"))).toEqual([1]);
+    expect(ordersGathered(["const ids = runs.map((r) => r.id);", "await ci.rerunJobs(ids);"].join("\n"))).toEqual([]);
   });
 
   it("only latestPerCheck orders a check's results: no other code compares, sorts or takes max/min of check run ids", () => {
@@ -195,9 +211,19 @@ describe("guard: one reader of a commit's checks (#446 class)", () => {
       .flatMap((f) => {
         const text = readFileSync(path.join(root, f), "utf8");
         if (!/\bCheckRun\b/.test(text)) return [];
-        return text.split("\n").flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && ordersById(l) ? [`${f}:${i + 1}: ${l.trim()}`] : []));
+        const lines = text.split("\n");
+        const direct = lines.flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && ordersById(l) ? [i] : []));
+        return [...new Set([...direct, ...ordersGathered(text)])].map((i) => `${f}:${i + 1}: ${lines[i]!.trim()}`);
       });
     expect(found).toEqual([]);
+  });
+
+  it("CheckRun names its CI run once, as runId: no second run field for a second rule to order by", () => {
+    const text = readFileSync(path.join(root, "src/github/ci.ts"), "utf8");
+    const body = /export interface CheckRun \{([\s\S]*?)\n\}/.exec(text)?.[1] ?? "";
+    const fields = [...body.matchAll(/^\s{2}(\w+)\??:/gm)].map((m) => m[1]!);
+    expect(fields).toContain("runId");
+    expect(fields.filter((f) => /^(run|pipeline|workflow|suite)(Id|Number)?$/i.test(f) && f !== "runId")).toEqual([]);
   });
 
   it("inside src/github/ci.ts, each raw read goes straight into latestPerCheck", () => {
