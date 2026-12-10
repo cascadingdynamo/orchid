@@ -5,6 +5,8 @@ import { runCli } from "../../src/cli/app.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { execFileSync } from "node:child_process";
 import { tempDir, tempRepo, testEnv } from "../helpers.js";
+import { choiceStamp } from "../../src/ledger/answer-how.js";
+import { runAsOwner } from "../../src/daemon.js";
 
 /**
  * The class (#495): owner-facing output written for one interface (Discord) only. The terminal
@@ -50,8 +52,8 @@ describe("orchid question list (#495)", () => {
         "  Choice 2: hand-written",
         "  Why: Smaller.",
         "  Answer with one of:",
-        "    orchid question answer 2 --choice 1   (recommended)",
-        "    orchid question answer 2 --choice 2",
+        `    orchid question answer 2 --choice 1 --of ${choiceStamp({ kind: "choose", multi: false, options: ["peg", "hand-written"] })}   (recommended)`,
+        `    orchid question answer 2 --choice 2 --of ${choiceStamp({ kind: "choose", multi: false, options: ["peg", "hand-written"] })}`,
         "",
         "#3, a typed answer:",
         "  | What is it for?",
@@ -100,14 +102,84 @@ describe("answering a choice by number (#503 review)", () => {
     l.askQuestion({ text: "Which parser?", options: ["peg", "hand-written"], recommend: "peg", why: "Smaller." });
     l.askQuestion({ text: "What is it for?", kind: "text" });
     l.close();
-    expect((await orchid(repo, ["question", "answer", "1", "--choice", "3"])).err).toContain("--choice is a number from 1 to 2 for #1");
+    expect((await orchid(repo, ["question", "answer", "1", "--choice", "3"])).err).toContain("--choice is a number from 1 to 2 for #1 (1 peg, 2 hand-written)");
     expect((await orchid(repo, ["question", "answer", "1", "peg", "--choice", "1"])).err).toContain("either the answer or --choice");
     expect((await orchid(repo, ["question", "answer", "2", "--choice", "1"])).err).toContain("#2 is not a choice (it takes a typed answer)");
     expect((await orchid(repo, ["question", "answer", "1"])).err).toContain("--choice <n> for a choice");
-    expect(await orchid(repo, ["question", "answer", "1", "--choice", "2"])).toMatchObject({ code: 0, out: "#1 answered" });
+    expect(await orchid(repo, ["question", "answer", "1", "--choice", "2"])).toMatchObject({ code: 0, out: "#1 answered: hand-written" });
     const after = ledgerOf(repo);
     expect(after.getQuestion(1)!.answer).toBe("hand-written");
     after.close();
+  });
+});
+
+describe("a stale choice number (#503 review)", () => {
+  const listed = async (repo: string, id: number) =>
+    (await orchid(repo, ["question", "list"])).out
+      .split("\n")
+      .filter((l) => l.startsWith(`    orchid question answer ${id} --choice 1 `))
+      .map((l) => l.trim().replace(/ {3}\(.*\)$/, "").split(" ").slice(1))[0]!;
+
+  it("refuses the printed command once the choices change, and records the stated option otherwise", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.ask({ text: "Which name?", options: ["alpha", "beta"], subject: "name", recommend: "alpha", why: "Shorter." });
+    l.close();
+    const printed = await listed(repo, 1);
+    expect(printed.slice(0, 5)).toEqual(["question", "answer", "1", "--choice", "1"]);
+    // Asked again with the choices reordered: the number read before means another option now.
+    const l2 = ledgerOf(repo);
+    expect(l2.ask({ text: "Which name?", options: ["beta", "alpha"], subject: "name", recommend: "beta", why: "Now first." }).outcome).toBe("updated");
+    l2.close();
+    const stale = await orchid(repo, printed);
+    expect(stale.code).toBe(1);
+    expect(stale.err).toContain("#1's choices changed since this command was printed; nothing was recorded. They are now: 1 beta, 2 alpha.");
+    const l3 = ledgerOf(repo);
+    expect(l3.getQuestion(1)!.status).toBe("open");
+    l3.close();
+    // The command printed now records what it says.
+    expect(await orchid(repo, await listed(repo, 1))).toMatchObject({ code: 0, out: "#1 answered: beta" });
+  });
+
+  it("with Discord, the confirm card names the option, and Run refuses if the choices changed in between", async () => {
+    const RUN_DISCORD: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
+    for (const reorder of [true, false]) {
+      const repo = tempRepo();
+      const l = ledgerOf(repo);
+      l.ask({ text: "Which name?", options: ["alpha", "beta"], subject: "name", recommend: "alpha", why: "Shorter." });
+      l.close();
+      const typed = await orchid(repo, ["question", "answer", "1", "--choice", "1"], {}, RUN_DISCORD);
+      expect(typed.out).toContain("Confirm in Discord");
+      const l2 = ledgerOf(repo);
+      const card = l2.listQuestions("open").find((q) => q.agent_id === "terminal:confirm")!;
+      expect(card.text).toContain("(choice 1: alpha)");
+      expect(card.action).toEqual(["question", "answer", "1", "--choice", "1", "--of", choiceStamp({ kind: "choose", multi: false, options: ["alpha", "beta"] })]);
+      if (reorder) l2.ask({ text: "Which name?", options: ["beta", "alpha"], subject: "name", recommend: "beta", why: "Now first." });
+      l2.close();
+      // The owner presses Run: the daemon runs the bound command as them.
+      const ran = await runAsOwner(repo, card.action!);
+      const l3 = ledgerOf(repo);
+      if (reorder) {
+        expect(ran.code).toBe(1);
+        expect(ran.output).toContain("choices changed since this command was printed");
+        expect(l3.getQuestion(1)!.status).toBe("open");
+      } else {
+        expect(ran).toMatchObject({ code: 0, output: "#1 answered: alpha" });
+        expect(l3.getQuestion(1)!.answer).toBe("alpha");
+      }
+      l3.close();
+    }
+  });
+
+  it("takes several choices repeated or comma-separated, for a poll that takes more than one", async () => {
+    const repo = tempRepo();
+    const l = ledgerOf(repo);
+    l.askQuestion({ text: "Which days?", kind: "poll", multi: true, options: ["mon", "tue", "wed"], recommend: "mon", why: "Start." });
+    l.askQuestion({ text: "Which nights?", kind: "poll", multi: true, options: ["mon", "tue", "wed"], recommend: "mon", why: "Start." });
+    l.close();
+    expect((await orchid(repo, ["question", "list"])).out).toContain("orchid question answer 1 --choice <n> --choice <n> --of v");
+    expect(await orchid(repo, ["question", "answer", "1", "--choice", "1", "--choice", "3"])).toMatchObject({ code: 0, out: "#1 answered: mon, wed" });
+    expect(await orchid(repo, ["question", "answer", "2", "--choice", "2,3"])).toMatchObject({ code: 0, out: "#2 answered: tue, wed" });
   });
 });
 

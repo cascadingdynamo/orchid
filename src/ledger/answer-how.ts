@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Question } from "./ledger.js";
 
 /**
@@ -16,7 +17,8 @@ import type { Question } from "./ledger.js";
  *
  * And no agent-written text is ever printed inside a command the owner copies: no quoting is safe
  * in every shell the owner may use (POSIX '\'' is an escape in fish; PowerShell differs again). A
- * choice is answered by its number (`--choice 2`, mapped to the stored option by the CLI), a typed
+ * choice is answered by its number (`--choice 2 --of v1a2b3c`, mapped to the stored option by the
+ * CLI, and refused if the choices changed since the command was printed: CHOICE_STAMP), a typed
  * answer gets a placeholder, and an owner action's command is printed only when every word of it
  * is plain (letters, digits and . _ : / = -), which no shell acts on.
  */
@@ -71,8 +73,21 @@ export const shellArg = (raw: string) => {
 };
 
 const ANSWER = (id: number, a: string) => `orchid question answer ${id} ${a}`;
-/** A word every shell takes literally, unquoted: bash, zsh, fish and PowerShell alike. */
-const PLAIN_WORD = /^(?:[A-Za-z0-9_][\w.:/=-]*|--?[A-Za-z][\w-]*)$/;
+/**
+ * A word every shell takes literally, unquoted: bash, zsh, fish and PowerShell alike. It starts with
+ * a letter (PowerShell reads 1kb, 0x10 or 1e5 as numbers), or is all digits, or is a flag.
+ */
+const PLAIN_WORD = /^(?:[A-Za-z][\w.:/=-]*|\d+|--?[A-Za-z][\w-]*)$/;
+
+/**
+ * The stamp of a choice question's choices as they stand: printed with every `--choice` command
+ * (`--of v1a2b3c`) and carried into a terminal confirm, so a number read before the question was
+ * asked again with other or reordered choices is refused instead of recording a different option.
+ * It starts with a letter, so every shell takes it as a word.
+ */
+export function choiceStamp(q: Pick<Question, "kind" | "multi" | "options">): string {
+  return `v${createHash("sha256").update(JSON.stringify([q.kind, q.multi, q.options])).digest("hex").slice(0, 8)}`;
+}
 /** Whether a word can go into a printed command unquoted, in every shell. */
 export const plainWord = (w: string) => PLAIN_WORD.test(w);
 /** An owner action's command, when every word of it is plain; otherwise none is printed. */
@@ -111,8 +126,9 @@ export function answerCommands(q: Q): string[] {
     case "choose":
     case "poll":
       // By number: the option's text is the asker's, and stays out of the command.
-      if (q.options.length <= MAX_LISTED && !q.multi) return q.options.map((o, i) => mark(ANSWER(q.id, `--choice ${i + 1}`), o));
-      return [ANSWER(q.id, q.multi ? "--choice <n>,<n>" : "--choice <n>")];
+      // --choice is repeated for several (PowerShell would split "1,3" into two arguments).
+      if (q.options.length <= MAX_LISTED && !q.multi) return q.options.map((o, i) => mark(ANSWER(q.id, `--choice ${i + 1} --of ${choiceStamp(q)}`), o));
+      return [ANSWER(q.id, `${q.multi ? "--choice <n> --choice <n>" : "--choice <n>"} --of ${choiceStamp(q)}`)];
     default:
       return [ANSWER(q.id, '"<your answer>"')];
   }
@@ -188,4 +204,24 @@ export function answerCommand(q: Q): string {
 /** One line per question, `#1 (a typed answer): orchid question answer 1 "<your answer>"`, for the end of setup, adopt and init. */
 export function answerLines(qs: Q[]): string[] {
   return qs.map((q) => `  #${q.id} (${answerKind(q)}): ${answerCommands(q).join("  or  ")}`);
+}
+
+/** Words of a terminal `--choice` (repeated, or comma-separated in one word) as 1-based numbers; undefined when one is not a number. */
+export function choiceNumbers(values: string[]): number[] | undefined {
+  const words = values.flatMap((v) => v.split(",")).map((n) => n.trim());
+  return words.length && words.every((n) => /^\d+$/.test(n)) ? words.map(Number) : undefined;
+}
+
+/**
+ * The option(s) `--choice` picks in `q`, or why not, as `answer` and the terminal confirm both read
+ * it. `stamp` is the --of the command was printed with: a different one means the choices changed.
+ */
+export function pickChoices(q: Pick<Question, "id" | "kind" | "multi" | "options">, values: string[], stamp?: string): { answer: string } | { problem: string } {
+  if (q.kind !== "choose" && q.kind !== "poll") return { problem: `#${q.id} is not a choice (it takes ${q.kind === "confirm" ? "Approved or Rejected" : q.kind === "action" ? "Done or Declined" : "a typed answer"}).` };
+  const now = q.options.map((o, i) => `${i + 1} ${oneLine(o)}`).join(", ");
+  if (stamp !== undefined && stamp !== choiceStamp(q)) return { problem: `#${q.id}'s choices changed since this command was printed; nothing was recorded. They are now: ${now}. Run orchid question list and answer again.` };
+  const nums = choiceNumbers(values);
+  if (!nums || nums.some((n) => n < 1 || n > q.options.length)) return { problem: `--choice is a number from 1 to ${q.options.length} for #${q.id} (${now}).` };
+  if (nums.length > 1 && !q.multi) return { problem: `#${q.id} takes one choice.` };
+  return { answer: [...new Set(nums.map((n) => q.options[n - 1]!))].join(", ") };
 }

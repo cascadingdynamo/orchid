@@ -174,8 +174,13 @@ The asker's words are quoted line by line with `| `, and the recommendation and 
 on their label's line, so nothing an agent writes can look like one of Orchid's own lines. No
 command you copy ever contains an agent's words, since no quoting is safe in every shell (bash,
 zsh, fish, PowerShell): a choice is listed as `Choice 2: <its text>` and answered by number,
-`orchid question answer 7 --choice 2`, a typed answer gets a placeholder, and an owner action's
-command is printed only when every word of it is plain. A question with a control character (an
+`orchid question answer 7 --choice 2 --of v1a2b3c4d` (repeat `--choice` for a poll that takes
+several), a typed answer gets a placeholder, and an owner action's command is printed only when
+every word of it is plain. `--of` stamps the choices as they were printed: if the question is
+asked again with other or reordered choices before you run it, nothing is recorded and Orchid
+says what the choices are now. The answer says back which option it recorded ("#7 answered:
+beta"). With Discord, a `--choice` typed in a terminal becomes a confirm card that names the
+option the number means, and Run refuses if the choices changed in between. A question with a control character (an
 escape sequence, a carriage return, a zero-width or direction mark, a Unicode line separator) is
 refused when it is asked; the question's text may break lines with plain newlines only. A question asked again
 with new text or choices is printed again, marked "(changed)".
