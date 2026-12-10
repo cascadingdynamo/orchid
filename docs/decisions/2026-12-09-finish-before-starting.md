@@ -53,7 +53,8 @@ so nothing tied new starts to how much unmerged work was piling up.
   decides: at the end of the land pass, `checkConflicts` (src/streams/conflicts.ts) runs
   `merge-tree --write-tree` through gate-read, under its budget, only for pairs of Orchid's open
   PR heads whose changed files overlap outside generated output (`dist/`, node_modules,
-  minified `.js`; the owner's `generated` setting, #463, becomes the source once it lands). A
+  minified `.js`, and the owner's `generated` paths, #463, matched as `orchid stream regenerate`
+  matches them, #475). A
   real conflict adds the `conflict` wait, with the conflicting paths, to the later PR. It counts
   as stuck, but it holds only work in those paths (`blockedBy` never widens it to the stream's
   folders) and is not actionable, so no fix-round slot is kept for it. Generated files never hold
@@ -61,8 +62,20 @@ so nothing tied new starts to how much unmerged work was piling up.
   heads, so each pair runs git once, a restart does not repeat it, and an answer is dropped when
   either head moves. A failed or timed-out read, or a git too old for the options (exit 129), is
   unknown: never read as clean or as a conflict, the pair keeps the overlap rule, and it is asked
-  again after 2, 4, 8, then every 12 land passes. While git config names any merge driver, no
-  pair is merged (logged once). Bug classes ended: a false hold from files that merge cleanly, and
+  again after 2, 4, 8, then every 12 land passes. A pair is not merged while an attribute picks
+  a configured merge driver for a file the merge could merge (every name merge-ort may use:
+  both names of a rename, the base's name, names moved by a folder rename), read by git's
+  check-attr with the merge's own `--attr-source`, or while that can't be told (logged once). A
+  file both PRs change that a head's own `.gitattributes` keeps from a text merge (`binary`,
+  `-merge`, a driver) is a conflict, never clean. Amended 2026-12-09 (#473, #475, #486 review): a
+  driver in the owner's global config once stopped every merge in every project, declared
+  `generated` paths still held work, renames hid a driver's path, and the heads' own binary
+  attributes were ignored; all came from detection inputs that differed from what the real merge
+  uses, so detection now reads the merge's own sources. And so that no pairing merge-ort picks can
+  run the owner's program in the daemon, the merge itself passes `-c merge.<name>.driver=exit 1`
+  for every configured driver: a configured driver's paths always read as conflicts in detection;
+  the driver itself never runs in Orchid. The attribute check stays as the cheap test of whether
+  to try. Bug classes ended: a false hold from files that merge cleanly, and
   a costly git read repeated per scheduling decision. Guards: only conflicts.ts calls the merge
   read, and only the land pass calls `checkConflicts`.
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.

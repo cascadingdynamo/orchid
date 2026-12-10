@@ -331,7 +331,7 @@ export async function landReady(env: LandEnv): Promise<LandReport[]> {
   // Which of Orchid's open PRs really conflict, once per pair of heads (conflicts.ts, #429). A
   // failure there is logged and never stops the rest of the pass; a closed ledger ends it.
   try {
-    checkConflicts(ledger, root);
+    checkConflicts(ledger, root, config);
   } catch (err) {
     if (isClosedDbError(err)) throw err;
     ledger.logEvent("stream.conflicts_failed", { why: (err as Error).message.split(LINE_BREAK)[0] ?? String(err) }, "supervisor");
