@@ -375,8 +375,23 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
   // The checkout's own roadmap and orchid.config.json are where the config puts them (round 16,
   // #343), as editProblem and protectedChange read them: another ROADMAP.md deeper in the tree is the
   // project's own file. A path Orchid can't place (relative to an unknown folder) may be the one.
-  const hit = protectedHit(rel, scope.kind, mainCheckout, ownerDirection(scope.root), outside, placed ? "top" : "any");
-  return hit ? hit.why(rel) : undefined;
+  const owner = ownerDirection(scope.root);
+  const hit = protectedHit(rel, scope.kind, mainCheckout, owner, outside, placed ? "top" : "any");
+  if (hit) return hit.why(rel);
+  // A folder the roadmap is in (docs for docs/ROADMAP.md): renamed away, deleted, or replaced by a
+  // link or another tree, it takes the roadmap with it (#343 review), as a link there does on a branch.
+  const held = outside ? undefined : ownerFileUnder(rel, owner);
+  return held ? `${rel} holds ${held}, the owner's roadmap: moving, deleting or replacing ${rel} changes it. Change the files in ${rel} one by one instead.` : undefined;
+}
+
+/**
+ * The owner-direction file under the folder `rel` (docs/ROADMAP.md under docs), names compared as
+ * `fold` says, or undefined: THE rule for a folder above one, used by the shell checks (a folder
+ * moved, deleted or written over) and by protectedUnder (a link at that folder on a branch).
+ */
+function ownerFileUnder(rel: string, owner: OwnerFiles, fold: Fold = "host"): string | undefined {
+  const folder = `${pathKey(path.posix.normalize(rel).replace(/\/+$/, ""), fold)}/`;
+  return owner.roadmaps.find((f) => pathKey(f, fold).startsWith(folder));
 }
 
 /**
@@ -403,8 +418,7 @@ export function protectedUnder(rel: string, owner: OwnerFiles): string | undefin
       if (protectedHit(below, "orchestrator", true, owner, false, "any", "any") === rule) return below;
     }
   }
-  const folder = `${pathKey(rel, "any")}/`;
-  return protectedTopFiles(owner).find((f) => pathKey(f, "any").startsWith(folder));
+  return ownerFileUnder(rel, owner, "any");
 }
 
 /**

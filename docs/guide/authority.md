@@ -154,6 +154,8 @@ is wherever the config's `roadmap` key puts it (docs/ROADMAP.md, say), and ROADM
 top is protected too: the files Orchid reads as your direction and the files it protects come from
 one list (`src/authority/owner-files.ts`, #343), so they can't name two different files. An
 agent can't change the `roadmap` key. A roadmap you put outside the project is not on that list.
+A folder the roadmap is in (docs for docs/ROADMAP.md) can't be moved, deleted or replaced by a
+link or another folder from an agent's shell; change the files in it one by one.
 Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.orchid/plans/`,
 `.orchid/streams/`, `.orchid/skills/drafts/`, `.orchid/decisions/drafts/`; `AGENT_STATE` in the
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,

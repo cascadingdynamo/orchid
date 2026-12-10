@@ -30,14 +30,30 @@ the protected-path rules hard-coded `ROADMAP.md` at the checkout's top. With
   form, for the readers and the checkers alike.
 - **A link at a folder the configured roadmap is in** (docs for docs/ROADMAP.md) holds a branch,
   as a link at `.claude` does: what lands there is out of Orchid's sight.
+- **A folder above the configured roadmap** (docs for docs/ROADMAP.md) is protected in the shell
+  too: renaming it away, deleting it, or putting a link or another tree at its name is refused for
+  the orchestrator and workers alike (#343 review). The shell rule and the landing rule for a link
+  there are one function (`ownerFileUnder` in paths.ts).
 
 **Guard.** `test/authority/owner-direction.test.ts` asks every write checker (shell redirect, copy,
-glob, absolute path, the Edit tools, the check after an edit, a branch landing) about every
-configured roadmap, and fails when a source file joins `.roadmap` onto a folder without
+glob, absolute path, the Edit tools, the check after an edit, a folder moved or replaced, a branch
+landing) about every configured roadmap, for the orchestrator and workers, checks the config the
+same way, and fails when a source file joins `.roadmap` onto a folder without
 `roadmapPath`.
 
-**Not done here.** The owner's own config may put the roadmap outside the project
-(test/daemon/confine.test.ts); such a file is in no checkout, so it is not on the list, and only
-the sandbox's write rules stand between it and an agent. Whether to refuse such a value or protect
-it by its absolute path is the owner's call. TODO.md is read as owner intent when there is no plan yet (`openSections`), and
-it is not protected. Whether agents may change it is the owner's call.
+**Not done here.**
+
+- **The config and the decisions are not config-derived.** The config is always orchid.config.json
+  at the top; it was protected before and the guard test checks it too. The owner's decisions are
+  ledger state under `.orchid/`, protected whole by the `.orchid/` rule (only the drafts folder is
+  the agents'). The `docs.decisions` folder holds the project's decision records, which agents
+  write by design (`orchid adr add`), so it is not owner direction and stays unprotected.
+- **Writers this PR does not read.** `find <folder> -delete` is not in the shell's table of writes
+  (it is asked about as a destructive command, not refused), and interpreters, tar and unzip can
+  still write under the roadmap's folder. These are older gaps for every protected path.
+- **Open for the owner.** The owner's own config may put the roadmap outside the project
+  (test/daemon/confine.test.ts); such a file is in no checkout, so it is not on the list, and only
+  the sandbox's write rules stand between it and an agent. Whether to refuse such a value or
+  protect it by its absolute path is the owner's call. TODO.md is read as owner intent when there
+  is no plan yet (`openSections`), and it is not protected; whether agents may change it is the
+  owner's call too.

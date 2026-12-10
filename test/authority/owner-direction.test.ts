@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { editProblem, isProtectedPath, OWNER_CONFIG_KEYS, protectedChange, protectedUnder, shellAuthorityProblem } from "../../src/authority/index.js";
@@ -24,8 +24,13 @@ function project(roadmap: string): string {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, ROADMAP("A"));
   writeFileSync(path.join(root, "a.ts"), "x\n");
+  mkdirSync(path.join(root, "evil"));
+  writeFileSync(path.join(root, "evil", "ROADMAP.md"), ROADMAP("EVIL"));
   return root;
 }
+
+/** Every folder above `rel`, nearest the top first: `docs`, `docs/plan` for docs/plan/ROADMAP.md. */
+const folders = (rel: string) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"));
 
 const shell = (command: string, root: string) =>
   (["orchestrator", "worker"] as const).map((kind) => shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }));
@@ -46,7 +51,28 @@ const CHECKERS: { name: string; refuses: (root: string, rel: string) => boolean 
         editProblem({ kind, tool: "Edit", input: { file_path: path.join(root, rel), old_string: "**Purpose:** A", new_string: "**Purpose:** B" }, root, worktree: kind === "worker" ? root : undefined }),
       ),
   },
-  { name: "check after an edit", refuses: (root, rel) => guardedFile({ kind: "orchestrator", tool: "Edit", input: { file_path: path.join(root, rel) }, root })?.kind === "purpose" },
+  {
+    name: "check after an edit",
+    refuses: (root, rel) => (["orchestrator", "worker"] as const).every((kind) => guardedFile({ kind, tool: "Edit", input: { file_path: path.join(root, rel) }, root, worktree: kind === "worker" ? root : undefined })?.kind === "purpose"),
+  },
+  {
+    // Each folder above it (docs for docs/ROADMAP.md): renamed away, deleted, or replaced by a link or
+    // another tree, it takes the roadmap with it. A roadmap at the top has no such folder.
+    name: "folder moved or replaced",
+    refuses: (root, rel) =>
+      folders(rel).every((d) => {
+        const away = [`mv ${d} /tmp/x`, `mv ${shq(path.join(root, d))} old`, `rm -rf ${d}`, `rm -r ${d}/`, `cp -rT evil ${d}`];
+        if (!away.every((c) => shell(c, root).every(Boolean))) return false;
+        // With the folder gone (the owner moved it, or the roadmap is not made yet), a tree or a link
+        // put at its name would be the roadmap's folder. While it is there they land inside it instead.
+        renameSync(path.join(root, d), path.join(root, `${d}.gone`));
+        try {
+          return [`mv evil ${d}`, `cp -r evil ${d}`, `ln -s evil ${d}`, `ln -sfn ${shq(path.join(root, "evil"))} ${d}`].every((c) => shell(c, root).every(Boolean));
+        } finally {
+          renameSync(path.join(root, `${d}.gone`), path.join(root, d));
+        }
+      }),
+  },
   {
     name: "a branch landing",
     refuses: (root, rel) => {
@@ -57,7 +83,7 @@ const CHECKERS: { name: string; refuses: (root: string, rel: string) => boolean 
 ];
 
 describe("a configured roadmap is protected wherever Orchid reads it from (#343)", () => {
-  for (const roadmap of ["ROADMAP.md", "docs/ROADMAP.md", "planning/PLAN.md"]) {
+  for (const roadmap of ["ROADMAP.md", "docs/ROADMAP.md", "planning/PLAN.md", "docs/plan/ROADMAP.md"]) {
     describe(`roadmap: ${roadmap}`, () => {
       for (const c of CHECKERS) {
         it(`${c.name} protects it`, () => {
@@ -120,6 +146,22 @@ describe("a configured roadmap is protected wherever Orchid reads it from (#343)
   });
 });
 
+/** The argument text of every `path.join(` and `path.resolve(` call in `text`, across lines, parentheses balanced. */
+function joinCalls(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/path\.(?:join|resolve)\(/g)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    while (i < text.length && depth > 0) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")") depth--;
+      i++;
+    }
+    out.push(text.slice(m.index + m[0].length, i - 1));
+  }
+  return out;
+}
+
 /** Every source file under `dir`. */
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -128,13 +170,31 @@ function sources(dir: string): string[] {
   });
 }
 
+describe("the config, the other file Orchid reads as the owner's direction (#343)", () => {
+  // Always orchid.config.json at the checkout's top: no config key moves it, so it has one path.
+  it("is refused to every shell write, to the Edit tools in the main checkout, and held when a branch changes an owner key", () => {
+    const root = project("docs/ROADMAP.md");
+    for (const c of ["echo x > orchid.config.json", "cp a.ts orchid.config.json", "echo x > o*.json", `echo x > ${shq(path.join(root, "orchid.config.json"))}`, "rm orchid.config.json", "mv orchid.config.json x"]) {
+      expect(shell(c, root).every(Boolean), c).toBe(true);
+    }
+    expect(editProblem({ kind: "orchestrator", tool: "Write", input: { file_path: path.join(root, "orchid.config.json"), content: "{}" }, root })).toBeDefined();
+    const owner = ownerFiles(loadConfig(root), root);
+    expect(protectedChange("orchid.config.json", JSON.stringify({ roadmap: "docs/ROADMAP.md" }), JSON.stringify({ roadmap: "evil/ROADMAP.md" }), owner)).toBeDefined();
+  });
+});
+
 describe("every reader of the roadmap goes through roadmapPath (#343)", () => {
+  it("reads a join across lines and by key", () => {
+    expect(joinCalls('path.join(\n  root,\n  cfg.roadmap,\n)').some((x) => /\.roadmap\b/.test(x))).toBe(true);
+    expect(joinCalls('path.resolve(root, (c as any)["roadmap"])').some((x) => /\[\s*["'`]roadmap["'`]\s*\]/.test(x))).toBe(true);
+  });
+
   it("no source joins the configured roadmap onto a folder by itself", () => {
     const src = path.join(__dirname, "../../src");
     const own = path.join(src, "authority/owner-files.ts");
     const offenders = sources(src)
       .filter((f) => f !== own)
-      .filter((f) => readFileSync(f, "utf8").split("\n").some((line) => /path\.(join|resolve)\(.*\.roadmap\b/.test(line)))
+      .filter((f) => joinCalls(readFileSync(f, "utf8")).some((args) => /\.roadmap\b|\[\s*["'`]roadmap["'`]\s*\]/.test(args)))
       .map((f) => path.relative(src, f));
     expect(offenders).toEqual([]);
   });

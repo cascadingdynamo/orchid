@@ -414,7 +414,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["authority/owner-files.ts", 'return rel.startsWith("./") ? rel.slice(2) : rel;'],
     ["authority/owner-files.ts", 'const inside = rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel);'],
-    ["authority/paths.ts", 'return protectedTopFiles(owner).find((f) => pathKey(f, "any").startsWith(folder));'],
+    ["authority/paths.ts", 'return owner.roadmaps.find((f) => pathKey(f, fold).startsWith(folder));'],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a path from the owner's config or the protected list, compared with a folder or normalized: never a command word" })),
   ...([
     ["authority/bash.ts", 'const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);'],
