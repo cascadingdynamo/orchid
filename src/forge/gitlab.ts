@@ -186,9 +186,10 @@ const GL_STATUS_PAGES = 20;
 
 /**
  * Commit statuses (pipeline jobs report here), every one on every page, retries included, with the
- * job's id, its pipeline's id and when it finished: latestPerCheck keeps the latest of each name,
- * the newest pipeline's first (#446). GitLab lists them oldest first, so the newest retries are on
- * the last page.
+ * job's id and when it finished: latestPerCheck keeps the latest of each name (#446). GitLab lists
+ * them oldest first, so the newest retries are on the last page. Known limit: a status does not say
+ * its pipeline (pipeline_id is only a filter), so no runId, and the latest is ordered by job id. That
+ * is wrong only for a job retried in an older pipeline after a newer pipeline ran.
  */
 export class GlabCiSource implements CiSource {
   private readonly gl: Glab;
@@ -197,7 +198,7 @@ export class GlabCiSource implements CiSource {
   }
 
   async checkRuns(sha: string): Promise<CheckRun[]> {
-    type Row = { id: number; pipeline_id?: number | null; name: string; status: string; allow_failure?: boolean; target_url?: string | null; finished_at?: string | null };
+    type Row = { id: number; name: string; status: string; allow_failure?: boolean; target_url?: string | null; finished_at?: string | null };
     const rows: Row[] = [];
     for (let page = 1; ; page++) {
       const got = ((await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", page: String(page), all: "true" })) ?? []) as Row[];
@@ -207,7 +208,7 @@ export class GlabCiSource implements CiSource {
     }
     return rows.map((r) => {
       const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
-      return { id: r.id, ...(typeof r.pipeline_id === "number" ? { runId: r.pipeline_id } : {}), name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
+      return { id: r.id, name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
     });
   }
 

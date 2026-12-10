@@ -112,13 +112,6 @@ describe("each forge adapter gives what the latest result needs (#446)", () => {
     expect((await app.checkRuns(SHA))[0]!.runId).toBeUndefined();
   });
 
-  it("GitLab: the pipeline id, so a retry in an older pipeline doesn't outweigh a newer pipeline", async () => {
-    const status = (id: number, pipeline: number, s: string) => ({ id, pipeline_id: pipeline, name: "test", status: s, finished_at: "2026-12-09T10:00:00Z" });
-    const ci = new GlabCiSource("g/app", undefined, fake([status(10, 2, "success"), status(20, 1, "failed")]));
-    expect((await ci.checkRuns(SHA)).map((r) => r.runId)).toEqual([2, 1]);
-    expect(await verdicts(ci)).toMatchObject({ green: true, passed: ["test"] });
-  });
-
   it("GitLab: every status of the commit, with finished_at and the job's id", async () => {
     const status = (id: number, s: string, at: string) => ({ id, name: "test", status: s, finished_at: at });
     const passThenFail = new GlabCiSource("g/app", undefined, fake([status(1, "success", "2026-12-09T10:00:00Z"), status(2, "failed", "2026-12-09T11:00:00Z")]));
@@ -183,14 +176,26 @@ describe("guard: one reader of a commit's checks (#446 class)", () => {
     expect(found).toEqual([]);
   });
 
-  it("only latestPerCheck orders a check's results: no other code compares or sorts by check run ids", () => {
+  // Comparing, sorting or taking max/min over a check run's id or run id, in any form.
+  const ordersById = (l: string) =>
+    /\.(id|runId)\b!?\s*([<>]=?|-(?!-))\s*[\w(]/.test(l) || // a.id > b.id, b.id! > a.id!, a.id - b.id
+    /[\w)\]!]\s*([<>]=?|-(?!-))\s*[\w.!()]*\.(id|runId)\b/.test(l) || // x > a.id, (b.id ?? 0) - a.id
+    /Math\.(max|min)\(.*\.(id|runId)\b/.test(l) || // Math.max(...runs.map((r) => r.id))
+    /\bsort\(.*\.(id|runId)\b/.test(l); // runs.sort((a, b) => cmp(a.id, b.id))
+
+  it("the guard catches every form of ordering by id", () => {
+    for (const l of ["a.id > b.id", "b.id! > a.id!", "if (b.runId! >= a.runId!) x", "a.id - b.id", "best.id < r.id", "(b.id ?? 0) - (a.id ?? 0)", "Math.max(...runs.map((r) => r.id!))", "Math.min(a.runId, b.runId)", "runs.sort((a, b) => cmp(a.id, b.id))", "x > r.id"]) expect(ordersById(l), l).toBe(true);
+    for (const l of ["const latest = new Map<string, CheckRun>();", "runs.map((r) => r.id)", "if (r.id) ids.push(r.id)", "a.id === b.id", "--x.id"]) expect(ordersById(l), l).toBe(false);
+  });
+
+  it("only latestPerCheck orders a check's results: no other code compares, sorts or takes max/min of check run ids", () => {
     // One rule (newest run, then newest attempt, then newest check run) lives in src/github/ci.ts.
     const found = sources
       .filter((f) => f !== "src/github/ci.ts")
       .flatMap((f) => {
         const text = readFileSync(path.join(root, f), "utf8");
         if (!/\bCheckRun\b/.test(text)) return [];
-        return text.split("\n").flatMap((l, i) => (/\.(id|runId)\s*([<>]=?|-(?!-))\s*\w/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : []));
+        return text.split("\n").flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && ordersById(l) ? [`${f}:${i + 1}: ${l.trim()}`] : []));
       });
     expect(found).toEqual([]);
   });
