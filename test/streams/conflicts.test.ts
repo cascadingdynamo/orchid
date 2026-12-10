@@ -1,15 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
-import { emptyTree, mergeConflicts, mergeDrivers } from "../../src/git/gate-read.js";
+import { driversPicked, emptyTree, mergeConflicts, mergeDrivers } from "../../src/git/gate-read.js";
 import type { Ledger, Task } from "../../src/ledger/ledger.js";
 import { checkConflicts } from "../../src/streams/conflicts.js";
 import { landReady } from "../../src/streams/land.js";
 import { finish, landEnv, world as landWorld } from "./merge-world.js";
 import { blockedBy, integrationPressure, landPassDone, recordWait, waitLabel, type WaitKind } from "../../src/streams/pressure.js";
-import { commitTree, git, onCleanup, tempDir, tempRepo, testLedger } from "../helpers.js";
+import { commitTree, git, onCleanup, stubHome, tempDir, tempRepo, testLedger } from "../helpers.js";
 
 /**
  * Real conflicts between Orchid's own open PRs (#429). Shared files are only the filter: git's
@@ -23,6 +23,9 @@ const edit = (line: number, to: string) => BASE.split("\n").map((l, i) => (i ===
 const SHA1_EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 function world(repo = tempRepo()) {
+  // Files git writes are read back: the same bytes on every OS.
+  git(repo, "config", "core.autocrlf", "false");
+  git(repo, "config", "core.eol", "lf");
   const base = commitTree(repo, { "src/a.ts": BASE, "src/b.ts": "b\n", "docs/doc-map.json": BASE }, { ref: "refs/heads/main" });
   let n = 0;
   const head = (entries: Record<string, string>) => commitTree(repo, entries, { parent: base, ref: `refs/heads/t${++n}` });
@@ -31,7 +34,9 @@ function world(repo = tempRepo()) {
   /** Counts the reads git is asked for; `fail` makes each merge fail as gate-read does. */
   const calls: [string, string][] = [];
   let driverReads = 0;
+  let pickReads = 0;
   let fail = false;
+  let pickFails = false;
   const reads = {
     merge: ((root, a, b, empty) => {
       calls.push([a, b]);
@@ -42,6 +47,10 @@ function world(repo = tempRepo()) {
       driverReads++;
       return mergeDrivers(root);
     }) as typeof mergeDrivers,
+    picked: ((root, a, b, empty, config) => {
+      pickReads++;
+      return pickFails ? driversPicked(root, "no-such-commit", b, empty, config) : driversPicked(root, a, b, empty, config);
+    }) as typeof driversPicked,
   };
   const prs = new Map<string, [number, string, string[], WaitKind[]]>();
   const record = (stream: string) => {
@@ -54,8 +63,13 @@ function world(repo = tempRepo()) {
     config,
     calls,
     driverReads: () => driverReads,
+    pickReads: () => pickReads,
     failing: (on: boolean) => {
       fail = on;
+    },
+    /** Each read of the drivers a merge would run fails as gate-read does. */
+    pickFailing: (on: boolean) => {
+      pickFails = on;
     },
     head,
     /** Orchid's PR `pr` for `stream` at `sha`, waiting with `kinds`, changing `files`; its stream works in `owns`. */
@@ -68,7 +82,7 @@ function world(repo = tempRepo()) {
       prs.set(stream, [pr, sha, files, kinds]);
       record(stream);
     },
-    pass: () => checkConflicts(ledger, repo, reads),
+    pass: () => checkConflicts(ledger, repo, config, reads),
     /** One land pass ends, and the next records every PR's wait again. */
     tick() {
       landPassDone(ledger);
@@ -237,24 +251,148 @@ describe("real conflicts between Orchid's own PRs (#429)", () => {
     expect(mergeConflicts(w.repo, a, a, SHA1_EMPTY)).toMatchObject({ ok: true, out: [] });
   });
 
-  it("(f) a configured merge driver: no pair is merged, every pair keeps the hold by files, and the log says why once", () => {
+  /**
+   * #473 guard. The owner's global git config, a fixture (never the real one): it defines a merge
+   * driver that would leave `marker` behind if a merge ran it.
+   */
+  function ownerDriver(w: ReturnType<typeof world>, extra = "") {
+    const home = tempDir();
+    const marker = path.join(tempDir(), "driver-ran").split(path.sep).join("/");
+    const global = path.join(home, ".gitconfig");
+    writeFileSync(global, `[merge "npm"]\n\tname = a lockfile merge\n\tdriver = touch '${marker}' && false\n${extra}`);
+    stubHome(home);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", global);
+    onCleanup(() => {
+      vi.unstubAllEnvs();
+    });
+    const attributes = (text: string) => writeFileSync(path.join(w.repo, ".git", "info", "attributes"), text);
+    return { marker, attributes, ran: () => existsSync(marker) };
+  }
+  const unchecked = (w: ReturnType<typeof world>) => w.ledger.listEvents({ kind: "stream.conflicts_unchecked", limit: 10 }).map((e) => String(e.payload.why));
+
+  it("(f) #473 guard: a merge driver in the owner's global config that no attribute picks stops nothing: the pair is merged", () => {
     const w = world();
-    git(w.repo, "config", "merge.ours.driver", "true");
+    const d = ownerDriver(w);
+    expect(mergeDrivers(w.repo)).toMatchObject({ ok: true, out: { drivers: ["npm"] } });
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    w.pr("b", 11, w.head({ "src/a.ts": edit(0, "uno") }), ["src/a.ts"]);
+    w.pass();
+    expect(w.calls).toHaveLength(1);
+    expect(stuck(w).stuck.map((s) => [s.stream, s.state, s.files])).toEqual([["b", "conflict", ["src/a.ts"]]]);
+    expect(unchecked(w)).toEqual([]);
+    expect(d.ran()).toBe(false);
+  });
+
+  it("(f) a driver an attribute picks for a file the pair changes: that pair is not merged, the log says why once; picked only for other files, it stops nothing", () => {
+    const w = world();
+    const d = ownerDriver(w);
+    // Through a macro: git's own check-attr reads the attributes, never a parser of Orchid's.
+    d.attributes("[attr]lockfile merge=npm\nsrc/a.ts lockfile\n");
     w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
     w.pr("b", 11, w.head({ "src/a.ts": edit(0, "uno") }), ["src/a.ts"]);
     w.pass();
     w.tick();
     w.pass();
     expect(w.calls).toEqual([]);
+    expect(d.ran()).toBe(false);
     expect(stuck(w).stuck).toEqual([]);
-    const logged = w.ledger.listEvents({ kind: "stream.conflicts_unchecked", limit: 10 });
-    expect(logged).toHaveLength(1);
-    expect(String(logged[0]!.payload.why)).toMatch(/merge drivers \(merge\.ours\.driver\)/);
-    // The driver goes: the pair is merged.
-    git(w.repo, "config", "--unset", "merge.ours.driver");
+    expect(unchecked(w)).toHaveLength(1);
+    expect(unchecked(w)[0]).toMatch(/merge drivers git config names \(merge\.npm\.driver\)/);
+    // The attribute now picks it for lockfiles only, which neither PR changes: the pair is merged.
+    d.attributes("*.lock merge=npm\n");
     w.pass();
     expect(w.calls).toHaveLength(1);
+    expect(d.ran()).toBe(false);
     expect(stuck(w).stuck.map((s) => s.state)).toEqual(["conflict"]);
+    expect(pairs(w).drivers).toBeUndefined();
+  });
+
+  it("(f) merge.default naming a configured driver picks it for every file with no merge attribute", () => {
+    const w = world();
+    const d = ownerDriver(w, '[merge]\n\tdefault = npm\n');
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    w.pr("b", 11, w.head({ "src/a.ts": edit(0, "uno") }), ["src/a.ts"]);
+    w.pass();
+    expect(w.calls).toEqual([]);
+    expect(d.ran()).toBe(false);
+    expect(unchecked(w)[0]).toMatch(/merge\.npm\.driver/);
+  });
+
+  it("(f) the checkout's .gitattributes can't pick a driver: the attributes are the merge's own (--attr-source)", () => {
+    const w = world();
+    const d = ownerDriver(w);
+    writeFileSync(path.join(w.repo, ".gitattributes"), "src/a.ts merge=npm\n");
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    w.pr("b", 11, w.head({ "src/a.ts": edit(0, "uno") }), ["src/a.ts"]);
+    w.pass();
+    expect(w.calls).toHaveLength(1);
+    expect(d.ran()).toBe(false);
+    expect(stuck(w).stuck.map((s) => s.state)).toEqual(["conflict"]);
+  });
+
+  it("(f) when git can't tell which drivers a merge would run, or can't list them, the pair is not merged and never read as clean", () => {
+    const w = world();
+    ownerDriver(w);
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"], ["changes"]);
+    w.pr("b", 11, w.head({ "src/a.ts": edit(0, "uno") }), ["src/a.ts"]);
+    w.pickFailing(true);
+    w.pass();
+    expect(w.pickReads()).toBe(1);
+    expect(w.calls).toEqual([]);
+    expect(pairs(w).pairs).toEqual({});
+    expect(unchecked(w)[0]).toMatch(/can't tell which merge drivers/);
+    // The hold by files stands for the stuck PR.
+    expect(blockedBy(w.ledger, w.task("T1", ["src/a.ts"]), stuck(w))).toMatch(/PR #10 \(a\)/);
+    // A config git can't read: the same.
+    const bad = path.join(tempDir(), "bad.gitconfig");
+    writeFileSync(bad, "[merge\n");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", bad);
+    expect(mergeDrivers(w.repo).ok).toBe(false);
+  });
+
+  it("(f) two heads with more than one merge base: which drivers would run can't be told", () => {
+    const w = world();
+    const x = w.head({ "src/a.ts": edit(0, "ONE") });
+    const y = w.head({ "src/b.ts": "B\n" });
+    const tree = (c: string) => git(w.repo, "rev-parse", `${c}^{tree}`).trim();
+    const a = git(w.repo, "commit-tree", tree(x), "-p", x, "-p", y, "-m", "a").trim();
+    const b = git(w.repo, "commit-tree", tree(y), "-p", y, "-p", x, "-m", "b").trim();
+    const r = driversPicked(w.repo, a, b, SHA1_EMPTY, { drivers: ["npm"] });
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.why).toMatch(/more than one merge base/);
+    // No driver configured: nothing to tell, and git isn't asked.
+    expect(driversPicked(w.repo, "no-such-commit", b, SHA1_EMPTY, { drivers: [] })).toMatchObject({ ok: true, out: [] });
+  });
+
+  it("#475 guard: a conflict only in the owner's declared generated paths is not real, and those files never hold work", () => {
+    const w = world();
+    w.config.generated = [{ paths: ["build/**"], command: "npm run build" }];
+    w.pr("a", 10, w.head({ "build/out.txt": "a\n", "src/a.ts": edit(0, "ONE") }), ["build/out.txt", "src/a.ts"], ["changes"], []);
+    w.pr("b", 11, w.head({ "build/out.txt": "b\n", "src/a.ts": edit(7, "EIGHT") }), ["build/out.txt", "src/a.ts"]);
+    w.pass();
+    expect(w.calls).toHaveLength(1);
+    const p = stuck(w);
+    expect(p.stuck.map((s) => [s.stream, s.state])).toEqual([["a", "actionable"]]);
+    expect(blockedBy(w.ledger, w.task("T1", ["build/out.txt"]), p)).toBeUndefined();
+    expect(blockedBy(w.ledger, w.task("T2", ["src/a.ts"]), p)).toMatch(/PR #10/);
+  });
+
+  it("#475: PRs that share only declared generated files never run git, and a kept answer follows a change to generated", () => {
+    const w = world();
+    w.pr("a", 10, w.head({ "build/out.txt": "a\n" }), ["build/out.txt"]);
+    w.pr("b", 11, w.head({ "build/out.txt": "b\n" }), ["build/out.txt"]);
+    // Not declared yet: build/ is hand-written, and the conflict there is real.
+    w.pass();
+    expect(w.calls).toHaveLength(1);
+    expect(stuck(w).stuck.map((s) => [s.stream, s.files])).toEqual([["b", ["build/out.txt"]]]);
+    // Declared: the kept answer no longer holds, with no new merge, and no new pair runs git.
+    w.config.generated = [{ paths: ["build/**"], command: "npm run build" }];
+    w.pass();
+    expect(w.calls).toHaveLength(1);
+    expect(stuck(w).stuck).toEqual([]);
+    w.pr("b", 11, w.head({ "build/out.txt": "c\n" }), ["build/out.txt"]);
+    w.pass();
+    expect(w.calls).toHaveLength(1);
   });
 
   it("(f) the checkout's .gitattributes can't change a merge's answer", () => {

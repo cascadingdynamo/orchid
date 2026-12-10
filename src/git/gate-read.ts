@@ -62,8 +62,8 @@ type Run = { ok: true; out: string; status: number } | ({ ok: false } & Failure)
  * status that comes with a warning ("ignoring broken ref") is a failure, never the clean "no" (#322
  * review). Callers prove the "no" further where git can't (refAbsent, notShallow).
  */
-function run(root: string, args: string[], answers: number[] = [], literal = true, quiet?: RegExp): Run {
-  const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, answers, quiet });
+function run(root: string, args: string[], answers: number[] = [], literal = true, quiet?: RegExp, input?: string): Run {
+  const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, answers, quiet, input });
   return r.ok ? r : { ok: false, kind: r.kind, cause: r.cause, fix: r.fix };
 }
 
@@ -573,8 +573,8 @@ export function emptyTree(root: string): GateRead<string> {
  * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
  * or the checkout. Attributes come from the empty tree `empty` (emptyTree; `--attr-source`, git 2.40), so the
  * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
- * and core.attributesFile, the owner's, still apply. A configured merge driver is the caller's to
- * refuse first (mergeDrivers). Not ok when git can't merge them (an unknown commit, a lock, a
+ * and core.attributesFile, the owner's, still apply. A merge driver those attributes pick is the
+ * caller's to refuse first (mergeDrivers, driversPicked). Not ok when git can't merge them (an unknown commit, a lock, a
  * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
  * with exit 129: the caller can't tell clean from conflicting then.
  */
@@ -588,12 +588,65 @@ export function mergeConflicts(root: string, a: string, b: string, empty: string
   return ok([...new Set(paths.filter(Boolean))]);
 }
 
+/** The merge drivers git config defines, by name, and `merge.default`, the one a path with no `merge` attribute uses. */
+export interface MergeConfig {
+  drivers: string[];
+  default?: string;
+}
+
 /**
- * The merge drivers git config names (`merge.<driver>.driver`, from any config file git reads
- * here): each is a program a merge would run. Empty when there are none (config's exit 1).
+ * The merge drivers git config defines (`merge.<driver>.driver`, from any config file git reads
+ * here, the owner's global one too): each is a program a merge would run for a path an attribute
+ * gives it (driversPicked). Also `merge.default`. Empty when there are none (config's exit 1).
  */
-export function mergeDrivers(root: string): GateRead<string[]> {
-  const r = run(root, ["config", "--get-regexp", String.raw`^merge\..*\.driver$`], [1]);
+export function mergeDrivers(root: string): GateRead<MergeConfig> {
+  const r = run(root, ["config", "-z", "--get-regexp", String.raw`^merge\.`], [1]);
   if (!r.ok) return fail(r, "git could not list the merge drivers its config names");
-  return ok(r.out.split(GIT_OUTPUT).filter(Boolean).map((l) => l.split(" ")[0]!));
+  const drivers = new Set<string>();
+  let fallback: string | undefined;
+  // `-z`: each entry is `key\nvalue\0`. The section and key come lower-cased, the driver's name as written.
+  for (const entry of r.out.split("\0").filter(Boolean)) {
+    const nl = entry.indexOf("\n");
+    const key = nl < 0 ? entry : entry.slice(0, nl);
+    if (key === "merge.default") fallback = nl < 0 ? "" : entry.slice(nl + 1);
+    else if (key.startsWith("merge.") && key.endsWith(".driver") && key.length > "merge..driver".length) drivers.add(key.slice("merge.".length, -".driver".length));
+  }
+  return ok({ drivers: [...drivers].sort(), ...(fallback !== undefined ? { default: fallback } : {}) });
+}
+
+/**
+ * The configured merge drivers (`config`, from mergeDrivers) that merging `a` and `b` would run
+ * (#473): those an attribute picks for a path the merge could merge by content, read with the
+ * attributes mergeConflicts uses (`--attr-source` the empty tree `empty`, so `$GIT_DIR/info/attributes`
+ * and core.attributesFile, macros included, by git's own check-attr). git merges a path by content
+ * only where both sides changed it differently, so the paths are those that differ between `a`
+ * and `b` (both names of a rename). With more than one merge base git first merges the bases, on
+ * paths that need not differ between `a` and `b`: that is not ok, never "none". As git picks one
+ * (ll-merge.c): `merge` set or unset is built in, unspecified is `merge.default`'s, any other value
+ * names the driver, and a configured driver of that name wins over a built-in one. check-attr
+ * prints a value of "set", "unset" or "unspecified" as it prints those states, so a driver with one
+ * of those names counts as picked whenever git prints it.
+ */
+export function driversPicked(root: string, a: string, b: string, empty: string, config: MergeConfig): GateRead<string[]> {
+  if (!config.drivers.length) return ok([]);
+  const bases = run(root, ["merge-base", "--all", "--end-of-options", a, b]);
+  if (!bases.ok) return fail(bases, `git could not find where ${short(a)} and ${short(b)} meet`);
+  if (bases.out.split(GIT_OUTPUT).filter(Boolean).length !== 1) return failed(`${short(a)} and ${short(b)} have more than one merge base, so a merge would also merge files neither changes`, "Orchid judges these PRs by the files they share.");
+  const differ = run(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b, "--"]);
+  if (!differ.ok) return fail(differ, `git could not list the files that differ between ${short(a)} and ${short(b)}`);
+  const paths = differ.out.split("\0").filter(Boolean);
+  if (!paths.length) return ok([]);
+  const attrs = run(root, [`--attr-source=${empty}`, "check-attr", "-z", "--stdin", "merge"], [], true, undefined, paths.map((p) => `${p}\0`).join(""));
+  if (!attrs.ok) return fail(attrs, `git could not read the merge attribute of the files ${short(a)} and ${short(b)} change`);
+  // `-z`: `<path>\0merge\0<value>\0` for each path asked.
+  const fields = attrs.out.split("\0");
+  if (fields.length !== paths.length * 3 + 1 || fields[fields.length - 1] !== "") return failed(`git's merge attributes for ${short(a)} and ${short(b)} said something Orchid can't read`, REFETCH);
+  const configured = new Set(config.drivers);
+  const picked = new Set<string>();
+  for (let i = 0; i < paths.length; i++) {
+    const value = fields[i * 3 + 2]!;
+    // check-attr prints `merge=set` as "set" too: a driver named set, unset or unspecified counts as picked.
+    for (const name of [value, ...(value === "unspecified" && config.default !== undefined ? [config.default] : [])]) if (configured.has(name)) picked.add(name);
+  }
+  return ok([...picked].sort());
 }
