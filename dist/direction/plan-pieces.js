@@ -77,9 +77,19 @@ function goalWaits(ledger, name) {
     const g = getPiece(ledger, goalPieceId(name));
     return g?.status === "draft" || g?.status === "asked";
 }
+/**
+ * Whether a piece still holds its name, given whether its goal is set: every piece does, except a
+ * goal piece the owner accepted whose goal they dropped since (`goal drop`). That one holds nothing:
+ * a new proposal of the same goal takes its place (#211). The one rule for both proposing
+ * (goalPieceHolding) and the daemon's watch, which takes only a settled piece that still holds as
+ * the owner's to keep (src/authority/watch.ts).
+ */
+export function pieceHolds(p, goalSet) {
+    return !(p.kind === "goal" && p.status === "accepted" && !goalSet);
+}
 function goalPieceHolding(ledger, name) {
     const p = getPiece(ledger, goalPieceId(name));
-    return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
+    return p && !pieceHolds(p, !!getGoal(ledger, p.name)) ? undefined : p;
 }
 function refuseTaken(p, what) {
     if (!p)

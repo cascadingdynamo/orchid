@@ -9,6 +9,8 @@ import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } 
 import { eolOf, toLf, withEol } from "../text/lines.js";
 import { readRegularFile } from "../fs/regular-file.js";
 import { ROADMAP_SECTION_SETTINGS, withOwnerSection } from "../direction/purpose.js";
+import { goalSetting } from "../direction/goals.js";
+import { pieceHolds } from "../direction/plan-pieces.js";
 import { projectBase } from "../config.js";
 import { BASE_PIN } from "../git/base-kept.js";
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
@@ -379,12 +381,18 @@ export class OwnerWatch {
         }
         // A plan piece the owner settles (accepted, dropped) is theirs, like a setting: one the daemon did
         // not settle (or unsettle) itself goes back whole, so the owner's real answer still applies (#507).
-        // Drafts and their asking are anyone's, and are taken as they are.
+        // Drafts and their asking are anyone's, and are taken as they are. So is replacing a goal piece
+        // that no longer holds (the owner dropped its goal, #211): judged by the goal as it stands after
+        // the settings above were checked, so a forged `goal drop` put back keeps its piece too.
         const pieces = new Map(now.pieces.map((s) => [s.key, s.value]));
+        const holds = (value) => {
+            const p = JSON.parse(value);
+            return pieceHolds(p, next.settings.has(goalSetting(p.name)));
+        };
         for (const key of new Set([...base.pieces.keys(), ...pieces.keys()])) {
             const was = base.pieces.get(key);
             const is = pieces.get(key);
-            if (was === is || !(isOwnerPiece(was) || isOwnerPiece(is)) || taken(`setting:${key}`))
+            if (was === is || !(isOwnerPiece(is) || (isOwnerPiece(was) && holds(was))) || taken(`setting:${key}`))
                 continue;
             found.push({ what: `setting ${key}`, plain: plainSetting(key), at });
             this.ledger.setSetting(key, was);
