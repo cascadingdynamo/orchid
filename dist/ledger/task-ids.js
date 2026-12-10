@@ -3,18 +3,23 @@
  * some of them carry authority: a finish task is admitted under its stream's approved work, a
  * pre-merge finding is a fix round. A task filed or proposed with one of these ids could make a
  * generator fail ("already exists") or pass as Orchid's own work, so nobody files one by hand, and
- * an agent does not rewrite one. The one place the reserved forms are listed.
+ * an agent does not rewrite one. The one place the reserved forms are listed, each anchored to the
+ * exact shape its generator makes, so ordinary ids (`cloud-sync-ui`, `my-finish-line`) stay free.
  */
-const RESERVED = [
-    { form: /-finish-/, what: "a finish task's (src/streams/finish.ts)" },
-    { form: /^PRE-/, what: "a pre-merge review finding's (src/streams/blind-review.ts)" },
-    { form: /^REV-/, what: "a post-merge review finding's (src/streams/blind-review.ts)" },
-    { form: /-sync-/, what: "a merge-main task's (src/streams/merge.ts)" },
+const FORMS = [
+    // `<stream>-finish-<12 hex of the head>`, `-<n>` when taken (src/streams/finish.ts admitFinish).
+    { what: "a finish task's (src/streams/finish.ts)", is: (id) => /^.+-finish-[0-9a-f]{12}(?:-\d+)?$/.test(id) },
+    // `PRE-<stream>-<n>` and `REV-<stream>-<n>`, counted by prefix (src/streams/blind-review.ts).
+    { what: "a pre-merge review finding's (src/streams/blind-review.ts)", is: (id) => id.startsWith("PRE-") },
+    { what: "a post-merge review finding's (src/streams/blind-review.ts)", is: (id) => id.startsWith("REV-") },
+    // `<open stream>-sync-<merged stream>` (src/streams/merge.ts afterMerged): both are streams.
+    { what: "a merge-main task's (src/streams/merge.ts)", is: (id, streams) => [...streams].some((s) => id.startsWith(`${s}-sync-`) && streams.has(id.slice(s.length + 6))) },
 ];
 /** Why `id` can't be given by hand, or undefined when it is free to use. */
-export function reservedIdReason(id) {
-    const r = RESERVED.find((x) => x.form.test(id));
+export function reservedIdReason(ledger, id) {
+    const streams = new Set(ledger.listStreams().map((s) => s.id));
+    const r = FORMS.find((x) => x.is(id, streams));
     return r ? `the id ${id} has the form of ${r.what}, which Orchid makes itself. Choose another id` : undefined;
 }
 /** Whether Orchid made the task itself, by its id's form. */
-export const isGeneratedId = (id) => reservedIdReason(id) !== undefined;
+export const isGeneratedId = (ledger, id) => reservedIdReason(ledger, id) !== undefined;

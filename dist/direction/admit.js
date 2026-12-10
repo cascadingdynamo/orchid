@@ -23,7 +23,7 @@ export function fileTask(ledger, input) {
         const t = input.task;
         if (ledger.getTask(t.id))
             throw new Error(`Task ${t.id} already exists`);
-        const reserved = reservedIdReason(t.id);
+        const reserved = reservedIdReason(ledger, t.id);
         if (reserved)
             throw new Error(`Refused: ${reserved}.`);
         let status = t.status;

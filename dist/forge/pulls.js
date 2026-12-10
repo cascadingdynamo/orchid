@@ -199,7 +199,16 @@ export const OPEN_THREADS = "open review threads";
  * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request
  * changes, dismiss) replaces an earlier one; a comment does not.
  */
-/** GitHub's `author_association` values that mean write access to the repository. */
+/**
+ * The GitHub `author_association` values Orchid trusts with a change request (#428 review):
+ * - OWNER: the repository's owner;
+ * - MEMBER: any member of the organization that owns it, whatever their permission;
+ * - COLLABORATOR: anyone invited to the repository, at any permission level, read included.
+ * This is not "write access". On a user-owned repository it is enough: MEMBER never appears, and a
+ * collaborator is someone the owner invited by name, so a stranger's review never becomes work. On
+ * an organization's repository it is wider than write access; #470 confirms the permission there
+ * (`repos/{repo}/collaborators/{login}/permission`).
+ */
 const WRITE_ACCESS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 export function latestReviewers(reviews, blocking, ignore) {
     const last = new Map();

@@ -133,7 +133,7 @@ export function proposeTask(ledger, input, by) {
     const lane = input.lane?.trim() ? checkLane(input.lane, input.lanes) : undefined;
     if (ledger.getTask(task))
         throw new Error(`There is already a task ${task}.`);
-    const reserved = reservedIdReason(task);
+    const reserved = reservedIdReason(ledger, task);
     if (reserved)
         throw new Error(`Refused: ${reserved}.`);
     const goal = getGoal(ledger, input.goal);
