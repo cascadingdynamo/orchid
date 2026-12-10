@@ -3,7 +3,7 @@ import { closeSync, constants, mkdirSync, openSync, rmSync, writeFileSync } from
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tempDir, tempRepo } from "../helpers.js";
-import { budget } from "../time-budget.js";
+import { budget, nominalBudget } from "../time-budget.js";
 
 /**
  * The FIFO probe (#375; #317 class 5): a named pipe where git expects a file makes git block in
@@ -21,6 +21,16 @@ const ROOT = path.resolve(__dirname, "../..");
 const ENTRY_MS = 15_000;
 /** The child's limit, after which `timeout` kills it. */
 const CHILD_S = 150;
+/** spawnSync's own kill, for a system without `timeout`: CHILD_S plus this. */
+const SPAWN_GRACE_S = 10;
+/**
+ * The budget of a full probe run. It takes about 17 s; a hang is caught by the child's kill at
+ * CHILD_S, or spawnSync's at CHILD_S + SPAWN_GRACE_S, which reports what the probe printed before it
+ * hung. The test's own timeout must come after both, or vitest would stop the test first and that
+ * report would never be seen. Not counted against the Windows CI job: the suite below is skipped
+ * there (no FIFOs).
+ */
+const PROBE_BUDGET = budget(180_000, "runs about 17 Orchid entry points in a child that is killed at CHILD_S 150 s (spawnSync at 160 s); this leaves 20 s after that kill for the test to report which entry hung");
 
 const fifos: string[] = [];
 
@@ -59,7 +69,7 @@ interface Line {
 function probe(repo: string, fifo: string, env: NodeJS.ProcessEnv, place?: string): Line[] {
   const node = [process.execPath, path.join(ROOT, "node_modules/tsx/dist/cli.mjs"), path.join(ROOT, "test/git/fifo-probe.ts"), repo, fifo, ...(place ? [place] : [])];
   const [cmd, ...args] = hasTimeout ? ["timeout", "-s", "KILL", String(CHILD_S), ...node] : node;
-  const r = spawnSync(cmd!, args, { cwd: ROOT, env, encoding: "utf8", timeout: (CHILD_S + 10) * 1000, killSignal: "SIGKILL" });
+  const r = spawnSync(cmd!, args, { cwd: ROOT, env, encoding: "utf8", timeout: (CHILD_S + SPAWN_GRACE_S) * 1000, killSignal: "SIGKILL" });
   expect(r.status, `the probe hung or crashed (${r.signal ?? r.status}) after:\n${r.stdout}\n${r.stderr}`).toBe(0);
   return r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Line);
 }
@@ -68,6 +78,10 @@ function probe(repo: string, fifo: string, env: NodeJS.ProcessEnv, place?: strin
 const MUST_FAIL = ["execGit", "spawnGit", "runGit", "gate-read currentBranch", "gate-read topLevel", "gate-read commitAt", "gate-read trackedFiles", "Shell shellGit", "release checkVersioning", "update planUpdate", "mainRepoRoot", "worktree list"];
 
 describe.skipIf(process.platform === "win32")("a FIFO where git expects a file fails within its budget, never hangs (#375)", () => {
+  it("gives a full probe run a budget past both kills of the child, so a hang is reported by the probe, not by vitest", () => {
+    expect(nominalBudget(PROBE_BUDGET)).toBeGreaterThanOrEqual((CHILD_S + SPAWN_GRACE_S + 10) * 1000);
+  });
+
   it(
     "with .git/HEAD a FIFO, every entry point fails or says it can't tell, each within its budget",
     () => {
@@ -84,7 +98,7 @@ describe.skipIf(process.platform === "win32")("a FIFO where git expects a file f
       for (const l of lines.filter((x) => MUST_FAIL.includes(x.name) && x.kind)) expect(l.kind, l.name).toBe("timeout");
       expect(lines.find((l) => l.name === "configFileKeys of a FIFO")?.outcome).toBe("unknown");
     },
-    budget(120_000, "runs about 17 Orchid entry points in a child, each waiting out a short git budget on a FIFO"),
+    PROBE_BUDGET,
   );
 
   it(
@@ -105,7 +119,7 @@ describe.skipIf(process.platform === "win32")("a FIFO where git expects a file f
       for (const l of lines.filter((x) => [...MUST_FAIL, "ownerGlobalConfig"].includes(x.name) && x.kind)) expect(l.kind, l.name).toBe("timeout");
       expect(lines.find((l) => l.name === "globalConfigValues")?.outcome).toBe("unknown");
     },
-    budget(120_000, "runs about 17 Orchid entry points in a child, each waiting out short git budgets on a FIFO the global config includes"),
+    PROBE_BUDGET,
   );
 
   it(

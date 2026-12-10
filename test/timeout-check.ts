@@ -1,9 +1,10 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { API, SymbolFlags, TypeFlags, type Checker, type Project, type Symbol } from "typescript/unstable/sync";
-import type { Expression, Identifier, Node, SourceFile } from "typescript/unstable/ast";
+import { NodeFlags, SyntaxKind, type Expression, type Identifier, type Node, type SourceFile } from "typescript/unstable/ast";
 import {
   isAsExpression,
+  isBinaryExpression,
   isCallExpression,
   isConditionalExpression,
   isElementAccessExpression,
@@ -12,6 +13,7 @@ import {
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
+  isPrefixUnaryExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isSatisfiesExpression,
@@ -20,6 +22,7 @@ import {
   isStringLiteral,
   isTypeAssertion,
   isVariableDeclaration,
+  isVariableDeclarationList,
 } from "typescript/unstable/ast/is";
 
 /**
@@ -35,6 +38,11 @@ import {
  * What it reads: the third argument or `timeout` option of it/test/describe/suite/bench (with their
  * modifiers, `.each(...)` and `.skipIf(...)`), the second argument of a hook, and
  * `vi.setConfig({ testTimeout, hookTimeout })`.
+ *
+ * It also reads whether each timeout's test runs on Windows: a test or hook is skipped there when it,
+ * or a describe/suite it is written in, is `.skipIf(<windows>)` or `.runIf(<not windows>)`, where
+ * the condition is `process.platform === "win32"` (or `!==`, `!`, a constant set from one). A hard
+ * timeout that never starts on Windows does not count against the Windows job (#412).
  */
 
 /** A timeout a test file states that does not come from budget(). */
@@ -49,6 +57,18 @@ export interface BareTimeout {
   why: string;
 }
 
+/** A budget() call a test's timeout comes from, with the budget it states. */
+export interface StatedBudget {
+  /** The file, relative to the project root, with forward slashes. */
+  file: string;
+  /** 1-based, where budget() is called. */
+  line: number;
+  /** Its first argument, the budget in Linux milliseconds; NaN when that is not a number written in place. */
+  ms: number;
+  /** Whether a test or hook that runs on Windows takes its timeout from this call (see skippedOnWindows). */
+  windows: boolean;
+}
+
 const TEST_CALLS = new Set(["it", "test", "describe", "suite", "bench"]);
 const HOOKS = new Set(["beforeEach", "afterEach", "beforeAll", "afterAll"]);
 const BUDGET_FILE = "test/time-budget.ts";
@@ -59,6 +79,14 @@ const BUDGET_FILE = "test/time-budget.ts";
  * gives it test files with each form a timeout can take.
  */
 export function bareTimeouts(root: string, extra: Record<string, string> = {}): BareTimeout[] {
+  return checkTimeouts(root, extra).bare;
+}
+
+/**
+ * Every bare timeout, as bareTimeouts(), and every budget() call a timeout comes from, once each
+ * (test/env/time-budget.test.ts holds every hard timeout within a share of the CI job's, #412).
+ */
+export function checkTimeouts(root: string, extra: Record<string, string> = {}): { bare: BareTimeout[]; stated: StatedBudget[] } {
   const api = new API({ cwd: root, fs: overlay(extra) });
   try {
     const snapshot = api.updateSnapshot({ openProject: path.join(root, "tsconfig.json") });
@@ -66,13 +94,20 @@ export function bareTimeouts(root: string, extra: Record<string, string> = {}): 
     if (!project) throw new Error(`TypeScript opened no project at ${root}/tsconfig.json`);
     const files = project.program.getSourceFileNames().filter((f) => slash(path.relative(root, f)).startsWith("test/") && f.endsWith(".test.ts"));
     if (!files.length) throw new Error(`TypeScript found no test files under ${root}/test`);
-    const found: BareTimeout[] = [];
+    const bare: BareTimeout[] = [];
+    const stated = new Map<string, StatedBudget>();
     for (const file of files) {
       const sf = project.program.getSourceFile(file);
       if (!sf) throw new Error(`TypeScript could not read ${file}`);
-      found.push(...new FileCheck(root, project, sf).run());
+      const check = new FileCheck(root, project, sf);
+      bare.push(...check.run());
+      // A constant used by several tests is one call: it runs on Windows if any of them does.
+      for (const b of check.stated) {
+        const key = `${b.file}:${b.line}`;
+        stated.set(key, { ...b, windows: b.windows || (stated.get(key)?.windows ?? false) });
+      }
     }
-    return found;
+    return { bare, stated: [...stated.values()] };
   } finally {
     api.close();
   }
@@ -81,8 +116,12 @@ export function bareTimeouts(root: string, extra: Record<string, string> = {}): 
 class FileCheck {
   private readonly checker: Checker;
   private readonly found: BareTimeout[] = [];
+  /** The budget() calls this file's timeouts come from (a constant used twice is listed twice). */
+  readonly stated: StatedBudget[] = [];
   /** Arguments that may be a timeout, each checked once its type is known (one batched request). */
-  private readonly candidates: Expression[] = [];
+  private readonly candidates: { arg: Expression; windows: boolean }[] = [];
+  /** Whether the timeout being followed belongs to a test or hook that runs on Windows. */
+  private windows = true;
 
   constructor(
     private readonly root: string,
@@ -93,14 +132,16 @@ class FileCheck {
   }
 
   run(): BareTimeout[] {
-    const visit = (node: Node): void => {
-      if (isCallExpression(node)) this.call(node.expression, node.arguments);
-      node.forEachChild(visit);
+    // `windows` is false inside a test or describe skipped on Windows, for everything written in it.
+    const visit = (node: Node, windows: boolean): void => {
+      const inner = isCallExpression(node) ? this.call(node.expression, node.arguments, windows) : windows;
+      node.forEachChild((child) => visit(child, inner));
     };
-    visit(this.sf);
+    visit(this.sf, true);
     if (this.candidates.length) {
-      const types = this.checker.getTypeAtLocation(this.candidates);
-      this.candidates.forEach((arg, i) => {
+      const types = this.checker.getTypeAtLocation(this.candidates.map((c) => c.arg));
+      this.candidates.forEach(({ arg, windows }, i) => {
+        this.windows = windows;
         const t = types[i];
         // A number in an argument's place is a timeout, whatever expression gives it.
         if (t && t.flags & TypeFlags.NumberLike) this.timeout(arg);
@@ -110,18 +151,67 @@ class FileCheck {
     return this.found;
   }
 
-  private call(callee: Expression, args: readonly Expression[]): void {
+  /** Collect a call's timeout arguments; returns whether what is written inside the call runs on Windows. */
+  private call(callee: Expression, args: readonly Expression[], windows: boolean): boolean {
     if (isPropertyAccessExpression(callee) && isIdentifier(callee.expression) && callee.expression.text === "vi" && callee.name.text === "setConfig") {
+      // vitest runs a skipped suite's body while collecting, so a setConfig in it applies on Windows too.
+      this.windows = true;
       for (const a of args) for (const key of ["testTimeout", "hookTimeout"]) this.options(a, key);
-      return;
+      return windows;
     }
     const root = rootIdentifier(callee);
-    if (!root) return;
+    if (!root) return windows;
     const test = TEST_CALLS.has(root.text);
-    if (!test && !(HOOKS.has(root.text) && root === callee)) return;
+    if (!test && !(HOOKS.has(root.text) && root === callee)) return windows;
     // Only vitest's own: a local `test` helper of the same name is not a test.
-    if (!this.fromVitest(root)) return;
-    this.candidates.push(...args.slice(1, test ? 3 : 2));
+    if (!this.fromVitest(root)) return windows;
+    const runs = windows && !(test && this.skippedOnWindows(callee));
+    this.candidates.push(...args.slice(1, test ? 3 : 2).map((arg) => ({ arg, windows: runs })));
+    return runs;
+  }
+
+  /**
+   * Whether a test call's modifiers skip it on Windows: `.skipIf(c)` with c true on Windows, or
+   * `.runIf(c)` with c false there, anywhere in its chain (it.skipIf(c).each(t)).
+   */
+  private skippedOnWindows(callee: Expression): boolean {
+    for (let e: Expression = callee; ; ) {
+      if (isCallExpression(e) && isPropertyAccessExpression(e.expression) && e.arguments[0]) {
+        const onWindows = this.onWindows(e.arguments[0], 0);
+        const modifier = e.expression.name.text;
+        if ((modifier === "skipIf" && onWindows === true) || (modifier === "runIf" && onWindows === false)) return true;
+      }
+      if (isPropertyAccessExpression(e) || isCallExpression(e)) e = e.expression;
+      else return false;
+    }
+  }
+
+  /** The value of a platform condition on Windows: true for `process.platform === "win32"`, undefined when it is not one. */
+  private onWindows(expr: Expression, depth: number): boolean | undefined {
+    if (depth > 20) return undefined;
+    const e = unwrap(expr);
+    if (isPrefixUnaryExpression(e) && e.operator === SyntaxKind.ExclamationToken) {
+      const v = this.onWindows(e.operand, depth + 1);
+      return v === undefined ? undefined : !v;
+    }
+    if (isIdentifier(e)) {
+      // Only a const: a `let` may be set to something else before the test reads it.
+      const sym = this.symbol(e);
+      const decl = sym && this.declaration(sym);
+      if (!decl || !isVariableDeclaration(decl) || !decl.initializer) return undefined;
+      const list = decl.parent;
+      if (!list || !isVariableDeclarationList(list) || (list.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return undefined;
+      return this.onWindows(decl.initializer, depth + 1);
+    }
+    if (!isBinaryExpression(e)) return undefined;
+    // A constant may be declared in another file: read the text from the file the condition is in.
+    const sf = e.getSourceFile();
+    const op = e.operatorToken.getText(sf);
+    if (!["===", "==", "!==", "!="].includes(op)) return undefined;
+    const sides = [unwrap(e.left).getText(sf), unwrap(e.right).getText(sf)].sort();
+    if (sides[0] !== '"win32"' && sides[0] !== "'win32'") return undefined;
+    if (sides[1] !== "process.platform") return undefined;
+    return op.startsWith("=");
   }
 
   private fromVitest(id: Identifier): boolean {
@@ -158,7 +248,12 @@ class FileCheck {
     if (depth > 20) return "its value could not be followed to budget()";
     const e = unwrap(expr);
     if (isCallExpression(e)) {
-      return this.isBudget(e.expression) ? undefined : `a call to ${text(e.expression, this.sf)}, not budget()`;
+      if (!this.isBudget(e.expression)) return `a call to ${text(e.expression, this.sf)}, not budget()`;
+      const sf = e.getSourceFile();
+      const first = e.arguments[0];
+      const written = first ? unwrap(first).getText(sf).replace(/_/g, "") : "";
+      this.stated.push({ file: slash(path.relative(this.root, sf.fileName)), line: sf.getLineAndCharacterOfPosition(e.getStart(sf)).line + 1, ms: /^\d+$/.test(written) ? Number(written) : NaN, windows: this.windows });
+      return undefined;
     }
     if (isConditionalExpression(e)) return this.why(e.whenTrue, depth + 1) ?? this.why(e.whenFalse, depth + 1);
     if (isIdentifier(e)) return this.traced(this.symbol(e), depth + 1);

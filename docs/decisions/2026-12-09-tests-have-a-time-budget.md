@@ -1,5 +1,5 @@
 ---
-description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in two parts.
+description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in two parts. On Windows CI the hard timeout adds up to 120 s of room for runner slowdowns (#412).
 topic: test time budget timeouts flaky load ci windows shards
 areas: test, vitest.config.ts, .github/workflows
 status: active
@@ -56,3 +56,32 @@ TypeScript 7; if it changes, the self-test fails rather than passing vacuously. 
 when `CI` is `true` or `1`, or GitHub Actions runs the job, so a leftover `CI=false` fails a slow test
 locally. merge.test.ts was split by area into seven files (shared fixtures in
 test/streams/merge-world.ts), so its time spreads across workers.
+
+**Later again: the hard timeout and the budget are two numbers (#412).** On Windows CI, tests that
+do not hang kept passing the 60 s timeout. GitHub's Windows runners have short slowdowns: for a
+minute or two, every test running at that moment, in every worker, runs 4 to 15 times slower than
+usual. In absolute time: tests that usually take 3 to 12 s took 65 to 74 s; sandbox.test.ts:245,
+with a 21 to 23 s median, took 64 s; the worst, an 8 s test, took 104 s, about 96 s more than usual.
+Linux and macOS runners showed none. The one 60 s number did two jobs: it was the hard timeout that
+catches a real hang, and the budget the 75% guard measures drift against. They are now split.
+
+- **On Windows CI a test gets fixed room on top of its budget.** A slowdown lasts a stretch of time,
+  not a share of the test, so the room is a fixed amount: twice the budget, at most 120 s
+  (`SLOWDOWN_ROOM_MS`). That covers every slowdown seen, the 96 s one included. A test that states no
+  budget gets 180 s. A large budget gets 120 s more, not three times more, so a hang in it is still
+  reported as that test's failure before the job's own timeout cancels the job, except in the nine
+  pinned budgets listed below: history-scale's 600 s is 2,520 s on Windows against a 1,800 s job, and
+  the 300 s ones (1,320 s) only fit if they start early in the job. Shrinking those is #421. This
+  hard timeout is what vitest gets: `testTimeout`, `hookTimeout`, and what `budget()` returns.
+- **The 75% guard keeps measuring the budget.** test/setup-env.ts reads it back with
+  `nominalBudget(ctx.task.timeout)`, the exact inverse of the hard timeout, so a 45 s test still
+  warns. Whether the run is CI is read once, when test/time-budget.ts loads, so a test that stubs `CI`
+  cannot change its own timeout or turn its guard failure into a warning.
+- **Linux, macOS and local runs get no room**, as before.
+- **A guard holds every hard timeout within a quarter of the Windows job's timeout** (read from
+  ci.yml), so a hang fails as a named test. Nine stated budgets were already past that share on
+  Windows before any room (4 times 120 s or more); they are pinned in the guard, so the list only
+  shrinks. Giving them smaller budgets or making them cheaper is #421; making the heaviest Windows
+  tests cheaper is a separate task. A test skipped on Windows (its own or its describe's
+  `skipIf`/`runIf` on `process.platform === "win32"`) never starts there, so its budget is not
+  counted; test/timeout-check.ts reads that from the test file, with a self-test of each form.
