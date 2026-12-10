@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type Database from "../db/sqlite.js";
 import { openLedgerDb } from "./open.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace, samePlaceOrInside, type ClaimHolder, type HolderConflict, type PlaceClaim, type PlaceRead } from "./stream-place.js";
@@ -462,7 +463,17 @@ export class Ledger {
     const info = this.db
       .prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)")
       .run(this.ts(), actor, kind, JSON.stringify(payload));
-    if (isOwnerEvent(kind, actor)) noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`);
+    if (isOwnerEvent(kind, actor)) this.afterCommit(() => noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`));
+  }
+
+  /**
+   * Run `fn` once this write is committed (never for one rolled back), as the caller it was made for:
+   * the Discord interaction or agent call in effect now, not at the commit. The owner writes noted
+   * for the daemon's watch go through here, so a write rolled back leaves no note (#506 review L1).
+   */
+  private afterCommit(fn: () => void): void {
+    const asNow = AsyncLocalStorage.snapshot();
+    this.db.afterCommit(() => asNow(fn));
   }
 
   /**
@@ -471,8 +482,10 @@ export class Ledger {
    * interaction's id.
    */
   private ownerWrote(what: string): void {
-    const by = noteOwnerWrite(this.file, what);
-    if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+    this.afterCommit(() => {
+      const by = noteOwnerWrite(this.file, what);
+      if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+    });
   }
 
   /**

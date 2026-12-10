@@ -624,7 +624,8 @@ and the ledger agree. A put-back answer about the intent is not lost: Orchid's o
 your real answer to that question within a minute. The same holds for the first plan: a goal or task
 marked accepted or dropped that Orchid did not settle itself goes back to waiting on you, and your
 real answer applies once; a task you accept while its goal still waits on you waits with it
-instead of being dropped. The alert ends with what to do if it was you: from Discord with
+instead of being dropped. A goal you dropped with `orchid goal drop` may be proposed again;
+that new proposal is not taken for forged. The alert ends with what to do if it was you: from Discord with
 Discord, otherwise stop Orchid, do it again in your terminal, run `orchid idle off` and start Orchid
 again. A gate that read a forged answer in the seconds before it was put back may already have
 moved; the alert names it so you can look.

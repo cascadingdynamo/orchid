@@ -437,3 +437,152 @@ describe("an agent's draft of the owner's answers (case 3)", () => {
     }
   });
 });
+
+describe("a goal the owner dropped may be proposed again (#211), and its new Accept is the owner's (review H1)", () => {
+  it("dropped in Discord while running: the orchestrator's new proposal is never taken for forged, and the owner's Accept applies and survives a restart", async () => {
+    const { repo, ids } = setUpRepo();
+    const o = new Orchid(repo);
+    let ledger = await o.start();
+    try {
+      await discord(repo, "question", "answer", String(ids.purpose), PURPOSE);
+      o.minute();
+      const goalQ = await goalAsked(o);
+      await discord(repo, "question", "answer", String(goalQ), "Accept");
+      o.minute();
+      expect(getGoal(ledger, "First release")).toBeDefined();
+      expect((await discord(repo, "goal", "drop", "First release")).code).toBe(0);
+      o.minute();
+      expect(getGoal(ledger, "First release")).toBeUndefined();
+
+      const again = await agent(repo, "plan", "propose-goal", "First release", "--serves-purpose", "Ships the counter.");
+      expect(again.code).toBe(0);
+      const piece = getPiece(ledger, goalPieceId("First release"))!;
+      expect(piece.status).toBe("asked");
+      expect(piece.question).not.toBe(goalQ);
+      o.minute();
+      neverReverted(ledger);
+      expect(getPiece(ledger, piece.id)).toEqual(piece);
+
+      expect((await discord(repo, "question", "answer", String(piece.question!), "Accept")).code).toBe(0);
+      o.minute();
+      expect(getGoal(ledger, "First release")).toBeDefined();
+      expect(getPiece(ledger, piece.id)!.status).toBe("accepted");
+      ledger = await o.restart();
+      o.minute();
+      expect(getGoal(ledger, "First release")).toBeDefined();
+      expect(getPiece(ledger, piece.id)!.status).toBe("accepted");
+      neverReverted(ledger);
+    } finally {
+      await o.stop();
+    }
+  });
+
+  it("dropped in the owner's own terminal with Orchid stopped: the same, across restarts", async () => {
+    const { repo, ids } = setUpRepo();
+    await owner(repo, "question", "answer", String(ids.purpose), PURPOSE);
+    const o = new Orchid(repo);
+    let ledger = await o.start();
+    try {
+      o.minute();
+      const goalQ = await goalAsked(o);
+      await o.stop();
+      await owner(repo, "question", "answer", String(goalQ), "Accept");
+      ledger = await o.start();
+      o.minute();
+      expect(getGoal(ledger, "First release")).toBeDefined();
+      await o.stop();
+      expect((await owner(repo, "goal", "drop", "First release")).code).toBe(0);
+      ledger = await o.start();
+      expect((await agent(repo, "plan", "propose-goal", "First release", "--serves-purpose", "Ships the counter.")).code).toBe(0);
+      o.minute();
+      neverReverted(ledger);
+      const piece = getPiece(ledger, goalPieceId("First release"))!;
+      expect(piece.status).toBe("asked");
+
+      await o.stop();
+      await owner(repo, "question", "answer", String(piece.question!), "Accept");
+      ledger = await o.start();
+      o.minute();
+      expect(getGoal(ledger, "First release")).toBeDefined();
+      ledger = await o.restart();
+      o.minute();
+      expect(getPiece(ledger, piece.id)!.status).toBe("accepted");
+      expect(getGoal(ledger, "First release")).toBeDefined();
+      neverReverted(ledger);
+    } finally {
+      await o.stop();
+    }
+  });
+
+  it("an accepted goal piece whose goal is still set, moved back to draft by a raw write, is still put back", async () => {
+    const { repo, ids } = setUpRepo();
+    const o = new Orchid(repo);
+    const ledger = await o.start();
+    try {
+      await discord(repo, "question", "answer", String(ids.purpose), PURPOSE);
+      o.minute();
+      const goalQ = await goalAsked(o);
+      await discord(repo, "question", "answer", String(goalQ), "Accept");
+      o.minute();
+      const piece = getPiece(ledger, goalPieceId("First release"))!;
+      expect(piece.status).toBe("accepted");
+      raw(repo, `piece:${piece.id}`, JSON.stringify({ ...piece, status: "draft", question: undefined }));
+      o.daemon!.checkOwners();
+      expect(JSON.stringify(ledger.listEvents({ kind: "authority.forgery_detected" })[0]!.payload)).toContain(`setting piece:${piece.id}`);
+      expect(getPiece(ledger, piece.id)).toEqual(piece);
+    } finally {
+      await o.stop();
+    }
+  });
+});
+
+describe("an owner write rolled back leaves no note that would let a forged write through (review L1)", () => {
+  it("an intent answer whose apply throws part-way: a forged purpose right after is put back", async () => {
+    const { repo, ids } = setUpRepo();
+    await owner(repo, "question", "answer", String(ids.purpose), PURPOSE);
+    const o = new Orchid(repo);
+    const ledger = await o.start();
+    try {
+      const real = ledger.setSetting.bind(ledger);
+      const fail = vi.spyOn(ledger, "setSetting").mockImplementation((key, value) => {
+        if (key === "intent:purpose") throw new Error("disk full");
+        real(key, value);
+      });
+      expect(() => o.daemon!.approvals()).not.toThrow();
+      fail.mockRestore();
+      expect(getPurpose(ledger)).toBeUndefined();
+      raw(repo, "purpose", JSON.stringify({ sentence: "Forged.", test: null, set_by: "approvals", set_at: "" }));
+      o.daemon!.checkOwners();
+      expect(JSON.stringify(ledger.listEvents({ kind: "authority.forgery_detected" }).map((e) => e.payload))).toContain("setting purpose");
+      expect(getPurpose(ledger)).toBeUndefined();
+    } finally {
+      await o.stop();
+    }
+  });
+
+  it("a goal Accept whose apply throws part-way: a forged goal right after is put back", async () => {
+    const { repo, ids } = setUpRepo();
+    const o = new Orchid(repo);
+    const ledger = await o.start();
+    try {
+      await discord(repo, "question", "answer", String(ids.purpose), PURPOSE);
+      o.minute();
+      const goalQ = await goalAsked(o);
+      await discord(repo, "question", "answer", String(goalQ), "Accept");
+      const real = ledger.setSetting.bind(ledger);
+      const fail = vi.spyOn(ledger, "setSetting").mockImplementation((key, value) => {
+        if (key === `piece:${goalPieceId("First release")}` && String(value).includes('"accepted"')) throw new Error("disk full");
+        real(key, value);
+      });
+      o.daemon!.approvals();
+      fail.mockRestore();
+      expect(getGoal(ledger, "First release")).toBeUndefined();
+      raw(repo, "goal:first release", JSON.stringify({ name: "First release", text: "forged", serves_purpose: "x", set_by: "approvals", set_at: "" }));
+      o.daemon!.checkOwners();
+      expect(JSON.stringify(ledger.listEvents({ kind: "authority.forgery_detected" }).map((e) => e.payload))).toContain("setting goal:first release");
+      expect(getGoal(ledger, "First release")).toBeUndefined();
+    } finally {
+      await o.stop();
+    }
+  });
+});
