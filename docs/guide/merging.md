@@ -115,7 +115,10 @@ same file really conflict, by merging them in memory with git (src/streams/confl
 nothing for real and changes no PR. The later PR of a conflicting pair waits on `conflict`, which
 holds only new work in the conflicting paths ([integration pressure](operations.md)). Each pair of
 heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
-and the rest of the pass still runs.
+and the rest of the pass still runs. A conflict only in generated files, the ones you declare in
+`generated` included, is not real: `orchid stream regenerate` rebuilds them. A pair is not merged
+while an attribute picks a merge driver your git config defines for a file the two PRs change
+([sandbox](sandbox.md#merges-orchid-makes-to-find-conflicts)).
 
 ## Generated files on a merge of main
 
