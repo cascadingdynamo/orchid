@@ -1,6 +1,7 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_AGENT_SANDBOX, sandboxPlan, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
+import { FICTIONAL_HOME } from "../automount-paths.js";
 import { agentSocketPath, socketFolders, socketRoots, workerSocketPath, type SocketHost } from "../../src/daemon/socket-path.js";
 
 /**
@@ -37,7 +38,7 @@ const WORKERS = ["A", "B", "implementer-0123456789abcdef-0123456789", "not a pla
 /** The layouts: where each socket goes, checked so each layout really is the one named. */
 function layouts(platform: "linux" | "darwin") {
   const limit = platform === "linux" ? 107 : 103;
-  const home = "/home/u";
+  const home = FICTIONAL_HOME;
   const short = path.posix.join(home, "p", "proj");
   const deep = path.posix.join(home, "p", "d".repeat(120), "proj");
   // The shared socket and short-named workers' fit in .orchid/run; a long-named or hashed one's do not.
@@ -87,10 +88,10 @@ describe("every session's sandbox hides every other session's socket, in every s
 
   it("denies the folders the sockets are placed from, not a copy of them", () => {
     const h = host("linux", "/var/tmp/x");
-    const root = "/home/u/p/proj";
+    const root = path.posix.join(FICTIONAL_HOME, "p", "proj");
     expect(socketFolders(root, h)).toEqual([path.posix.join(root, ".orchid", "run"), ...socketRoots(h)]);
     for (const session of [undefined, roles(root, h)[1]!.session]) {
-      const s = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: "/home/u", tmp: "/tmp", platform: "linux", support: { supported: true, missing: [] }, env: {}, places: [], exists: () => true, socketHost: h, ...(session ? { session } : {}) }).settings!;
+      const s = sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: FICTIONAL_HOME, tmp: "/tmp", platform: "linux", support: { supported: true, missing: [] }, env: {}, places: [], exists: () => true, socketHost: h, ...(session ? { session } : {}) }).settings!;
       expect(s.filesystem.denyRead).toEqual(expect.arrayContaining(socketFolders(root, h)));
     }
   });
@@ -110,8 +111,8 @@ describe("every session's sandbox hides every other session's socket, in every s
 
   it("catches what it is meant to catch", () => {
     // The orchestrator's plan as it was before #393: .orchid/run left readable.
-    const run = "/home/u/p/proj/.orchid/run";
-    const fs = { denyRead: ["/home/u/p", `/var/tmp/x/orchid-${UID}`], allowRead: ["/home/u/p/proj", `${run}/agent.sock`], allowWrite: ["/tmp"] };
+    const run = path.posix.join(FICTIONAL_HOME, "p", "proj", ".orchid", "run");
+    const fs = { denyRead: [path.posix.join(FICTIONAL_HOME, "p"), `/var/tmp/x/orchid-${UID}`], allowRead: [path.posix.join(FICTIONAL_HOME, "p", "proj"), `${run}/agent.sock`], allowWrite: ["/tmp"] };
     expect(readable(fs, `${run}/w-A.sock`)).toBe(true);
     expect(readable({ ...fs, denyRead: [...fs.denyRead, run] }, `${run}/w-A.sock`)).toBe(false);
     expect(readable({ ...fs, denyRead: [...fs.denyRead, run] }, `${run}/agent.sock`)).toBe(true);
