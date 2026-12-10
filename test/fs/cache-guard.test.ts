@@ -82,6 +82,7 @@ const ALLOWED: Record<string, string> = {
   "ledger/scan-budget.ts texts": `${ONE_CALL}: decoded text per buffer of one scan`,
   "docs/docs.ts anchorCache": `${ONE_CALL}: anchors per file within one docs check`,
   "maintenance/modularity.ts entryCache": `${ONE_CALL}: each area's entry files within one modularity check`,
+  "authority/real-path.ts look": `${ONE_CALL}: the disk as one decision (decidePermission, shellAuthorityProblem) reads it, made when the decision starts and dropped when it returns (oneLook, #442)`,
   "shell/glob.ts memo": `${ONE_CALL}: the meet of a glob component and a protected name per token position, made and dropped inside one meetName call`,
   // Answers about something that cannot be stamped.
   "discord/projects.ts routes": "where a Discord channel sits, asked of Discord (nothing on disk to stamp): kept a minute, cleared on every claim; it decides which project answers, never what an agent may do",

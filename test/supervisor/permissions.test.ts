@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -116,6 +117,31 @@ describe("decidePermission", () => {
     expect(worker("Bash", { command: "pytest -q" })).toEqual({ allow: true });
     expect(worker("Bash", { command: "curl https://example.com" }).allow).toBe(false);
     expect(worker("Agent").allow).toBe(false);
+  });
+
+  it("#256: while models are set, refuses a spawn that names its own model; without them, a spawn keeps today's behaviour", () => {
+    const models = { ...config, models: { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: {}, floor: "strong" as const, criticalAreas: [], allowTop: false } };
+    for (const tool of ["Agent", "Task"]) {
+      const r = decidePermission(tool, { subagent_type: "orchid:blind-reviewer", prompt: "x", model: "haiku" }, {}, models);
+      expect(r).toEqual({ allow: false, reason: "Orchid: the model is picked per role; leave `model` out." });
+      expect(decidePermission(tool, { subagent_type: "orchid:blind-reviewer", prompt: "x" }, {}, models)).toEqual({ allow: true });
+      expect(orch(tool, { prompt: "x", model: "haiku" })).toEqual({ allow: true });
+    }
+  });
+
+  it("#256: while models are set, refuses any spawn while a settings file would move subagents off the orchestrator's model", () => {
+    const models = { ...config, models: { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: {}, floor: "strong" as const, criticalAreas: [], allowTop: false } };
+    const root = tempDir();
+    const env = { HOME: tempDir() };
+    const spawn = { subagent_type: "claude-code-guide", prompt: "x" };
+    expect(decidePermission("Agent", spawn, { root, env }, models)).toEqual({ allow: true });
+    mkdirSync(path.join(root, ".claude"));
+    writeFileSync(path.join(root, ".claude", "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_SUBAGENT_MODEL: "haiku" } }));
+    const r = decidePermission("Agent", spawn, { root, env }, models);
+    expect(r.allow).toBe(false);
+    expect(r.allow ? "" : r.reason).toContain(`CLAUDE_CODE_SUBAGENT_MODEL in the env of ${path.join(root, ".claude", "settings.json")}`);
+    // Without models, the same spawn passes.
+    expect(decidePermission("Agent", spawn, { root, env }, config)).toEqual({ allow: true });
   });
 
   it("names the allowed alternative in every refusal", () => {

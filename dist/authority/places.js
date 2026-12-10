@@ -1,5 +1,5 @@
 import { execGit, placesIn } from "../git/daemon-git.js";
-import { tryReal } from "./real-path.js";
+import { lookOnce, tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
 import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
@@ -13,6 +13,10 @@ import { resolveGitDirs, StampCache, stampEntries } from "../fs/stamp-cache.js";
  * after following links, so no command becomes a way around the sandbox.
  */
 export function projectPlaces(root) {
+    // Asked for every path a decision judges outside the checkouts: once per decision (real-path.ts oneLook, #442).
+    return [...lookOnce(`places ${root}`, () => placesNow(root))];
+}
+function placesNow(root) {
     const places = [root];
     try {
         // One command asks many times (every option, every config path): git is asked again only when

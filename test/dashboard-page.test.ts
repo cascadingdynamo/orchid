@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PAGE_SCRIPT, renderPage, renderRegions, waitedFor } from "../src/dashboard-page.js";
-import type { DashboardView, ProjectView } from "../src/dashboard-view.js";
+import type { DashboardView, ProjectView, StreamRow } from "../src/dashboard-view.js";
 
 const project = (over: Partial<ProjectView> = {}): ProjectView => ({
   key: "orchid",
@@ -25,6 +25,7 @@ const project = (over: Partial<ProjectView> = {}): ProjectView => ({
         { label: "ready", tasks: [{ id: "T2", title: "Palette", critical: true, blocked: false }] },
         { label: "running", tasks: [{ id: "T1", title: "Favicon", critical: false, blocked: false }] },
       ],
+      model: { text: "Sonnet 5", why: "raised for high-risk work" },
     },
   ],
   ...over,
@@ -55,6 +56,48 @@ describe("dashboard page", () => {
     const html = renderPage(view(project({ waiting: [] })), { access: "act", canStop: true });
     expect(html).toContain("Nothing needs you.");
     expect(html).toContain("<title>orchid</title>");
+  });
+
+  it("shows a stream's model as a badge in a cell that is there with or without one (#256)", () => {
+    const html = renderRegions(view()).projects[0]!.streams;
+    expect(html).toContain('<span class="mdl"><span class="b" aria-label="Model Sonnet 5"><span>Sonnet 5</span></span></span>');
+    // No hover-only reason, and no model id or internal reason anywhere in the row.
+    expect(html).not.toMatch(/claude-sonnet-5|role default|title="[^"]*Sonnet/);
+    // The badge is inline-flex, so the ellipsis sits on the label's own span (#256 review).
+    expect(renderPage(view(), { access: "act", canStop: true })).toContain(".mdl .b>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
+    const none = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: null }] }))).projects[0]!.streams;
+    expect(none).toContain('<span class="mdl"></span>');
+    expect(none).toContain('<p class="mwhy"></p>');
+  });
+
+  it("says why a stream runs on its model in plain words, in its opened row, without hover (#256 review)", () => {
+    const html = renderRegions(view()).projects[0]!.streams;
+    expect(html).toMatch(/<div class="tasks" id="tasks-0-0" hidden><p class="mwhy">Why Sonnet 5: raised for high-risk work\.<\/p>/);
+    // Without a reason the line is still there, empty, so an open panel doesn't move when one arrives.
+    const older = renderRegions(view(project({ streams: [{ ...project().streams[0]!, model: { text: "Sonnet 5", why: null } }] }))).projects[0]!.streams;
+    expect(older).toContain('<div class="tasks" id="tasks-0-0" hidden><p class="mwhy"></p>');
+    expect(renderPage(view(), { access: "act", canStop: true })).toContain(".mwhy{grid-column:1/-1;margin:0;min-height:1.4em;");
+  });
+
+  it("keeps the model's place on every layout, so a badge coming or going moves no row (#256 review)", () => {
+    const html = renderPage(view(), { access: "act", canStop: true });
+    // Desktop: the 96px column is reserved whether or not a badge is in it.
+    expect(html).toContain(".st{display:grid;grid-template-columns:200px minmax(0,1fr) auto 96px 180px;");
+    // Stacked (900px and below): the model shares the name line, in a reserved 96px column, so a
+    // badge appearing or going (the poll swaps the streams region) adds or removes no line.
+    const start = html.indexOf("@media (max-width:900px)");
+    const stacked = html.slice(start, html.indexOf("}}", start) + 2);
+    expect(stacked).toContain(".st{grid-template-columns:minmax(0,1fr) 96px;");
+    expect(stacked).toContain(".st .sn{grid-row:1;grid-column:1}");
+    expect(stacked).toContain(".st .mdl{grid-row:1;grid-column:2;justify-content:flex-end}");
+    expect(stacked).toMatch(/\.st \.task\{grid-column:1\/-1;/);
+    expect(stacked).toMatch(/\.st \.trk\{grid-column:1\/-1;/);
+    // Nothing hides or collapses the model cell anywhere.
+    expect(html).not.toMatch(/\.mdl:empty|\.mdl\{[^}]*display:none/);
+    // The same markup with and without a badge: one cell, the same elements around it.
+    const rows = (model: StreamRow["model"]) => renderRegions(view(project({ streams: [{ ...project().streams[0]!, model }] }))).projects[0]!.streams;
+    const shape = (h: string) => h.replace(/<span class="mdl">.*?<\/span><\/span><\/span>|<span class="mdl"><\/span>/, "<MDL>").replace(/<p class="mwhy">[^<]*<\/p>/, "<WHY>");
+    expect(shape(rows(null))).toBe(shape(rows({ text: "Sonnet 5", why: "raised for high-risk work" })));
   });
 
   it("makes each stream a button that opens its tasks in place", () => {
@@ -199,5 +242,22 @@ describe("dashboard page script", () => {
     await b.flush();
     expect(b.note.hidden).toBe(false);
     expect(b.note.textContent).toBe("That did not go through. Reload the page.");
+  });
+});
+
+describe("a stream row's task keeps a readable width (#256 review)", () => {
+  const css = renderPage(view(), { access: "act", canStop: true });
+  const px = (re: RegExp) => Number(re.exec(css)![1]);
+
+  it("lays the row out in one line only where its task column gets at least 200px, and stacks it below", () => {
+    const cols = /\.st\{display:grid;grid-template-columns:([^;]+);gap:(\d+)px/.exec(css)!;
+    const fixed = cols[1]!.split(" ").filter((c) => /^\d+px$/.test(c)).reduce((a, c) => a + parseInt(c, 10), 0);
+    const gaps = (cols[1]!.split(" ").length - 1) * Number(cols[2]);
+    const stackBelow = px(/@media \(max-width:(\d+)px\)\{\.st\{grid-template-columns:minmax\(0,1fr\)/);
+    // At the narrowest one-line width: the page's side padding (20px each), the row's (6px each), and the risk badge's auto cell (at most 80px).
+    const task = stackBelow + 1 - 40 - 12 - fixed - gaps - 80;
+    expect(task).toBeGreaterThanOrEqual(200);
+    for (const width of [360, 720, 900]) expect(width <= stackBelow, `${width}px stacks`).toBe(true);
+    expect(1240 > stackBelow).toBe(true);
   });
 });
