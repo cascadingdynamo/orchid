@@ -20,6 +20,8 @@ const UNDO = {
     pause: "Orchid may have been paused or resumed, stopping or starting agents; `orchid status` shows the state, and `orchid pause` or `orchid resume` sets it.",
     "usage.free": "Spending freely may have been on, so streams may have opened past pacing; Orchid put the setting back, and `orchid usage` shows the mode now.",
 };
+/** The roadmap file's name, as the config read in this check says (orchid.config.json `roadmap`). */
+const roadmapName = (s) => (typeof s.config?.roadmap === "string" ? s.config.roadmap : "ROADMAP.md");
 /** The largest ROADMAP.md the watch reads to put a section back. */
 const ROADMAP_MAX = 16 << 20;
 /**
@@ -87,7 +89,7 @@ export class OwnerWatch {
      * every put-back. The rest of the file is left as it is.
      */
     restoreRoadmap(next, found, at) {
-        const name = typeof next.config?.roadmap === "string" ? next.config.roadmap : "ROADMAP.md";
+        const name = roadmapName(next);
         const file = path.resolve(this.root, name);
         const rel = path.relative(this.root, file);
         if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -370,7 +372,8 @@ export class OwnerWatch {
             }
             catch (err) {
                 // Never out of check(): the rest of the owner's state is still to be checked.
-                this.stuckOnce(path.join(this.root, "ROADMAP.md"), found, at, `ROADMAP.md's section could not be put back: ${err.message}. Orchid tries again on its next look`);
+                const name = roadmapName(next);
+                this.stuckOnce(path.resolve(this.root, name), found, at, `${name}'s section could not be put back: ${err.message}. Orchid tries again on its next look`);
             }
         }
         for (const e of now.events) {

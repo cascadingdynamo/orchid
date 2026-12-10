@@ -118,7 +118,16 @@ export function setPurpose(ledger, roadmapFile, sentence, test, who, why) {
     const before = getPurpose(ledger);
     ledger.setSetting(KEY, JSON.stringify(purpose));
     ledger.logEvent("purpose.set", { sentence: purpose.sentence, test: purpose.test, before: before ?? null }, who.actor);
-    writePurpose(roadmapFile, purpose);
+    // The ledger is the record; the file follows it. A file that can't be written (a folder or a
+    // named pipe at its name) is reported, never thrown after the ledger write: a caller that retried
+    // would set the purpose again on every try (#506 review).
+    try {
+        writePurpose(roadmapFile, purpose);
+    }
+    catch (err) {
+        const fileProblem = `${path.basename(roadmapFile)} could not be written: ${err.message}`;
+        return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${fileProblem}. Fix the file, then set the purpose again to write it there.` };
+    }
     return { set: true, purpose, message: `${before ? "Changed" : "Set"} the purpose; ${path.basename(roadmapFile)} has it at the top. Commit it.` };
 }
 // ---- finding a purpose an existing repo already states ----------------------------------------

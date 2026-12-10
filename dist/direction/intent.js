@@ -148,15 +148,26 @@ export function applyIntent(ledger, roadmapFile, caller, by, now = new Date()) {
         const text = q.answer.trim();
         // The caller's own authority, checked above: never asserted here for whoever called (#495).
         const who = { owner: caller.kind === "owner", actor: by };
-        if (kind === "purpose")
-            setPurpose(ledger, roadmapFile, text, undefined, who);
+        // The answer is applied in the ledger whatever happens to the file, and reported once
+        // (`fileProblem`), so the next pass does not apply it again (#506 review).
+        let fileProblem;
+        if (kind === "purpose") {
+            const r = setPurpose(ledger, roadmapFile, text, undefined, who);
+            if (r.set)
+                fileProblem = r.fileProblem;
+        }
         if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-            rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+            try {
+                rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+            }
+            catch (err) {
+                fileProblem = `${path.basename(roadmapFile)} could not be written: ${err.message}`;
+            }
         }
         const answer = { text, question: q.id, at: now.toISOString() };
         ledger.setSetting(KEY(kind), JSON.stringify(answer));
         ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
-        done.push({ kind, text, question: q.id });
+        done.push({ kind, text, question: q.id, ...(fileProblem ? { fileProblem } : {}) });
     }
     return done;
 }
