@@ -16,7 +16,7 @@ import { ratchetGate } from "../maintenance/ratchet.js";
 import { docAreas, touchedWithoutDocs } from "../docs/docs.js";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { regressionTestCheck } from "../bugs/bugs.js";
+import { findingTestTag, regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import type { Enforcement, OrchidConfig } from "../config.js";
 import { readGitState, type GitStateReader } from "../git/git-state.js";
@@ -195,7 +195,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         // Where the spec gate holds the task, its spec is written first, so the one approval the
         // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
         const holds = ctx.config && RANK[effectiveMode(ctx.ledger, ctx.config, "spec", { ...task, risk: "high" })] >= RANK.block;
-        const spec = holds && !planApproval(ctx.ledger, task.id) ? specGate(ctx.ledger, ctx.config!, task, file, text, plan.risk) : undefined;
+        const spec = holds && !planApproval(ctx.ledger, task.id) ? specGate(ctx.ledger, ctx.config!, task, file, text, plan.risk, docAreas(ctx.root, ctx.config!.docs)) : undefined;
         if (spec && !/approves its spec/.test(spec.reason)) return { ...spec, patch };
         if (!planApproval(ctx.ledger, task.id)) {
           const q = latestOwnerDecision(ctx.ledger, approvalTag(task.id));
@@ -211,7 +211,7 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       // Features, foundations and large tasks carry a spec in the plan.
       if (ctx.config) {
-        const spec = specGate(ctx.ledger, ctx.config, task, file, text, plan.risk);
+        const spec = specGate(ctx.ledger, ctx.config, task, file, text, plan.risk, docAreas(ctx.root, ctx.config.docs));
         if (spec) return { ...spec, patch };
       }
       // Off by default (#140): checked only where a project turns the gate on, so it never hides the repro check below.
@@ -276,7 +276,8 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       }
       if (ctx.config) {
         const missing = regressionTestCheck(ctx.ledger, ctx.config, task, cwd);
-        if (missing) return { ok: false, reason: missing, gate: "regression" };
+        // A finding that can't be tested deterministically passes only on the owner's yes for this exact commit.
+        if (missing && !ownerOverride(ctx.ledger, findingTestTag(task.id), state.commit.slice(0, 10))) return { ok: false, reason: missing, gate: "regression" };
       }
       // Strict (high risk, or set for this task): an adversarial review that came back clean on this commit.
       if (options.strict) {

@@ -122,7 +122,7 @@ export interface Where {
  */
 /** The prefixes of Orchid's own tags, for the docs and the refusals. Any id with a `:` is reserved. */
 export const RESERVED_TAG_PREFIXES = [
-  "selfcheck:", "closecheck:", "close_verify:", "plan:", "landing:", "land:", "spec:", "regression:", "maintenance-poll:",
+  "selfcheck:", "closecheck:", "close_verify:", "plan:", "landing:", "land:", "spec:", "regression:", "finding-test:", "maintenance-poll:",
   "goal:", "purpose:", "followups:", "repro:", "heal:", "release:", "schedule:", "archive:", "skill-proposal:",
   "decision-merge:", "orchid-update:", "ratchet:", "gates:", "approval:", "owner-action:", "intent:", "piece:",
 ] as const;

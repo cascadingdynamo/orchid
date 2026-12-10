@@ -44,6 +44,7 @@ worse before it gets better). One line each, with a limit, an end date and a rea
 The owner approves these with the plan. Leave the section out when there are none.
 ```
 
+   Every plan says under Scope which recurring bug class the change belongs to and where its rule will live (one function); high-risk and before-merge-area plans answer this in full under `## Class and foundation` (`orchid spec template`).
 4. Move it on: `orchid task update <id> --status ready`. If the gate refuses, it says what is
    missing.
 

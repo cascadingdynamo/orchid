@@ -2,7 +2,7 @@ import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
 import { fixesAllowed, HOURS, idleStatus, maintenanceWork } from "../actors/index.js";
 import { existsSync } from "node:fs";
-import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { filesInPlan, GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { type Budget, usageBudget } from "./usage.js";
@@ -73,9 +73,10 @@ export function activeEditor(ledger: Ledger, streamId: string, except?: string):
 
 /**
  * This project's claim on the account's slots, saved so other projects see it. Under integration
- * pressure (pressure.ts, #319) it wants only work that does not worsen the jam, its share falls with
- * how far past its own norm it is, and it keeps a floor for its fix rounds (`finishing`): the slots
- * it leaves go to other projects through accountAllows, and come back as its PRs land.
+ * pressure (pressure.ts, #319) it wants only work that does not worsen the jam, its place in the
+ * line (`scale`) falls with how far past its own norm it is, and it keeps a floor for its fix
+ * rounds (`finishing`): the slots it leaves go to other projects through accountAllows, and come
+ * back as its PRs land.
  */
 export function reportClaim(ledger: Ledger, config: OrchidConfig, root: string, account: Account, now = Date.now(), pressure?: Pressure): ProjectClaim {
   const p = pressure ?? integrationPressure(ledger, config, now);
@@ -85,7 +86,9 @@ export function reportClaim(ledger: Ledger, config: OrchidConfig, root: string, 
     name: path.basename(root),
     open,
     wanting: unstreamedReady(ledger).some((t) => !blockedBy(ledger, t, p)),
-    share: p.on ? config.usage.share * Math.min(1, p.history.baseline / p.stuck.length) : config.usage.share,
+    share: config.usage.share,
+    // Pressure lowers its place in the line here, once; accountAllows never lowers the floor by it.
+    scale: p.on ? Math.min(1, p.history.baseline / p.stuck.length) : 1,
     priority: config.usage.priority,
     maxStreams: config.maxStreams,
     // Never more than the project could run itself; accountAllows also bounds it by its fair share.
@@ -161,18 +164,14 @@ export function canOpen(
   return { ok: true, budget };
 }
 
-/** The paths under a plan's `## Files` heading, as written (backticks and bullets removed). */
+/** The paths a task's plan names under `## Files` (filesInPlan). */
 export function planFiles(task: Task): string[] {
   if (!task.plan_path) return [];
-  let text: string;
   try {
-    text = readText(task.plan_path);
+    return filesInPlan(readText(task.plan_path));
   } catch {
     return [];
   }
-  const m = /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(text);
-  if (!m) return [];
-  return [...m[1]!.matchAll(/[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+\.[a-z]{1,5}\b/g)].map((x) => x[0].replace(/^\.\//, ""));
 }
 
 function depsDone(ledger: Ledger, t: Task): boolean {

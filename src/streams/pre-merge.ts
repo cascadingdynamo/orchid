@@ -4,7 +4,12 @@ import type { DocArea } from "../docs/docs-config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
-import { preMergeReview, requestPreMergeReview } from "./blind-review.js";
+import { findingEvidence, preMergeReview, requestPreMergeReview } from "./blind-review.js";
+import { CLASS_SECTION, planClass } from "../ledger/spec.js";
+import { readText } from "../text/lines.js";
+import { codeSpan } from "../cli/hint.js";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import type { Wait } from "./pressure.js";
 
 /**
@@ -112,8 +117,42 @@ export function criticalAreasTouched(root: string, config: OrchidConfig, headSha
   return { from, areas: [...new Set(areas)] };
 }
 
-/** After this many pre-merge reviews of one stream, the owner is told once (the reviews go on). */
+/**
+ * After this many pre-merge reviews of one stream, the owner is told once (the reviews go on), and
+ * from this round on a finding's fix is a class round (#339 P3). The one place the round rule lives.
+ */
 export const ROUNDS_TO_TELL = 3;
+
+/** Whether a finding of pre-merge review round `round` is fixed as a class round. */
+export const isClassRound = (round: number | undefined) => (round ?? 1) >= ROUNDS_TO_TELL;
+
+/**
+ * The class round in a finding's fix task (shown by `orchid task show`): from round 3 the fixer
+ * writes or corrects the class analysis and names the structural option. It asks for an analysis,
+ * not a rewrite: a point fix can still be right.
+ */
+export function classRoundBrief(ledger: Ledger, taskId: string, cmd = "orchid"): string[] {
+  const e = findingEvidence(ledger, taskId);
+  if (e?.when !== "before-merge" || !isClassRound(e.round)) return [];
+  const parent = ledger.getTask(taskId)?.parent;
+  return [
+    "",
+    `Class round: pre-merge review round ${e.round} of ${e.stream} found this, so a point fix may not be enough. Before fixing:`,
+    `- Write the class analysis (the "${CLASS_SECTION}" section of \`${cmd} spec template\`) in ${parent ? `${parent}'s plan` : "the stream's plan"} if it has none, or correct it if this finding proves it wrong.`,
+    "- Name the structural option: stop patching and change the structure, so the rule is made in one place.",
+    "- A point fix can still be right: say why in the stream's notes.",
+  ];
+}
+
+/** The class a plan of the stream names, for the owner's notice. */
+function streamClass(ledger: Ledger, root: string, stream: string): string | undefined {
+  for (const t of ledger.streamTasks(stream)) {
+    const file = t.plan_path ?? path.join(root, ".orchid", "plans", `${t.id}.md`);
+    const named = existsSync(file) ? planClass(readText(file)) : undefined;
+    if (named) return named;
+  }
+  return undefined;
+}
 
 /**
  * Why the PR waits for its pre-merge review, or undefined when it touches no before-merge area or
@@ -138,7 +177,11 @@ export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig,
     ledger.setSetting(toldKey, String(rounds));
     ledger.logEvent("stream.premerge_rounds", { stream, rounds, pr: pr.number }, "supervisor");
   }
-  const tell = ledger.getSetting(toldKey) === String(rounds) ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look.` : "";
+  const told = ledger.getSetting(toldKey) === String(rounds);
+  const cls = told ? streamClass(ledger, root, stream) : undefined;
+  // The plan's words, an agent's: quoted as code, with control and format characters gone.
+  const named = cls ? `Its plan says the class is ${codeSpan(cls.replace(/[\p{Cc}\p{Cf}]/gu, ""))} (the plan's words).` : `Its plan names no class yet, so its fixes from round ${ROUNDS_TO_TELL} on ask for the class analysis.`;
+  const tell = told ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look. ${named}` : "";
   if (r.status === "pending") return { kind: "review-pending", text: `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}` };
   if (r.verdict === "issues") return { kind: "findings", text: `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}` };
   return undefined;

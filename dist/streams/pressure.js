@@ -38,13 +38,12 @@ const ACTIONABLE = new Set(["changes", "findings", "ci-failed", "stale-head", "t
 const EXTERNAL = new Set(["ci-queued", "ci-running", "review-pending", "owner"]);
 export const isActionable = (k) => ACTIONABLE.has(k);
 const waitKey = (stream) => `land.wait:${stream}`;
-function readWait(ledger, stream, now = Date.now()) {
+function readWait(ledger, stream, fresh = true) {
     try {
         const v = JSON.parse(ledger.getSetting(waitKey(stream)) ?? "null");
         if (!v || typeof v.pr !== "number" || !Array.isArray(v.kinds))
             return undefined;
-        const seen = Date.parse(v.seen ?? "");
-        if (now !== undefined && !(now - seen <= STALE_PASSES * LAND_PASS_MS))
+        if (fresh && !(passesDone(ledger) - (v.pass ?? -Infinity) < STALE_PASSES))
             return undefined;
         return { ...v, files: Array.isArray(v.files) ? v.files : [] };
     }
@@ -59,7 +58,7 @@ function readWait(ledger, stream, now = Date.now()) {
  */
 export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files) {
     // Any age: a PR that waited while no pass ran has still waited since then.
-    const old = readWait(ledger, stream, undefined);
+    const old = readWait(ledger, stream, false);
     const head = pr.headSha ?? "";
     const same = old && old.pr === pr.number && old.head === head;
     const kinds = [...new Set(waits.map((w) => w.kind))];
@@ -78,23 +77,31 @@ export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files
         actionableSince: actionable ? (same && old.actionableSince) || at : undefined,
         externalSince: external ? (same && old.externalSince) || at : undefined,
         files: changed,
-        seen: at,
+        pass: passesDone(ledger) + 1,
     };
     ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
 /**
  * The land pass refreshes a record on every pass (every LAND_PASS_MS). One not refreshed for
  * STALE_PASSES passes is from a pass that no longer runs (landing turned off, the pass failing)
- * and is ignored, so an old wait never holds work forever.
+ * and is ignored, so an old wait never holds work forever. Age is counted in completed passes,
+ * never in wall-clock time (#434): while no pass runs (a slow pass, the daemon down, the machine
+ * asleep) nothing is refreshed, and nothing ages either.
  */
 export const LAND_PASS_MS = 5 * 60_000;
 const STALE_PASSES = 3;
+const PASSES_KEY = "land.passes";
+const passesDone = (ledger) => Number(ledger.getSetting(PASSES_KEY) ?? 0) || 0;
+/** The daemon's land pass for this project has ended, whatever it did (landing off, held, failed). */
+export function landPassDone(ledger) {
+    ledger.setSetting(PASSES_KEY, String(passesDone(ledger) + 1));
+}
 /**
  * Why the stream's saved PR waits now, as the land pass last recorded it: the PR, the head it saw,
  * and the kinds. Undefined when there is no fresh record for that PR.
  */
-export function headWaits(ledger, stream, now = Date.now()) {
-    const rec = readWait(ledger, stream, now);
+export function headWaits(ledger, stream) {
+    const rec = readWait(ledger, stream);
     const pr = savedPr(ledger, stream);
     return rec && pr && rec.pr === pr.number ? { pr: rec.pr, head: rec.head, kinds: rec.kinds } : undefined;
 }
@@ -148,7 +155,7 @@ export function integrationPressure(ledger, config, now = Date.now()) {
         const pr = savedPr(ledger, s.id);
         if (!pr)
             continue;
-        const rec = readWait(ledger, s.id, now);
+        const rec = readWait(ledger, s.id);
         const known = rec && rec.pr === pr.number ? rec : undefined;
         const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [] };
         if (holdsSlot(ledger, s)) {
@@ -215,8 +222,8 @@ export function floorReason(p, free) {
     return `${free === 1 ? "the free slot is" : `the ${free} free slots are`} kept to fix ${plural(p.finishingNeeded, "stuck PR", "stuck PRs")} of Orchid's (${p.stuck.filter((w) => w.state === "actionable").map((w) => `#${w.pr}`).join(", ")}), so new work waits until one is fixed or lands`;
 }
 /** How a finished stream's wait reads in a stream list: CI capacity apart from review. */
-export function waitLabel(ledger, stream, now = Date.now()) {
-    const rec = readWait(ledger, stream.id, now);
+export function waitLabel(ledger, stream) {
+    const rec = readWait(ledger, stream.id);
     const pr = savedPr(ledger, stream.id);
     const kinds = rec && pr && rec.pr === pr.number ? rec.kinds : [];
     if (kinds.includes("changes") || kinds.includes("findings"))
