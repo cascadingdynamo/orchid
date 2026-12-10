@@ -1,4 +1,4 @@
-import { mergeConflicts, mergeDrivers } from "../git/gate-read.js";
+import { emptyTree, mergeConflicts, mergeDrivers } from "../git/gate-read.js";
 import { authored, markConflict, passesDone, recordedHeads } from "./pressure.js";
 /**
  * Real conflicts between Orchid's own open PRs (#429, part of #319). Files both PRs change are only
@@ -23,8 +23,10 @@ const PAIRS = "land.pairs";
 /** Passes to wait before asking again after `fails` failures in a row: 2, 4, 8, then 12. */
 export const retryAfter = (fails) => Math.min(2 ** fails, 12);
 function readPairs(ledger) {
+    // A ledger that can't be read is the caller's failure, never "no answers".
+    const text = ledger.getSetting(PAIRS);
     try {
-        const v = JSON.parse(ledger.getSetting(PAIRS) ?? "{}");
+        const v = JSON.parse(text ?? "{}");
         // An answer not in this shape is asked again, never read.
         const pairs = Object.entries(v.pairs && typeof v.pairs === "object" && !Array.isArray(v.pairs) ? v.pairs : {}).filter(([, x]) => x !== null && typeof x === "object" && ("clean" in x || ("conflict" in x && Array.isArray(x.conflict)) || ("fails" in x && typeof x.retry === "number")));
         return { pairs: Object.fromEntries(pairs), drivers: typeof v.drivers === "string" ? v.drivers : undefined };
@@ -35,9 +37,9 @@ function readPairs(ledger) {
 }
 /**
  * Mark which of Orchid's open PRs really conflict with another, from the records the land pass
- * just wrote. `git` is the two reads (tests count or fail them).
+ * just wrote. `git` is the reads (tests count or fail them).
  */
-export function checkConflicts(ledger, root, git = { merge: mergeConflicts, drivers: mergeDrivers }) {
+export function checkConflicts(ledger, root, git = { merge: mergeConflicts, drivers: mergeDrivers, tree: emptyTree }) {
     const heads = recordedHeads(ledger);
     const old = readPairs(ledger);
     const pass = passesDone(ledger);
@@ -52,6 +54,8 @@ export function checkConflicts(ledger, root, git = { merge: mergeConflicts, driv
         }
         return drivers !== "";
     };
+    // The empty tree in this repository's object format, read once a pass when a pair needs git.
+    let tree;
     for (const [i, a] of heads.entries()) {
         for (const b of heads.slice(i + 1)) {
             if (a.head === b.head || !a.files.some((f) => authored(f) && b.files.includes(f)))
@@ -63,7 +67,8 @@ export function checkConflicts(ledger, root, git = { merge: mergeConflicts, driv
             if (!answer) {
                 if (mergesOff())
                     continue;
-                const r = git.merge(root, a.head, b.head);
+                tree ??= git.tree(root);
+                const r = tree.ok ? git.merge(root, a.head, b.head, tree.out) : tree;
                 const was = old.pairs[key];
                 const fails = (was && "fails" in was ? was.fails : 0) + 1;
                 if (!r.ok)
