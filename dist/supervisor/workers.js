@@ -11,6 +11,7 @@ import { agentIdProblem } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
+import { envStartProblem, openEnvHold } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { removeWorkerTmp, workerTmpDir } from "../authority/worker-tmp.js";
 import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
@@ -131,6 +132,11 @@ export class WorkerPool {
             throw refuse(`${badId} Register the worker again under a plain id.`);
         if (this.running.has(agent.id))
             throw refuse(`${agent.id} already runs in a session of its own.`);
+        // A cause in the machine holds every start (#500): the same check spawnProblem makes, here too, so
+        // no start path (the CLI, the supervisor, a test, a future caller) gets round it.
+        const held = envStartProblem(ledger, agent.id, config.hookCommand);
+        if (held)
+            throw refuse(held);
         const pluginDir = this.o.pluginDir();
         const type = workerType(pluginDir, req.type);
         if (!type)
@@ -376,6 +382,7 @@ export class WorkerPool {
                 const why = sandboxStartFailure("worker", event.error, r.tmp);
                 const task = this.o.project.ledger.getAgent(r.info.agent)?.task_id ?? undefined;
                 this.o.project.ledger.logEvent("worker.sandbox_failed", { agent: r.info.agent, session: r.info.session, ...(task ? { task } : {}), error: event.error, tmp: r.tmp }, "supervisor");
+                r.sandboxSaid = event.error;
                 this.finish(r, why, "sandbox");
                 break;
             }
@@ -394,13 +401,25 @@ export class WorkerPool {
         const row = project.ledger.getAgent(r.info.agent);
         if (!row)
             return;
+        // An implementer that ended "ok" without ever reporting is a failed attempt, not finished work (#500):
+        // its brief's last step is `agent update --status done` (or the task moved on through `task done`),
+        // and a session whose commands could not run never gets there. Only a cause Orchid recognised (cause)
+        // is spared the count; this is the fallback for the ones it does not.
+        const task0 = row.task_id ? project.ledger.getTask(row.task_id) : undefined;
+        if (!failed && r.info.type === "orchid:implementer" && !TERMINAL_AGENT_STATUSES.includes(row.status) && task0?.status === "running") {
+            failed = `it ended without reporting: no \`${this.o.config.hookCommand} agent update ${row.id} --status done\`, so its work is not taken as finished`;
+        }
         const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed }, "supervisor");
         // Its task waits for the machine to be fixed, paused rather than handed to a fresh agent (#498, #500).
+        // The hold is opened first, in the same transaction, so whoever sees the task paused sees why (#500).
         const task = cause && ended.task_id ? project.ledger.getTask(ended.task_id) : undefined;
-        if (task?.status === "running") {
+        if (cause) {
             project.ledger.transaction(() => {
-                project.ledger.updateTask(task.id, { status: "paused" });
-                project.ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+                openEnvHold(project.ledger, cause, failed ?? "its sandbox did not start", task?.status === "running" || task?.status === "paused" ? task.id : undefined, r.sandboxSaid);
+                if (task?.status === "running") {
+                    project.ledger.updateTask(task.id, { status: "paused" });
+                    project.ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+                }
             });
         }
         project.ledger.logEvent("worker.ended", { agent: row.id, session: r.info.session, ok: !failed, ...(failed ? { error: failed } : {}) }, "supervisor");
@@ -446,7 +465,8 @@ export function agentEnded(project, agent, outcome, actor) {
     const ended = ledger.getAgent(agent.id);
     writeHandoff(project.paths.dir, ended, summary, new Date().toISOString());
     const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-    if (!outcome.failed && task?.status === "running")
+    // Only work the agent reported done goes to be checked: a session that merely ended has nothing to check (#500).
+    if (!outcome.failed && agent.status === "done" && task?.status === "running")
         ledger.updateTask(task.id, { status: "verifying" });
     project.snapshot();
     return ended;

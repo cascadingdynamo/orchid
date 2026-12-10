@@ -4,6 +4,7 @@ import { gateMode } from "../config.js";
 import { checkMove, enforce } from "../ledger/gates.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { activeEditor } from "../streams/next.js";
+import { envStartProblem } from "../streams/env-hold.js";
 /**
  * Whether a registered agent may start now, for `orchid agent start` (its own session, #106) and
  * the Agent tool's spawn guard (a subagent, without a supervisor): one gate for both. The reason it
@@ -28,6 +29,12 @@ export function spawnProblem(ctx, agentId, actor, tool = "agent start") {
     if (!agent) {
         ledger.logEvent("guard.denied", { tool, reason: "unknown agent" }, actor);
         return `no agent ${agentId}. Register the worker first with \`${config.hookCommand} agent register --role worker --task <id>\`.`;
+    }
+    // A cause in the machine (#500): every start would fail the same way, so none starts until it is fixed.
+    const held = envStartProblem(ledger, agent.id, config.hookCommand);
+    if (held) {
+        ledger.logEvent("env.refused", { tool, agent: agent.id, via: actor }, actor);
+        return held;
     }
     if (agent.status !== "queued") {
         ledger.logEvent("guard.denied", { tool, agent: agent.id, reason: `agent is ${agent.status}` }, actor);
@@ -58,7 +65,8 @@ export function spawnProblem(ctx, agentId, actor, tool = "agent start") {
         const outcome = enforce(ledger, effectiveMode(ledger, config, gate.gate, task), task, "running", gate, { actor });
         if (!outcome.applied)
             return `not starting ${agent.id}. ${gate.reason}`;
-        ledger.updateTask(task.id, { status: "running", owner_agent: task.owner_agent ?? agent.id });
+        // The agent starting now owns it: an earlier one that ended keeps no claim on it (#500).
+        ledger.updateTask(task.id, { status: "running", owner_agent: agent.id });
     }
     return undefined;
 }
