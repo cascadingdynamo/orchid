@@ -3,6 +3,20 @@ import path from "node:path";
 import { CLOSED_PIPE_EXIT } from "../cli/pipes.js";
 import { EXIT_CONFIG, EXIT_START } from "../setup/setup-problem.js";
 import { applyUpdate, readUpdateState, RESTART_CODE, rollback, writeUpdateState } from "./update.js";
+/** Wait `ms`, or less when `stop` aborts. */
+function sleep(ms, stop) {
+    return new Promise((resolve) => {
+        if (stop?.aborted)
+            return resolve();
+        const done = () => {
+            clearTimeout(timer);
+            stop?.removeEventListener("abort", done);
+            resolve();
+        };
+        const timer = setTimeout(done, ms);
+        stop?.addEventListener("abort", done, { once: true });
+    });
+}
 /**
  * How long to wait before restarting after the `crashes`-th crash in a row: at once the first time,
  * then 2 s, 4 s, 8 s and on, at most a minute. A failure that clears on its own (a network blip at
@@ -38,8 +52,13 @@ export async function runKeeper(deps) {
     const healthyMs = deps.healthyMs ?? 120_000;
     let crashes = 0;
     for (;;) {
+        if (deps.stop?.aborted)
+            return 0;
         const started = now();
         const code = await deps.spawnChild();
+        // Asked to stop: the child was told too, and is never started again, whatever it exited with.
+        if (deps.stop?.aborted && code !== EXIT_CONFIG && code !== EXIT_START)
+            return 0;
         const state = readUpdateState(deps.env);
         // A setup problem the owner must fix (src/setup/setup-problem.ts) stops the keeper, and is checked
         // first: the update did not cause it, so it is never rolled back for it.
@@ -88,7 +107,7 @@ export async function runKeeper(deps) {
         const delay = restartDelay(crashes);
         deps.log(code === CLOSED_PIPE_EXIT ? `Orchid exited with ${code}: its output pipe closed; restarting (${crashes}).` : `Orchid exited with ${code}; restarting (${crashes})${delay ? ` in ${delay / 1000} s` : ""}.`);
         if (delay)
-            await (deps.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(delay);
+            await (deps.wait ?? sleep)(delay, deps.stop);
     }
 }
 /** Apply a ready update and record the outcome for the next daemon to announce. */
