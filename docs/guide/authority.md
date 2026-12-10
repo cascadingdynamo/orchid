@@ -645,8 +645,8 @@ between two checks is still seen:
   go back to their status, a task it created out of the inbox goes back to the inbox, and what
   cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
   with how to undo it. A merged or dropped stream is put back unless another live stream (or a
-  `stream open` still making its place) now has its branch or its place (the same folder, or one its
-  place lies inside). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
+  `stream open` still making its place) now has its branch or its place (the same folder, one its place
+  lies inside, or one that holds its place). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
   once, naming both streams and the branch or place: for example "x stays dropped because y now
   works on branch orchid/w. To bring x back, finish or drop y, then run `orchid stream update x
   --status open`." Nothing else stops a put-back: which branch the stream's own place has checked
