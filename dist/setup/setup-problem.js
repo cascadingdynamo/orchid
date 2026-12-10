@@ -13,3 +13,10 @@ export class SetupProblem extends Error {
         this.name = "SetupProblem";
     }
 }
+/**
+ * EX_SOFTWARE from sysexits.h: `orchid supervise` could not start (a failure before the daemon was
+ * up that is not a setup problem: the agent CLI missing, a project's first session that could not
+ * be made). The keeper does not restart it, except to roll back an update that just applied (#489:
+ * a start that failed left both processes running, silent).
+ */
+export const EXIT_START = 70;
