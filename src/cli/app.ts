@@ -649,6 +649,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const task = program.command("task").description("Add and update tasks.");
 
   /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
+  /** The foundation note is advice: one that can't be written says so in one line and never fails the move (#452 review). */
+  const noteFoundation = (...args: Parameters<typeof noteFoundationChange>) => {
+    try {
+      noteFoundationChange(...args);
+    } catch (err) {
+      deps.err(`Note: the foundation note for ${args[1].id} was not written: ${(err as Error).message}`);
+    }
+  };
   const move = (id: string, to: TaskStatus, opts: { force?: boolean; promoted?: boolean; reason?: string } = {}): boolean => {
     const p = open();
     const config = loadConfig(p.paths.root);
@@ -749,7 +757,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
     if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
     // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
-    if (to === "ready" && (task.status === "planned" || task.status === "inbox")) noteFoundationChange(ctx, p.ledger.getTask(id)!);
+    if (to === "ready" && (task.status === "planned" || task.status === "inbox")) noteFoundation(ctx, p.ledger.getTask(id)!);
     if (to === "done") {
       // A new done is new work on a branch: an older landing or verification no longer speaks for it.
       clearLanding(p.ledger, id);
@@ -965,7 +973,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (status === "ready") {
         const added = { ...open().ledger.getTask(id)!, plan_path: planPath(open().paths.dir, id) };
         fixDoneWhen(open().ledger, added, true);
-        noteFoundationChange({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
+        noteFoundation({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
       }
       refresh();
       deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);

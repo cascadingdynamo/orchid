@@ -108,7 +108,6 @@ export function checkHits(root: string, config: DocsConfig, names?: Set<string>)
     for (const key of ["code", "docs"] as const) if (!Array.isArray(area[key]) || area[key].some((x) => typeof x !== "string")) add(`area "${area.name}": ${key} is a list of paths or globs.`);
     const hits = area.hits;
     const not = area.doesNotHit;
-    if (area.foundation === true && !(Array.isArray(hits) && hits.length)) add(`area "${area.name}" is a shared foundation, so it lists hits: what a change to it reaches.`);
     if (hits === undefined && not === undefined) {
       silent.set(file, [...(silent.get(file) ?? []), area.name]);
       continue;

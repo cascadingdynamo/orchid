@@ -19,7 +19,7 @@ export interface DocArea {
   doesNotHit?: string[];
   /**
    * A shared foundation: code most of the project builds on (#339 P7). When a change to it goes
-   * ready, the open streams its `hits` reach get a note (src/streams/foundations.ts).
+   * ready, the open streams that also change its code get a note (src/streams/foundations.ts).
    */
   foundation?: boolean;
 }
