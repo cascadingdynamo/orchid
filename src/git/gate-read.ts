@@ -574,7 +574,8 @@ export function emptyTree(root: string): GateRead<string> {
  * or the checkout. Attributes come from the empty tree `empty` (emptyTree; `--attr-source`, git 2.40), so the
  * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
  * and core.attributesFile, the owner's, still apply. A merge driver those attributes pick is the
- * caller's to refuse first (mergeDrivers, driversPicked). Not ok when git can't merge them (an unknown commit, a lock, a
+ * caller's to refuse first, and a path a head's own attributes keep from a text merge the caller's
+ * to count as a conflict (mergeDrivers, mergeInputs). Not ok when git can't merge them (an unknown commit, a lock, a
  * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
  * with exit 129: the caller can't tell clean from conflicting then.
  */
@@ -597,7 +598,7 @@ export interface MergeConfig {
 /**
  * The merge drivers git config defines (`merge.<driver>.driver`, from any config file git reads
  * here, the owner's global one too): each is a program a merge would run for a path an attribute
- * gives it (driversPicked). Also `merge.default`. Empty when there are none (config's exit 1).
+ * gives it (mergeInputs). Also `merge.default`. Empty when there are none (config's exit 1).
  */
 export function mergeDrivers(root: string): GateRead<MergeConfig> {
   const r = run(root, ["config", "-z", "--get-regexp", String.raw`^merge\.`], [1]);
@@ -614,39 +615,140 @@ export function mergeDrivers(root: string): GateRead<MergeConfig> {
   return ok({ drivers: [...drivers].sort(), ...(fallback !== undefined ? { default: fallback } : {}) });
 }
 
+/** What merging two heads reads besides their trees (mergeInputs). */
+export interface MergeInputs {
+  /** Configured merge drivers the merge would run: never merge while there is one. */
+  picked: string[];
+  /** Paths both sides change that a head's own attributes keep from a text merge (binary, `-merge`, a driver): a conflict however merge-tree answers. */
+  unmergeable: string[];
+}
+
+/** Built-in `merge` values that merge as text, as check-attr prints them. `union` only ever conflicts less. */
+const TEXT_MERGE = new Set(["set", "unspecified", "text", "union"]);
+
+/** One side's changes since a merge base, with renames (`-M`, no limit, as merge-ort finds them). */
+interface SideChanges {
+  names: Set<string>;
+  /** Each changed file by its base path, with its name on this side. */
+  files: Map<string, string>;
+  /** Renamed folders, old prefix to new, from each rename's path minus the trailing parts it keeps. */
+  folders: [string, string][];
+}
+
+function sideChanges(root: string, base: string, head: string): GateRead<SideChanges> {
+  const r = run(root, ["diff-tree", "-r", "-z", "--name-status", "-M", "-l0", base, head, "--"]);
+  if (!r.ok) return fail(r, `git could not list what ${short(head)} changes since ${short(base)}`);
+  const f = r.out.split("\0");
+  const out: SideChanges = { names: new Set(), files: new Map(), folders: [] };
+  let i = 0;
+  while (i < f.length && f[i] !== "") {
+    const status = f[i]!;
+    if (/^[RC]\d*$/.test(status)) {
+      const from = f[i + 1];
+      const to = f[i + 2];
+      if (!from || !to) return failed(`git's list of what ${short(head)} changes said something Orchid can't read`, REFETCH);
+      out.names.add(from).add(to);
+      out.files.set(from, to);
+      const x = from.split("/");
+      const y = to.split("/");
+      // The folders, without the name and the trailing folders both keep: a file renamed within one
+      // folder renames no folder, and merge-ort never renames the top folder (one may move to the top).
+      x.pop();
+      y.pop();
+      while (x.length && y.length && x[x.length - 1] === y[y.length - 1]) {
+        x.pop();
+        y.pop();
+      }
+      if (x.length) out.folders.push([x.join("/"), y.join("/")]);
+      i += 3;
+    } else if (/^[AMDT]$/.test(status) && f[i + 1]) {
+      out.names.add(f[i + 1]!);
+      out.files.set(f[i + 1]!, f[i + 1]!);
+      i += 2;
+    } else return failed(`git's list of what ${short(head)} changes said something Orchid can't read`, REFETCH);
+  }
+  return ok(out);
+}
+
+/** `paths` as merge-ort may also name them: moved into a folder the other side renamed (directory renames). */
+function moved(paths: Iterable<string>, folders: [string, string][]): string[] {
+  const out: string[] = [];
+  for (const p of paths) for (const [from, to] of folders) if (p.startsWith(`${from}/`)) out.push(to === "" ? p.slice(from.length + 1) : `${to}${p.slice(from.length)}`);
+  return out;
+}
+
+/** The `merge` attribute of each of `paths`, read with `source` (`--attr-source=<tree>` or `--source=<head>`). */
+function mergeAttr(root: string, source: string[], paths: string[], what: string): GateRead<string[]> {
+  const r = run(root, [...source, "-z", "--stdin", "merge"], [], true, undefined, paths.map((p) => `${p}\0`).join(""));
+  if (!r.ok) return fail(r, `git could not read the merge attribute of the files ${what}`);
+  // `-z`: `<path>\0merge\0<value>\0` for each path asked, in order.
+  const fields = r.out.split("\0");
+  const readable = fields.length === paths.length * 3 + 1 && fields[fields.length - 1] === "" && paths.every((p, i) => fields[i * 3] === p && fields[i * 3 + 1] === "merge");
+  if (!readable) return failed(`git's merge attributes of the files ${what} said something Orchid can't read`, REFETCH);
+  return ok(paths.map((_, i) => fields[i * 3 + 2]!));
+}
+
 /**
- * The configured merge drivers (`config`, from mergeDrivers) that merging `a` and `b` would run
- * (#473): those an attribute picks for a path the merge could merge by content, read with the
- * attributes mergeConflicts uses (`--attr-source` the empty tree `empty`, so `$GIT_DIR/info/attributes`
- * and core.attributesFile, macros included, by git's own check-attr). git merges a path by content
- * only where both sides changed it differently, so the paths are those that differ between `a`
- * and `b` (both names of a rename). With more than one merge base git first merges the bases, on
- * paths that need not differ between `a` and `b`: that is not ok, never "none". As git picks one
- * (ll-merge.c): `merge` set or unset is built in, unspecified is `merge.default`'s, any other value
- * names the driver, and a configured driver of that name wins over a built-in one. check-attr
- * prints a value of "set", "unset" or "unspecified" as it prints those states, so a driver with one
- * of those names counts as picked whenever git prints it.
+ * What merging `a` and `b` reads besides their trees, from the same sources the merge reads (#473,
+ * #486 review): which configured merge drivers (`config`, from mergeDrivers) it would run, and which
+ * paths both change that a head's own attributes keep from a text merge.
+ *
+ * Paths: everything either side changes since the merge base, with renames (both names), and each
+ * of those moved into a folder the other side renamed, the way merge-ort's directory renames do.
+ * merge-ort merges content under the base's name (a rename on both sides), the merged name, or a
+ * moved name, so every one is asked. Drivers: an attribute read as mergeConflicts reads it
+ * (`--attr-source` the empty tree `empty`: `$GIT_DIR/info/attributes`, core.attributesFile, macros,
+ * by git's own check-attr) names a configured one, or is unspecified where `merge.default` names
+ * one (ll-merge.c; a configured driver wins over a built-in of its name, and check-attr prints
+ * `merge=set` as "set", so a driver named set, unset or unspecified counts whenever printed). With
+ * more than one merge base git also merges the bases, on other files: that is not ok while a driver
+ * is configured, never "none".
+ *
+ * Unmergeable: mergeConflicts ignores the checkout's attributes, but a real merge reads the
+ * branch's own `.gitattributes`, where `binary`, `-merge` or a driver stop a text merge. So each
+ * file both sides change, under every name above, is asked with each head's attributes
+ * (`check-attr --source`); one that isn't a text merge on either is a conflict, never clean.
  */
-export function driversPicked(root: string, a: string, b: string, empty: string, config: MergeConfig): GateRead<string[]> {
-  if (!config.drivers.length) return ok([]);
+export function mergeInputs(root: string, a: string, b: string, empty: string, config: MergeConfig): GateRead<MergeInputs> {
+  const what = `${short(a)} and ${short(b)} change`;
   const bases = run(root, ["merge-base", "--all", "--end-of-options", a, b]);
   if (!bases.ok) return fail(bases, `git could not find where ${short(a)} and ${short(b)} meet`);
-  if (bases.out.split(GIT_OUTPUT).filter(Boolean).length !== 1) return failed(`${short(a)} and ${short(b)} have more than one merge base, so a merge would also merge files neither changes`, "Orchid judges these PRs by the files they share.");
-  const differ = run(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", a, b, "--"]);
-  if (!differ.ok) return fail(differ, `git could not list the files that differ between ${short(a)} and ${short(b)}`);
-  const paths = differ.out.split("\0").filter(Boolean);
-  if (!paths.length) return ok([]);
-  const attrs = run(root, [`--attr-source=${empty}`, "check-attr", "-z", "--stdin", "merge"], [], true, undefined, paths.map((p) => `${p}\0`).join(""));
-  if (!attrs.ok) return fail(attrs, `git could not read the merge attribute of the files ${short(a)} and ${short(b)} change`);
-  // `-z`: `<path>\0merge\0<value>\0` for each path asked.
-  const fields = attrs.out.split("\0");
-  if (fields.length !== paths.length * 3 + 1 || fields[fields.length - 1] !== "") return failed(`git's merge attributes for ${short(a)} and ${short(b)} said something Orchid can't read`, REFETCH);
+  const list = bases.out.split(GIT_OUTPUT).filter(Boolean);
+  if (!list.length) return failed(`${short(a)} and ${short(b)} share no history`, "Orchid judges these PRs by the files they share.");
+  if (config.drivers.length && list.length !== 1) return failed(`${short(a)} and ${short(b)} have more than one merge base, so a merge would also merge files neither changes`, "Orchid judges these PRs by the files they share.");
+  const every = new Set<string>();
+  const both = new Set<string>();
+  for (const base of list) {
+    const sa = sideChanges(root, base, a);
+    if (!sa.ok) return pass(sa);
+    const sb = sideChanges(root, base, b);
+    if (!sb.ok) return pass(sb);
+    for (const p of [...sa.out.names, ...sb.out.names, ...moved(sb.out.names, sa.out.folders), ...moved(sa.out.names, sb.out.folders)]) every.add(p);
+    // A file both sides change, by its base name: each of its names, moved too.
+    for (const [from, onA] of sa.out.files) {
+      const onB = sb.out.files.get(from);
+      if (onB === undefined) continue;
+      for (const p of [from, onA, onB, ...moved([onB], sa.out.folders), ...moved([onA], sb.out.folders)]) both.add(p);
+    }
+  }
   const configured = new Set(config.drivers);
   const picked = new Set<string>();
-  for (let i = 0; i < paths.length; i++) {
-    const value = fields[i * 3 + 2]!;
-    // check-attr prints `merge=set` as "set" too: a driver named set, unset or unspecified counts as picked.
-    for (const name of [value, ...(value === "unspecified" && config.default !== undefined ? [config.default] : [])]) if (configured.has(name)) picked.add(name);
+  const paths = [...every].sort();
+  if (configured.size && paths.length) {
+    const values = mergeAttr(root, [`--attr-source=${empty}`, "check-attr"], paths, what);
+    if (!values.ok) return pass(values);
+    for (const value of values.out) for (const name of [value, ...(value === "unspecified" && config.default !== undefined ? [config.default] : [])]) if (configured.has(name)) picked.add(name);
   }
-  return ok([...picked].sort());
+  const unmergeable = new Set<string>();
+  const shared = [...both].sort();
+  if (shared.length) {
+    for (const head of [a, b]) {
+      const values = mergeAttr(root, ["check-attr", `--source=${head}`], shared, what);
+      if (!values.ok) return pass(values);
+      values.out.forEach((v, i) => {
+        if (!TEXT_MERGE.has(v)) unmergeable.add(shared[i]!);
+      });
+    }
+  }
+  return ok({ picked: [...picked].sort(), unmergeable: [...unmergeable].sort() });
 }
