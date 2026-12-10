@@ -7,9 +7,9 @@ import { checksState, GhPullRequests, type PullRequests } from "../../src/forge/
 import { GhCiSource, type CiSource } from "../../src/github/ci.js";
 import { landReady } from "../../src/streams/land.js";
 import { ciWait } from "../../src/streams/merge.js";
-import { recordWait } from "../../src/streams/pressure.js";
-import { cancelledByOrchid, NOT_READY_LABEL, syncVerifyStage, syncVerifyStages, verifyStage } from "../../src/streams/verify-stage.js";
-import { finish, landEnv, world, type World } from "./merge-world.js";
+import { integrationPressure, pressureLines, recordWait, waitLabel } from "../../src/streams/pressure.js";
+import { cancelledByOrchid, clearStage, noRunnerWait, NOT_READY_LABEL, syncVerifyStage, syncVerifyStages, verifyStage } from "../../src/streams/verify-stage.js";
+import { finish, landEnv, UBUNTU, world, type World } from "./merge-world.js";
 
 /**
  * Verification by lifecycle state (#339 P4, P5): Orchid marks its own PR not ready to land while
@@ -252,6 +252,103 @@ describe("a skipped required check is not a pass", () => {
   });
 });
 
+/**
+ * #260: a required job cancelled before any step ran is runner capacity, not a verification
+ * result. Class: a capacity cancellation counted as a verification failure. Guard: checksState
+ * reads it from the forge's step data only (CheckRun.started === false), the land pass reruns it
+ * once per head and check through #445's rerun call, and a runner still unavailable after that is
+ * an infrastructure blocker with its own wording, never "CI failed".
+ */
+describe("a required check no runner took (#260)", () => {
+  const noRunner = (runId: number) => ({ name: UBUNTU, status: "completed", conclusion: "cancelled", started: false, runId });
+
+  it("is rerun once with no manual step; still no runner after that is an infrastructure blocker, said with the check and the commit", async () => {
+    const { w, env } = await opened();
+    const head = w.head();
+    const short = head.slice(0, 7);
+    // No stage record yet, so the rerun record must survive the stage sync that writes one.
+    clearStage(env.ledger, "parser");
+    w.ci.runs.set(head, [noRunner(77)]);
+    const first = await landReady(env);
+    expect(w.ci.rerun).toEqual([77]);
+    expect(first[0]!.waits).toEqual([{ kind: "ci-queued", text: `CI on ${short} is not green (no runner took: ${UBUNTU}). Orchid reran ${UBUNTU} once for this commit.` }]);
+    // The rerun waits for a runner: an ordinary wait, and nothing is rerun again.
+    w.ci.runs.set(head, [noRunner(77), { name: UBUNTU, status: "queued", conclusion: null }]);
+    await landReady(env);
+    // No runner takes the rerun either: not rerun a second time, and reported as infrastructure.
+    w.ci.runs.set(head, [noRunner(77), noRunner(77)]);
+    const last = await landReady(env);
+    for (let i = 0; i < 3; i++) await landReady(env);
+    expect(w.ci.rerun).toEqual([77]);
+    const blocker = `no runner was available for ${UBUNTU} on ${short}, even after Orchid reran it once`;
+    expect(last[0]!.waits).toEqual([{ kind: "ci-queued", blocker, text: `CI on ${short} is not green (no runner took: ${UBUNTU}). Infrastructure blocker: ${blocker}. Rerun it on the forge when runners are free; it is not a failed check.` }]);
+    // Wherever CI waits are reported: the stream list and board label, and status, next and the board's lines.
+    const stream = env.ledger.getStream("parser")!;
+    expect(waitLabel(env.ledger, stream)).toBe("blocked: no CI runner");
+    const lines = pressureLines(integrationPressure(env.ledger, env.config));
+    expect(lines).toContain(`Infrastructure blocker on PR #100: ${blocker}. Rerun it on the forge when runners are free; it is not a failed check.`);
+    const status = await w.orchid("status", "--no-reconcile");
+    expect(status.out).toContain(`Infrastructure blocker on PR #100: ${blocker}.`);
+    // Not CI to fix: it does not count as one of Orchid's stuck PRs.
+    expect(integrationPressure(env.ledger, env.config).stuck).toEqual([]);
+    // A new head gets its own one rerun.
+    expect(await noRunnerWait(env, stream, { number: 100, headSha: "b".repeat(40) }, [noRunner(78) as never])).toEqual({ text: `Orchid reran ${UBUNTU} once for this commit` });
+    expect(w.ci.rerun).toEqual([77, 78]);
+  });
+
+  it("guard: a job that started and was cancelled, timed out, or whose steps the forge did not report is a failure, never rerun", async () => {
+    for (const run of [
+      { name: UBUNTU, status: "completed", conclusion: "cancelled", started: true, runId: 5 },
+      { name: UBUNTU, status: "completed", conclusion: "timed_out", started: false, runId: 5 },
+      { name: UBUNTU, status: "completed", conclusion: "cancelled", runId: 5 },
+    ]) {
+      const { w, env } = await opened();
+      w.ci.runs.set(w.head(), [run]);
+      const r = await landReady(env);
+      expect(r[0]!.waits?.map((x) => x.kind)).toEqual(["ci-failed"]);
+      expect(w.ci.rerun).toEqual([]);
+      expect(waitLabel(env.ledger, env.ledger.getStream("parser")!)).toBe("CI failed");
+    }
+    // One attempt that started makes the check failed, whatever the others did.
+    expect(checksState([noRunner(1), { name: "a", status: "completed", conclusion: "failure", started: true }].map((r) => ({ ...r, name: "a" })), ["a"])).toMatchObject({ failed: ["a"], noRunner: [] });
+    expect(checksState([noRunner(1), noRunner(2)].map((r) => ({ ...r, name: "a" })), ["a"])).toMatchObject({ failed: [], noRunner: ["a"], green: false });
+    expect(checksState([noRunner(1), { name: "a", status: "completed", conclusion: "success" }].map((r) => ({ ...r, name: "a" })), ["a"]).green).toBe(true);
+  });
+
+  it("a head sent back for fixes is not rerun, even where the forge could not cancel it", async () => {
+    const { w, env } = await opened();
+    const ci: CiSource = { checkRuns: (sha) => w.ci.checkRuns(sha), rerunRuns: (ids) => w.ci.rerunRuns(ids) };
+    const e = { ...env, ci };
+    w.pulls.reviews.set(100, ["alice"]);
+    await landReady(e);
+    await landReady(e);
+    w.ci.runs.set(w.head(), [noRunner(77)]);
+    await landReady(e);
+    expect(w.ci.rerun).toEqual([]);
+    // Once it is a candidate again, its one rerun happens.
+    w.pulls.reviews.set(100, []);
+    await landReady(e);
+    await landReady(e);
+    expect(w.ci.rerun).toEqual([77]);
+  });
+
+  it("a head Orchid itself cancelled is not rerun as capacity: the wait says Orchid cancelled it", async () => {
+    const { w, env } = await opened();
+    const head = w.head();
+    w.ci.runs.set(head, [{ name: UBUNTU, status: "queued", conclusion: null }]);
+    await landReady(env);
+    w.pulls.reviews.set(100, ["alice"]);
+    await landReady(env);
+    // Sent back: its queued run was cancelled before it started, which looks like capacity.
+    expect(w.ci.runs.get(head)).toEqual([{ name: UBUNTU, status: "completed", conclusion: "cancelled", started: false, runId: 1010 }]);
+    await landReady(env);
+    expect(w.ci.rerun).toEqual([]);
+    w.pulls.reviews.set(100, []);
+    const back = await landReady(env);
+    expect(back[0]!.lines.join(" ")).toContain(`Orchid cancelled CI on ${head.slice(0, 7)} when it went back for fixes`);
+  });
+});
+
 /** Answers each call from a list of [match, reply] rules and records the calls. */
 function fakeCli(rules: [RegExp, unknown][]): { run: CliRunner; calls: string[] } {
   const calls: string[] = [];
@@ -283,7 +380,22 @@ describe("each forge", () => {
     expect(calls.filter((c) => c.includes("/cancel"))).toEqual(["gh api -X POST repos/me/app/actions/runs/1/cancel", "gh api -X POST repos/me/app/actions/runs/2/cancel", "gh api -X POST repos/me/app/actions/runs/7/cancel"]);
     // One refused rerun does not stop the rest, and the result says which started.
     expect(await ci.rerunRuns([2, 1])).toEqual([1]);
-    expect(calls.slice(-2)).toEqual(["gh api -X POST repos/me/app/actions/runs/2/rerun", "gh api -X POST repos/me/app/actions/runs/1/rerun"]);
+    expect(calls.slice(-2)).toEqual(["gh api -X POST repos/me/app/actions/runs/2/rerun-failed-jobs", "gh api -X POST repos/me/app/actions/runs/1/rerun-failed-jobs"]);
+  });
+
+  it("GitHub says whether a cancelled check started a step, from its job's steps, and in which run it is (#260)", async () => {
+    const check = (id: number, conclusion: string) => ({ id, name: `job ${id}`, status: "completed", conclusion, head_sha: SHA });
+    const { run, calls } = fakeCli([
+      [/check-runs/, { check_runs: [check(1, "cancelled"), check(2, "cancelled"), check(3, "cancelled"), check(4, "failure"), check(5, "cancelled")] }],
+      [/actions\/jobs\/1$/, { run_id: 900, steps: [] }],
+      [/actions\/jobs\/2$/, { run_id: 900, steps: [{ status: "completed", conclusion: "cancelled", started_at: "2026-12-09T10:00:00Z" }] }],
+      [/actions\/jobs\/3$/, new Error("HTTP 404: Not Found")],
+      [/actions\/jobs\/5$/, { run_id: 901, steps: [{ status: "completed", conclusion: "success", started_at: null }] }],
+    ]);
+    const runs = await new GhCiSource("me/app", "gh", run).checkRuns(SHA);
+    expect(runs.map((r) => [r.id, r.started, r.runId])).toEqual([[1, false, 900], [2, true, 900], [3, undefined, undefined], [4, undefined, undefined], [5, true, 901]]);
+    // Only cancelled checks are looked up.
+    expect(calls.filter((c) => c.includes("actions/jobs/"))).toHaveLength(4);
   });
 
   it("GitHub labels the PR not ready, and taking a label that is not there off is fine", async () => {

@@ -8,7 +8,7 @@ import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/att
 import type { OrchidConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, OPEN_THREADS, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
-import type { CiSource } from "../github/ci.js";
+import type { CheckRun, CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
@@ -307,13 +307,21 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
  * The CI rule in one place: why CI on `sha` does not let it into `base`, with the kind of wait
  * (#319): failed, running, or waiting for a runner (queued or not reported yet), which only shows.
  */
-export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Config }, base: string, sha: string): Promise<Wait | undefined> {
+export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Config }, base: string, sha: string): Promise<CiWait | undefined> {
   const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
-  if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass` };
-  const state = checksState(await o.ci.checkRuns(sha), required);
+  if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [] };
+  const runs = await o.ci.checkRuns(sha);
+  const state = checksState(runs, required);
   if (state.green) return undefined;
   // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.
-  return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
+  // A required check no runner took is a wait for a runner, never a failure (#260).
+  const noRunner = runs.filter((r) => state.noRunner.includes(r.name));
+  return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner };
+}
+
+/** CI's wait, with the runs of required checks that no runner took (#260), for the land pass to rerun once. */
+export interface CiWait extends Wait {
+  noRunner: CheckRun[];
 }
 
 /**
@@ -336,6 +344,8 @@ export interface MergeOutcome {
   /** The same reasons as `problems`, each with its kind (#319): what integration pressure reads. */
   waits: Wait[];
   warnings: string[];
+  /** CI's own wait among `waits`, when CI on the head is not green, and the runs no runner took (#260). */
+  ci?: { wait: Wait; noRunner: CheckRun[] };
 }
 
 /**
@@ -402,7 +412,10 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   if (links.warn) out.warnings.push(links.warn);
   if (pr.headSha) {
     const notGreen = await ciWait({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
-    if (notGreen) hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
+    if (notGreen) {
+      hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
+      out.ci = { wait: out.waits.at(-1)!, noRunner: notGreen.noRunner };
+    }
   }
   const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha!, baseSha: real.sha });
   if (held) hold(held.kind, held.text);

@@ -15,6 +15,14 @@ export interface CheckRun {
   id?: number;
   /** The commit the forge says the check ran on, where it reports one (GitHub's head_sha). */
   sha?: string;
+  /**
+   * For a cancelled check, whether any of its steps started, from the forge's own step data
+   * (#260): false means no runner ever took the job, so it is runner capacity, not a result.
+   * Undefined when the forge did not say; that is never read as "no runner".
+   */
+  started?: boolean;
+  /** The CI run (a GitHub workflow run) the check belongs to: the id rerunRuns takes. */
+  runId?: number;
 }
 
 /** One failure a check reported: the file and test (annotations, such as vitest's GitHub reporter writes). */
@@ -43,8 +51,10 @@ export interface CiSource {
    */
   cancelRuns?(o: { sha: string; branch: string; pr: number }): Promise<CiRun[]>;
   /**
-   * Start again runs that cancelRuns cancelled, when their commit turns out to land after all.
-   * Each id is tried once; one that fails does not stop the rest. Returns the ids started.
+   * Start again the cancelled and failed jobs of these runs: runs that cancelRuns cancelled, when
+   * their commit turns out to land after all, and a required job no runner took (#260). Jobs that
+   * passed are not run again. Each id is tried once; one that fails does not stop the rest.
+   * Returns the ids started.
    */
   rerunRuns?(ids: number[]): Promise<number[]>;
 }
@@ -66,6 +76,18 @@ export class GhCiSource implements CiSource {
       const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string; head_sha?: string }[] };
       out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}) })));
       if (body.check_runs.length < 100) break;
+    }
+    // A cancelled check: did any step start (#260)? An Actions check run's id is its job's id. A
+    // check that is not an Actions job, or a read that fails, says nothing, so it stays a failure.
+    for (const c of out.filter((r) => r.status === "completed" && r.conclusion === "cancelled" && r.id)) {
+      try {
+        const job = JSON.parse(await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/actions/jobs/${c.id}`])) as { run_id?: number; steps?: { status?: string; conclusion?: string | null; started_at?: string | null }[] };
+        if (typeof job.run_id === "number") c.runId = job.run_id;
+        // Any sign that a step ran counts as started: a wrong "started" only leaves a failure as it was.
+        if (Array.isArray(job.steps)) c.started = job.steps.some((s) => !!s.started_at || s.status === "in_progress" || s.conclusion === "success" || s.conclusion === "failure");
+      } catch {
+        // Not an Actions job, or not readable: no step data, so no claim about it.
+      }
     }
     return out;
   }
@@ -91,7 +113,8 @@ export class GhCiSource implements CiSource {
     const started: number[] = [];
     for (const id of ids) {
       try {
-        await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+        // Only the cancelled and failed jobs: the jobs that passed on this commit stand.
+        await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun-failed-jobs`]);
         started.push(id);
       } catch {
         // Too old to rerun, or not allowed: the caller logs which did not start, and never asks again.

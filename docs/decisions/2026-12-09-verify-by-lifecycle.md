@@ -67,6 +67,16 @@ the workflow's `concurrency`. This change cuts macOS load to candidate heads and
 (test, probe and README install jobs). Whether macOS stays a required check on every PR, or runs on
 the release PR and a schedule only, changes branch protection, so it is the owner's decision.
 
+**#260, decided (owner, 2026-12-09).** macOS stays required, with no ruleset change. Class: a
+capacity cancellation counted as a verification failure. Guard: `checksState` puts a check whose
+every run was cancelled before any step started (GitHub's job steps, `CheckRun.started === false`;
+unknown is never read as "no runner") in `noRunner`, which `ciWait` reports as `ci-queued`. The
+land pass reruns it on a landing candidate through the same `rerunRuns` call as above, once per
+head and check (`noRunner` on the `land.stage:` record), and after that reports an infrastructure
+blocker naming the check and the short commit. `rerunRuns` on GitHub now uses
+`rerun-failed-jobs`, as GitLab's pipeline retry already did, so jobs that passed on the commit
+are not run again.
+
 **After the independent review (2026-12-09, same day).** Four fixes, each with a test:
 a rerun the forge refused threw before the stage was recorded, so every pass reran the ids that
 had started (a full Windows and macOS run about every 20 minutes); now the stage is recorded

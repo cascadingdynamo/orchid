@@ -44,6 +44,12 @@ export type WaitKind = (typeof WAIT_KINDS)[number];
 export interface Wait {
   kind: WaitKind;
   text: string;
+  /**
+   * An infrastructure blocker on a "ci-queued" wait (#260): a required check no runner took even
+   * after Orchid reran it once, as "no runner was available for <check> on <sha>, …". Shown in
+   * status, next and the board, apart from failed CI.
+   */
+  blocker?: string;
 }
 
 const ACTIONABLE = new Set<WaitKind>(["changes", "findings", "ci-failed", "stale-head", "tasks"]);
@@ -64,6 +70,8 @@ interface WaitRecord {
   files: string[];
   /** When the land pass last wrote it. */
   seen?: string;
+  /** The PR's infrastructure blocker, from its waits (#260). */
+  blocker?: string;
 }
 
 const waitKey = (stream: string) => `land.wait:${stream}`;
@@ -107,6 +115,7 @@ export function recordWait(ledger: Ledger, o: { root: string; config: OrchidConf
     externalSince: external ? (same && old.externalSince) || at : undefined,
     files: changed,
     seen: at,
+    blocker: waits.find((w) => w.blocker)?.blocker,
   };
   ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
@@ -191,6 +200,8 @@ export interface PrWait {
   state: "fixing" | "actionable" | "prolonged" | "external";
   since?: string;
   files: string[];
+  /** No runner was available for one of its required checks (#260). */
+  blocker?: string;
 }
 
 export interface Pressure {
@@ -218,7 +229,7 @@ export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "
     if (!pr) continue;
     const rec = readWait(ledger, s.id, now);
     const known = rec && rec.pr === pr.number ? rec : undefined;
-    const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [] };
+    const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [], ...(known?.blocker ? { blocker: known.blocker } : {}) };
     if (holdsSlot(ledger, s)) {
       stuck.push({ ...base, state: "fixing", since: known?.actionableSince });
       continue;
@@ -259,7 +270,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** The norm in plain words: "about 2 PRs waiting". */
 const usual = (b: number) => plural(Math.max(1, Math.round(b)), "PR", "PRs");
 
-/** The status lines about integration pressure: at most one sentence each for stuck and outside waits. */
+/**
+ * The status lines about integration pressure: at most one sentence each for stuck and outside
+ * waits, then one per infrastructure blocker (#260), which names the check and the commit.
+ */
 export function pressureLines(p: Pressure): string[] {
   const out: string[] = [];
   const n = p.stuck.length;
@@ -271,6 +285,9 @@ export function pressureLines(p: Pressure): string[] {
   const ci = p.external.filter((w) => w.kinds.includes("ci-queued")).length;
   if (p.external.length) {
     out.push(`${plural(p.external.length, "of Orchid's PRs waits", "of Orchid's PRs wait")} only on others${ci ? ` (${ci} for a CI runner)` : ""}; that does not hold new work.`);
+  }
+  for (const w of [...p.stuck, ...p.external].filter((x) => x.blocker && x.kinds.includes("ci-queued"))) {
+    out.push(`Infrastructure blocker on PR #${w.pr}: ${w.blocker}. Rerun it on the forge when runners are free; it is not a failed check.`);
   }
   return out;
 }
@@ -287,6 +304,7 @@ export function waitLabel(ledger: Ledger, stream: Stream, now = Date.now()): str
   const kinds = rec && pr && rec.pr === pr.number ? rec.kinds : [];
   if (kinds.includes("changes") || kinds.includes("findings")) return "waiting on review fixes";
   if (kinds.includes("ci-failed")) return "CI failed";
+  if (kinds.includes("ci-queued") && rec?.blocker) return "blocked: no CI runner";
   if (kinds.includes("review-pending")) return "waiting on review";
   if (kinds.includes("owner")) return "waiting for the owner";
   if (kinds.includes("ci-queued")) return "waiting on CI capacity";

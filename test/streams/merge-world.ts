@@ -40,8 +40,8 @@ export class FakeCi implements CiSource {
     this.cancelled.push(o);
     const live = (this.runs.get(o.sha) ?? []).filter((r) => r.status !== "completed");
     const out = live.map((r, i) => ({ id: 1000 + this.cancelled.length * 10 + i, name: r.name }));
-    // As a forge does: the cancelled checks report "cancelled".
-    for (const r of live) Object.assign(r, { status: "completed", conclusion: "cancelled" });
+    // As GitHub does: the cancelled checks report "cancelled", with their run, and a queued one never started a step.
+    live.forEach((r, i) => Object.assign(r, { status: "completed", conclusion: "cancelled", runId: out[i]!.id, ...(r.status === "in_progress" ? {} : { started: false }) }));
     for (const r of out) this.ran.set(r.id, { sha: o.sha, name: r.name });
     return out;
   }
