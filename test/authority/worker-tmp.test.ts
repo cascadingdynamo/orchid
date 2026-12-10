@@ -95,7 +95,8 @@ describe("a worker's temp folder (#498)", () => {
   });
 });
 
-describe("preparing and removing a worker's temp folder (#498)", () => {
+// Native Windows has no worker temp roots (no agent sandbox there; workerTmpRoots returns []), so these run off Windows only.
+describe.skipIf(process.platform === "win32")("preparing and removing a worker's temp folder (#498)", () => {
   // A host whose temp folder is a fresh test folder: its first root is there, so nothing touches /tmp.
   const host = (): SocketHost => ({ ...thisHost(), tmpdir: tempDir() });
   const inRoot = (h: SocketHost, project = "p".repeat(16), agent = "w1") => path.posix.join(workerTmpRoots(h)[0]!, project, agent);
@@ -163,7 +164,8 @@ describe("preparing and removing a worker's temp folder (#498)", () => {
   });
 });
 
-describe("workers' temp folders in the sandbox plan (#498)", () => {
+// Native Windows has no worker temp roots (no agent sandbox there; workerTmpRoots returns []), so these run off Windows only.
+describe.skipIf(process.platform === "win32")("workers' temp folders in the sandbox plan (#498)", () => {
   /** A project and two workers whose temp folders are in the root this machine's plans use (the run's own, test/setup-env.ts). */
   function setup() {
     const root = path.join(tempDir(), "repo");
@@ -185,7 +187,6 @@ describe("workers' temp folders in the sandbox plan (#498)", () => {
   }
 
   it("uses the run's own root in tests, never the machine's orchid-tmp-<uid>", () => {
-    if (process.platform === "win32") return;
     expect(path.basename(workerTmpRoots()[0]!)).toMatch(/^orchid-wt-/);
   });
 
