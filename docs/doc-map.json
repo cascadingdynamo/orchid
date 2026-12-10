@@ -36,6 +36,7 @@
     { "name": "supervisor", "code": ["src/supervisor/**", "src/daemon.ts"], "docs": ["docs/guide/operations.md"], "review": "before-merge" },
     { "name": "ledger-migrations", "code": ["src/ledger/schema.ts", "src/ledger/ledger.ts"], "docs": ["docs/guide/updates.md"], "review": "before-merge" },
     { "name": "measure", "code": ["src/measure/**", "scripts/measure.ts", "measure/**"], "docs": ["docs/measurements/README.md"] },
+    { "name": "models", "code": ["src/models/**"], "docs": ["docs/guide/models.md"], "review": "before-merge", "hits": [{ "area": "dashboard", "why": "the dashboard shows each stream's model" }, { "area": "discord", "why": "the board and stream threads show the model and its changes" }, { "area": "supervisor", "why": "every session start takes its model from here" }] },
     { "name": "context", "code": ["src/ledger/context.ts", "src/ledger/rank.ts", "src/ledger/inbox.ts", "src/ledger/state.ts"], "docs": ["docs/guide/context.md"], "hits": [{ "path": "src/orchestrator/prompt.ts", "why": "the fresh orchestrator's prompt shows the selected tasks and the history line" }] },
     { "name": "dashboard", "code": ["src/dashboard.ts", "src/dashboard-link.ts", "src/dashboard-view.ts", "src/dashboard-page.ts", "src/dashboard-icon.ts", "src/dashboard-access.ts", "src/dashboard-settings.ts", "src/dashboard-host.ts", "src/dashboard-login.ts"], "docs": ["docs/guide/dashboard.md"] }
   ]

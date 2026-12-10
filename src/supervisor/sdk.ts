@@ -5,6 +5,7 @@ import { skillNameOf } from "../skills/skills.js";
 import {
   AsyncQueue,
   type ContextUsage,
+  type ModelEvent,
   type OrchestratorSession,
   type SessionEvent,
   type SessionRunner,
@@ -39,6 +40,8 @@ export function sdkOptions(options: StartOptions): Options {
   if (options.plugins?.length) sdkOptions.plugins = options.plugins.map((p) => ({ type: "local" as const, path: p }));
   if (options.permissionMode) sdkOptions.permissionMode = options.permissionMode as PermissionMode;
   if (options.model) sdkOptions.model = options.model;
+  // Checked against SDK 0.3.336's Options.fallbackModel: used when the model is overloaded or unavailable (#256).
+  if (options.fallbackModel) sdkOptions.fallbackModel = options.fallbackModel;
   // By its absolute path (src/fs/program.ts): a bare `claude` (claudePath) is never found in the session's working folder (#237).
   if (options.claudeExecutable) sdkOptions.pathToClaudeCodeExecutable = programPath(options.claudeExecutable);
   if (options.allowedTools?.length) sdkOptions.allowedTools = options.allowedTools;
@@ -48,6 +51,26 @@ export function sdkOptions(options: StartOptions): Options {
   const hooks = sessionHooks(options);
   if (Object.keys(hooks).length) sdkOptions.hooks = hooks;
   return sdkOptions;
+}
+
+/**
+ * What a system message says about the session's model (#256), or undefined. Checked against SDK
+ * 0.3.336's types: the init message's `model`; `model_refusal_fallback`, where Claude Code re-ran a
+ * declined request on a model it chose and the session goes on there (`scope: "local"` was a
+ * subagent's request and leaves the session's model alone; absent means the session's; "revert" is
+ * no longer sent but kept in the type, and means back on the original); and
+ * `model_refusal_no_fallback`, which ended the turn and has no scope.
+ */
+export function modelEventOf(message: SDKMessage): ModelEvent | undefined {
+  if (message.type !== "system") return undefined;
+  if (message.subtype === "init") return message.model ? { type: "running", model: message.model } : undefined;
+  if (message.subtype === "model_refusal_fallback") {
+    if (message.scope === "local") return undefined;
+    if (message.direction === "revert") return { type: "running", model: message.original_model };
+    return { type: "declined", from: message.original_model, to: message.fallback_model, category: message.api_refusal_category ?? null };
+  }
+  if (message.subtype === "model_refusal_no_fallback") return { type: "declined", from: message.original_model, category: message.api_refusal_category ?? null };
+  return undefined;
 }
 
 /**
@@ -137,11 +160,13 @@ class SdkSession implements OrchestratorSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private readonly output = new AsyncQueue<SessionEvent>();
   private readonly q: Query;
+  private readonly onModel?: StartOptions["onModel"];
   private closing = false;
   private rateLimited = false;
 
   constructor(options: StartOptions) {
     const opts = sdkOptions(options);
+    this.onModel = options.onModel;
     const decide = options.canUseTool;
     if (decide) {
       opts.canUseTool = async (toolName, input, ctx) => {
@@ -173,8 +198,14 @@ class SdkSession implements OrchestratorSession {
   private translate(message: SDKMessage): void {
     switch (message.type) {
       case "system":
-        if (message.subtype === "init") this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version, loaded: loadedFromInit(message) });
-        else if (message.subtype === "compact_boundary") {
+        if (message.subtype === "init") {
+          const m = modelEventOf(message);
+          if (m) this.onModel?.(m);
+          this.output.push({ type: "init", sessionId: message.session_id, claudeVersion: message.claude_code_version, loaded: loadedFromInit(message) });
+        } else if (message.subtype === "model_refusal_fallback" || message.subtype === "model_refusal_no_fallback") {
+          const m = modelEventOf(message);
+          if (m) this.onModel?.(m);
+        } else if (message.subtype === "compact_boundary") {
           this.output.push({
             type: "compacted",
             trigger: message.compact_metadata.trigger,
