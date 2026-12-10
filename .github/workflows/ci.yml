@@ -24,6 +24,12 @@ jobs:
   # waits is left out of its matrix, so its check never reports on that head and the merge waits
   # for it: no required check is ever passed by skipping. The final head of every PR, a push to
   # main and a manual run get every job.
+  #
+  # The PR's draft state and labels come from the API when the plan runs, never from the event
+  # (#476): the runs of one branch share a concurrency group, so the run that survives can carry an
+  # event from before the PR was marked ready. Its plan starts after every event of the runs it
+  # cancelled, so what the API says then is current. A PR the API can't give counts as a landing
+  # candidate: every job runs.
   plan:
     name: Which checks run on this head
     runs-on: ubuntu-latest
@@ -31,6 +37,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       test: ${{ steps.plan.outputs.test }}
       parts: ${{ steps.plan.outputs.parts }}
@@ -44,11 +51,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26"
-      - name: The change's files and lines, and whether CI is otherwise idle
+      - name: The PR as it is now, the change's files and lines, and whether CI is otherwise idle
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          # The PR's draft state and labels now. A failed read leaves no file: the planner then runs every job.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json" || rm -f "$RUNNER_TEMP/pr.json"
+          fi
           # A diff git can't make leaves both files out, and the planner then treats every platform as relevant.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             if git diff --name-status -z -M HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt" && git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/diff.txt"; then
@@ -65,8 +77,7 @@ jobs:
         name: Plan
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_DRAFT: ${{ github.event.pull_request.draft }}
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_STATE: ${{ runner.temp }}/pr.json
           CHANGED_FILES: ${{ runner.temp }}/changed.txt
           CHANGED_LINES: ${{ runner.temp }}/lines.txt
         run: node scripts/ci-plan.ts
