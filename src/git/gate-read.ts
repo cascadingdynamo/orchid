@@ -552,3 +552,48 @@ export function blobAt(root: string, rev: string, file: string, side: "branch" |
   if (!text.ok) return fail(text, `git could not show ${file} at ${short(rev)}`);
   return ok({ kind: "file", text: text.out });
 }
+
+/** git's empty tree in each object format: always known to git, never written. */
+const EMPTY_TREES: Record<string, string> = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
+
+/** The empty tree's id in this repository's object format (`rev-parse --show-object-format`). Not ok for a format Orchid doesn't know. */
+export function emptyTree(root: string): GateRead<string> {
+  const r = run(root, ["rev-parse", "--show-object-format"]);
+  if (!r.ok) return fail(r, "git could not say how this repository names its objects");
+  const format = r.out.trim();
+  const tree = EMPTY_TREES[format];
+  return tree ? ok(tree) : failed(`this repository names its objects with ${format}, which Orchid doesn't know`, "Orchid judges conflicts by the files PRs share here.");
+}
+
+/**
+ * The paths where merging `a` and `b` conflicts, by name, empty when they merge cleanly
+ * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
+ * or the checkout. Attributes come from the empty tree `empty` (emptyTree; `--attr-source`, git 2.40), so the
+ * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
+ * and core.attributesFile, the owner's, still apply. A configured merge driver is the caller's to
+ * refuse first (mergeDrivers). Not ok when git can't merge them (an unknown commit, a lock, a
+ * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
+ * with exit 129: the caller can't tell clean from conflicting then.
+ */
+export function mergeConflicts(root: string, a: string, b: string, empty: string): GateRead<string[]> {
+  // Exit 1 is the answer "they conflict"; anything else but 0 is a failure.
+  const r = run(root, [`--attr-source=${empty}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
+  if (!r.ok) return fail(r, `git could not merge ${short(a)} with ${short(b)}`);
+  // `<tree>\0` then, on a conflict, each conflicted path `\0`-ended.
+  const [tree = "", ...paths] = r.out.split("\0");
+  if (!FULL_SHA.test(tree) || (r.status === 1) !== paths.some(Boolean)) return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
+  return ok([...new Set(paths.filter(Boolean))]);
+}
+
+/**
+ * The merge drivers git config names (`merge.<driver>.driver`, from any config file git reads
+ * here): each is a program a merge would run. Empty when there are none (config's exit 1).
+ */
+export function mergeDrivers(root: string): GateRead<string[]> {
+  const r = run(root, ["config", "--get-regexp", String.raw`^merge\..*\.driver$`], [1]);
+  if (!r.ok) return fail(r, "git could not list the merge drivers its config names");
+  return ok(r.out.split(GIT_OUTPUT).filter(Boolean).map((l) => l.split(" ")[0]!));
+}
