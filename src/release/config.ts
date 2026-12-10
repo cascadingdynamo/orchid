@@ -1,3 +1,4 @@
+import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import { BUMPS, schemeProblem, type Bump, type BumpRules, type PrereleaseConfig } from "./version.js";
 
 /**
@@ -79,7 +80,8 @@ const BASE: ReleaseConfig = {
     sections: { breaking: "Breaking", feat: "Added", fix: "Fixed", perf: "Performance" },
     hashes: true,
   },
-  branch: "main",
+  // The base branch: loadConfig fills it from the one resolver when the owner names none (#497).
+  branch: UNRESOLVED_BASE,
   remote: "origin",
   push: true,
   publish: true,

@@ -40,7 +40,7 @@ export function unreadableFinding(what: string, failure: { why: string; fix: str
  * checkout as it is. Undefined when there is no base to compare with; not ok when git can't read
  * what changed, so a check reading it never takes a failed diff for "no changes" (#307).
  */
-export function branchChanges(cwd: string, base?: string): Checked<FileChange[]> | undefined {
+export function branchChanges(cwd: string, base: string): Checked<FileChange[]> | undefined {
   const from = mergeBase(cwd, baseRefs(base));
   if (!from.ok) return from;
   const b = from.out;

@@ -56,7 +56,7 @@ describe("security-review coverage of Orchid's own doc map", () => {
     for (const p of GATE_PRIMITIVES) {
       expect(p.why.trim()).not.toBe("");
       const text = readFileSync(path.join(root, p.module), "utf8");
-      for (const n of p.names) expect(new RegExp(`export\\s+(?:const|function|class)\\s+${n}\\b`).test(text), `${p.module} exports ${n}`).toBe(true);
+      for (const n of p.names) expect(new RegExp(`export\\s+(?:const|(?:async\\s+)?function|class)\\s+${n}\\b`).test(text), `${p.module} exports ${n}`).toBe(true);
     }
   });
 

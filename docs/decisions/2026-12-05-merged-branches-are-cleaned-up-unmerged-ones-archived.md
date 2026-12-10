@@ -44,7 +44,7 @@ Orchid's first real run on itself, reviewed from outside, found:
   `orchid stream revert <stream>` undoes a landed stream through a revert PR on the normal PR
   and CI path, never a direct push.
 - **One base branch.** Landing and the release CI gate both read `baseOf` (`merge.base`, else
-  `release.branch`, else main).
+  `release.branch`, else the resolved base branch: 2026-12-10, "The base branch is resolved").
 - **Links.** Every Discord post goes through one wrapped client that links issue and PR numbers
   with the forge's URL builder (`Forge.links`), so GitLab and Gitea links are right too.
 

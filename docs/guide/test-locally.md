@@ -28,7 +28,7 @@ before it times out on a busier machine. Tests that run
 many git and node processes slow down when the machine is busy, so the suite starts one worker per
 core free when it starts (at least a quarter of the cores; `--maxWorkers` overrides it). On CI each
 job also fails when it uses more than 75% of its `timeout-minutes`, and Windows runs the suite in
-two parts.
+three parts.
 
 1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
