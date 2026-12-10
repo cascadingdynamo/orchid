@@ -2,7 +2,7 @@ import type { CheckRun, CiSource } from "../github/ci.js";
 import { fromRawComment, getIssue, isNotFound, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type RawComment } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
-import { latestReviewers, type PullRequestInfo, type PullRequests } from "./pulls.js";
+import { latestReviewers, NOT_READY_LABEL, type PullRequestInfo, type PullRequests } from "./pulls.js";
 
 /**
  * Gitea and Forgejo (Codeberg included) through `tea api`. tea prefixes /api/v1/ and sends
@@ -307,6 +307,19 @@ export class TeaPullRequests implements PullRequests {
 
   comments(number: number, limit: number): Promise<IssueComment[]> {
     return this.t.comments(number, limit);
+  }
+
+  /** Labels by id: made the first time Orchid marks a PR not ready. Gitea Actions runs on `unlabeled`. */
+  async setReadyToLand(number: number, ready: boolean): Promise<void> {
+    const [id] = await this.t.labels([NOT_READY_LABEL], !ready);
+    if (id === undefined) return;
+    if (ready) {
+      try {
+        await this.t.api("DELETE", this.t.r(`/issues/${number}/labels/${id}`));
+      } catch (err) {
+        if (!isNotFound(err)) throw err;
+      }
+    } else await this.t.api("POST", this.t.r(`/issues/${number}/labels`), { labels: [id] });
   }
 
   async branchHead(branch: string): Promise<string | undefined> {

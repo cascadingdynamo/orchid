@@ -264,10 +264,11 @@ describe("the suite's time budget (#218, #336)", () => {
   });
 
   it("keeps every hard timeout on Windows CI within a quarter of the Windows job's timeout, so a hang fails as a named test (#412)", () => {
-    const ci = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
-    const minutes = ci.match(/- os: windows-latest\r?\n(?:[ \t]+\w+: .*\r?\n)*?[ \t]+timeout: (\d+)/)?.[1];
-    expect(minutes, "the Windows test job's timeout in .github/workflows/ci.yml").toMatch(/^\d+$/);
-    const limit = Number(minutes) * 60_000 * JOB_SHARE;
+    // The job timeouts live in the CI plan (#339 P4); the shortest Windows one is the limit.
+    const plan = JSON.parse(readFileSync(path.join(root, ".github", "ci-plan.json"), "utf8")) as { test: { os: string; timeout: number }[] };
+    const windows = plan.test.filter((t) => t.os === "windows-latest").map((t) => t.timeout);
+    expect(windows.length, "the Windows test jobs in .github/ci-plan.json").toBeGreaterThan(0);
+    const limit = Math.min(...windows) * 60_000 * JOB_SHARE;
     expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBeLessThanOrEqual(limit);
     const stated = checkedAll().stated.filter((b) => !b.file.startsWith(FIXTURE_PREFIX));
     expect(stated.length).toBeGreaterThan(20);

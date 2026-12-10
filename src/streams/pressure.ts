@@ -12,7 +12,8 @@ import { savedPr } from "./work-state.js";
  *
  * The one owner of the signal. The land pass records why each PR waits (recordWait); canOpen,
  * `orchid next`, the account claim and status read it only through integrationPressure, blockedBy,
- * pressureLines and waitLabel. Nothing else reads a `land.wait:` setting.
+ * pressureLines and waitLabel, and the verification stage (verify-stage.ts, #339) through headWaits.
+ * Nothing else reads a `land.wait:` setting.
  *
  * What counts is only what Orchid can act on: review fixes, open findings, failed CI, a PR behind
  * its branch, and fix rounds already under way. Waits on CI runners, reviewers or the owner are
@@ -117,6 +118,16 @@ export function recordWait(ledger: Ledger, o: { root: string; config: OrchidConf
  */
 export const LAND_PASS_MS = 5 * 60_000;
 const STALE_PASSES = 3;
+
+/**
+ * Why the stream's saved PR waits now, as the land pass last recorded it: the PR, the head it saw,
+ * and the kinds. Undefined when there is no fresh record for that PR.
+ */
+export function headWaits(ledger: Ledger, stream: string, now = Date.now()): { pr: number; head: string; kinds: WaitKind[] } | undefined {
+  const rec = readWait(ledger, stream, now);
+  const pr = savedPr(ledger, stream);
+  return rec && pr && rec.pr === pr.number ? { pr: rec.pr, head: rec.head, kinds: rec.kinds } : undefined;
+}
 
 /** A merged, dropped or closed PR's stream waits on nothing. */
 export function clearWait(ledger: Ledger, stream: string): void {

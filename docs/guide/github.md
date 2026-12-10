@@ -156,6 +156,9 @@ What a host lacks is turned off, and `orchid github doctor` says so:
   On GitLab the review check before a merge reads each reviewer's state, the merge status,
   and the threads the project requires resolved.
 - **CI.** GitLab pipeline statuses (newest retry per job; allowed failures pass) and Gitea or
-  Forgejo commit statuses become `ci` runs.
+  Forgejo commit statuses become `ci` runs. Every host gets the `orchid: not ready to land` label
+  on a PR whose head went back for fixes; GitHub and GitLab also cancel that head's runs, and
+  Gitea and Forgejo, which have no API for it, let them finish
+  ([Costly checks wait for a landing candidate](merging.md#costly-checks-wait-for-a-landing-candidate)).
 - **Releases.** Published on each host, with its own compare link. GitLab has no prerelease
   flag, so a prerelease says so in its name.
