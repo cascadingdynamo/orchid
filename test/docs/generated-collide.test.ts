@@ -19,19 +19,15 @@ describe("adding a record file changes no committed generated section (#329)", (
       mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
       copyFileSync(path.join(process.cwd(), f), path.join(repo, f));
     }
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "docs: copy");
-    const generated = async () => {
-      const out: string[] = [];
-      await runCli(["docs", "check", "--json"], { cwd: repo, env: testEnv(), out: (s) => out.push(s), err: () => {} });
-      return (JSON.parse(out[0]!) as { check: string; file: string; message: string }[]).filter((f) => f.check === "generated");
-    };
-    expect(await generated()).toEqual([]);
+    // Orchid's own docs pass the check as they are (test/docs/docs.test.ts); here a pull request adds records.
     writeFileSync(path.join(repo, "docs/decisions/2099-01-01-a-new-decision.md"), "---\ndescription: A decision added by a pull request.\ntopic: a new decision\nstatus: active\n---\n# 2099-01-01: A new decision\n\nWhy.\n");
     writeFileSync(path.join(repo, "docs/guide/a-new-guide.md"), "---\ndescription: A guide added by a pull request.\n---\n# A new guide\n\nHow.\n");
     git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "docs: add records");
-    expect(await generated()).toEqual([]);
+    git(repo, "commit", "-q", "-m", "docs: copy, and add records");
+    // docs gen rewrites only the generated sections: one in-process call, no staleness reads.
+    const out: string[] = [];
+    expect(await runCli(["docs", "gen"], { cwd: repo, env: testEnv(), out: (s) => out.push(s), err: (s) => out.push(s) })).toBe(0);
+    expect(out).toEqual(["Every generated section is up to date."]);
   });
 
   it("orchid decisions list derives the index from the files, oldest first", async () => {
