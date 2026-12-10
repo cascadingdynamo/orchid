@@ -452,6 +452,16 @@ export function treeFiles(root, rev, rel) {
         return fail(r, `git could not list ${rel} at ${short(rev)}`);
     return ok(r.out.split("\0").filter(Boolean));
 }
+/** The parents of the commit `rev`, first parent first: none for a root commit. */
+export function parentsOf(root, rev) {
+    const r = run(root, ["rev-list", "--parents", "-n", "1", "--end-of-options", `${rev}^{commit}`, "--"]);
+    if (!r.ok)
+        return fail(r, `git could not read the parents of ${short(rev)}`);
+    const ids = (r.out.split(GIT_OUTPUT)[0] ?? "").trim().split(" ");
+    if (!ids.every((id) => FULL_SHA.test(id)))
+        return failed(`git could not read the parents of ${short(rev)}`, REFETCH);
+    return ok(ids.slice(1));
+}
 /** The remote-tracking branches whose history holds `sha`. */
 export function remoteBranchesWith(root, sha) {
     const r = run(root, ["for-each-ref", "--format=%(refname)", "--contains", sha, "refs/remotes/"]);
