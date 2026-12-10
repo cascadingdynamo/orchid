@@ -20,7 +20,9 @@ import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { buildOrchestratorPrompt, draftCommands, firstPlanSection } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
+import { listGoals } from "../direction/goals.js";
+import { listPieces } from "../direction/plan-pieces.js";
 import type { LoginKind } from "./auth.js";
 import { sessionStartOptions, type SessionHooks } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
@@ -38,6 +40,9 @@ import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from
 import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
+
+/** When the supervisor told the orchestrator to draft the first plan (#495): set once, so the notice goes once. */
+const DRAFT_NOTICE_KEY = "intent.draftNoticed";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
@@ -825,7 +830,8 @@ export class Supervisor {
         this.deniedKeys.add(key);
         // The owner gets the short line; a skill is named only when it bundles code, the one case skillBash applies to (#495).
         const shown = d.alert ?? d.reason;
-        this.emit("alert", codeSkill ? `While running the ${codeSkill} skill: ${shown}${shown.includes("skillBash") ? "" : " If the skill needs it, add the program to skillBash in orchid.config.json."}` : shown);
+        // A Bash refusal's short line already gives the config hint when a list fixes it (a program that isn't allowed).
+        this.emit("alert", codeSkill ? `While running the ${codeSkill} skill: ${shown}${d.alert ? "" : " If the skill needs it, add the program to skillBash in orchid.config.json."}` : shown);
       }
       return { allow: false, message: codeSkill ? `While running the ${codeSkill} skill: ${d.reason}` : d.reason };
     };
@@ -1887,8 +1893,10 @@ export class Supervisor {
       }
     }
     // The owner's intent answers, once Orchid applied them (#495): one short notice with the drafting commands, so the
-    // orchestrator acts on them now instead of rereading help. Only while the first plan is still being drafted.
-    if (applied.length && firstPlanSection(ledger, config.hookCommand, undefined).length) {
+    // orchestrator acts on them now instead of rereading help. Each intent applies on its own, so it goes only once the
+    // prompt stops saying wait (no release answer still awaited), once, and only before any piece or goal of the plan exists.
+    if (applied.length && !firstPlanWaiting(ledger) && !ledger.getSetting(DRAFT_NOTICE_KEY) && !listGoals(ledger).length && !listPieces(ledger).length) {
+      ledger.setSetting(DRAFT_NOTICE_KEY, new Date(now).toISOString());
       messages.push(
         `Orchid applied the owner's answers: ${applied.join("; ")}. Draft the first plan now, each release goal first, then its tasks:\n${draftCommands(config.hookCommand).join("\n")}`,
       );

@@ -2,7 +2,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
-import { askIntent } from "../../src/direction/intent.js";
+import { applyIntent, askIntent } from "../../src/direction/intent.js";
+import { proposeGoal } from "../../src/direction/plan-pieces.js";
 import { buildOrchestratorPrompt, draftCommands, firstPlanSection } from "../../src/orchestrator/prompt.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { bashPrograms, decidePermission } from "../../src/supervisor/permissions.js";
@@ -100,9 +101,20 @@ describe("a refused Bash line says none of it ran and names the word (#495)", ()
     expect(d.alert!.length).toBeLessThan(250);
   });
 
-  it("names a refused redirect", () => {
-    const d = decidePermission("Bash", { command: "git log > out.txt" }, {}, DEFAULT_CONFIG);
-    expect(!d.allow && d.reason).toMatch(/^Orchid refused `> out\.txt`, so none of this line ran/);
+  it("names only a program that isn't allowed; a refused argument, variable or redirect keeps its own problem and no config hint", () => {
+    for (const [command, problem] of [
+      ["git log > out.txt", "`> out.txt` writes a file"],
+      ["sed -i s/a/b/ x.md", "`sed -i s/a/b/ x.md`"],
+      ["FOO=x git status", "`FOO=x` sets a variable"],
+    ] as const) {
+      const d = decidePermission("Bash", { command }, {}, DEFAULT_CONFIG);
+      expect(d.allow, command).toBe(false);
+      if (d.allow) continue;
+      expect(d.reason, command).toMatch(/^Orchid refused this line, so none of it ran \(orchestrator\)/);
+      expect(d.reason, command).not.toContain("orchestratorBash");
+      expect(d.alert, command).toContain(problem);
+      expect(d.alert, command).not.toContain("orchestratorBash");
+    }
   });
 });
 
@@ -125,24 +137,62 @@ describe("the first plan while the owner's answers wait to be applied (#495)", (
     for (const c of draftCommands("orchid")) expect(text).toContain(c);
   });
 
-  it("tells the orchestrator once Orchid applied the answers, with the drafting commands", async () => {
+  /** A supervised project with the intent questions asked, and a way to wait until the supervisor read every event. */
+  async function supervisedIntent() {
     const repo = tempRepo();
     const project = testProject(repo);
     const runner = new FakeSessionRunner();
     const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 5 });
-    await supervisor.start();
-    try {
-      project.ledger.logEvent("intent.applied", { kind: "release", text: "Fix the crash on export", question: 2 }, "approvals");
+    const { ledger } = project;
+    const asked = askIntent(ledger, "app", { headings: [{ file: "ROADMAP.md", heading: "Parser" }], milestones: [], purpose: undefined }).asked;
+    const q = (kind: string) => asked.find((x) => x.agent_id === `intent:${kind}`)!;
+    const apply = (...kinds: string[]) => {
+      for (const k of kinds) ledger.answerQuestion(q(k).id, k === "release" ? "Fix the crash on export" : `the ${k}`, OWNER);
+      applyIntent(ledger, path.join(repo, "ROADMAP.md"), "approvals");
+    };
+    const settled = async () => {
+      const last = ledger.listEvents({}).at(-1)!.id;
       const start = Date.now();
-      while (!runner.current!.received.some((m) => m.includes("Orchid applied the owner's answers"))) {
-        if (Date.now() - start > 3000) throw new Error("no notice");
+      while (Number(ledger.getSetting("heal.lastEvent") ?? "0") < last) {
+        if (Date.now() - start > 3000) throw new Error("the supervisor did not read the events");
         await new Promise((r) => setTimeout(r, 5));
       }
-      const notice = runner.current!.received.find((m) => m.includes("Orchid applied the owner's answers"))!;
-      expect(notice).toContain("release (#2): Fix the crash on export");
-      for (const c of draftCommands("orchid")) expect(notice).toContain(c);
+    };
+    const notices = () => runner.current!.received.filter((m) => m.includes("Draft the first plan now"));
+    await supervisor.start();
+    return { ledger, supervisor, q, apply, settled, notices };
+  }
+
+  it("tells the orchestrator to draft only once the release answer is applied, and only once", async () => {
+    const t = await supervisedIntent();
+    try {
+      // The purpose applies on its own while the release answer is still awaited: the prompt still says wait, so no notice.
+      t.apply("purpose");
+      await t.settled();
+      expect(t.notices()).toEqual([]);
+      t.apply("release", "out-of-scope");
+      await t.settled();
+      expect(t.notices()).toHaveLength(1);
+      expect(t.notices()[0]).toContain(`release (#${t.q("release").id}): Fix the crash on export`);
+      for (const c of draftCommands("orchid")) expect(t.notices()[0]).toContain(c);
+      // A later applied answer does not repeat it.
+      t.ledger.logEvent("intent.applied", { kind: "purpose", text: "again", question: 99 }, "approvals");
+      await t.settled();
+      expect(t.notices()).toHaveLength(1);
     } finally {
-      await supervisor.stop();
+      await t.supervisor.stop();
+    }
+  });
+
+  it("sends no draft notice once a piece of the first plan exists", async () => {
+    const t = await supervisedIntent();
+    try {
+      proposeGoal(t.ledger, { name: "Export" }, "orchestrator");
+      t.apply("purpose", "release", "out-of-scope");
+      await t.settled();
+      expect(t.notices()).toEqual([]);
+    } finally {
+      await t.supervisor.stop();
     }
   });
 });

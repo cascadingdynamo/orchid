@@ -341,6 +341,11 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   return parts.join("\n") + "\n";
 }
 
+/** Whether the first plan waits for the owner's answer about the next release: asked, and not applied yet. */
+export function firstPlanWaiting(ledger: Ledger): boolean {
+  return !getIntent(ledger, "release") && awaitedIntents(ledger).some((q) => q.agent_id === intentTag("release"));
+}
+
 /** The two commands that draft the first plan (#97), one place for the prompt and the notice when answers are applied (#495). */
 export function draftCommands(cmd: string): string[] {
   return [
@@ -392,7 +397,7 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
     // Which piece of the first plan is the fix, and what to do about it: one decision from piece state and lane (fix-lane.ts).
     lines.push(...fixLaneAdvice(ledger, pieces));
   }
-  if (!release && awaited.some((q) => q.agent_id === intentTag("release"))) {
+  if (firstPlanWaiting(ledger)) {
     const answered = awaited.filter(ownerAnswered);
     // The drafting commands are shown while waiting too (#495), so nobody rediscovers them from --help.
     lines.push(
