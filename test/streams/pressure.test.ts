@@ -4,13 +4,13 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { checksState } from "../../src/forge/pulls.js";
 import type { Ledger, Task } from "../../src/ledger/ledger.js";
-import { Account, accountAllows } from "../../src/streams/account.js";
+import { Account, accountAllows, fairShares } from "../../src/streams/account.js";
 import { landReady } from "../../src/streams/land.js";
 import { afterMerged } from "../../src/streams/merge.js";
 import { canOpen, nextWork, reportClaim } from "../../src/streams/next.js";
-import { blockedBy, clearWait, integrationPressure, LAND_PASS_MS, landingHistory, pressureLines, recordWait, waitLabel, type WaitKind } from "../../src/streams/pressure.js";
+import { blockedBy, clearWait, headWaits, integrationPressure, landingHistory, landPassDone, pressureLines, recordWait, waitLabel, type WaitKind } from "../../src/streams/pressure.js";
 import { usageBudget } from "../../src/streams/usage.js";
-import { onCleanup, tempDir, testLedger } from "../helpers.js";
+import { onCleanup, tempDir, tempRepo, testLedger } from "../helpers.js";
 import { finish, landEnv, world } from "./merge-world.js";
 
 /**
@@ -126,9 +126,52 @@ describe("records, order and closed PRs", () => {
   it("ignores a record the land pass has not refreshed for 3 of its passes", () => {
     const p = project(4);
     p.finished("a", 11, ["changes"], ["src/a/x.ts"]);
-    expect(integrationPressure(p.ledger, p.config, T0 + 2 * LAND_PASS_MS).stuck).toHaveLength(1);
-    expect(integrationPressure(p.ledger, p.config, T0 + 3 * LAND_PASS_MS + 1).stuck).toEqual([]);
-    expect(waitLabel(p.ledger, p.ledger.getStream("a")!, T0 + 3 * LAND_PASS_MS + 1)).toBe("waiting to merge");
+    landPassDone(p.ledger); // the pass that wrote it
+    landPassDone(p.ledger);
+    landPassDone(p.ledger);
+    expect(integrationPressure(p.ledger, p.config).stuck).toHaveLength(1);
+    landPassDone(p.ledger);
+    expect(integrationPressure(p.ledger, p.config).stuck).toEqual([]);
+    expect(waitLabel(p.ledger, p.ledger.getStream("a")!)).toBe("waiting to merge");
+    expect(headWaits(p.ledger, "a")).toBeUndefined();
+  });
+
+  it("#434: a record's age is counted in land passes, not wall-clock time: a slow pass, a daemon down or a machine asleep drops nothing", () => {
+    const p = project(4);
+    p.finished("a", 11, ["changes"], ["src/a/x.ts"]);
+    landPassDone(p.ledger);
+    // A day with no pass: the daemon was down, or the machine slept, or one pass ran that long.
+    const later = T0 + 24 * H;
+    expect(integrationPressure(p.ledger, p.config, later).stuck).toMatchObject([{ stream: "a", state: "actionable" }]);
+    expect(waitLabel(p.ledger, p.ledger.getStream("a")!)).toBe("waiting on review fixes");
+    expect(headWaits(p.ledger, "a")).toMatchObject({ pr: 11, kinds: ["changes"] });
+    // A pass that refreshes it keeps it, however long ago the last one was.
+    p.at(later);
+    p.refresh("a", 11, ["changes"], ["src/a/x.ts"]);
+    for (let i = 0; i < 3; i++) landPassDone(p.ledger);
+    expect(integrationPressure(p.ledger, p.config, later).stuck).toHaveLength(1);
+  });
+
+  it("#434: the daemon's land pass counts as a pass when landing is off, so a record no pass refreshes still ages out", async () => {
+    const { startDaemon } = await import("../../src/daemon.js");
+    const { FakeSessionRunner } = await import("../../src/supervisor/fake.js");
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ actors: { autoLand: false } }));
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), log: () => {}, forge: () => { throw new Error("no forge"); } });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      ledger.addStream({ id: "a", lane: "feature", branch: "orchid/a" });
+      ledger.addTask({ id: "a-t", title: "Work of a", status: "done", lane: "feature", stream_id: "a" });
+      ledger.setSetting("github.pr:a", JSON.stringify({ number: 11, url: "https://forge.test/pr/11" }));
+      recordWait(ledger, { root: repo, config: DEFAULT_CONFIG }, "a", { number: 11, headSha: "a-head" }, [{ kind: "changes", text: "changes" }], Date.now(), ["src/a.ts"]);
+      const config = { ...DEFAULT_CONFIG, maxStreams: 4 };
+      for (let i = 0; i < 3; i++) await daemon.land();
+      expect(integrationPressure(ledger, config).stuck).toHaveLength(1);
+      await daemon.land();
+      expect(integrationPressure(ledger, config).stuck).toEqual([]);
+    } finally {
+      await daemon.stop();
+    }
   });
 
   it("without pressure, orchid next's order is taskOrder's: interrupted work before a ready critical task", () => {
@@ -288,23 +331,39 @@ describe("scenario tests (owner, #319)", () => {
     // B has plenty of independent work.
     for (const id of ["B1", "B2", "B3", "B4"]) b.ready(id, [`src/${id}/f.ts`]);
     const claimA = reportClaim(a.ledger, config, a.dir, account, Date.now());
-    expect(claimA).toMatchObject({ wanting: false, finishing: 3 });
-    expect(claimA.share).toBeCloseTo(2 / 3);
-    // B takes the slots A leaves, but not A's floor: within A's fair share (1.6 of 4), 1 slot.
+    expect(claimA).toMatchObject({ wanting: false, finishing: 3, share: 1 });
+    expect(claimA.scale).toBeCloseTo(2 / 3);
+    // B takes the slots A leaves, but not A's floor: within A's fair share of 4 (2 slots, its
+    // configured share, not the one pressure lowered: #434), 2 slots.
     const opened = openAll(b, config, account, ["B1", "B2", "B3", "B4"]);
-    expect(opened.ids).toEqual(["B1", "B2", "B3"]);
-    expect(opened.refused).toBe(`the account's 1 free slot is kept for fix rounds of ${path.basename(a.dir)}, which is finishing first`);
+    expect(opened.ids).toEqual(["B1", "B2"]);
+    expect(opened.refused).toBe(`the account's 2 free slots are kept for fix rounds of ${path.basename(a.dir)}, which is finishing first`);
     // A lands two of them: its floor goes, its ready work is no longer blocked, and the slot returns to A.
     for (const s of ["a1", "a2"]) {
       afterMerged(a.ledger, s);
       a.ledger.updateStream(s, { status: "merged" });
     }
-    expect(reportClaim(a.ledger, config, a.dir, account, Date.now())).toMatchObject({ finishing: 0, share: 1, wanting: true });
+    expect(reportClaim(a.ledger, config, a.dir, account, Date.now())).toMatchObject({ finishing: 0, share: 1, scale: 1, wanting: true });
     expect(canOpen(a.ledger, config, "feature", { root: a.dir, account, task: [a.ledger.getTask("A-more")!] }).ok).toBe(true);
     // B's running streams were never taken back.
-    expect(["b-b1", "b-b2", "b-b3"].map((id) => b.ledger.getStream(id)!.status)).toEqual(["open", "open", "open"]);
+    expect(["b-b1", "b-b2"].map((id) => b.ledger.getStream(id)!.status)).toEqual(["open", "open"]);
     // Older claims without the field keep no floor.
     expect(accountAllows({ root: "x", name: "x", open: 0, wanting: true, share: 1, priority: 0, maxStreams: 4, updated: "" }, [{ root: "y", name: "y", open: 3, wanting: false, share: 1, priority: 0, maxStreams: 4, updated: "" }], 4).ok).toBe(true);
+  });
+
+  it("#434 guard: pressure lowers a project's place in the line once; its finishing floor is the same at any scale", () => {
+    const b = { root: "b", name: "b", open: 0, wanting: true, share: 1, priority: 0, maxStreams: 4, updated: "" };
+    const a = { ...b, root: "a", name: "a", wanting: false, finishing: 3 };
+    const free = (scale: number) => {
+      // How many streams B can open, one after another, while A keeps its floor.
+      const me = { ...b };
+      while (accountAllows(me, [{ ...a, scale }], 4).ok) me.open++;
+      return me.open;
+    };
+    expect([1, 2 / 3, 0.25, 0.01].map(free)).toEqual([2, 2, 2, 2]);
+    // The line still uses the lowered share: with A wanting too, B is ahead of it.
+    const shares = fairShares(4, [{ ...a, wanting: true, scale: 0.25 }, b]);
+    expect(shares.get("b")!).toBeGreaterThan(shares.get("a")!);
   });
 
   it("5b. A backlog larger than the project could run never starves the other project", () => {

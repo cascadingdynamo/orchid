@@ -126,13 +126,14 @@ streams can worsen a backlog too.
   land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
   a fixed count.
 - **Other projects on the account.** A backlogged project wants only work that does not worsen
-  its backlog, and its share falls with how far past its norm it is. The slots it leaves go to
+  its backlog, and its place in the line falls with how far past its norm it is. The slots it leaves go to
   other projects, except its fix-round floor, which no project's new work takes. The floor is never
-  more than the project could run itself, nor more than its fair share of the account leaves, so
-  one backlogged project can't starve the others. Both come back as its PRs land.
+  more than the project could run itself, nor more than its configured fair share of the account
+  leaves, so one backlogged project can't starve the others. Both come back as its PRs land.
 - **Old records don't hold work.** The land pass refreshes each PR's wait every pass. A record it
   has not refreshed for 3 passes (landing off, or the pass failing) is ignored, and a closed PR's
-  record is cleared.
+  record is cleared. Passes are counted, not minutes: while the daemon is stopped or the machine
+  sleeps, records don't age.
 - **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
 - **Foundations and tiers.** A change to a shared foundation notes the open streams that also
   change it when it goes ready, and an idle stream takes work by area only while it holds none, so a
