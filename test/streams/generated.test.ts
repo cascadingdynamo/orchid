@@ -120,7 +120,7 @@ describe("a conflict only in generated files is rebuilt, never resolved by hand 
     expect({ code, err }).toMatchObject({ code: 0 });
     expect(out.join("\n")).toContain("Rebuilt 1 conflicted generated file(s)");
     expect(git(repo, "diff", "--name-only", "--diff-filter=U")).toBe("");
-    expect(readFileSync(path.join(repo, "dist/all.txt"), "utf8")).toBe("a from main\nb from feat\n");
+    expect(git(repo, "show", ":dist/all.txt")).toBe("a from main\nb from feat");
     const p = testProject(repo);
     expect(p.ledger.listEvents({ kind: "merge.regenerated" }).map((e) => e.payload)).toMatchObject([{ paths: ["dist/all.txt"], commands: [expect.stringMatching(/^node -e/)] }]);
   });
