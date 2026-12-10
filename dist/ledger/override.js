@@ -16,13 +16,18 @@ export function ownerOverride(ledger, tag, key) {
 }
 /**
  * Ask the owner about `tag` and `key`, with Orchid's recommendation and why; returns the question.
- * One question per `tag`: while it is open, a new key (the unchecked points changed) updates it
- * in place instead of asking again, so the owner sees one card per issue or commit.
+ * One open question per `tag`. A question's key never changes: when the key moves (a new commit,
+ * the unchecked points changed), the open question for the old key is cancelled, so its card shows
+ * as cancelled, and a new one is asked. An answer to the old card never counts for the new key (#451).
  */
 export function askOwnerOverride(ledger, tag, key, text, recommend, why) {
-    const asked = ledger.listQuestions().filter((x) => overrideMatches(x, tag, key) && (x.status === "open" || x.answered_by === "owner")).at(-1);
+    const mine = ledger.listQuestions().filter((x) => x.agent_id === tag);
+    const asked = mine.filter((x) => overrideMatches(x, tag, key) && (x.status === "open" || x.answered_by === "owner")).at(-1);
     if (asked)
         return asked;
+    for (const old of mine)
+        if (old.status === "open")
+            ledger.cancelQuestion(old.id);
     // The key stays at the end of the text for the owner to read; matching uses override_key only.
     return ledger.askQuestion({ agent_id: tag, subject: tag, kind: "confirm", text: `${text} [${key}]`, recommend, why, override_key: key });
 }
