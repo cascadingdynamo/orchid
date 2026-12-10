@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 /**
  * The one definition of the hooks Orchid needs (#317, class 5: one rule written in several places).
@@ -80,7 +81,7 @@ export function settingsHooks(root) {
         if (!existsSync(full))
             continue;
         try {
-            const hooks = JSON.parse(readFileSync(full, "utf8")).hooks;
+            const hooks = JSON.parse(readRegularFile(full, PROJECT_FILE_MAX)).hooks;
             if (hooks && typeof hooks === "object")
                 out.push(hooks);
         }

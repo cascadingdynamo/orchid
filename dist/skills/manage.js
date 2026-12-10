@@ -1,7 +1,8 @@
 import { trackedFiles } from "../git/gate-read.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { writeProtected } from "../authority/protected-write.js";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest } from "../archive/archive.js";
 import { readSkill } from "./skills.js";
@@ -131,7 +132,7 @@ export function applyProposals(ledger, root, now = new Date(), by) {
             const kept = path.join(".orchid", "tmp", `${p.extends}-SKILL.md`);
             cpSync(path.join(root, copy), path.join(root, kept));
             moveToArchive(root, [kept], { reason: `the previous ${p.extends} skill, replaced by an approved update`, by: p.by }, now);
-            writeFileSync(path.join(root, copy), readFileSync(path.join(draftDir, "SKILL.md")));
+            writeFileSync(path.join(root, copy), readRegularBytes(path.join(draftDir, "SKILL.md"), PROJECT_FILE_MAX));
         }
         else {
             mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
@@ -244,7 +245,7 @@ function askPluginOff(ledger, input, plugin, detail) {
 }
 function readJson(file) {
     try {
-        return JSON.parse(readFileSync(file, "utf8"));
+        return JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
     }
     catch {
         return {};

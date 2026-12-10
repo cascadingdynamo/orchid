@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath } from "./real-path.js";
@@ -420,7 +421,7 @@ function editProblemIn(req) {
         if (mainCheckout)
             return "orchid.config.json in the main checkout is the owner's. If your work needs a change, ask with `orchid question ask`.";
         // Every reading of the edit (readingsOf) must keep the owner's keys.
-        const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
+        const current = existsSync(abs) ? readRegularFile(abs, PROJECT_FILE_MAX) : "{}";
         const readings = readingsOf(req.tool, req.input, current);
         if (typeof readings === "string")
             return cannotTell[readings](rel);
@@ -429,7 +430,7 @@ function editProblemIn(req) {
         return undefined;
     }
     if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
-        const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
+        const current = existsSync(abs) ? readRegularFile(abs, PROJECT_FILE_MAX) : "";
         const readings = readingsOf(req.tool, req.input, current);
         if (typeof readings === "string")
             return cannotTell[readings](rel);

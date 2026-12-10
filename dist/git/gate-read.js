@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { runGit } from "./daemon-git.js";
 import { REFETCH } from "./process.js";
@@ -104,7 +105,7 @@ function filesAbsent(root, ref) {
         return unproven(`packed-refs can't be read (${p.kind === "error" ? p.message : `it is not a file`})`);
     let packed;
     try {
-        packed = readFileSync(packedAt.out, "utf8");
+        packed = readRegularFile(packedAt.out, PROJECT_FILE_MAX);
     }
     catch (err) {
         return unproven(`packed-refs can't be read (${err.message})`);
@@ -131,7 +132,7 @@ function reftableReadable(root, ref) {
     for (const stack of stacks) {
         let list;
         try {
-            list = readFileSync(path.join(stack, "tables.list"), "utf8");
+            list = readRegularFile(path.join(stack, "tables.list"), PROJECT_FILE_MAX);
         }
         catch (err) {
             return unproven(`${ref} can't be looked for: the ref table list ${path.join(stack, "tables.list")} can't be read (${err.message})`);

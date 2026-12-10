@@ -1,7 +1,8 @@
 import { DEFAULT_IDENTITY, identityConfig } from "./identity/identity-config.js";
 import { DEFAULT_RELEASE, releaseConfig } from "./release/config.js";
 import { docsConfig } from "./docs/docs-config.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { notRegularFile, PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
@@ -106,13 +107,33 @@ export const DEFAULT_CONFIG = {
 export function laneMinimum(lanes) {
     return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
 }
+/** orchid.config.json is not a file Orchid can read: a config problem, with its fix. */
+function notConfigFile(kind) {
+    return new ConfigError(`${CONFIG_FILE} is ${kind}, not a file.`, `Orchid reads its config only from a regular file: move it out of the way and put the config back as a file (or remove it for the defaults).`);
+}
 export function loadConfig(root) {
     const file = path.join(root, CONFIG_FILE);
     if (!existsSync(file))
         return { ...DEFAULT_CONFIG };
+    // Only a regular file is read (#514): an agent or the owner can put a named pipe there, which a
+    // plain read would wait on forever (the daemon loads this every minute), or a folder.
+    const kind = notRegularFile(file);
+    if (kind)
+        throw notConfigFile(kind);
+    let text;
+    try {
+        text = readRegularFile(file, PROJECT_FILE_MAX);
+    }
+    catch (err) {
+        // Swapped after the check above: still refused without waiting.
+        const swapped = notRegularFile(file);
+        if (swapped)
+            throw notConfigFile(swapped);
+        throw new Error(`${CONFIG_FILE} can't be read: ${err.message}`);
+    }
     let raw;
     try {
-        raw = JSON.parse(readFileSync(file, "utf8"));
+        raw = JSON.parse(text);
     }
     catch (err) {
         throw new Error(`${CONFIG_FILE} is not valid JSON: ${err.message}`);

@@ -11,14 +11,29 @@ export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
 const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
 const NOTHING_YET = "Nothing yet";
-/** The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. */
+/** The files openSections reads, for start's check that each is a regular file (#514). */
+export function sectionFiles(roadmap = "ROADMAP.md") {
+    return [roadmap, "TODO.md"];
+}
+/**
+ * The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. A
+ * file that is missing or not a regular file (a folder, a named pipe an agent made, #514) adds
+ * none: this runs at every orchestrator start, and start's own check reports such a file.
+ */
 export function openSections(root, roadmap = "ROADMAP.md") {
     const headings = [];
-    for (const file of [roadmap, "TODO.md"]) {
+    for (const file of sectionFiles(roadmap)) {
         const full = path.join(root, file);
         if (!existsSync(full))
             continue;
-        const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
+        let text;
+        try {
+            text = readText(full);
+        }
+        catch {
+            continue;
+        }
+        const leaves = roadmapLeaves(text).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
         for (const s of leaves)
             headings.push({ file, heading: s.heading.trim() });
     }

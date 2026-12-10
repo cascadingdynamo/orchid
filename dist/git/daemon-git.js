@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
@@ -537,7 +538,7 @@ function cloneFile(p, max = 4096) {
         const s = lstatSync(p);
         if (!s.isFile() || s.size > max)
             return undefined;
-        return readFileSync(p, "utf8");
+        return readRegularFile(p, PROJECT_FILE_MAX);
     }
     catch {
         return undefined;

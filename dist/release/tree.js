@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { pinScratchWorktree, scratchDir, scratchRoot, unpinScratchWorktree } from "../git/scratch.js";
 import { localRunRefused } from "../jobs/exec.js";
@@ -86,7 +87,7 @@ function inside(child, parent) {
 function treeOf(parent, commonDir) {
     let text;
     try {
-        text = readFileSync(path.join(parent, "wt", ".git"), "utf8");
+        text = readRegularFile(path.join(parent, "wt", ".git"), PROJECT_FILE_MAX);
     }
     catch {
         return false;
