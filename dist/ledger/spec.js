@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
-import { filesInPlan, templateComments } from "./plans.js";
+import { filesInPlan, filesSection, templateComments } from "./plans.js";
 import { effectiveMode } from "./modes.js";
 import { LINE_BREAK, readText, toLf } from "../text/lines.js";
 export const TASK_KINDS = ["normal", "feature", "foundation", "spike"];
@@ -329,7 +329,9 @@ export function needsSpec(ledger, config, task, planText, risk) {
         return false;
     if ((risk ?? task.risk) === "high")
         return true;
-    return filesInPlan(planText).length >= config.intake.specFiles;
+    // The larger of the paths found and the Files lines, so Files written as prose still count.
+    const lines = (filesSection(planText) ?? "").split(LINE_BREAK).filter((l) => l.trim()).length;
+    return Math.max(filesInPlan(planText).length, lines) >= config.intake.specFiles;
 }
 export function checkSpec(text, kind, boundary = false) {
     const sections = planSections(text);
@@ -351,7 +353,8 @@ export function checkSpec(text, kind, boundary = false) {
 export function specGate(ledger, config, task, planFile, planText, risk, areas = []) {
     const high = (risk ?? task.risk) === "high";
     const files = filesInPlan(planText);
-    const boundary = areas.filter((a) => a.review === "before-merge" && files.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
+    // Both ways, as blockedBy does: a broad Files path (`src/**`) reaches the area's code too.
+    const boundary = areas.filter((a) => a.review === "before-merge" && files.some((f) => ownsPath(a.code ?? [], f) || (a.code ?? []).some((c) => ownsPath([f], c)))).map((a) => a.name);
     const full = needsSpec(ledger, config, task, planText, risk);
     if (!full && !boundary.length)
         return undefined;
