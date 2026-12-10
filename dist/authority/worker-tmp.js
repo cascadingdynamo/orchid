@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { privateFolderProblem, socketFits, socketLimit, thisHost } from "../daemon/socket-path.js";
 import { sessionCacheDir } from "./sandbox.js";
+import { workerTmpRootForTests } from "./worker-tmp-root.js";
 /**
  * Where a worker session's temp folder (its TMPDIR) goes (#498, #317 class 4: a path Orchid chooses
  * must fit every limit what is put in it has).
@@ -45,28 +46,34 @@ const PLAIN = /^[A-Za-z0-9_.-]{1,64}$/;
 /**
  * The per-user folders workers' temp folders go in when the agent cache's is too long (Unix):
  * `orchid-tmp-<uid>` in the daemon's temp folder and in /tmp, both real paths. None on Windows.
+ * Without `host` (this machine) a test run's own root stands in for them.
  */
-export function workerTmpRoots(host = thisHost()) {
-    if (host.platform === "win32")
+export function workerTmpRoots(host) {
+    const h = host ?? thisHost();
+    if (h.platform === "win32")
         return [];
-    const user = `orchid-tmp-${host.uid ?? "user"}`;
-    return [...new Set([path.posix.join(host.real(host.tmpdir), user), path.posix.join(host.real("/tmp"), user)])];
+    const forTests = host ? undefined : workerTmpRootForTests();
+    if (forTests)
+        return [forTests];
+    const user = `orchid-tmp-${h.uid ?? "user"}`;
+    return [...new Set([path.posix.join(h.real(h.tmpdir), user), path.posix.join(h.real("/tmp"), user)])];
 }
 /**
  * A worker's own temp folder, its TMPDIR: always one Claude Code's sandbox can make its bridge sockets
  * in, the same for the same project and agent, and different for different ones.
  */
-export function workerTmpDir(root, agent, host = thisHost()) {
+export function workerTmpDir(root, agent, host) {
+    const h = host ?? thisHost();
     const inCache = path.join(sessionCacheDir(root, agent), "tmp");
-    if (tmpFits(inCache, host.platform))
+    if (tmpFits(inCache, h.platform))
         return inCache;
-    const project = hash(host.real(root));
+    const project = hash(h.real(root));
     const names = [...(PLAIN.test(agent) && agent !== "." && agent !== ".." ? [agent] : []), `h-${hash(agent)}`];
     const candidates = workerTmpRoots(host).flatMap((r) => names.map((n) => path.posix.join(r, project, n)));
-    const fit = candidates.find((c) => tmpFits(c, host.platform));
+    const fit = candidates.find((c) => tmpFits(c, h.platform));
     // Unreachable while /tmp is short: its candidate is under 70 bytes.
     if (!fit)
-        throw new Error(`No temp folder for ${agent} leaves room for the sandbox's sockets within this system's limit of ${socketLimit(host.platform)} bytes (tried ${[inCache, ...candidates].join(", ")}).`);
+        throw new Error(`No temp folder for ${agent} leaves room for the sandbox's sockets within this system's limit of ${socketLimit(h.platform)} bytes (tried ${[inCache, ...candidates].join(", ")}).`);
     return fit;
 }
 /**
@@ -74,10 +81,10 @@ export function workerTmpDir(root, agent, host = thisHost()) {
  * missing one is not hidden, and a deny of a missing path leaves a placeholder there, #392). One that
  * fails its check is left to the worker start that needs it, which says what is wrong.
  */
-export function prepareWorkerTmpRoots(host = thisHost()) {
+export function prepareWorkerTmpRoots(host) {
     for (const r of workerTmpRoots(host)) {
         try {
-            privateFolderProblem(r, host);
+            privateFolderProblem(r, host ?? thisHost());
         }
         catch {
             // Checked again, and told, when a worker's temp folder needs it.
@@ -93,27 +100,46 @@ function rootOf(tmp, host) {
  * 0700, after the root and the project's folder are checked: a link, another user's folder or one open
  * to others is refused with what to do. In the agent cache the plan's mkdirs make it, as before.
  */
-export function prepareWorkerTmp(tmp, host = thisHost()) {
+export function prepareWorkerTmp(tmp, host) {
+    const h = host ?? thisHost();
     const root = rootOf(tmp, host);
     if (!root)
         return;
-    for (const d of [root, path.posix.dirname(tmp)]) {
-        const why = privateFolderProblem(d, host);
+    // Another project's last worker may remove the project's folder between the check and the make
+    // (removeWorkerTmp): then the folders are checked and made again.
+    for (let attempt = 0;; attempt++) {
+        for (const d of [root, path.posix.dirname(tmp)]) {
+            const why = privateFolderProblem(d, h);
+            if (why)
+                throw new Error(`Orchid's folder for workers' temp files ${d} ${why}, so no worker starts with it. Remove ${d} and start the worker again.`);
+        }
+        // What a session before this one left: a temp folder starts empty, and a link put in its place is removed, never followed.
+        rmSync(tmp, { recursive: true, force: true });
+        let why;
+        try {
+            why = privateFolderProblem(tmp, h);
+        }
+        catch (err) {
+            if (err.code === "ENOENT" && attempt < 3)
+                continue;
+            throw err;
+        }
         if (why)
-            throw new Error(`Orchid's folder for workers' temp files ${d} ${why}, so no worker starts with it. Remove ${d} and start the worker again.`);
+            throw new Error(`Orchid's temp folder for this worker ${tmp} ${why}, so it does not start. Remove ${tmp} and start the worker again.`);
+        return;
     }
-    // What a session before this one left: a temp folder starts empty, and a link put in its place is removed, never followed.
-    rmSync(tmp, { recursive: true, force: true });
-    const why = privateFolderProblem(tmp, host);
-    if (why)
-        throw new Error(`Orchid's temp folder for this worker ${tmp} ${why}, so it does not start. Remove ${tmp} and start the worker again.`);
 }
-/** Remove a worker's temp folder in a per-user root when its session has ended. Never one in the agent cache. */
-export function removeWorkerTmp(tmp, host = thisHost()) {
+/**
+ * Remove a worker's temp folder in a per-user root when its session has ended, and its project's folder
+ * once that is empty. Never one in the agent cache.
+ */
+export function removeWorkerTmp(tmp, host) {
     if (!rootOf(tmp, host))
         return;
     try {
         rmSync(tmp, { recursive: true, force: true });
+        // Fails while another worker of the project has its folder there, or is making one: that is fine.
+        rmdirSync(path.posix.dirname(tmp));
     }
     catch {
         // A file a process of the session still holds: the next session of this worker empties it.
@@ -124,7 +150,7 @@ export function removeWorkerTmp(tmp, host = thisHost()) {
  * of other projects whole, and this project's other workers' folders. A session that may write the
  * roots (an extraWrite of /tmp) still writes none of them.
  */
-export function otherWorkerTmps(own, host = thisHost()) {
+export function otherWorkerTmps(own, host) {
     const out = [];
     const dirs = (d) => {
         try {
