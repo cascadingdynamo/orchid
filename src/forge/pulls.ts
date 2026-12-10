@@ -1,4 +1,4 @@
-import type { CheckRun } from "../github/ci.js";
+import { latestPerCheck, WAITING, type CheckRun } from "../github/ci.js";
 import { ghComments, type IssueComment } from "../github/issues.js";
 import { execRunner, type CliRunner } from "./cli.js";
 
@@ -300,23 +300,21 @@ export function protectedRejection(text: string): boolean {
 }
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
-/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
-const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 
 export interface ChecksState {
   green: boolean;
   passed: string[];
   failed: string[];
-  /** Checks with a run in progress. */
+  /** Checks with a run in progress. Each field reads only the latest result of a check (#446). */
   pending: string[];
-  /** Checks whose every unfinished run waits for a CI runner (none in progress yet). */
+  /** Checks whose latest run waits for a CI runner (none in progress yet). */
   queued: string[];
   /** Required checks that have not reported on the commit at all. */
   missing: string[];
-  /** Required checks whose every finished run was skipped: no evidence that they ran (#339). */
+  /** Required checks whose latest result is a skip: no evidence that they ran (#339). */
   skipped: string[];
   /**
-   * Checks whose every run was cancelled before any step started (#260): no runner took the job.
+   * Checks whose latest run was cancelled before any step started (#260): no runner took the job.
    * That is runner capacity, not a result, so they are neither failed nor passed.
    */
   noRunner: string[];
@@ -326,27 +324,27 @@ export interface ChecksState {
 export const neverRan = (r: CheckRun) => r.status === "completed" && r.conclusion === "cancelled" && r.started === false;
 
 /**
- * Whether a commit's checks allow it into main. With a required list, each named check must
- * have passed (a rerun that passed counts) and others are ignored; without one, every check
- * that ran must pass, and at least one must have run. A required check that only skipped has not
- * passed (#339): CI that holds costly checks for a landing candidate must leave them out, never
- * skip them, and a skip is never evidence that the check ran on the commit that lands.
+ * Whether a commit's checks allow it into main. Only the latest result of each check name counts
+ * (#446, latestPerCheck): a rerun that passed after a failure passes, and a rerun that failed after
+ * a pass fails. With a required list, each named check must have passed and others are ignored;
+ * without one, every check that ran must pass, and at least one must have run. A required check
+ * whose latest result is a skip has not passed (#339): CI that holds costly checks for a landing
+ * candidate must leave them out, never skip them, and a skip is never evidence that the check ran
+ * on the commit that lands.
  */
 export function checksState(runs: CheckRun[], required?: string[]): ChecksState {
-  const byName = new Map<string, CheckRun[]>();
-  for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+  const byName = new Map(latestPerCheck(runs).map((r) => [r.name, r]));
   const names = required?.length ? required : [...byName.keys()];
   const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
-  const passing = (r: CheckRun) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
   for (const name of names) {
-    const mine = byName.get(name);
-    if (!mine?.length) s.missing.push(name);
-    else if (mine.some((r) => r.status !== "completed")) (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
-    else if (mine.some(passing)) s.passed.push(name);
-    else if (required?.length && mine.every((r) => r.conclusion === "skipped")) s.skipped.push(name);
-    // A run that started and was then cancelled or timed out is a real result: only runs that
-    // never started a step are capacity. One run that started makes the check failed.
-    else if (mine.every(neverRan)) s.noRunner.push(name);
+    const r = byName.get(name);
+    if (!r) s.missing.push(name);
+    else if (r.status !== "completed") (WAITING.has(r.status) ? s.queued : s.pending).push(name);
+    else if (r.conclusion === "skipped" && required?.length) s.skipped.push(name);
+    else if (PASSING.has(r.conclusion ?? "")) s.passed.push(name);
+    // A run that started and was then cancelled or timed out is a real result: only a latest run
+    // that never started a step is capacity (#260).
+    else if (neverRan(r)) s.noRunner.push(name);
     else s.failed.push(name);
   }
   s.green = names.length > 0 && s.passed.length === names.length;
