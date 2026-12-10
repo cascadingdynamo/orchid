@@ -461,8 +461,8 @@ export function agentCdCheck(env: NodeJS.ProcessEnv, home = os.homedir()): Check
  * ignored (#303): not yours alone, or left by an Orchid that is no longer running.
  */
 export function userDirCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): Check | undefined {
-  const record = readRunningRecord(home);
-  const file = runningUserDirRecord(home);
+  const record = readRunningRecord(env, platform, home);
+  const file = record.state === "none" ? runningUserDirRecord(env, platform, home) : record.file;
   if (record.state === "untrusted") {
     return {
       name: "Orchid's folder",

@@ -26,12 +26,21 @@ If the file is there but can't be read (not a setting Orchid wrote, or not a reg
 running Orchid leaves the dashboard as it is, on or off, and reads the file again at each look.
 When that lasts for three looks, it says once in its log that it is ignoring the setting, and why.
 
-A relative `XDG_CONFIG_HOME` is ignored, as the XDG spec says. When Orchid runs as a service whose
-`XDG_CONFIG_HOME` differs from your shell's, the `orchid dashboard` commands still use the running
-Orchid's folder: `orchid supervise` records it in `~/.config/orchid/running-dir` as it starts,
-with its process number, and removes the record when it stops cleanly. `orchid doctor` warns that
-the two differ, since `orchid setup` in that shell would save secrets the running Orchid neither
-reads nor hides from its agents. The record is used only when it and the folder it names are
+A relative `XDG_CONFIG_HOME` is ignored, as the XDG spec says. `orchid supervise` records the
+folder it uses in `running-dir` inside that folder (`~/.config/orchid/running-dir`, or
+`$XDG_CONFIG_HOME/orchid/running-dir`, or `%APPDATA%\orchid\running-dir` on Windows) as it starts,
+with its process number, and removes the record whenever it stops: a clean stop, a failed start
+or Ctrl+C. So two Orchids with their own `XDG_CONFIG_HOME` on one machine each keep their own
+record. A second Orchid that shares the folder of one already running leaves that one's record as
+it is, and a record left by an Orchid that is no longer running is replaced.
+
+When your shell sets `XDG_CONFIG_HOME` (in your shell profile, say) and the Orchid service does
+not, the `orchid dashboard` commands still use the running Orchid's folder: they look for a record
+in this shell's folder first, then in `~/.config/orchid`. `orchid doctor` warns that the two
+differ, since `orchid setup` in that shell would save secrets the running Orchid neither reads nor
+hides from its agents. The other way round (the service sets `XDG_CONFIG_HOME` and your shell does
+not), your shell can't find the service's record: set the same `XDG_CONFIG_HOME` in your shell.
+The record is used only when it and the folder it names are
 yours alone (not a link, mode 0600 and 0700 on Linux and macOS, the folder an absolute path
 named `orchid`) and its Orchid still runs; otherwise your commands use this shell's folder, and
 `orchid doctor` says why: a record it does not trust, or a stale one left by an Orchid that is no

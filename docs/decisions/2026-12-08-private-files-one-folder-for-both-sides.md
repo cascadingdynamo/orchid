@@ -12,17 +12,32 @@ bad state.
 
 ## Where the files live
 
-- **The running Orchid records its folder.** `orchid supervise` writes the private folder it uses
-  (and its sandbox denies) to `~/.config/orchid/running-dir` before it starts anything. That path
-  does not depend on the environment, and every deny list holds `~/.config/orchid` whatever the
-  environment says. The owner's `orchid dashboard` commands (`--open`, `on`, `off`, `key`, the
-  status line) and the doctor's dashboard line use the recorded folder (`ownerUserDir`). So a shell
-  with another `XDG_CONFIG_HOME` reaches the link the dashboard wrote, and its request file and
-  forwarding page go where the sandbox denies. `orchid doctor` warns when this shell's folder
-  differs from the recorded one, because `orchid setup` there would save secrets the running Orchid
-  neither reads nor denies. Other options: the deny side could read a list of every folder ever
-  written. We rejected that because it changes the deny side for every caller and does nothing for
-  a session that is already running.
+- **The running Orchid records its folder** (amended 2026-12-10, #495). `orchid supervise` writes
+  the private folder it uses (and its sandbox denies) to `running-dir` in that same folder
+  (`runningUserDirRecord`, from `orchidUserDir`) before it starts anything. At first the record
+  was always `~/.config/orchid/running-dir`, built from the home folder whatever the environment
+  said, so a shell with another `XDG_CONFIG_HOME` could find it. But then two Orchids on one
+  machine wrote the same file even with every XDG variable set apart, each replacing the other's
+  record, and a failed start left it behind. Now each Orchid keeps its record in its own folder,
+  which its sandbox denies (`orchidPrivateDirs`). It never replaces a live Orchid's record: one
+  that names the same folder is kept as it is (it already tells the owner's commands all they
+  need), and one that names another folder (left by an older Orchid) stops the start with a
+  setup problem that names the Orchid to stop. A record whose Orchid is gone, or one not to be
+  trusted, is replaced. On every stop (a clean one, a failed start, a signal) supervise removes
+  the record only while it still has its pid and start token. The owner's `orchid dashboard`
+  commands (`--open`, `on`, `off`, `key`, the status line) and the doctor's dashboard line use the
+  recorded folder (`ownerUserDir`), looking first in this shell's folder and then in the default
+  `~/.config/orchid` (`runningRecordFiles`). So a shell that sets `XDG_CONFIG_HOME` while the
+  service does not (the usual mismatch: a shell profile is not a service's environment) still
+  reaches the link the dashboard wrote. The other way round it does not, and the guide says to
+  set the same variable in the shell. `orchid doctor` warns when this shell's folder differs from
+  the recorded one, because `orchid setup` there would save secrets the running Orchid neither
+  reads nor denies. Other options: the deny side could read a list of every folder ever written.
+  We rejected that because it changes the deny side for every caller and does nothing for a
+  session that is already running. Keeping one fixed record file and refusing a second Orchid was
+  rejected too: an Orchid isolated by its XDG folders would still write in the owner's home. A
+  guard test (test/setup/user-paths-guard.test.ts) fails when a file in src builds
+  `.config/orchid` from the home folder outside the resolver.
 - **Relative folders from the environment are ignored** (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
   `XDG_DATA_HOME`, `APPDATA`, `LOCALAPPDATA` and `ORCHID_ENV_FILE`). The XDG spec says to ignore
   them. A relative path also resolves against each process's own working folder, so the writer and
@@ -36,7 +51,7 @@ bad state.
   `mode & 0o077 === 0`, and names an absolute folder called `orchid` that passes the same checks
   (owner and mode are skipped on Windows, where ACLs do that job). The record is JSON with the
   folder, the pid and its start token, as `.orchid/supervisor.json` has (src/authority/supervised.ts):
-  a record whose Orchid is gone is ignored, a clean stop removes it (only the Orchid that wrote it
+  a record whose Orchid is gone is ignored, every stop removes it (only the Orchid that wrote it
   does), and `orchid doctor` says when it is stale or not trusted. Anything else falls back to the
   shell's own folder.
 

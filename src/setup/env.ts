@@ -2,7 +2,7 @@ import { existsSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { osProcessProbe, type ProcessProbe } from "../jobs/process-probe.js";
-import { orchidEnvFile, orchidPrivateDirs, orchidUserDir, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
+import { orchidEnvFile, orchidPrivateDirs, orchidUserDir, readRunningRecordFile, runningUserDirRecord, secretsFolderIsOrchids, type RunningRecord } from "./user-paths.js";
 import { makePrivateFolder, readPrivateFile, writePrivateFile } from "./private-file.js";
 import { SetupProblem } from "./setup-problem.js";
 
@@ -44,22 +44,37 @@ export { orchidEnvFile };
  * (ownerUserDir in src/setup/user-paths.ts). `orchid supervise` calls it before it starts anything.
  * The folder is made, private, first: the record is trusted only when it is (readRunningRecord).
  * With it go this process's pid and start token, so a record a dead Orchid left is ignored.
+ *
+ * The record is in this Orchid's own folder (runningUserDirRecord), and is never taken from
+ * another live Orchid (#495): one that names this same folder is kept as it is, since it already
+ * tells the owner's commands what they need; one that names another folder (written by an older
+ * Orchid) stops this start with a SetupProblem that says which Orchid to stop. A record whose
+ * Orchid is gone, or that Orchid does not trust, is replaced.
  */
-export function recordRunningUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir(), probe: Pick<ProcessProbe, "startToken"> = osProcessProbe): void {
+export function recordRunningUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir(), probe: Pick<ProcessProbe, "startToken" | "alive"> = osProcessProbe): void {
   const dir = orchidUserDir(env, platform, home);
   makePrivateFolder(dir, platform);
+  const file = runningUserDirRecord(env, platform, home);
+  const there = readRunningRecordFile(file, { probe });
+  if (there.state === "ok" && there.pid !== process.pid) {
+    if (path.resolve(there.dir) === path.resolve(dir)) return;
+    throw new SetupProblem(`Another Orchid (process ${there.pid}) is running with its private folder in ${there.dir}, and its record in ${file} is where this one would write its own (${dir}). Stop that Orchid first, or start this one with the same XDG_CONFIG_HOME as that one.`);
+  }
   const record: RunningRecord = { dir, pid: process.pid, token: probe.startToken(process.pid) ?? null };
-  writePrivateFile(runningUserDirRecord(home), `${JSON.stringify(record)}\n`, { platform, again: "start Orchid again" });
+  writePrivateFile(file, `${JSON.stringify(record)}\n`, { platform, again: "start Orchid again" });
 }
 
-/** Remove the record on a clean stop, when this process wrote it: another Orchid's stays. */
-export function clearRunningUserDir(home: string = os.homedir()): void {
-  const file = runningUserDirRecord(home);
+/**
+ * Remove the record on every stop (a clean one, a failed start, a signal), only while it is still
+ * this process's own: its pid and its start token. Another Orchid's stays.
+ */
+export function clearRunningUserDir(home: string = os.homedir(), env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, probe: Pick<ProcessProbe, "startToken"> = osProcessProbe): void {
+  const file = runningUserDirRecord(env, platform, home);
   try {
     const read = readPrivateFile(file);
     if (read.state !== "ok") return;
     const rec = JSON.parse(read.text) as Partial<RunningRecord>;
-    if (rec.pid === process.pid) rmSync(file, { force: true });
+    if (rec.pid === process.pid && (rec.token ?? null) === (probe.startToken(process.pid) ?? null)) rmSync(file, { force: true });
   } catch {
     // No record, or not one we wrote.
   }

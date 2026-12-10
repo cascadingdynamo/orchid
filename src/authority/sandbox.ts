@@ -152,13 +152,13 @@ function withTargets(list: string[]): string[] {
  * put its own socket where another agent reaches the daemon.
  */
 export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = []): string[] {
-  const running = runningUserDir(home);
+  const running = runningUserDir(env, process.platform, home);
   return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots()])];
 }
 
 /** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
 export function privateWriteDenied(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = []): string[] {
-  const running = runningUserDir(home);
+  const running = runningUserDir(env, process.platform, home);
   return [...new Set([...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places)])];
 }
 
