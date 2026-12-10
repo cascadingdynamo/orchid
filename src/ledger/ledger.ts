@@ -679,6 +679,11 @@ export class Ledger {
     const result = this.db.transaction(() => {
       const plan = planned();
       if (!plan) return undefined;
+      // An override's key never changes (#451): a card the owner saw for one commit must not come to
+      // mean another. askOwnerOverride cancels the old question and asks anew; anything else is refused.
+      if ((plan.do === "same" || (plan.do === "update" && !plan.finding)) && (this.getQuestion(plan.id)!.override_key ?? null) !== q.override_key) {
+        throw new Error(`Question #${plan.id} is about another key; an override question's key never changes. Cancel it and ask again.`);
+      }
       if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
@@ -686,13 +691,11 @@ export class Ledger {
         // A finding on Orchid's shared card keeps Orchid's lead line and options, quotes the finding
         // and says whose it is (#285 F3).
         const text = plan.finding ? withFinding(before.text, plan.finding, q.text) : q.text;
-        // An override's key moves with its text: the updated question asks about the new key only.
-        const overrideKey = plan.finding ? before.override_key : q.override_key;
         this.db
           .prepare(
-            "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ?, override_key = ? WHERE id = ?",
+            "UPDATE questions SET text = ?, options = ?, kind = ?, expires_at = ?, multi = ?, subject = COALESCE(?, subject), action = ?, unblocks = COALESCE(?, unblocks), recommended = ?, recommend_why = ? WHERE id = ?",
           )
-          .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, overrideKey, plan.id);
+          .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
         const question = this.getQuestion(plan.id)!;
         this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
         return { question, outcome: "updated" as const, why: plan.why };
