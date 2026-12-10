@@ -293,3 +293,18 @@ describe("GIT_LINE only for files in git's format that people edit", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe("rewriteText never waits on what an agent put at the name (#506 review)", () => {
+  it.skipIf(process.platform === "win32")("throws for a named pipe or a folder instead of blocking, and writes nothing", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { mkdirSync, statSync } = await import("node:fs");
+    const dir = tempDir();
+    const fifo = path.join(dir, "ROADMAP.md");
+    execFileSync("mkfifo", [fifo]);
+    expect(() => rewriteText(fifo, (t) => `${t}x`, { missing: "# Roadmap\n" })).toThrow(/not a regular file/);
+    expect(statSync(fifo).isFIFO()).toBe(true);
+    const folder = path.join(dir, "folder.md");
+    mkdirSync(folder);
+    expect(() => rewriteText(folder, (t) => `${t}x`)).toThrow();
+  });
+});

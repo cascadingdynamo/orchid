@@ -5,7 +5,9 @@ import { PR_TEMPLATE } from "./github/roadmap.js";
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
-import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from "./config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase } from "./config.js";
+import { baseBranchProblem, baseNotice, describeBase, keepBase, readKept } from "./git/base-branch.js";
+import { supervision } from "./authority/supervised.js";
 import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
@@ -98,7 +100,7 @@ function writeIfMissing(file, content, report, root, write = writeFileSync) {
 /** Set up a repository for Orchid. Overwrites nothing: .gitignore and Claude settings are merged into, an existing config is kept. */
 export function initProject(options) {
     const { root } = options;
-    const report = { created: [], updated: [], unchanged: [], notes: [] };
+    const report = { created: [], updated: [], unchanged: [], notes: [], base: [] };
     const template = TEMPLATES[options.template ?? "default"];
     if (!template)
         throw new Error(`Unknown template "${options.template}". Choose one of: ${Object.keys(TEMPLATES).join(", ")}`);
@@ -177,5 +179,28 @@ export function initProject(options) {
     writeSettings(root, settingsFile, settings, merged, report);
     if (localMerged !== local)
         writeSettings(root, localFile, local, localMerged, report);
+    report.base = baseReport(root);
     return report;
+}
+/**
+ * What init says about the base branch: where work lands and why, or the mismatch to fix, and what
+ * to set when Orchid can't tell. Nothing is written to the config: a sure answer is kept in
+ * Orchid's own state (.orchid/base-branch.json, src/git/base-kept.ts), so there is one mechanism,
+ * and no Orchid write to owner config for the authority watch to undo.
+ */
+function baseReport(root) {
+    const b = projectBase(root);
+    const problem = baseBranchProblem(root, b);
+    if (problem)
+        return [problem];
+    if (b.source === "none")
+        return [];
+    // While a supervisor runs, the kept file is its watched state: an owner command writing it would
+    // be put back as a forgery. The daemon keeps the answer when it next starts.
+    const running = supervision(path.join(root, ".orchid")).running;
+    if (!running)
+        keepBase(root, b);
+    const later = running && !readKept(root) ? ["Orchid is running here, so this takes effect when it restarts."] : [];
+    const notice = baseNotice(b);
+    return [describeBase(b), ...(notice ? [notice] : []), ...later];
 }

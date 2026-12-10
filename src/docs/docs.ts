@@ -115,16 +115,16 @@ export function docAreas(root: string, config: DocsConfig): DocArea[] {
 }
 
 /**
- * The base a branch left from: the remote's main or master by default, then the local copy.
+ * The base a branch left from: the remote's copy of the base branch (baseOf), then the local one.
  * The remote comes first because a local main can lag behind it, and a base that lags pulls
  * other people's commits (and their trailers) into the branch, so the check here would differ from CI.
  */
-export function mergeBase(root: string, base?: string): Checked<string | undefined> {
+export function mergeBase(root: string, base: string): Checked<string | undefined> {
   return gateMergeBase(root, baseRefs(base));
 }
 
 /** The merge base for advice (sizes): none when git can't find it, which reports no growth rather than holding anything. */
-const adviceBase = (root: string, base?: string) => {
+const adviceBase = (root: string, base: string) => {
   const b = mergeBase(root, base);
   return b.ok ? b.out : undefined;
 };
@@ -148,7 +148,7 @@ function unexcusedFiles(root: string, base: string): Set<string> | undefined {
 }
 
 /** Areas whose code the branch changed while none of their docs changed (a check-docs-touched rule). */
-export function touchedWithoutDocs(root: string, areas: DocArea[], base?: string): DocFinding[] {
+export function touchedWithoutDocs(root: string, areas: DocArea[], base: string): DocFinding[] {
   if (!areas.length) return [];
   const first = areas[0]!;
   // Not "nothing changed" or "all excused": a gate reading this fails closed and says why (#293, #308, #322).
@@ -381,7 +381,7 @@ function growth(root: string, doc: string, base: string | undefined, config: Doc
  * than a quarter is worth a look (split, summarise into an index, or archive what shipped).
  * A project can still set hard caps in `docs.maxLines`.
  */
-export function checkSizes(root: string, config: DocsConfig, base?: string): DocFinding[] {
+export function checkSizes(root: string, config: DocsConfig, base: string): DocFinding[] {
   const out: DocFinding[] = [];
   const b = adviceBase(root, base);
   for (const doc of docFiles(root, config.scan)) {
@@ -438,7 +438,7 @@ export function checkOrphans(root: string, config: DocsConfig, areas: DocArea[])
 }
 
 /** Lines, growth since the base, the largest doc, and staleness, as a table (like a docs:size script). Informational. */
-export function sizeReport(root: string, config: DocsConfig, areas: DocArea[], base?: string): string {
+export function sizeReport(root: string, config: DocsConfig, areas: DocArea[], base: string): string {
   const b = adviceBase(root, base);
   const stale = new Map<string, number>();
   for (const s of staleDocs(root, areas, { ...config, staleAfterCommits: 0 })) stale.set(s.file, Math.max(stale.get(s.file) ?? 0, s.commits));
@@ -494,7 +494,7 @@ export interface DocsCheck {
 }
 
 /** Every docs check that needs no generators: touched (against a base), stale, references, size. */
-export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContext & { base?: string; generators?: Generators } = {}): DocFinding[] {
+export function checkDocs(root: string, config: DocsConfig, ctx: ReferenceContext & { base: string; generators?: Generators }): DocFinding[] {
   const areas = docAreas(root, config);
   return notesAsAdvice(root, config, [
     ...touchedWithoutDocs(root, areas, ctx.base),

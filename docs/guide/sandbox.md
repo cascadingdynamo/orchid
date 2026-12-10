@@ -27,10 +27,27 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 (`orchid agent start`), with its own sandbox and its own socket to the daemon:
 
 - A worker writes only its own place (its stream's clone, or the checking place Orchid made for
-  it) and its own cache folder, which is also its temp folder. Other workers' clones, the
+  it), its own cache folder and its own temp folder (its TMPDIR). Other workers' clones, the
   orchestrator's place, the main checkout and `.orchid` are read-only to it.
+- Its temp folder is in its cache folder while Claude Code's sandbox sockets fit there (a Unix
+  socket's path holds 107 bytes on Linux, 103 on macOS). In a deeper project it goes in
+  `orchid-tmp-<uid>/<project hash>/<agent>` in the daemon's temp folder (or in /tmp): a 0700
+  folder Orchid makes and checks, empty at each start and removed when the session ends. No
+  project has to move for its workers to run commands
+  ([#498](https://github.com/cascadingdynamo/orchid/issues/498)).
 - It cannot read other workers' caches and temp folders, or the run folder apart from its own
-  socket, so it reaches neither the shared socket nor another worker's.
+  socket, so it reaches neither the shared socket nor another worker's. The orchestrator writes
+  no worker's temp folder in `orchid-tmp-<uid>` and reads none.
+- If Claude Code's sandbox can't start for a session, its first command says so. Orchid then
+  records it once, ends a worker as failed with the cause and what to do, and tells you when it
+  is the orchestrator's. That end doesn't count against the task's retries, no fresh agent is
+  started into the same failure, and the task waits paused. While it waits, its status says why
+  ("waiting: worker sandbox can't start (since 07:40) — …") in its thread, on the board and in
+  `orchid status`, every worker start is refused with that cause, and you get one question for it,
+  however many tasks it holds. Answer "Fixed, check again" once it is fixed: Orchid lets one
+  worker start to check, and when its first command runs the held tasks come back first, in the
+  same worktree, with nothing counted against their retries. Orchid also checks again each time
+  it starts ([#500](https://github.com/cascadingdynamo/orchid/issues/500)).
 - Every `orchid` call on its socket acts as that worker, whatever the call says it is.
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.
@@ -142,7 +159,8 @@ The settings are built in `src/authority/sandbox.ts`:
   - When the project's path is too long for a socket there (about 80 bytes on macOS, 84 on
     Linux), the socket goes in `orchid-<uid>/<project hash>/` in the daemon's temp folder (or in
     /tmp), a 0700 folder Orchid makes and checks before each start.
-  - No agent can write those folders, and a session can read only its own socket in them.
+  - No agent can write those folders or `.orchid/run`, and every session, the orchestrator's
+    included, can read only its own socket in them.
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
     systemd, ssh-agent and X11. They stay hidden when the temp folder or an `extraWrite` holds
@@ -150,6 +168,16 @@ The settings are built in `src/authority/sandbox.ts`:
     because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
     socket and the session bus are hidden as files instead. Other sockets in such a folder (in
     `/run/user/<uid>` as an `extraWrite`) are reachable.
+  - Every other socket of yours in the shared temp and runtime folders (the temp folder, /tmp,
+    /var/tmp, /dev/shm, /run) is hidden too, with any folder that holds one: a tmux, GNU screen or
+    zellij server, kitty's or wezterm's remote control (#536). So is a socket your environment names
+    (`TMUX`, `KITTY_LISTEN_ON`) and what `TMUX_TMPDIR`, `SCREENDIR` or `ZELLIJ_SOCKET_DIR` point at.
+    The orchestrator's sandbox is checked again before each of its commands; a worker's when it
+    starts. tmux's, screen's and zellij's own folders are hidden always, there or not yet, so their
+    servers started later are hidden too; another program's socket in a new folder made after a
+    worker started is reachable to it until its next start (#545).
+    A socket elsewhere in your home folder is not looked for: keep control sockets in those folders,
+    or add their folder to `extraDenyRead`.
 
 ### Git under the sandbox
 
@@ -254,9 +282,26 @@ your main repository, through the checked reader src/git/gate-read.ts and its ti
 writes the merged objects, never a ref, the index or your checkout. A merge runs the merge driver
 an attribute picks (`merge.<driver>.driver`, a named key no override can reach), so:
 
-- While any config git reads there names a merge driver, Orchid merges no pair at all. Every pair
-  is judged by the files it shares, and the event log says so once
-  (`stream.conflicts_unchecked`). The same holds when git can't list the drivers.
+- A pair is not merged while a merge driver would run (#473): an attribute picks a driver your
+  config defines (any config git reads there, your global one too) for a file the merge could
+  merge, or `merge.default` names one for a file with no `merge` attribute. Those are the files
+  either PR changes since the merge base, under every name merge-ort may merge them as: both
+  names of a rename (a rename on both sides merges under the base's name), and each moved into a
+  folder the other PR renamed. git's own `check-attr` reads the attributes, with the same
+  `--attr-source` as the merge. That
+  pair is judged by the files it shares, and the event log says so once
+  (`stream.conflicts_unchecked`). The same holds when git can't list the drivers or read the
+  attributes, and for two heads with more than one merge base (git would merge the bases too, on
+  other files). A driver no attribute picks for the pair's files stops nothing.
+- Whatever that check misses (renames are found as `git diff -M` finds them, and merge-ort may
+  pair them differently), no driver runs: every merge Orchid makes passes `-c
+  merge.<name>.driver=exit 1` for each driver your config defines (src/git/gate-read.ts,
+  `mergeConflicts`, the one place Orchid runs `merge-tree`). A configured driver's paths always
+  read as conflicts there; the driver itself never runs in Orchid.
+- The empty tree's attributes leave out the PRs' own `.gitattributes`, which a real merge reads.
+  So each file both PRs change is also read with each head's attributes (`check-attr --source`),
+  and one they keep from a text merge (`binary`, `-merge`, a driver) counts as a conflict, never
+  clean. Nothing runs a driver to find out.
 - Attributes come from the empty tree (`--attr-source`, the SHA-1 or SHA-256 one as the
   repository names its objects), so a `.gitattributes` in your checkout
   can't change a merge's answer. `$GIT_DIR/info/attributes` and `core.attributesFile`, which only

@@ -5,10 +5,11 @@ import { closeSync, constants, fstatSync, openSync, readSync, type Stats, statSy
  * waiting on it (#375): it is opened with O_NONBLOCK, so a named pipe (FIFO) put where git keeps a
  * file opens at once instead of blocking Orchid's process forever, and only a regular file of at
  * most `max` bytes is read (fstat on the descriptor read, so nothing swapped in after a check is
- * trusted). Anything else throws, as a missing file does.
+ * trusted). Anything else throws, as a missing file does. `noFollow` also refuses a symbolic link at
+ * the name (O_NOFOLLOW, where the OS has it), so nothing is read from where an agent's link points.
  */
-export function readRegularFile(file: string, max = 1 << 20): string {
-  return readRegularBytes(file, max).toString("utf8");
+export function readRegularFile(file: string, max = 1 << 20, o: { noFollow?: boolean } = {}): string {
+  return readRegularBytes(file, max, o).toString("utf8");
 }
 
 /**
@@ -18,8 +19,8 @@ export function readRegularFile(file: string, max = 1 << 20): string {
 export const PROJECT_FILE_MAX = 64 << 20;
 
 /** readRegularFile's bytes, for a file read as it is (a hash, a copy, git's own file formats). */
-export function readRegularBytes(file: string, max = 1 << 20): Buffer {
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+export function readRegularBytes(file: string, max = 1 << 20, o: { noFollow?: boolean } = {}): Buffer {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (o.noFollow ? (constants.O_NOFOLLOW ?? 0) : 0));
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error(`${file} is not a regular file (it is ${kindOf(st)})`);

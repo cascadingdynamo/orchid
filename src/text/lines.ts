@@ -91,9 +91,12 @@ export function readText(file: string): string {
 /**
  * Edit a text file in LF and write it back with its own line ending (eolOf). `edit` gets LF text
  * (a lone CR inside a line of an LF or CRLF file is kept as it is) and returns LF text; nothing is written when it returns the text unchanged. A missing file starts
- * from `missing` when given (and is written with LF), otherwise the read throws. Returns whether it wrote.
+ * from `missing` when given (and is written with LF), otherwise the read throws, as it does for a
+ * name that is not a regular file (a folder, a named pipe). Returns whether it wrote.
  */
 export function rewriteText(file: string, edit: (lfText: string) => string, o: { missing?: string } = {}): boolean {
+  // Never waits on a named pipe an agent put at the name: the daemon's own passes rewrite
+  // ROADMAP.md, and a blocked read would stop them for good (#506 review).
   const raw = o.missing !== undefined && !existsSync(file) ? o.missing : readRegularFile(file, PROJECT_FILE_MAX);
   const eol = eolOf(raw);
   const before = lfFor(raw, eol);

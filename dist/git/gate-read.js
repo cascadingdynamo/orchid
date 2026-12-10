@@ -35,8 +35,8 @@ const READ = ["-c", "core.quotePath=false", "--literal-pathspecs"];
  * status that comes with a warning ("ignoring broken ref") is a failure, never the clean "no" (#322
  * review). Callers prove the "no" further where git can't (refAbsent, notShallow).
  */
-function run(root, args, answers = [], literal = true, quiet) {
-    const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, answers, quiet });
+function run(root, args, answers = [], literal = true, quiet, input) {
+    const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, answers, quiet, input });
     return r.ok ? r : { ok: false, kind: r.kind, cause: r.cause, fix: r.fix };
 }
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
@@ -422,6 +422,33 @@ export function symbolicTarget(root, ref) {
         return fail(r, `git could not tell whether ${ref} is a symbolic ref`);
     return ok(r.status === 1 ? undefined : r.out.split(GIT_OUTPUT)[0] || undefined);
 }
+/**
+ * A branch of `root` that has commits, local first, then a remote's (never a remote's HEAD), or
+ * undefined when the repository has none (a new one). For HEAD on a branch with no commits: a
+ * commit there would start an unrelated history when one exists (#489).
+ */
+export function branchWithCommits(root) {
+    const r = run(root, ["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+    if (!r.ok)
+        return fail(r, "git could not list this repository's branches");
+    return ok(r.out.split(GIT_OUTPUT).find((ref) => ref && !ref.endsWith("/HEAD")));
+}
+/**
+ * Whether git can commit in `root` as things are (#489): `git var` works out the author and the
+ * committer the way a commit does (config, the environment, then the machine's user and host
+ * name), so it fails exactly where a commit would. False only on git's own identity error; any
+ * other failure is not ok.
+ */
+export function canCommit(root) {
+    for (const who of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
+        const r = run(root, ["var", who]);
+        if (!r.ok && r.kind === "no-identity")
+            return ok(false);
+        if (!r.ok)
+            return fail(r, "git could not tell who a commit here would be by");
+    }
+    return ok(true);
+}
 /** Whether the tracked files in `root` are as HEAD has them (untracked files aside). */
 export function trackedClean(root) {
     const r = run(root, ["status", "--porcelain", "-z", "--untracked-files=no"]);
@@ -565,14 +592,23 @@ export function emptyTree(root) {
  * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
  * or the checkout. Attributes come from the empty tree `empty` (emptyTree; `--attr-source`, git 2.40), so the
  * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
- * and core.attributesFile, the owner's, still apply. A configured merge driver is the caller's to
- * refuse first (mergeDrivers). Not ok when git can't merge them (an unknown commit, a lock, a
+ * and core.attributesFile, the owner's, still apply. Every driver config defines is switched off
+ * for this merge (noDrivers): a path one would merge conflicts, and the program never runs. The
+ * caller refuses a pair whose drivers it can see first (mergeInputs), and counts a path a head's
+ * own attributes keep from a text merge as a conflict. Not ok when git can't merge them (an unknown commit, a lock, a
  * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
  * with exit 129: the caller can't tell clean from conflicting then.
  */
 export function mergeConflicts(root, a, b, empty) {
+    // Read right before the merge, by the merge itself: no caller can merge without the overrides.
+    const drivers = mergeDrivers(root);
+    if (!drivers.ok)
+        return pass(drivers);
+    const off = noDrivers(drivers.out);
+    if (!off.ok)
+        return pass(off);
     // Exit 1 is the answer "they conflict"; anything else but 0 is a failure.
-    const r = run(root, [`--attr-source=${empty}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
+    const r = run(root, [...off.out, `--attr-source=${empty}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
     if (!r.ok)
         return fail(r, `git could not merge ${short(a)} with ${short(b)}`);
     // `<tree>\0` then, on a conflict, each conflicted path `\0`-ended.
@@ -581,13 +617,201 @@ export function mergeConflicts(root, a, b, empty) {
         return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
     return ok([...new Set(paths.filter(Boolean))]);
 }
+/** What every configured merge driver runs in a merge Orchid makes: a shell builtin that exits 1 and touches nothing. */
+export const NO_DRIVER = "exit 1";
 /**
- * The merge drivers git config names (`merge.<driver>.driver`, from any config file git reads
- * here): each is a program a merge would run. Empty when there are none (config's exit 1).
+ * `-c merge.<name>.driver=exit 1` for every driver config defines (mergeDrivers: every scope, the
+ * name as written), so a merge Orchid makes to find conflicts never runs the owner's program,
+ * whatever name merge-ort merges a file under (#486 review): a file a driver would have merged
+ * comes out conflicted, never clean. Command-line config wins over every file. A driver
+ * `merge.default` or `merge.<name>.recursive` names is one of these by name; one config doesn't
+ * define falls back to a built-in merge. Git for Windows runs drivers through its bundled sh too.
+ * Not ok for a name `-c` can't carry (`=` or a line break in it): the caller can't merge safely.
+ */
+function noDrivers(config) {
+    const bad = config.drivers.find((d) => /[=\n\r\0]/.test(d));
+    if (bad !== undefined)
+        return failed(`git config defines a merge driver named ${JSON.stringify(bad)}, which Orchid can't switch off for its own merges`, "Orchid judges these PRs by the files they share.");
+    return ok(config.drivers.flatMap((d) => ["-c", `merge.${d}.driver=${NO_DRIVER}`]));
+}
+/**
+ * The merge drivers git config defines (`merge.<driver>.driver`, from any config file git reads
+ * here, the owner's global one too): each is a program a merge would run for a path an attribute
+ * gives it (mergeInputs). Also `merge.default`. Empty when there are none (config's exit 1).
  */
 export function mergeDrivers(root) {
-    const r = run(root, ["config", "--get-regexp", String.raw `^merge\..*\.driver$`], [1]);
+    const r = run(root, ["config", "-z", "--get-regexp", String.raw `^merge\.`], [1]);
     if (!r.ok)
         return fail(r, "git could not list the merge drivers its config names");
-    return ok(r.out.split(GIT_OUTPUT).filter(Boolean).map((l) => l.split(" ")[0]));
+    const drivers = new Set();
+    let fallback;
+    // `-z`: each entry is `key\nvalue\0`. The section and key come lower-cased, the driver's name as written.
+    for (const entry of r.out.split("\0").filter(Boolean)) {
+        const nl = entry.indexOf("\n");
+        const key = nl < 0 ? entry : entry.slice(0, nl);
+        if (key === "merge.default")
+            fallback = nl < 0 ? "" : entry.slice(nl + 1);
+        else if (key.startsWith("merge.") && key.endsWith(".driver") && key.length > "merge..driver".length)
+            drivers.add(key.slice("merge.".length, -".driver".length));
+    }
+    return ok({ drivers: [...drivers].sort(), ...(fallback !== undefined ? { default: fallback } : {}) });
+}
+/** Built-in `merge` values that merge as text, as check-attr prints them. `union` only ever conflicts less. */
+const TEXT_MERGE = new Set(["set", "unspecified", "text", "union"]);
+function sideChanges(root, base, head) {
+    const r = run(root, ["diff-tree", "-r", "-z", "--name-status", "-M", "-l0", base, head, "--"]);
+    if (!r.ok)
+        return fail(r, `git could not list what ${short(head)} changes since ${short(base)}`);
+    const f = r.out.split("\0");
+    const out = { names: new Set(), files: new Map(), folders: [] };
+    let i = 0;
+    while (i < f.length && f[i] !== "") {
+        const status = f[i];
+        if (/^[RC]\d*$/.test(status)) {
+            const from = f[i + 1];
+            const to = f[i + 2];
+            if (!from || !to)
+                return failed(`git's list of what ${short(head)} changes said something Orchid can't read`, REFETCH);
+            out.names.add(from).add(to);
+            out.files.set(from, to);
+            const x = from.split("/");
+            const y = to.split("/");
+            // The folders, without the name and the trailing folders both keep: a file renamed within one
+            // folder renames no folder, and merge-ort never renames the top folder (one may move to the top).
+            x.pop();
+            y.pop();
+            while (x.length && y.length && x[x.length - 1] === y[y.length - 1]) {
+                x.pop();
+                y.pop();
+            }
+            if (x.length)
+                out.folders.push([x.join("/"), y.join("/")]);
+            i += 3;
+        }
+        else if (/^[AMDT]$/.test(status) && f[i + 1]) {
+            out.names.add(f[i + 1]);
+            out.files.set(f[i + 1], f[i + 1]);
+            i += 2;
+        }
+        else
+            return failed(`git's list of what ${short(head)} changes said something Orchid can't read`, REFETCH);
+    }
+    return ok(out);
+}
+/** `paths` as merge-ort may also name them: moved into a folder the other side renamed (directory renames). */
+function moved(paths, folders) {
+    const out = [];
+    for (const p of paths)
+        for (const [from, to] of folders)
+            if (p.startsWith(`${from}/`))
+                out.push(to === "" ? p.slice(from.length + 1) : `${to}${p.slice(from.length)}`);
+    return out;
+}
+/** The `merge` attribute of each of `paths`, read with `source` (`--attr-source=<tree>` or `--source=<head>`). */
+function mergeAttr(root, source, paths, what) {
+    const r = run(root, [...source, "-z", "--stdin", "merge"], [], true, undefined, paths.map((p) => `${p}\0`).join(""));
+    if (!r.ok)
+        return fail(r, `git could not read the merge attribute of the files ${what}`);
+    // `-z`: `<path>\0merge\0<value>\0` for each path asked, in order.
+    const fields = r.out.split("\0");
+    const readable = fields.length === paths.length * 3 + 1 && fields[fields.length - 1] === "" && paths.every((p, i) => fields[i * 3] === p && fields[i * 3 + 1] === "merge");
+    if (!readable)
+        return failed(`git's merge attributes of the files ${what} said something Orchid can't read`, REFETCH);
+    return ok(paths.map((_, i) => fields[i * 3 + 2]));
+}
+/**
+ * What merging `a` and `b` reads besides their trees, from the same sources the merge reads (#473,
+ * #486 review): which configured merge drivers (`config`, from mergeDrivers) it would run, and which
+ * paths both change that a head's own attributes keep from a text merge.
+ *
+ * Paths: everything either side changes since the merge base, with renames (both names), and each
+ * of those moved into a folder the other side renamed, the way merge-ort's directory renames do.
+ * merge-ort merges content under the base's name (a rename on both sides), the merged name, or a
+ * moved name, so every one is asked. Drivers: an attribute read as mergeConflicts reads it
+ * (`--attr-source` the empty tree `empty`: `$GIT_DIR/info/attributes`, core.attributesFile, macros,
+ * by git's own check-attr) names a configured one, or is unspecified where `merge.default` names
+ * one (ll-merge.c; a configured driver wins over a built-in of its name, and check-attr prints
+ * `merge=set` as "set", so a driver named set, unset or unspecified counts whenever printed). With
+ * more than one merge base git also merges the bases, on other files: that is not ok while a driver
+ * is configured, never "none".
+ *
+ * Unmergeable: mergeConflicts ignores the checkout's attributes, but a real merge reads the
+ * branch's own `.gitattributes`, where `binary`, `-merge` or a driver stop a text merge. So each
+ * file both sides change, under every name above, is asked with each head's attributes
+ * (`check-attr --source`); one that isn't a text merge on either is a conflict, never clean.
+ */
+export function mergeInputs(root, a, b, empty, config) {
+    const what = `${short(a)} and ${short(b)} change`;
+    const bases = run(root, ["merge-base", "--all", "--end-of-options", a, b]);
+    if (!bases.ok)
+        return fail(bases, `git could not find where ${short(a)} and ${short(b)} meet`);
+    const list = bases.out.split(GIT_OUTPUT).filter(Boolean);
+    if (!list.length)
+        return failed(`${short(a)} and ${short(b)} share no history`, "Orchid judges these PRs by the files they share.");
+    if (config.drivers.length && list.length !== 1)
+        return failed(`${short(a)} and ${short(b)} have more than one merge base, so a merge would also merge files neither changes`, "Orchid judges these PRs by the files they share.");
+    const every = new Set();
+    const both = new Set();
+    for (const base of list) {
+        const sa = sideChanges(root, base, a);
+        if (!sa.ok)
+            return pass(sa);
+        const sb = sideChanges(root, base, b);
+        if (!sb.ok)
+            return pass(sb);
+        for (const p of [...sa.out.names, ...sb.out.names, ...moved(sb.out.names, sa.out.folders), ...moved(sa.out.names, sb.out.folders)])
+            every.add(p);
+        // A file both sides change, by its base name: each of its names, moved too.
+        for (const [from, onA] of sa.out.files) {
+            const onB = sb.out.files.get(from);
+            if (onB === undefined)
+                continue;
+            for (const p of [from, onA, onB, ...moved([onB], sa.out.folders), ...moved([onA], sb.out.folders)])
+                both.add(p);
+        }
+    }
+    const configured = new Set(config.drivers);
+    const picked = new Set();
+    const paths = [...every].sort();
+    if (configured.size && paths.length) {
+        const values = mergeAttr(root, [`--attr-source=${empty}`, "check-attr"], paths, what);
+        if (!values.ok)
+            return pass(values);
+        for (const value of values.out)
+            for (const name of [value, ...(value === "unspecified" && config.default !== undefined ? [config.default] : [])])
+                if (configured.has(name))
+                    picked.add(name);
+    }
+    const unmergeable = new Set();
+    const shared = [...both].sort();
+    if (shared.length) {
+        for (const head of [a, b]) {
+            const values = mergeAttr(root, ["check-attr", `--source=${head}`], shared, what);
+            if (!values.ok)
+                return pass(values);
+            values.out.forEach((v, i) => {
+                if (!TEXT_MERGE.has(v))
+                    unmergeable.add(shared[i]);
+            });
+        }
+    }
+    return ok({ picked: [...picked].sort(), unmergeable: [...unmergeable].sort() });
+}
+/** The local branches (`refs/heads/...`, in full). */
+export function localBranches(root) {
+    const r = run(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
+    if (!r.ok)
+        return fail(r, "git could not list the local branches");
+    return ok(r.out.split(GIT_OUTPUT).filter(Boolean));
+}
+/**
+ * The oldest entry of `ref`'s reflog ("commit (initial): ...", "branch: Created from HEAD"), or
+ * undefined when it has none (an unborn branch, reflogs off or expired). The base branch resolver
+ * reads which branch the first commit was made on from it (src/git/base-branch.ts).
+ */
+export function firstReflogEntry(root, ref) {
+    const r = run(root, ["log", "--walk-reflogs", "--format=%gs", "--end-of-options", ref, "--"]);
+    if (!r.ok)
+        return fail(r, `git could not read the reflog of ${ref}`);
+    return ok(r.out.split(GIT_OUTPUT).filter(Boolean).at(-1));
 }

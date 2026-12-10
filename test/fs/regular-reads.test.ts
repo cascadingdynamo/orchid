@@ -2,14 +2,15 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CONFIG_FILE, ConfigError, loadConfig } from "../../src/config.js";
+import { CONFIG_FILE, ConfigError, loadConfig, projectBase } from "../../src/config.js";
+import { BASE_PIN, readKept } from "../../src/git/base-kept.js";
 import { startDaemon } from "../../src/daemon.js";
 import { openSections } from "../../src/direction/intent.js";
 import { SetupProblem } from "../../src/setup/setup-problem.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { readText, rewriteText } from "../../src/text/lines.js";
-import { writeUpdateState } from "../../src/update/update.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { realShell, writeUpdateState } from "../../src/update/update.js";
+import { git, tempDir, tempRepo } from "../helpers.js";
 
 /**
  * #514 (#317): a file an agent or the owner can replace (the roadmap, orchid.config.json, plans,
@@ -68,6 +69,19 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       const rewrite = await timed(() => rewriteText(file, (t) => t + "x"));
       expect(rewrite.ms).toBeLessThan(QUICK_MS);
       expect(rewrite.error).toBeDefined();
+    });
+
+    it(`the base branch reads skip ${kind} at ${CONFIG_FILE} or the kept answer at once`, async () => {
+      const root = tempRepo();
+      mkdirSync(path.join(root, ".orchid"), { recursive: true });
+      make(path.join(root, CONFIG_FILE));
+      make(path.join(root, BASE_PIN));
+      const kept = await timed(() => readKept(root));
+      expect(kept.ms).toBeLessThan(QUICK_MS);
+      expect(kept.value).toBeUndefined();
+      const base = await timed(() => projectBase(root));
+      expect(base.ms).toBeLessThan(QUICK_MS);
+      expect(base.error).toBeUndefined();
     });
 
     it(`loadConfig names ${kind} at ${CONFIG_FILE} as a config problem`, async () => {
@@ -173,9 +187,12 @@ describe("reads of replaceable files take regular files only (#514)", () => {
     const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
     const lines: string[] = [];
     let restarted = 0;
-    const daemon = await startDaemon({ projects: [{ name: "app", root, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, env, onRestart: () => restarted++, log: (l) => lines.push(l) });
+    // An install checkout at the record's `from`, so the record is current (#488) and only the config holds it.
+    const orchid = tempRepo();
+    const from = git(orchid, "rev-parse", "HEAD");
+    const daemon = await startDaemon({ projects: [{ name: "app", root, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, env, onRestart: () => restarted++, log: (l) => lines.push(l), shell: realShell, orchidRoot: orchid });
     try {
-      writeUpdateState({ status: "requested", from: "a".repeat(40), to: "b".repeat(40), allowMigration: false, pluginOnly: false, requestedAt: "" }, env);
+      writeUpdateState({ status: "requested", from, to: "b".repeat(40), allowMigration: false, pluginOnly: false, requestedAt: "" }, env);
       folder(path.join(root, CONFIG_FILE));
       daemon.approvals();
       await daemon.checkUpdate();

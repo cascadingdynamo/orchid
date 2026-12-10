@@ -95,7 +95,7 @@ describe("finding 1: only the owner answers questions", () => {
 
   it("the ledger refuses an answer that is not the owner's, and an override needs the owner's answer", () => {
     const ledger = new Ledger(":memory:");
-    const q = ledger.askQuestion({ agent_id: "selfcheck:T1", kind: "confirm", text: "Past it? [abc1234567]", recommend: "reject", why: "no" });
+    const q = ledger.askQuestion({ agent_id: "selfcheck:T1", kind: "confirm", text: "Past it? [abc1234567]", recommend: "reject", why: "no", override_key: "abc1234567" });
     expect(() => ledger.answerQuestion(q.id, "approve", actorEnv(AGENT))).toThrow(/Only the owner answers/);
     // An answer from before answered_by was recorded (or written around the ledger) does not count.
     ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'approve' WHERE id = ?").run(q.id);

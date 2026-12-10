@@ -1,8 +1,9 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
+import { fromGit } from "./reported-path.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
 import { outsideProjects } from "../setup/empty-dir.js";
@@ -10,8 +11,9 @@ import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { heldBase, passedBase, readKept } from "./base-kept.js";
 import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
-import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget } from "./process.js";
+import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget, UnbornHead } from "./process.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
@@ -509,7 +511,70 @@ function ownEnv() {
 }
 function plain(args, cwd) {
     const env = ownEnv();
-    return gitProcessOut(hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const full = hardened(args, env, cwd);
+    try {
+        return gitProcessOut(full, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    }
+    catch (err) {
+        throw unbornOr(err, full, cwd, env);
+    }
+}
+/**
+ * git's words when a revision can't be resolved: on HEAD in a repository with no commits, these
+ * are what it says (rev-parse's "Needed a single revision", log's "does not have any commits yet",
+ * a range's "ambiguous argument 'HEAD'", ...).
+ */
+const UNRESOLVED_SAID = /Needed a single revision|unknown revision|bad (default )?revision|(not a valid|invalid|malformed) object name|invalid reference|not a valid commit name|not a valid ref/i;
+/** git's own words for a branch with no commits, whatever the arguments named (`git log` with none). */
+const NO_COMMITS_SAID = /does not have any commits yet/i;
+/** An argument that names HEAD, alone or in a revision expression (HEAD^{commit}, HEAD~1, x..HEAD, @). */
+const HEAD_WORD = /(^|\.\.\.?|\^)(HEAD|@)(?=$|[~^:]|\.\.|@\{|\{)/;
+/**
+ * The typed answer for a read of HEAD that failed because the repository has no commits yet (#489):
+ * `err` (git's failure, its command line in the message) becomes UnbornHead when git said the
+ * branch has no commits, or the subcommand's arguments name HEAD and git said it could not resolve
+ * a revision; and in both cases a look of its own proves HEAD names a branch that does not exist.
+ * Anything else is `err` as it was.
+ */
+export function unbornOr(err, args, cwd, env) {
+    if (err instanceof GitRefusal)
+        return err;
+    const at = subcommandAt(args);
+    if (at < 0)
+        return err;
+    const said = String(err.stderr ?? "");
+    if (!NO_COMMITS_SAID.test(said) && !(args.slice(at + 1).some((a) => HEAD_WORD.test(a)) && UNRESOLVED_SAID.test(said)))
+        return err;
+    const unborn = unbornAt(args.slice(0, at), cwd, env);
+    return unborn ? new UnbornHead(unborn.repo, unborn.branch, unborn.existing) : err;
+}
+/**
+ * Whether git run with `global` (its options before the subcommand: -C, --git-dir, -c) works in a
+ * repository whose HEAD names a branch that does not exist: the branch and the repository's
+ * folder, or undefined when that is not proven (a detached HEAD, a branch that exists, any read
+ * that fails). Helper reads, timed with the helper budget.
+ */
+function unbornAt(global, cwd, env) {
+    const read = (args) => gitProcess([...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: helperBudget() });
+    const sym = read(["symbolic-ref", "--quiet", "HEAD"]);
+    const branch = sym.status === 0 ? sym.stdout.trim() : "";
+    if (!branch.startsWith("refs/heads/"))
+        return undefined;
+    // git's quiet 1: no such ref; then no ref listed under the name either (not one it can't read).
+    const tip = read(["rev-parse", "--verify", "--quiet", "--end-of-options", branch]);
+    if (tip.status !== 1 || tip.stdout.trim() || String(tip.stderr ?? "").trim())
+        return undefined;
+    const listed = read(["for-each-ref", "--format=%(refname)", "--end-of-options", branch]);
+    if (listed.status !== 0 || listed.stdout.trim())
+        return undefined;
+    const top = read(["rev-parse", "--absolute-git-dir"]);
+    if (top.status !== 0)
+        return undefined;
+    const gitDir = fromGit(top.stdout.trim());
+    // A branch with commits elsewhere (a fetched origin/main): the fix is to switch to it, not to commit.
+    const others = read(["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+    const existing = others.status === 0 ? others.stdout.split(GIT_OUTPUT).find((r) => r && !r.endsWith("/HEAD")) : undefined;
+    return { repo: path.basename(gitDir) === ".git" ? path.dirname(gitDir) : gitDir, branch, ...(existing ? { existing } : {}) };
 }
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
 function fingerprint(gitdir) {
@@ -591,10 +656,14 @@ export function syncMirror(p, force = false) {
     const fromClone = (args) => agentRepoGit(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", ...args], { cwd: p.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     fromClone(["--prune", gitdir, "+refs/heads/*:refs/heads/*"]);
     plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--prune", "--no-write-fetch-head", path.join(p.root, ".git"), "+refs/remotes/*:refs/remotes/*", "+refs/tags/*:refs/tags/*"], p.root);
-    // The main line's local branches come from the main repository too: an agent's own `main` in its
-    // clone does not stand in for the project's.
+    // The main line's local branches come from the main repository too: an agent's own copy of the
+    // base branch in its clone does not stand in for the project's. The base is the one the daemon
+    // resolved at its start, else the kept one (#497), never a guessed main or master.
     const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
-    const lines = plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", ...(mainHead ? [mainHead] : [])], p.root);
+    const base = heldBase(p.root) ?? readKept(p.root)?.branch ?? passedBase(p.root);
+    const wanted = [...(base ? [`refs/heads/${base}`] : []), ...(mainHead ? [mainHead] : [])];
+    // for-each-ref with no pattern lists every ref: nothing named, nothing to fetch.
+    const lines = wanted.length ? plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", ...wanted], p.root) : "";
     const mainLine = [...new Set(lines.split(GIT_OUTPUT).filter(Boolean))];
     if (mainLine.length)
         plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
@@ -1187,7 +1256,12 @@ function placedInvocation(args, cwd, env, { exact = false } = {}) {
 }
 export function execGit(args, { exact, ...options }) {
     const inv = gitInvocation(args, placedCwd(options.cwd), options.env, { exact });
-    return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd, env: inv.env });
+    try {
+        return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd, env: inv.env });
+    }
+    catch (err) {
+        throw unbornOr(err, inv.args, options.cwd, inv.env);
+    }
 }
 /**
  * The checked form of Orchid's git (#364, #375): `ok` with git's output and its exit status, or not,
@@ -1313,6 +1387,32 @@ function existingTip(root, branch) {
     throw new Error(`git could not read the branch ${branch}: ${(failureOf(r).cause || r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
 }
 /**
+ * Add the name and email git in the main repository commits with (its own config, the global, the
+ * system's: one read) to a new clone's config file, which Orchid made in its staging folder where
+ * no agent reaches. Written as git writes a quoted value; one with a line break is left out.
+ */
+function copyIdentity(root, config) {
+    let listed;
+    try {
+        listed = plain(["--git-dir", path.join(root, ".git"), "config", "--null", "--get-regexp", "^user\\.(name|email)$"], root);
+    }
+    catch {
+        return; // Neither set (git's quiet 1), or unreadable: the clone commits as git would without them.
+    }
+    const values = new Map();
+    for (const entry of listed.split("\0").filter(Boolean)) {
+        const at = entry.indexOf("\n");
+        if (at > 0)
+            values.set(entry.slice(0, at), entry.slice(at + 1));
+    }
+    const lines = ["name", "email"].flatMap((k) => {
+        const v = values.get(`user.${k}`);
+        return v && !/[\r\n]/.test(v) ? [`\t${k} = "${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`] : [];
+    });
+    if (lines.length)
+        appendFileSync(config, `[user]\n${lines.join("\n")}\n`);
+}
+/**
  * Make an agent's place `<project>-<area>/<name>`: a clone of the main repository, built where
  * agents cannot reach (`.orchid/staging`, unreadable in the sandbox) and moved into place. Agents
  * choose only the name; Orchid computes the path. The area is not agent-writable (each place in
@@ -1339,6 +1439,10 @@ export function makePlace(root, area, name, opts) {
             plain([...wt, "checkout", "-q", "-B", opts.branch, want], root);
         else
             plain([...wt, "checkout", "-q", "--detach", want], root);
+        // The name and email the owner's git commits with here, so an agent's commit in its clone has
+        // them too: a clone has none of the main repository's own config, where `git config user.name`
+        // without --global puts them (#489).
+        copyIdentity(root, path.join(staging, ".git", "config"));
         if (!existsSync(areaPath))
             mkdirSync(areaPath);
         const expected = path.join(real(path.dirname(root)), path.basename(areaPath));

@@ -50,12 +50,32 @@ export type HealOutcome =
   | { action: "escalate"; attempts: number; taskId: string; questionId: number }
   | { action: "none" };
 
-/** Failed attempts at a task: its agents that stalled, failed or were abandoned, not counting usage-limit stops. */
+/**
+ * The events that say an agent's session ended for a cause in the machine, not in its work: its
+ * sandbox could not start (#498), or it was a re-check's probe that ended without a verdict on the
+ * machine (#500). Recorded with the agent, its session and its task.
+ */
+export const ENVIRONMENT_END_EVENTS = ["worker.sandbox_failed", "worker.probe_unresolved"] as const;
+
+/**
+ * Whether `agent`'s last session ended for a cause in the machine (ENVIRONMENT_END_EVENTS). Such an end
+ * is no failed attempt and gets no fresh agent: another one would meet the same cause (#498; #500
+ * builds its hold and resume on this).
+ */
+export function endedByEnvironment(ledger: Ledger, agent: Agent): boolean {
+  if (!agent.session_id) return false;
+  return ENVIRONMENT_END_EVENTS.some((kind) =>
+    ledger.listEvents({ kind, limit: 1000, ...(agent.task_id ? { task: agent.task_id } : {}) }).some((e) => e.payload.agent === agent.id && e.payload.session === agent.session_id),
+  );
+}
+
+/** Failed attempts at a task: its agents that stalled, failed or were abandoned, not counting usage-limit stops or a machine's cause. */
 export function failedAttempts(ledger: Ledger, taskId: string): Agent[] {
   return ledger
     .listAgents()
     .filter((a) => a.task_id === taskId && a.kind === "implementer")
-    .filter((a) => (a.status === "stalled" || a.status === "failed" || a.status === "abandoned") && !NOT_A_FAILURE.test(a.last_summary ?? ""));
+    .filter((a) => (a.status === "stalled" || a.status === "failed" || a.status === "abandoned") && !NOT_A_FAILURE.test(a.last_summary ?? ""))
+    .filter((a) => !endedByEnvironment(ledger, a));
 }
 
 /**
@@ -72,6 +92,8 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   const taskId = agent.task_id;
   const task = taskId ? ledger.getTask(taskId) : undefined;
   if (!task || task.status === "done" || task.status === "dropped" || task.status === "blocked") return { action: "none" };
+  // A machine's cause, not the work's: a fresh agent would fail the same way, so none is started (#498).
+  if (endedByEnvironment(ledger, agent)) return { action: "none" };
   // A flaky test is not the agent's failure: note it so it is not counted against the retries.
   const flakyRun = latestFailureFlaky(ledger, task.id);
   if (flakyRun) {

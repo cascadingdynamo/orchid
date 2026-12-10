@@ -5,8 +5,8 @@
  * names the base in full everywhere: the remote's copy first, then the local branch.
  */
 export function baseRefs(base, remote = "origin") {
-    const names = base ? [base] : ["main", "master"];
-    return names.flatMap((n) => {
+    // The base is the resolved one (baseOf, src/git/base-branch.ts): never a guessed main or master (#497).
+    return [base].flatMap((n) => {
         if (n.startsWith("refs/"))
             return [n];
         // "origin/main": a remote-tracking ref.

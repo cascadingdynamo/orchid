@@ -18,7 +18,7 @@ const SRC = path.join(__dirname, "..", "..", "src");
 const ALLOWED: Record<string, { calls: number; why: string }> = {
   "authority/os.ts": { calls: 1, why: "/proc and /sys files of the kernel's: never a FIFO an agent made" },
   "fs/process-holder.ts": { calls: 1, why: "/proc/sys/kernel/random/boot_id, the kernel's" },
-  "jobs/process-probe.ts": { calls: 1, why: "/proc/<pid>/stat, the kernel's" },
+  "jobs/process-probe.ts": { calls: 2, why: "/proc/<pid>/stat and /proc/<pid>/cmdline, the kernel's" },
   "ledger/artifact-scan.ts": { calls: 1, why: "/proc/<pid>/status, the kernel's" },
   "shell/walk.ts": { calls: 1, why: "/etc/passwd, the system's" },
   "setup/doctor.ts": { calls: 1, why: "reads an fd it opened O_NONBLOCK and fstat-checked as a regular file just above" },
@@ -28,6 +28,7 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
   "streams/heal.ts": { calls: 1, why: "a job's log, written by Orchid's job runner under .orchid/" },
   "jobs/run.ts": { calls: 1, why: "the job's own log, which this runner just wrote under .orchid/" },
   "backup/snapshot.ts": { calls: 1, why: "the saved tips file in .orchid/backup.git, Orchid's own state" },
+  "update/record.ts": { calls: 1, why: "a stale update record Orchid itself just renamed into update-stale/ in its own state folder" },
   "update/update.ts": { calls: 4, why: "Orchid's own state files in its home folder and its install's package.json" },
   "cli/app.ts": { calls: 1, why: "the package.json of Orchid's own install, for its version" },
   "plugin/plugin.ts": { calls: 1, why: "hashes the files of Orchid's own plugin folder" },
@@ -35,7 +36,6 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
   "measure/run.ts": { calls: 1, why: "the measure harness's own run record, offline tooling" },
   "measure/task.ts": { calls: 1, why: "the measure harness's task file, offline tooling" },
   "measure/transcript.ts": { calls: 2, why: "Claude Code transcripts read by the offline measure harness, never by the daemon" },
-  "authority/watch.ts": { calls: 2, why: "the owner watch's config reads; PR #506 moves them to readRegularFile (this list allows at most, so it passes once that lands)" },
 };
 
 function files(dir: string): string[] {
@@ -91,7 +91,7 @@ describe("raw readFileSync only where nothing replaceable is read (#514)", () =>
   });
 
   it("each listed file still has the calls it is allowed (stale entries are removed)", () => {
-    const stale = Object.keys(ALLOWED).filter((f) => f !== "authority/watch.ts" && rawReads(readFileSync(path.join(SRC, f), "utf8")) === 0);
+    const stale = Object.keys(ALLOWED).filter((f) => rawReads(readFileSync(path.join(SRC, f), "utf8")) === 0);
     expect(stale).toEqual([]);
   });
 });

@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.6.0 - 2026-12-10
+
+### Added
+
+- Working hours, and Maintenance as the name for roadmap-done Idle (#426) (2502a04)
+- Finish before starting: integration pressure slows only the new work that worsens it (#427) (1538d0f)
+- **models:** Models per role with floors for critical work, recorded and shown (#256) (#276) (316438d)
+- Shared foundations are announced to the work they reach, land first, and batches keep to one tier (#339 P7, P9) (#452) (311d9a7)
+- Costly CI waits for a landing candidate; Orchid cancels its own superseded runs by commit (#339 P4, P5) (#445) (da51222)
+- Findings keep their tests, round 3 turns to the class, boundary plans name their class (#339 P2, P3, P1) (#449) (67a95c8)
+- A required job no runner took is rerun once, then shown as an infrastructure blocker (#260) (#460) (4e4ff7a)
+- **streams:** Orchid next offers one finish action for a stuck PR (#428) (#466) (6f338f5)
+- **streams:** Real conflicts between Orchid's own PRs hold work, shared files alone don't (#429) (#469) (c855f96)
+- A clean, unrelated main merge keeps the passed pre-merge review (#339 P6) (#467) (b99f062)
+
+### Fixed
+
+- **db:** Every transaction goes through one counted entry point (#406) (82dab34)
+- **daemon:** Socket paths fit the host's limit (#387) (8440a30)
+- **jobs:** One rule decides whether Orchid runs on CI (#409) (516dffd)
+- Caches answer only while their inputs are unchanged (#324) (#369) (f2d5745)
+- **streams:** The owner watch revives a stream only by the place and branch rule (#400) (426446c)
+- **sandbox:** Workers can't read the owner's other projects (#408) (0b47023)
+- **git:** Every git process is timed and checked (#382) (fee589b)
+- **authority:** Protected paths follow symlinks, match case, and cover Grep/Glob and glob words (#226) (#230) (ff813b9)
+- **git:** One read of the owner's git config per answer, one for every place without an includeIf (#437) (#441) (8a21a81)
+- **backup:** Never snapshot Orchid's own folder, whatever .gitignore says (#457) (#458) (c8ac997)
+- **db:** A write waits while other writers keep committing (#438) (#443) (3c01c22)
+- **streams:** Finishing floor cut once, wait records age by land passes (#434) (#459) (64ea693)
+- **streams:** A job Orchid cancelled reads as Orchid's cancellation while another check still runs (#461) (#468) (0f93874)
+- Generated files stop conflicting: derived decisions index, rebuilt dist-only merges (#329, #339 P8) (#463) (86211d6)
+- A first run with no commits or no git identity says what to run (#489) (#493) (ca87429)
+- **update:** Act on an update record only while it's current (#488) (#529) (68e6075)
+
+### Performance
+
+- **authority:** One look at the disk per decision, each path read once (#442) (#450) (2ae7609)
+
 ## 0.5.3 - 2026-12-09
 
 ### Fixed

@@ -1,4 +1,5 @@
 import { spawnGit } from "../git/daemon-git.js";
+import { IDENTITY_FIX, NO_IDENTITY_SAID } from "../git/unborn.js";
 import { pinScratchWorktree, scratchDir, unpinScratchWorktree } from "../git/scratch.js";
 import { rmSync } from "node:fs";
 import path from "node:path";
@@ -77,6 +78,8 @@ export async function revertStream(env, stream) {
             throw new Error(`Reverting PR #${merged.pr} conflicts with later work on ${base}, so nothing was opened. ${r.err.split(GIT_OUTPUT)[0] ?? ""}`.trim());
         }
         const commit = git(dir, ["commit", "-q", "-m", `Revert ${stream} (PR #${merged.pr})`, "-m", `Reverts what PR #${merged.pr} brought into ${base} (${args.at(-1)}).`]);
+        if (!commit.ok && NO_IDENTITY_SAID.test(commit.err))
+            throw new Error(`Could not commit the revert of PR #${merged.pr}: git has no name and email to commit with. ${IDENTITY_FIX}`);
         if (!commit.ok)
             throw new Error(`Reverting PR #${merged.pr} changes nothing on ${base}: its work is already gone.`);
         const push = git(root, ["push", "-q", remote, `refs/heads/${branch}:refs/heads/${branch}`]);
