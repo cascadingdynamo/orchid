@@ -88,10 +88,9 @@ export function watching(ledger: string, on: boolean): void {
  * for good, so the daemon's pass would never apply the real one after the watch put the purpose back.
  */
 export const OWNER_SETTINGS = ["idle", "idle.hours.override", "paused", "usage.free", "purpose"] as const;
-export const OWNER_SETTING_PREFIXES = ["goal:", "intent:"] as const;
 
 export function isOwnerSetting(key: string): boolean {
-  return (OWNER_SETTINGS as readonly string[]).includes(key) || OWNER_SETTING_PREFIXES.some((p) => key.startsWith(p));
+  return (OWNER_SETTINGS as readonly string[]).includes(key) || key.startsWith("goal:") || key.startsWith("intent:");
 }
 
 /** The actor label only the daemon writes, for what the owner did in Discord. */
