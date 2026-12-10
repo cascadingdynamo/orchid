@@ -54,12 +54,13 @@ describe("finding 10: no worker starts in Idle, even past canUseTool", () => {
 });
 
 describe("question volume: close_verify asks once per issue", () => {
-  it("a new set of unchecked points updates the open question in place", () => {
+  it("a new set of unchecked points cancels the open question and asks one new one (its key never changes, #451)", () => {
     const ledger = new Ledger(":memory:");
     const a = askOwnerOverride(ledger, "closecheck:T1", "k1", "Close #7 with 2 points unchecked?", "reject", "Keep it open.");
     const b = askOwnerOverride(ledger, "closecheck:T1", "k2", "Close #7 with 1 point unchecked?", "reject", "Keep it open.");
-    expect(b.id).toBe(a.id);
-    expect(ledger.listQuestions("open")).toHaveLength(1);
-    expect(ledger.getQuestion(a.id)!.text).toContain("[k2]");
+    expect(b.id).not.toBe(a.id);
+    expect(ledger.listQuestions("open").map((q) => q.id)).toEqual([b.id]);
+    expect(ledger.getQuestion(a.id)).toMatchObject({ status: "cancelled", override_key: "k1" });
+    expect(b.override_key).toBe("k2");
   });
 });
