@@ -9,15 +9,25 @@
  * fields are written by agents, so every terminal sink renders them through this module: control
  * characters never reach the terminal (no escape sequence, no carriage return redrawing a line),
  * a field that may span lines (the question's text) is quoted line by line with AGENT_QUOTE, the
- * rest are flattened to one line after a label, and every command argument is single-quoted. Only
- * Orchid's own lines start with NEEDS_YOU followed by its labels or command indent.
+ * rest are flattened to one line after a label. Only Orchid's own lines start with NEEDS_YOU
+ * followed by its labels or command indent.
+ *
+ * And no agent-written text is ever printed inside a command the owner copies: no quoting is safe
+ * in every shell the owner may use (POSIX '\'' is an escape in fish; PowerShell differs again). A
+ * choice is answered by its number (`--choice 2`, mapped to the stored option by the CLI), a typed
+ * answer gets a placeholder, and an owner action's command is printed only when every word of it
+ * is plain (letters, digits and . _ : / = -), which no shell acts on.
  */
 /** The prefix every owner-facing line in the supervise window starts with, so it stands apart from routine lines. */
 export const NEEDS_YOU = ">>";
 /** How Orchid starts again without Discord; the daemon passes its own when it was started another way (--projects). */
 export const START_NO_DISCORD = "orchid supervise --no-discord";
-/** Characters that never reach a terminal from agent text: C0/C1 controls (ESC, CR, BEL...) and format characters (bidi overrides, zero-width). */
-export const CONTROL_CHARS = /[\p{Cc}\p{Cf}]/gu;
+/**
+ * Characters that never reach a terminal from agent text: C0/C1 controls (ESC, CR, BEL...), format
+ * characters (bidi overrides, zero-width) and the Unicode line and paragraph separators. The same
+ * set normalizeQuestion refuses (src/ledger/questions.ts), so what is stored and what is shown agree.
+ */
+export const CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 /** Where agent text breaks lines: every line break a terminal honours. */
 const BREAKS = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
 /** One line of agent text, safe for a terminal: line breaks become spaces, controls go. */
@@ -34,20 +44,28 @@ export const AGENT_QUOTE = "| ";
 export function terminalSafe(text) {
     return text
         .split(BREAKS)
-        // A tab is kept: it moves the cursor right only, and reports use it.
-        .map((l) => l.replace(CONTROL_CHARS, (c) => (c === "\t" ? c : "")))
+        // A tab moves the cursor right only, and reports use it; a zero-width joiner only joins emoji. Both are kept.
+        .map((l) => l.replace(CONTROL_CHARS, (c) => (c === "\t" || c === "\u200d" ? c : "")))
         .map((l) => (/^\s*>/.test(l) ? `${AGENT_QUOTE}${l}` : l))
         .join("\n");
 }
 /**
- * A command argument, quoted only when the shell needs it: single quotes, which nothing inside
- * expands (no $, `, \ or history !), with ' written as '\''. Controls never reach it.
+ * An Orchid-controlled command argument (an id, the owner's own path or flag), quoted only when a
+ * POSIX shell needs it. Never for agent text: fish and PowerShell read these quotes differently
+ * (see the header), and a guard (test/ledger/answer-how-hostile.test.ts) keeps it off option and
+ * question text.
  */
 export const shellArg = (raw) => {
     const s = oneLine(raw);
     return /^[\w.:/@%+=-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
 };
 const ANSWER = (id, a) => `orchid question answer ${id} ${a}`;
+/** A word every shell takes literally, unquoted: bash, zsh, fish and PowerShell alike. */
+const PLAIN_WORD = /^(?:[A-Za-z0-9_][\w.:/=-]*|--?[A-Za-z][\w-]*)$/;
+/** Whether a word can go into a printed command unquoted, in every shell. */
+export const plainWord = (w) => PLAIN_WORD.test(w);
+/** An owner action's command, when every word of it is plain; otherwise none is printed. */
+const actionCommand = (q) => (q.action?.length && q.action.every((w) => PLAIN_WORD.test(w)) ? `orchid ${q.action.join(" ")}` : undefined);
 /** At most this many choices get a ready command each; more get one with a placeholder. */
 const MAX_LISTED = 6;
 /** The kind of answer a question takes, in the owner's words. */
@@ -71,17 +89,16 @@ export function answerCommands(q) {
     switch (q.kind) {
         case "confirm":
             return [mark(ANSWER(q.id, "Approved"), "Approved"), mark(ANSWER(q.id, "Rejected"), "Rejected")];
-        case "action":
-            return [
-                ...(q.action?.length ? [`orchid ${q.action.map(shellArg).join(" ")}`] : []),
-                `${ANSWER(q.id, "Done")}   (after running it)`,
-                mark(ANSWER(q.id, "Declined"), "Declined"),
-            ];
+        case "action": {
+            const run = actionCommand(q);
+            return [...(run ? [run, `${ANSWER(q.id, "Done")}   (after running it)`] : []), mark(ANSWER(q.id, "Declined"), "Declined")];
+        }
         case "choose":
         case "poll":
+            // By number: the option's text is the asker's, and stays out of the command.
             if (q.options.length <= MAX_LISTED && !q.multi)
-                return q.options.map((o) => mark(ANSWER(q.id, shellArg(o)), o));
-            return [ANSWER(q.id, q.multi ? '"<choice>, <choice>"' : '"<choice>"')];
+                return q.options.map((o, i) => mark(ANSWER(q.id, `--choice ${i + 1}`), o));
+            return [ANSWER(q.id, q.multi ? "--choice <n>,<n>" : "--choice <n>")];
         default:
             return [ANSWER(q.id, '"<your answer>"')];
     }
@@ -90,8 +107,11 @@ export function answerCommands(q) {
 function questionBody(q) {
     // The asker's words: quoted line by line, never at a command's indent; the labelled fields stay on their label's line.
     const lines = agentLines(q.text).map((l) => `  ${AGENT_QUOTE}${l}`);
-    if ((q.kind === "choose" || q.kind === "poll") && (q.options.length > MAX_LISTED || q.multi))
-        lines.push(`  Choices: ${q.options.map(oneLine).join(" / ")}`);
+    // Each choice on its own labelled line, by the number its command uses.
+    if (q.kind === "choose" || q.kind === "poll")
+        q.options.forEach((o, i) => lines.push(`  Choice ${i + 1}: ${oneLine(o)}`));
+    if (q.kind === "action" && q.action?.length && !actionCommand(q))
+        lines.push("  Its command is not shown: a word in it has characters a shell could act on. Decline it, and the asker can ask again in plain words.");
     if (q.recommended && (q.kind === "text" || answerCommands(q).every((c) => !c.endsWith("(recommended)"))))
         lines.push(`  Recommended: ${oneLine(q.recommended)}`);
     if (q.recommend_why)
@@ -139,6 +159,12 @@ export function questionList(qs, ctx) {
     if (ctx.running)
         out.push(stopToAnswer(ctx.start, qs.length === 1 ? "the command" : "the commands"));
     return out.join("\n").trimEnd();
+}
+/** The one command a single row shows (the dashboard): the recommended answer's, else the first. */
+export function answerCommand(q) {
+    const all = answerCommands(q);
+    const pick = all.find((c) => c.endsWith("(recommended)")) ?? all[0];
+    return pick.replace(/ {3}\(.*\)$/, "");
 }
 /** One line per question, `#1 (a typed answer): orchid question answer 1 "<your answer>"`, for the end of setup, adopt and init. */
 export function answerLines(qs) {

@@ -27,9 +27,9 @@ import { isReservedTag } from "../authority/actor.js";
  */
 export const QUESTION_KINDS = ["confirm", "choose", "text", "poll", "action"];
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
-/** Control and format characters (ESC, CR, BEL, bidi overrides, zero-width...): never stored in a question (#495). */
-const CONTROLS = /[\p{Cc}\p{Cf}]/u;
-const CONTROLS_ALL = /[\p{Cc}\p{Cf}]/gu;
+/** Control and format characters (ESC, CR, BEL, bidi overrides, zero-width...) and line/paragraph separators: never stored in a question (#495); the set answer-how.ts strips. */
+const CONTROLS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const CONTROLS_ALL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 /**
  * Question fields reach the owner's terminal (src/ledger/answer-how.ts) and Discord. An agent's
  * question with a control character is refused, as plan text is (src/streams/pre-merge.ts): an

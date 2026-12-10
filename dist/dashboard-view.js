@@ -1,5 +1,5 @@
 import { idleStatus, isPaused } from "./actors/index.js";
-import { shellArg } from "./ledger/answer-how.js";
+import { answerCommand, plainWord } from "./ledger/answer-how.js";
 import { loadConfig } from "./config.js";
 import { questionTaskId, tasksWithOpenQuestion } from "./ledger/questions.js";
 import { prRequired } from "./streams/merge.js";
@@ -52,13 +52,8 @@ export function healthBadges(h) {
 }
 const oneLine = (s) => s.split(LINE_BREAK)[0].trim();
 const minutesSince = (iso, now) => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
-/** A command argument, quoted only when the shell needs it (one rule for every place that prints a command). */
-const arg = shellArg;
-function questionCommand(q) {
-    if (q.kind === "action" && q.action?.length)
-        return `orchid ${q.action.map(arg).join(" ")}`;
-    return `orchid question answer ${q.id} ${q.recommended ? arg(q.recommended) : "<answer>"}`;
-}
+/** The same command the terminal prints (answer-how.ts): agent text never inside it. */
+const questionCommand = (q) => answerCommand(q);
 /** Open questions, finished streams waiting to merge, blocked tasks and a halted orchestrator. */
 export function waitingRows(src, now) {
     const { ledger } = src;
@@ -78,14 +73,15 @@ export function waitingRows(src, now) {
     for (const s of landsItself ? [] : ledger.listStreams()) {
         if (!awaitingMerge(ledger, s))
             continue;
-        rows.push({ key: `merge:${s.id}`, kind: "question", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, minutes: minutesSince(s.updated_at, now), command: `orchid stream merge ${arg(s.id)}` });
+        rows.push({ key: `merge:${s.id}`, kind: "question", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, minutes: minutesSince(s.updated_at, now), command: `orchid stream merge ${s.id}` });
     }
     // A blocked task with its own open question is listed once, as that question.
     const asked = tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id);
     for (const t of ledger.tasksWithStatus(["blocked"])) {
         if (asked.has(t.id))
             continue;
-        rows.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", minutes: minutesSince(t.updated_at, now), command: `orchid task show ${arg(t.id)}` });
+        rows.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", minutes: minutesSince(t.updated_at, now), // A stream id is a slug (ledger.addStream); a task id is printed only when every shell takes it as it is.
+            command: plainWord(t.id) ? `orchid task show ${t.id}` : "orchid task list" });
     }
     // Critical first, then the longest wait.
     return rows.sort((a, b) => Number(b.critical) - Number(a.critical) || b.minutes - a.minutes);
