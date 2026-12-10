@@ -1,3 +1,4 @@
+import { ORCHID_DIR } from "../git/own-state.js";
 const key = (stream) => `stream.sandbox:${stream}`;
 export const quote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** Check a sandbox definition; returns the problem, if any. */
@@ -55,7 +56,7 @@ export function wrapCommand(s, command, where) {
     const run = `ssh ${quote(s.host)} ${quote(`mkdir -p ${quote(s.path)} && cd ${quote(remote)} && ${command}`)}`;
     if (s.sync === false)
         return run;
-    const excludes = [".orchid", ...(s.exclude ?? [])].map((e) => `--exclude ${quote(e)}`).join(" ");
+    const excludes = [ORCHID_DIR, ...(s.exclude ?? [])].map((e) => `--exclude ${quote(e)}`).join(" ");
     const up = `rsync -az ${excludes} ${quote(`${where.worktree}/`)} ${quote(`${s.host}:${s.path}/`)}`;
     const down = `rsync -az --update ${excludes} --exclude .git ${quote(`${s.host}:${s.path}/`)} ${quote(`${where.worktree}/`)}`;
     // The command's exit code is the result, whatever the copy back does.
