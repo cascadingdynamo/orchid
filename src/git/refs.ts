@@ -4,9 +4,9 @@
  * made in its clone (a tag `main`, a branch `origin/main`) could stand in for the base. Orchid
  * names the base in full everywhere: the remote's copy first, then the local branch.
  */
-export function baseRefs(base?: string, remote = "origin"): string[] {
-  const names = base ? [base] : ["main", "master"];
-  return names.flatMap((n) => {
+export function baseRefs(base: string, remote = "origin"): string[] {
+  // The base is the resolved one (baseOf, src/git/base-branch.ts): never a guessed main or master (#497).
+  return [base].flatMap((n) => {
     if (n.startsWith("refs/")) return [n];
     // "origin/main": a remote-tracking ref.
     if (n.includes("/")) return [`refs/remotes/${n}`];

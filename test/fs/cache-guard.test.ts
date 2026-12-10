@@ -33,6 +33,7 @@ const ALLOWED: Record<string, string> = {
   "authority/applied.ts rounds": OWN_STATE,
   "authority/worker-tmp-root.ts rootForTests": "a setting, not a cache: the test suite's own root for workers' temp folders, set once per test file (test/setup-env.ts), never read from disk",
   "authority/protected-write.ts notes": `${OWN_STATE}: the exact text the daemon itself wrote, so its own writes are not taken for forged ones`,
+  "git/base-kept.ts held": `${OWN_STATE}: the base branch this daemon resolved at its start and was told to hold until it stops (#497)`,
   "git/scratch.ts pins": `${OWN_STATE}: the admin folder Orchid found for a worktree it made itself, for that call`,
   "db/ticks.ts running": OWN_STATE,
   "supervisor/sdk.ts bashCalls": `${OWN_STATE}: one session's Bash tool call ids, so only a Bash result is read as the sandbox's start failure (#500); it ends with the session`,

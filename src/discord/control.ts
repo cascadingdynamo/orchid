@@ -1006,7 +1006,7 @@ export class ControlBot {
         await this.streamLine(String(p.stream), finishRoundsLine(p));
         break;
       case "stream.pr_merged":
-        await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);
+        await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)}${p.base ? ` into ${String(p.base)}` : ""}.`);
         break;
       case "stream.land_waiting": {
         const why = (p.why ?? []) as string[];

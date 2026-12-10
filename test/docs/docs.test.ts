@@ -38,10 +38,10 @@ describe("doc staleness", () => {
     commit(repo);
     const areas = docAreas(repo, config);
     expect(areas).toEqual([{ name: "docs/parser.md", code: ["src/parser/**"], docs: ["docs/parser.md"] }]);
-    expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+    expect(touchedWithoutDocs(repo, areas, "main")[0]!.message).toContain("src/parser/index.ts");
     // An empty commit's trailer covers no files, so it can't excuse the branch (#78).
     git(repo, "commit", "-q", "--allow-empty", "-m", "chore: y\n\nDocs: unaffected — internal rename");
-    expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+    expect(touchedWithoutDocs(repo, areas, "main")[0]!.message).toContain("src/parser/index.ts");
   });
 
   it("says so when git can't list what the branch changed, rather than finding nothing (#293)", () => {
@@ -51,7 +51,7 @@ describe("doc staleness", () => {
     commit(repo);
     const areas = docAreas(repo, docsConfig(undefined));
     dropObject(repo, "main^{tree}");
-    expect(touchedWithoutDocs(repo, areas)).toEqual([
+    expect(touchedWithoutDocs(repo, areas, "main")).toEqual([
       { check: "touched", advice: true, file: "docs/parser.md", message: expect.stringMatching(/^Orchid can't tell whether code changed without its docs: git could not list the files this branch changes since [0-9a-f]{7}\.$/) },
     ]);
   });
@@ -64,10 +64,10 @@ describe("doc staleness", () => {
     write(repo, "other.txt", "x\n");
     commit(repo);
     const areas = docAreas(repo, docsConfig(undefined));
-    expect(touchedWithoutDocs(repo, areas)[0]!.message).toContain("src/parser/index.ts");
+    expect(touchedWithoutDocs(repo, areas, "main")[0]!.message).toContain("src/parser/index.ts");
     // A middle commit's tree is gone: the diff of the ends still works, but \`git log --name-only\` fails.
     dropObject(repo, "HEAD~1^{tree}");
-    expect(touchedWithoutDocs(repo, areas)).toEqual([
+    expect(touchedWithoutDocs(repo, areas, "main")).toEqual([
       { check: "touched", advice: true, file: "docs/parser.md", message: expect.stringMatching(/^Orchid can't tell whether code changed without its docs: git could not read the commits this branch made since [0-9a-f]{7}\.$/) },
     ]);
   });
@@ -79,10 +79,10 @@ describe("doc staleness", () => {
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "refactor: rename\n\nDocs: unaffected — internal rename");
     const areas = docAreas(repo, docsConfig(undefined));
-    expect(touchedWithoutDocs(repo, areas)).toEqual([]);
+    expect(touchedWithoutDocs(repo, areas, "main")).toEqual([]);
     write(repo, "src/parser/index.ts", "export const a = 3;\n");
     commit(repo);
-    const found = touchedWithoutDocs(repo, areas);
+    const found = touchedWithoutDocs(repo, areas, "main");
     expect(found).toHaveLength(1);
     expect(found[0]!.message).toContain("src/parser/index.ts");
     expect(found[0]!.message).not.toContain("rename.ts");
@@ -97,7 +97,7 @@ describe("doc staleness", () => {
     git(repo, "update-ref", "refs/remotes/origin/main", fresh);
     git(repo, "checkout", "-q", "-b", "feat/y", fresh);
     git(repo, "branch", "-f", "main", stale);
-    expect(mergeBase(repo)).toEqual({ ok: true, out: fresh });
+    expect(mergeBase(repo, "main")).toEqual({ ok: true, out: fresh });
   });
 
   it("a doc goes stale after enough commits to its code, and verifying it resets the count", () => {
@@ -132,11 +132,11 @@ describe("doc staleness", () => {
     write(repo, "README.md", "# App\n\nSee [the parser](docs/parser.md).\n" + "more\n".repeat(30));
     write(repo, "docs/parser.md", "# Parser\n" + "detail\n".repeat(30));
     commit(repo);
-    const found = checkSizes(repo, docsConfig(undefined));
+    const found = checkSizes(repo, docsConfig(undefined), "main");
     expect(found.find((f) => f.file === "README.md")!.message).toContain("It is a hub");
     expect(found.find((f) => f.file === "docs/parser.md")!.message).toContain("Split it by topic");
-    expect(checkSizes(repo, docsConfig({ growth: 100, maxLines: { "docs/**": 10 } }))).toMatchObject([{ file: "docs/parser.md", message: expect.stringContaining("cap of 10") }]);
-    const report = sizeReport(repo, docsConfig(undefined), []);
+    expect(checkSizes(repo, docsConfig({ growth: 100, maxLines: { "docs/**": 10 } }), "main")).toMatchObject([{ file: "docs/parser.md", message: expect.stringContaining("cap of 10") }]);
+    const report = sizeReport(repo, docsConfig(undefined), [], "main");
     expect(report).toContain("| README.md | 33 | 3 | +30 | largest, grew >25%, hub | - |");
     expect(report).toContain("largest");
   });
@@ -218,7 +218,7 @@ describe("docs in the workflow", () => {
     const repo = repoWithDocs();
     write(repo, "docs/parser.md", "# Parser\n" + "detail\n".repeat(30));
     commit(repo);
-    const found = checkSizes(repo, docsConfig({ maxLines: { "docs/**": 10 } }));
+    const found = checkSizes(repo, docsConfig({ maxLines: { "docs/**": 10 } }), "main");
     expect(blockingDocFindings(found)).toMatchObject([{ file: "docs/parser.md", message: expect.stringContaining("cap of 10") }]);
   });
 

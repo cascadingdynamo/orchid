@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import { baseOf } from "../streams/landed.js";
 import { addedLines as gateAddedLines, mergeBase as gateMergeBase, WORKTREE } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -51,7 +52,7 @@ export interface CheckResult {
  * Added lines per file between the merge base and the working tree. A `problem` when git can't
  * find the merge base or show the diff: never an empty map in its place (#307).
  */
-export function addedLines(cwd: string, base?: string): { base?: string; added: Map<string, { line: number; text: string }[]>; problem?: { why: string; fix: string } } {
+export function addedLines(cwd: string, base: string): { base?: string; added: Map<string, { line: number; text: string }[]>; problem?: { why: string; fix: string } } {
   const added = new Map<string, { line: number; text: string }[]>();
   const from = gateMergeBase(cwd, baseRefs(base));
   if (!from.ok) return { added, problem: { why: from.why, fix: from.fix } };
@@ -202,7 +203,7 @@ export function duplicateFindings(root: string, config: OrchidConfig, added: Map
 
 /** Run every check on what the branch in `cwd` adds. */
 export function runChecks(cwd: string, config: OrchidConfig, streams: { id: string; owned: string[] }[], base?: string): CheckResult {
-  const { base: mergeBase, added: all, problem } = addedLines(cwd, base);
+  const { base: mergeBase, added: all, problem } = addedLines(cwd, base ?? baseOf(config));
   if (problem) return { findings: [], stale: [], files: [], base: mergeBase, problem };
   // Build output (Orchid commits its own dist/) mirrors the source; checking it repeats every finding.
   const added = new Map([...all].filter(([file]) => !generated(file)));
