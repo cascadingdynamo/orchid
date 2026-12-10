@@ -15,7 +15,7 @@ import type { OrchidConfig } from "../config.js";
 import { effectiveUsage, LIMIT_RETRY_MS, readingBudget, type SavedReading, type UsageReading } from "../streams/usage.js";
 import { accountFor, type Account } from "../streams/account.js";
 import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
-import { spentKey, type Ledger } from "../ledger/ledger.js";
+import { spentKey, type Agent, type Ledger } from "../ledger/ledger.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
@@ -35,7 +35,7 @@ import { existsSync } from "node:fs";
 import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envRecovery, envTag, probePassed, releaseProbe, setHoldQuestion, sinceText, startEnvCheck, type EnvHold } from "../streams/env-hold.js";
+import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envRecovery, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck, type EnvHold } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
@@ -439,10 +439,11 @@ export class Supervisor {
       const held = hold?.tasks.length ? ` Orchid holds ${hold.tasks.join(", ")} until it is fixed and refuses every worker start meanwhile; the owner is asked once. Work on what needs no worker.` : "";
       this.sendFromHuman(`Orchid: worker ${end.agent.id} stopped: ${end.error ?? "its sandbox did not start"}${held}`);
       if (hold) this.envNotice(hold);
+      this.options.project.snapshot();
       return;
     }
-    // A probe that ended without running a command shows nothing either way: the next start checks instead.
-    releaseProbe(this.ledger, end.agent.id);
+    // A probe that ended without running a command shows nothing either way: its task is held again (#500).
+    if (envHolds(this.ledger).some((h) => h.checking?.agent === end.agent.id)) this.envUnresolved(end.agent.id, `${end.agent.id} ${end.ok ? "ended" : "failed"} before any command ran in its sandbox`);
     if (!end.ok) return;
     const what = [end.type, end.agent.task_id ? `task ${end.agent.task_id}` : undefined].filter(Boolean).join(", ");
     const text = end.text?.trim() ? `Its last message:\n\n${end.text.trim().slice(-4000)}` : "It left no message.";
@@ -608,7 +609,13 @@ export class Supervisor {
       const pending: Promise<unknown>[] = [this.noticePause()];
       if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return pending;
       this.remindOpenQuestions();
-      pending.push(this.healStreams(), this.reloadPluginIfChanged());
+      // Holds are kept whole after the answers healStreams acts on (#500).
+      pending.push(
+        this.healStreams().then(() => {
+          if (this.ledger.isOpen) this.envTick();
+        }),
+        this.reloadPluginIfChanged(),
+      );
       return pending;
     }, this.options.idleCheckMs ?? 60_000, { live, onError: (err) => this.timerFailed("idle", err) });
     // Timed snapshots of agents' worktrees, between the ones taken before each command (src/backup).
@@ -782,7 +789,8 @@ export class Supervisor {
       onSkill: (name, ctx) => this.skillStarted(agentOf(identity, ctx), name),
       afterBash: (command, output, ctx) => {
         // A worker's command ran in its sandbox: a re-check it was the probe for has passed (#500).
-        if (identity.role === "worker" && !isSandboxFailure(output)) this.envProbeRan(identity.agent);
+        // A command that ran: it succeeded, or it failed with its own exit code. A refusal or any other tool error is no verdict.
+        if (identity.role === "worker" && (!ctx.failed || /^\s*Exit code \d+/.test(output)) && !isSandboxFailure(output)) this.envProbeRan(identity.agent);
         return this.sandboxHid(plan(), command, output, { agent: agentOf(identity, ctx), failed: ctx.failed });
       },
     };
@@ -1645,24 +1653,51 @@ export class Supervisor {
 
   /**
    * The owner's one notice for a cause in the machine (#500): one Orchid question per cause, keyed by
-   * its subject, so a second task it holds adds nothing. Asked again only after the owner answered it
-   * (a re-check that failed). On Discord the question's card is the notice; in the terminal, where no
-   * card shows, one line says it with how to answer.
+   * its subject, so a second task it holds adds nothing. Asked again only when no question of it is
+   * open or waiting to be acted on: after a re-check that failed or ended without a verdict, or an
+   * answer other than "Fixed, check again", a dismissal or an expiry. On Discord the question's card is
+   * the notice; in the terminal, where no card shows, one line says it with how to answer.
    */
   private envNotice(hold: EnvHold): void {
+    if (hold.checking) return;
     const asked = hold.question !== undefined ? this.ledger.getQuestion(hold.question) : undefined;
-    if (asked?.status === "open") return;
-    const again = asked ? "Checked again: it still fails. " : "";
+    if (asked?.status === "open" || (asked?.status === "answered" && !asked.acted_at)) return;
+    const again = hold.note ? `${hold.note} ` : asked ? "Still held. " : "";
     const said = hold.said ? ` Claude Code said: ${hold.said}` : "";
     const text =
       `${again}Workers can't start: the ${envCauseText(hold.cause)}.${said} Orchid holds ${hold.tasks.join(", ") || "worker starts"} with their worktrees and notes, and starts no worker until it is fixed. ` +
       `The doctor check lists the sandbox's programs that are missing (bubblewrap and socat on Linux). Once fixed, answer "${CHECK_AGAIN}": Orchid starts one worker to check, then the rest.`;
-    const q = this.ledger.askQuestion({ agent_id: envTag(hold.cause), subject: envTag(hold.cause), text, options: [CHECK_AGAIN], recommend: CHECK_AGAIN, why: "Press it once it is fixed: a check that still fails holds the work again." });
+    const ask = (body: string) => this.ledger.askQuestion({ agent_id: envTag(hold.cause), subject: envTag(hold.cause), text: body, options: [CHECK_AGAIN], recommend: CHECK_AGAIN, why: "Press it once it is fixed: a check that still fails holds the work again." });
+    let q: ReturnType<typeof ask>;
+    try {
+      q = ask(text);
+    } catch {
+      // Words from a tool (Claude Code's error) the question rules refuse: ask without them, never not at all.
+      q = ask(`${again}Workers can't start: the ${envCauseText(hold.cause)}. Orchid holds ${hold.tasks.join(", ") || "worker starts"} and starts no worker until it is fixed. Once fixed, answer "${CHECK_AGAIN}".`);
+    }
     setHoldQuestion(this.ledger, hold.cause, q.id);
     if (this.options.terminal) {
       const now = { ...hold, question: q.id };
       this.emit("alert", `${again}Workers can't start: the ${envCauseText(hold.cause)} (since ${sinceText(hold.since)}). Holding ${hold.tasks.join(", ") || "worker starts"}. To fix: ${envRecovery(now, this.options.config.hookCommand)} (\`${this.options.config.hookCommand} question answer ${q.id} "${CHECK_AGAIN}"\`).`);
     }
+  }
+
+  /** A re-check's probe ended without a verdict (#500): its task is held again and the owner asked again, once. */
+  private envUnresolved(agent: string | undefined, why: string): void {
+    for (const hold of probeUnresolved(this.ledger, agent, why)) this.envNotice(hold);
+    this.options.project.snapshot();
+  }
+
+  /**
+   * Keep every hold whole on each tick (#500): a probe that is no longer running (lost in a restart,
+   * its start abandoned) has no verdict, and a hold that is not being checked always has its question open.
+   */
+  private envTick(): void {
+    const running = new Set(this.workers.list().map((w) => w.agent));
+    for (const h of envHolds(this.ledger)) {
+      if (h.checking?.agent && !running.has(h.checking.agent)) this.envUnresolved(h.checking.agent, `${h.checking.agent} stopped before any command ran`);
+    }
+    for (const h of envHolds(this.ledger)) this.envNotice(h);
   }
 
   /**
@@ -1691,6 +1726,14 @@ export class Supervisor {
       this.resumeWork({ pausedTasks: back, pausedAgents: [] }, "", () => undefined);
       if (hold.question !== undefined && this.ledger.getQuestion(hold.question)?.status === "open") this.ledger.cancelQuestion(hold.question);
       this.emit("alert", `Resolved: ${envResolvedText(cause)} (${agent}'s first command ran). ${hold.tasks.join(", ")} ${hold.tasks.length === 1 ? "is" : "are"} back in line.`);
+      this.options.project.snapshot();
+      // Heal steps that waited for the hold run now, as they would have (healOne).
+      const messages: string[] = [];
+      for (const d of takeDeferredHeal(this.ledger)) {
+        const a = this.ledger.getAgent(d.agent);
+        if (a) this.healOne(a, d.status, messages);
+      }
+      for (const m of messages) this.sendFromHuman(m);
       if (back.length) this.sendFromHuman(`Orchid: ${envResolvedText(cause)}. ${back.join(", ")} ${back.length === 1 ? "is" : "are"} ready again and come${back.length === 1 ? "s" : ""} first, in the same worktree; check it for uncommitted work and its NOTES.md before you dispatch.`);
     }
   }
@@ -1772,7 +1815,8 @@ export class Supervisor {
     const first = work.pausedTasks.length
       ? `Orchid resumed you after the owner's pause. These tasks were interrupted and come first: ${work.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
       : undefined;
-    this.launch("startup", first);
+    // A cause in the machine still holds work after the pause (#500): check it again, with one worker.
+    this.launch("startup", [first, this.startEnvCheck("start")].filter(Boolean).join("\n\n") || undefined);
   }
 
   private lastLimitAttempts?: number;
@@ -1842,7 +1886,7 @@ export class Supervisor {
     const first = limit.pausedTasks.length
       ? `Orchid resumed you after ${after}. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
       : `Orchid resumed you after ${after}. Your state is in the system prompt; continue from the last checkpoint's next steps.`;
-    this.launch("limit", first);
+    this.launch("limit", [first, this.startEnvCheck("start")].filter(Boolean).join("\n\n"));
     // A halt (claude version, no sandbox) or a new budget stop said why instead.
     if (this._state === "halted" || this.limit) return;
     const how = budget ? (why === "manual" ? " (budget raised)" : " (a new month)") : why === "manual" ? " (asked to resume now)" : "";
@@ -1868,6 +1912,28 @@ export class Supervisor {
       if (this.ledger.listEvents({ kind: "question.reminded", limit: 10_000 }).some((e) => e.payload.id === q.id)) continue;
       this.ledger.logEvent("question.reminded", { id: q.id, minutes }, "supervisor");
     }
+  }
+
+  /** One worker that stalled or failed: a fresh agent for its task (up to the budget) or the owner asked. Returns whether to interrupt the turn. */
+  private healOne(agent: Agent, status: string, messages: string[]): boolean {
+    const { ledger } = this;
+    const config = this.options.config;
+    const outcome = healAfterFailure(ledger, config, agent, status);
+    if (outcome.action === "respawn") {
+      if (agent.stream_id) noteStream(this.options.project.paths.dir, agent.stream_id, `${agent.id} ${status} on ${outcome.taskId}; handed to a fresh agent (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`, new Date(this.now()).toISOString());
+      messages.push(
+        `Orchid: worker ${agent.id} ${status} on ${outcome.taskId}${agent.stream_id ? ` in stream ${agent.stream_id}` : ""}. ` +
+          `Start a fresh agent for it in the same worktree (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}): ask \`${config.hookCommand} next\`. ` +
+          "Point it at the stream's NOTES.md and HANDOFF.md and the task's plan, and have it check the worktree for uncommitted work first.",
+      );
+      this.emit("alert", `Worker ${agent.id} ${status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
+      return status === "stalled";
+    }
+    if (outcome.action === "escalate") {
+      // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
+      messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
+    }
+    return false;
   }
 
   /**
@@ -1909,35 +1975,26 @@ export class Supervisor {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }
-        // A cause in the machine holds every start (#500): a fresh agent would be refused, so none is offered.
+        // A cause in the machine holds every start (#500). A probe that stalled or failed has no verdict;
+        // any other agent's heal step waits for the hold to clear, and runs then (envProbeRan).
         if (envHolds(ledger).length) {
-          trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while a cause in the machine holds worker starts`);
+          if (envHolds(ledger).some((h) => h.checking?.agent === agent.id)) this.envUnresolved(agent.id, `${agent.id} ${to.status} before any command ran`);
+          else deferHeal(ledger, agent.id, to.status);
+          trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; its heal step waits while a cause in the machine holds worker starts`);
           continue;
         }
-        const outcome = healAfterFailure(ledger, config, agent, to.status);
-        if (outcome.action === "respawn") {
-          interrupt ||= to.status === "stalled";
-          if (agent.stream_id) noteStream(this.options.project.paths.dir, agent.stream_id, `${agent.id} ${to.status} on ${outcome.taskId}; handed to a fresh agent (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`, new Date(now).toISOString());
-          messages.push(
-            `Orchid: worker ${agent.id} ${to.status} on ${outcome.taskId}${agent.stream_id ? ` in stream ${agent.stream_id}` : ""}. ` +
-              `Start a fresh agent for it in the same worktree (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}): ask \`${config.hookCommand} next\`. ` +
-              "Point it at the stream's NOTES.md and HANDOFF.md and the task's plan, and have it check the worktree for uncommitted work first.",
-          );
-          this.emit("alert", `Worker ${agent.id} ${to.status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
-        } else if (outcome.action === "escalate") {
-          // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
-          messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
-        }
+        interrupt = this.healOne(agent, to.status, messages) || interrupt;
       } else if (e.kind === "question.answered") {
         // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
         const q = ledger.getQuestion(Number(e.payload.id));
         // The owner's answer to a cause's question is Orchid's to act on (#500), not the orchestrator's.
         if (q && ENV_CAUSES.some((c) => q.agent_id === envTag(c)) && q.status === "answered" && !q.acted_at) {
           const used = consumeAnswer(ledger, q);
-          if (used?.status === "answered" && used.answer === CHECK_AGAIN) {
+          if (used?.status === "answered" && isCheckAgain(used.answer)) {
             const first = this.startEnvCheck("owner");
             if (first) messages.push(first);
           }
+          // Any other answer leaves the work held: envTick asks again, so the hold always has an open question.
           continue;
         }
         if (q?.status === "answered" && q.agent_id !== "supervisor" && !q.acted_at) {

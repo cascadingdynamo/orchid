@@ -36,18 +36,33 @@ the ledger setting `env.holds`.
   "Fixed, check again". No command can be run in Claude Code's sandbox before a session starts
   (#510), so the probe is the next worker start, let through alone: the first held task is made
   ready for it, and every other start is refused until the probe's first Bash command has run.
-  When it runs, the hold clears, the other held tasks come back ready and first (the orchestrator
-  is told, as after a usage limit), in the same worktree and branch with their notes, nothing
-  charged, and one "Resolved" line is posted. When the probe meets the same cause, the hold stays,
-  with one reply to the owner's check (the question again, "Checked again: it still fails").
+  When it runs (a command that succeeded, or failed with its own exit code; a refusal or other tool
+  error is no verdict), the hold clears, the other held tasks come back ready and first (the
+  orchestrator is told, as after a usage limit), in the same worktree and branch with their notes,
+  nothing charged, heal steps put off during the hold run, and one "Resolved" line is posted.
+  The pool claims the probe's slot only after every refusal, so a refused start never holds it.
+  When the probe meets the same cause (its sandbox fails, or the pool finds no sandbox at all),
+  the hold stays, with one reply to the owner's check ("Checked again: it still fails").
+- Every other way a probe ends is one path, `probeUnresolved`: it ended or failed before a
+  command ran, stalled, did not start, or was lost in a restart (the next start's re-check, and
+  each tick for a probe no longer running). Its task goes back under the hold, paused and owned by
+  no one, the slot is free, the end is not counted (`worker.probe_unresolved`), and the question
+  is asked again, once ("The check did not finish …").
+- The hold always has an open question while it is not being checked: an answer other than
+  "Fixed, check again" (matched in any case), a dismissal or an expiry asks again on the next tick,
+  and a held task's status never names an answered question.
 
 **Fallback for causes Orchid does not recognise.** An `orchid:implementer` whose session ends "ok"
 without having reported (`orchid agent update --status done`, or its task moved on) counts as a
-failed attempt, and a task goes to `verifying` only when its worker reported done. The implementer
-brief always ends with that report; other worker types are not asked to make it and are unchanged.
+failed attempt, and an implementer's task goes to `verifying` only when it reported done (a worker
+session or a SubagentStop). Reporting blocked, or waiting on its own open question, counts as a
+report. The implementer brief always ends with the report; other worker types are not asked to
+make it and keep the old rules, `owner_agent` included.
 
-**Also.** A new start owns its task (`owner_agent` moves to it), and #498's detector reads only the
-first block of a tool result, which must be text.
+**Known.** Holds are per project: two supervised projects on one broken machine ask one question each.
+
+**Also.** A new implementer start owns its task (`owner_agent` moves to it), and #498's detector
+reads only a Bash call's result, from its first block, which must be text.
 
 **Not done.** No new retry system: the retry budget, heal and 🔁 are the existing ones, each told
 about the hold. Only the sandbox cause exists; a new cause adds a name to `ENV_CAUSES` and its words.

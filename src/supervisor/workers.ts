@@ -13,7 +13,8 @@ import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from ".
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
-import { envStartProblem, openEnvHold } from "../streams/env-hold.js";
+import { IMPLEMENTER_TYPE } from "./spawn.js";
+import { claimProbe, envHolds, envStartProblem, openEnvHold, probeFailed, probeUnresolved } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { removeWorkerTmp, workerTmpDir } from "../authority/worker-tmp.js";
 import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
@@ -290,7 +291,12 @@ export class WorkerPool {
     }
     // A start refused from here on leaves no temp folder behind.
     const discard = (err: Error) => (removeWorkerTmp(tmp), err);
-    if (plan.mode === "refused") throw discard(refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place));
+    if (plan.mode === "refused") {
+      const reason = plan.reason ?? "the operating system sandbox is required and not available here.";
+      // A re-check's probe that finds no sandbox has met the cause again (#500): the same hold, its task held again.
+      if (envHolds(ledger).some((h) => h.checking)) probeFailed(ledger, "sandbox", reason, agent.id);
+      throw discard(refuse(reason, place));
+    }
 
     // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
     const claimed = kind === "bound-reviewer";
@@ -305,6 +311,10 @@ export class WorkerPool {
       started: new Promise<void>((resolve) => (started = resolve)),
       tmp,
     };
+    // A re-check's one probe (#500) is claimed here, after every refusal and with no wait before the
+    // reservation, so a refused start never holds the slot and two starts never both take it.
+    const probe = claimProbe(ledger, agent.id, config.hookCommand);
+    if (probe) throw discard(refuse(probe, place));
     // Reserved before the first wait: a second start for this agent, another editor for its stream
     // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
     this.running.set(agent.id, r);
@@ -356,6 +366,8 @@ export class WorkerPool {
       }
       // A stop is Orchid's own doing, said by the stop; anything else is this start failing.
       if (!(err instanceof WorkerStartStopped) && ledger.isOpen) ledger.logEvent("worker.start_failed", { agent: agent.id, type: type.type, reason: (err as Error).message }, "supervisor");
+      // A probe that never started has no verdict: its task goes back under the hold (#500).
+      if (ledger.isOpen) probeUnresolved(ledger, agent.id, `${agent.id} did not start`);
       throw err;
     }
     started();
@@ -508,10 +520,13 @@ export class WorkerPool {
     // and a session whose commands could not run never gets there. Only a cause Orchid recognised (cause)
     // is spared the count; this is the fallback for the ones it does not.
     const task0 = row.task_id ? project.ledger.getTask(row.task_id) : undefined;
-    if (!failed && r.info.type === "orchid:implementer" && !TERMINAL_AGENT_STATUSES.includes(row.status) && task0?.status === "running") {
+    const implementer = r.info.type === IMPLEMENTER_TYPE;
+    // Reporting blocked, or waiting on its own open question, is a report too.
+    const waiting = row.status === "blocked" || project.ledger.listQuestions("open").some((q) => q.agent_id === row.id);
+    if (!failed && implementer && !TERMINAL_AGENT_STATUSES.includes(row.status) && !waiting && task0?.status === "running") {
       failed = `it ended without reporting: no \`${this.o.config.hookCommand} agent update ${row.id} --status done\`, so its work is not taken as finished`;
     }
-    const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed }, "supervisor");
+    const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed, implementer }, "supervisor");
     // Its task waits for the machine to be fixed, paused rather than handed to a fresh agent (#498, #500).
     // The hold is opened first, in the same transaction, so whoever sees the task paused sees why (#500).
     const task = cause && ended.task_id ? project.ledger.getTask(ended.task_id) : undefined;
@@ -523,6 +538,8 @@ export class WorkerPool {
           project.ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
         }
       });
+      // STATE.md shows the held task with its cause, not the snapshot agentEnded took before the hold.
+      project.snapshot();
     }
     project.ledger.logEvent("worker.ended", { agent: row.id, session: r.info.session, ok: !failed, ...(failed ? { error: failed } : {}) }, "supervisor");
     this.o.ended?.({ agent: ended, type: r.info.type, ok: !failed, ...(r.lastText ? { text: r.lastText } : {}), ...(failed ? { error: failed } : {}), ...(cause ? { cause } : {}) });
@@ -557,7 +574,7 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string): strin
  * its stream's handoff says where it left off, and a task it was running moves to verifying (done
  * needs a passing run). A failed session marks it failed instead, and the task stays where it is.
  */
-export function agentEnded(project: Project, agent: Agent, outcome: { summary?: string; failed?: string }, actor: string): Agent {
+export function agentEnded(project: Project, agent: Agent, outcome: { summary?: string; failed?: string; implementer?: boolean }, actor: string): Agent {
   const { ledger } = project;
   const summary = outcome.summary?.trim().slice(0, 500);
   const terminal = TERMINAL_AGENT_STATUSES.includes(agent.status);
@@ -574,7 +591,8 @@ export function agentEnded(project: Project, agent: Agent, outcome: { summary?: 
   writeHandoff(project.paths.dir, ended, summary, new Date().toISOString());
   const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
   // Only work the agent reported done goes to be checked: a session that merely ended has nothing to check (#500).
-  if (!outcome.failed && agent.status === "done" && task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
+  // For an implementer, whose brief ends with that report; other types keep the old rule (#500 review).
+  if (!outcome.failed && (!outcome.implementer || agent.status === "done") && task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
   project.snapshot();
   return ended;
 }

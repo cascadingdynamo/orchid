@@ -8,6 +8,9 @@ import type { Project } from "../ledger/project.js";
 import { activeEditor } from "../streams/next.js";
 import { envStartProblem } from "../streams/env-hold.js";
 
+/** The worker type whose brief ends by reporting done (plugin/agents/implementer.md). */
+export const IMPLEMENTER_TYPE = "orchid:implementer";
+
 /**
  * Whether a registered agent may start now, for `orchid agent start` (its own session, #106) and
  * the Agent tool's spawn guard (a subagent, without a supervisor): one gate for both. The reason it
@@ -20,7 +23,7 @@ import { envStartProblem } from "../streams/env-hold.js";
  * there (#37); `--kind` is self-declared, so on any other task a reviewer passes the gate as an
  * implementer.
  */
-export function spawnProblem(ctx: { project: Project; config: OrchidConfig }, agentId: string, actor: string, tool = "agent start"): string | undefined {
+export function spawnProblem(ctx: { project: Project; config: OrchidConfig }, agentId: string, actor: string, tool = "agent start", workerType?: string): string | undefined {
   const { ledger } = ctx.project;
   const config = ctx.config;
   const agent = ledger.getAgent(agentId);
@@ -68,8 +71,10 @@ export function spawnProblem(ctx: { project: Project; config: OrchidConfig }, ag
     const gate = checkMove({ ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config }, task, "running");
     const outcome = enforce(ledger, effectiveMode(ledger, config, gate.gate, task), task, "running", gate, { actor });
     if (!outcome.applied) return `not starting ${agent.id}. ${gate.reason}`;
-    // The agent starting now owns it: an earlier one that ended keeps no claim on it (#500).
-    ledger.updateTask(task.id, { status: "running", owner_agent: agent.id });
+    // An implementer starting now owns it: an earlier one that ended keeps no claim on it (#500). Other
+    // types (a diagnoser registered with --task, say) leave the owner as it was.
+    const takesOver = agent.kind === "implementer" && workerType === IMPLEMENTER_TYPE;
+    ledger.updateTask(task.id, { status: "running", owner_agent: takesOver ? agent.id : (task.owner_agent ?? agent.id) });
   }
   return undefined;
 }

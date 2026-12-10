@@ -52,9 +52,10 @@ export type HealOutcome =
 
 /**
  * The events that say an agent's session ended for a cause in the machine, not in its work: its
- * sandbox could not start (#498). Recorded with the agent, its session and its task.
+ * sandbox could not start (#498), or it was a re-check's probe that ended without a verdict on the
+ * machine (#500). Recorded with the agent, its session and its task.
  */
-export const ENVIRONMENT_END_EVENTS = ["worker.sandbox_failed"] as const;
+export const ENVIRONMENT_END_EVENTS = ["worker.sandbox_failed", "worker.probe_unresolved"] as const;
 
 /**
  * Whether `agent`'s last session ended for a cause in the machine (ENVIRONMENT_END_EVENTS). Such an end

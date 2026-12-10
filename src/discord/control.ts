@@ -1293,7 +1293,7 @@ export class ControlBot {
       // Held by a cause in the machine (#500): a retry would start into it. It comes back through the cause's re-check.
       const hold = taskHold(this.ledger, task.id);
       if (hold) {
-        if (shortcut.text) await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot retried: ${statusLabel(this.ledger, task)}.`).catch(() => {});
+        if (shortcut.text) await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot retried: ${statusLabel(this.ledger, task, this.hookCommand())}.`).catch(() => {});
         return;
       }
       this.ledger.updateTask(task.id, { status: "ready" });
@@ -1352,6 +1352,15 @@ export class ControlBot {
       if (code === DISCORD_ERRORS.unknownChannel) this.ledger.setSetting(stopKey, "gone");
       else if (code === DISCORD_ERRORS.archivedThread || status === 403) this.ledger.setSetting(stopKey, new Date().toISOString());
       console.error("tagging a forum post failed:", (err as Error).message);
+    }
+  }
+
+  /** The command name the owner runs Orchid by, for what a status tells them to run (#500). */
+  private hookCommand(): string {
+    try {
+      return loadConfig(this.options.project.paths.root).hookCommand;
+    } catch {
+      return "orchid";
     }
   }
 
@@ -1933,7 +1942,7 @@ export class ControlBot {
           console.error("archiving task post failed:", (err as Error).message);
         }
       }
-      if (to.status && !(to.status === "blocked" && this.escalated(id))) await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask)}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
+      if (to.status && !(to.status === "blocked" && this.escalated(id))) await this.streamLine(streamTask.stream_id, `${id}: ${statusLabel(this.ledger, streamTask, this.hookCommand())}${streamTask.owner_agent ? ` (${streamTask.owner_agent})` : ""}`);
       return;
     }
     // Inbox items live as cards in #inbox; they get a forum post once promoted.
@@ -1953,7 +1962,7 @@ export class ControlBot {
     try {
       await this.client.setPostArchived(threadId, false);
       await this.retag(threadId, `forum:tag:${task.id}`, taskTags(this.ledger, task));
-      if (!(to.status === "blocked" && this.escalated(task.id))) await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task)}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
+      if (!(to.status === "blocked" && this.escalated(task.id))) await this.client.postInThread(threadId, `Status: ${statusLabel(this.ledger, task, this.hookCommand())}${task.owner_agent ? ` (owner ${task.owner_agent})` : ""}`);
       if (to.status === "done" || to.status === "dropped") await this.client.setPostArchived(threadId, true);
     } catch (err) {
       if (discordError(err).code === DISCORD_ERRORS.unknownChannel) this.ledger.setSetting(`forum:tagstop:${threadId}`, "gone");

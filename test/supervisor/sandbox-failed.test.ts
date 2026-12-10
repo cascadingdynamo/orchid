@@ -44,6 +44,9 @@ describe("recognising a sandbox that did not start (#498)", () => {
     // Anchored at the first block, which must be text: a leading image does not let a later block count as the start.
     expect(sandboxFailureOf(toolResult([{ type: "image", source: {} }, { type: "text", text: OWNER_TEXT }]))).toBeUndefined();
     expect(sandboxFailureOf(toolResult([{ type: "text", text: "Exit code 1" }, { type: "text", text: OWNER_TEXT }]))).toBeUndefined();
+    // Only a Bash call's result, once the session knows its Bash calls (toolu_1 here).
+    expect(sandboxFailureOf(toolResult(OWNER_TEXT), new Set(["toolu_1"]))).toBe("Failed to create bridge sockets after 5 attempts.");
+    expect(sandboxFailureOf(toolResult(OWNER_TEXT), new Set(["toolu_other"]))).toBeUndefined();
     expect(sandboxFailureOf({ type: "user", message: { role: "user", content: "plain text" } } as unknown as SDKMessage)).toBeUndefined();
   });
 

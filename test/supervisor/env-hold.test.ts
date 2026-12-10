@@ -13,6 +13,7 @@ import { statusLabel } from "../../src/streams/work-state.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
 import { spawnProblem } from "../../src/supervisor/spawn.js";
 import type { Project } from "../../src/ledger/project.js";
+import type { OrchidConfig } from "../../src/config.js";
 import { tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
@@ -41,7 +42,7 @@ const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 type WorkerScript = (s: FakeSession, agent: string) => void | Promise<void>;
 
 /** A supervised project with Discord, a stream per task, and a worker script the test sets. */
-async function setup(tasks: string[] = ["T1"]) {
+async function setup(tasks: string[] = ["T1"], config: OrchidConfig = DEFAULT_CONFIG) {
   const repo = tempRepo();
   const project = testProject(repo);
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
@@ -51,7 +52,7 @@ async function setup(tasks: string[] = ["T1"]) {
     if (m.includes("orchid checkpoint")) project.ledger.addCheckpoint({ note: "cp" });
   });
   const alerts: string[] = [];
-  const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10 });
+  const supervisor = testSupervisor({ project, config, runner, checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10 });
   supervisor.on({ alert: (t) => alerts.push(t) });
   const bot = new ControlBot(client, { ownerId: OWNER_ID, project, supervisor, notifier: new MemoryNotifier(), pollMs: 0 });
   await bot.start();
@@ -69,13 +70,20 @@ async function setup(tasks: string[] = ["T1"]) {
   await bot.sync();
   let n = 0;
   /** Register a worker for a task, in its stream's worktree, and start it the way `orchid agent start` does. */
-  const start = async (task: string): Promise<{ id: string; refused?: string }> => {
+  const start = async (task: string, type = "orchid:implementer"): Promise<{ id: string; refused?: string }> => {
     const id = `w${++n}`;
     const t = project.ledger.getTask(task)!;
     project.ledger.registerAgent({ id, role: "worker", task_id: task, stream_id: t.stream_id ?? undefined, worktree_path: places[task], status: "queued" });
-    const refused = spawnProblem({ project, config: DEFAULT_CONFIG }, id, "agent");
+    const before = t.status;
+    const refused = spawnProblem({ project, config }, id, "agent", "agent start", type);
     if (refused) return { id, refused };
-    await supervisor.startWorker({ agent: id, type: "orchid:implementer", prompt: `Do ${task}.` });
+    try {
+      await supervisor.startWorker({ agent: id, type, prompt: `Do ${task}.` });
+    } catch (err) {
+      // As `orchid agent start` does: nothing started, so the task goes back to where it was.
+      if (project.ledger.getTask(task)!.status === "running" && before !== "running") project.ledger.updateTask(task, { status: before });
+      return { id, refused: (err as Error).message };
+    }
     return { id };
   };
   return {
@@ -89,6 +97,12 @@ async function setup(tasks: string[] = ["T1"]) {
     alerts,
     places,
     start,
+    /** The owner's answer, then one supervisor tick's worth of time. */
+    answer: async (text: string) => {
+      const q = envQuestions(project).find((x) => x.status === "open")!;
+      project.ledger.answerQuestion(q.id, text, OWNER);
+      await settle(60);
+    },
     setWorker: (w: WorkerScript) => (worker = w),
   };
 }
@@ -122,7 +136,8 @@ describe("a worker whose sandbox can't start holds its task under the cause (#50
     expect(envQuestions(t.project)).toHaveLength(1);
     const q = envQuestions(t.project)[0]!;
     expect(q.options).toEqual([CHECK_AGAIN]);
-    const aboutIt = (c: string) => /\bw1\b|sandbox|T1/.test(c);
+    // Word bounds: the run's random temp folder names (in an orphan worktree alert) can hold "T1".
+    const aboutIt = (c: string) => /\b(?:w1|T1)\b|sandbox/.test(c);
     expect(t.client.inChannel("alerts").map((m) => m.content).filter(aboutIt)).toEqual([]);
     const orch = t.client.inChannel("orchestrator");
     expect(orch.filter((m) => m.reactions?.includes("🔁"))).toEqual([]);
@@ -167,7 +182,7 @@ describe("a worker whose sandbox can't start holds its task under the cause (#50
     await t.bot.sync();
     expect(envHolds(t.ledger)).toHaveLength(1);
     expect(envQuestions(t.project)).toHaveLength(1);
-    expect(t.client.inChannel("alerts").map((m) => m.content).filter((c) => /\bw[12]\b|sandbox|T[12]/.test(c))).toEqual([]);
+    expect(t.client.inChannel("alerts").map((m) => m.content).filter((c) => /\b(?:w[12]|T[12])\b|sandbox/.test(c))).toEqual([]);
     expect(failedAttempts(t.ledger, "T1")).toEqual([]);
     expect(failedAttempts(t.ledger, "T2")).toEqual([]);
   });
@@ -330,7 +345,161 @@ describe("a new start owns its task (#500)", () => {
     project.ledger.registerAgent({ id: "w1", role: "worker", task_id: "T1", worktree_path: place, status: "done" });
     project.ledger.updateTask("T1", { owner_agent: "w1" });
     project.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", worktree_path: place, status: "queued" });
-    expect(spawnProblem({ project, config: DEFAULT_CONFIG }, "w2", "agent")).toBeUndefined();
+    expect(spawnProblem({ project, config: DEFAULT_CONFIG }, "w2", "agent", "agent start", "orchid:implementer")).toBeUndefined();
     expect(project.ledger.getTask("T1")).toMatchObject({ status: "running", owner_agent: "w2" });
+  });
+
+  it("leaves the owner as it was for other types, such as a diagnoser registered with --task", () => {
+    const repo = tempRepo();
+    const project = testProject(repo);
+    const place = path.join(worktreesRoot(repo), "a");
+    mkdirSync(place, { recursive: true });
+    project.ledger.addTask({ id: "T1", title: "one", status: "ready" });
+    project.ledger.registerAgent({ id: "w1", role: "worker", task_id: "T1", worktree_path: place, status: "done" });
+    project.ledger.updateTask("T1", { owner_agent: "w1" });
+    project.ledger.registerAgent({ id: "d1", role: "worker", task_id: "T1", worktree_path: place, status: "queued" });
+    expect(spawnProblem({ project, config: DEFAULT_CONFIG }, "d1", "agent", "agent start", "orchid:diagnoser")).toBeUndefined();
+    expect(project.ledger.getTask("T1")).toMatchObject({ status: "running", owner_agent: "w1" });
+  });
+});
+
+/** A held T1 with its question open: a broken sandbox ended the first worker. */
+async function heldSetup(config?: OrchidConfig) {
+  const t = await setup(["T1"], config);
+  t.setWorker(brokenSandbox);
+  await t.start("T1");
+  await waitFor(() => envHolds(t.ledger).length === 1 && envQuestions(t.project).some((q) => q.status === "open"), "the hold and its question");
+  return t;
+}
+
+/** The task is held again, under an open question the label names, and no probe holds the slot. */
+async function expectHeldAgain(t: Awaited<ReturnType<typeof setup>>) {
+  await waitFor(() => t.ledger.getTask("T1")!.status === "paused" && envQuestions(t.project).some((q) => q.status === "open"), "held again with an open question");
+  const h = envHolds(t.ledger)[0]!;
+  expect(h.checking).toBeUndefined();
+  expect(h.tasks).toContain("T1");
+  expect(t.ledger.getTask("T1")!.owner_agent ?? null).toBeNull();
+  const open = envQuestions(t.project).filter((q) => q.status === "open");
+  expect(open).toHaveLength(1);
+  expect(statusLabel(t.ledger, t.ledger.getTask("T1")!)).toContain(`question #${open[0]!.id} "Fixed, check again"`);
+  expect(failedAttempts(t.ledger, "T1")).toEqual([]);
+}
+
+/** A later "Fixed, check again" with a working sandbox resumes the same task. */
+async function expectResumes(t: Awaited<ReturnType<typeof setup>>) {
+  t.setWorker((s) => {
+    s.bashResult("git status", "On branch feat/s-t1", undefined, false);
+  });
+  await t.answer(CHECK_AGAIN);
+  await waitFor(() => t.ledger.getTask("T1")!.status === "ready", "the probe's task ready");
+  const probe = await t.start("T1");
+  expect(probe.refused).toBeUndefined();
+  await waitFor(() => envHolds(t.ledger).length === 0, "the hold cleared");
+}
+
+describe("a re-check that ends without a verdict holds the task again (#500 review)", () => {
+  it("(A) a probe refused because the sandbox is still not available is the same cause: one 'Checked again' reply", async () => {
+    const t = await heldSetup({ ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: true } });
+    t.runner.support = { supported: false, missing: ["bubblewrap"], reason: "bubblewrap is not installed" };
+    await t.answer(CHECK_AGAIN);
+    await waitFor(() => t.ledger.getTask("T1")!.status === "ready", "the probe's task ready");
+    const probe = await t.start("T1");
+    expect(probe.refused).toMatch(/bubblewrap is not installed/);
+    await expectHeldAgain(t);
+    expect(envQuestions(t.project).filter((q) => q.status === "open")[0]!.text).toMatch(/^Checked again: it still fails\./);
+    t.runner.support = { supported: true, missing: [] };
+    await expectResumes(t);
+  });
+
+  it("(A) a probe refused for another reason claims nothing: the next start is the probe", async () => {
+    const t = await heldSetup();
+    await t.answer(CHECK_AGAIN);
+    await waitFor(() => t.ledger.getTask("T1")!.status === "ready", "the probe's task ready");
+    const bad = await t.start("T1", "orchid:no-such-type");
+    expect(bad.refused).toMatch(/No worker type/);
+    expect(envHolds(t.ledger)[0]!.checking?.agent).toBeUndefined();
+    t.setWorker((s) => {
+      s.bashResult("git status", "On branch feat/s-t1", undefined, false);
+    });
+    expect((await t.start("T1")).refused).toBeUndefined();
+    await waitFor(() => envHolds(t.ledger).length === 0, "the hold cleared");
+  });
+
+  for (const [name, script] of [
+    ["ends its turn without running a command", (s: FakeSession) => s.emit({ type: "text", text: "Done thinking." })],
+    ["fails its turn", (s: FakeSession) => s.endTurn(false, "the model errored")],
+    ["is denied its command, no verdict either way", (s: FakeSession) => {
+      s.bashResult("rm -rf /", "Permission to use Bash has been denied.");
+      s.endTurn(false, "denied");
+    }],
+  ] as const) {
+    it(`(C) a probe that ${name}: held again, the question open, then a later check resumes it`, async () => {
+      const t = await heldSetup();
+      t.setWorker(script);
+      await t.answer(CHECK_AGAIN);
+      await waitFor(() => t.ledger.getTask("T1")!.status === "ready", "the probe's task ready");
+      expect((await t.start("T1")).refused).toBeUndefined();
+      await expectHeldAgain(t);
+      expect(envQuestions(t.project).filter((q) => q.status === "open")[0]!.text).toMatch(/^The check did not finish/);
+      await expectResumes(t);
+    });
+  }
+
+  it("(C) a probe that stalls: held again, the question open", async () => {
+    const t = await heldSetup();
+    t.setWorker(() => new Promise<void>(() => {}));
+    await t.answer(CHECK_AGAIN);
+    await waitFor(() => t.ledger.getTask("T1")!.status === "ready", "the probe's task ready");
+    const probe = await t.start("T1");
+    t.ledger.updateAgent(probe.id, { status: "stalled", last_summary: "No tool call." }, "supervisor");
+    await expectHeldAgain(t);
+  });
+
+  it("(D) a restart mid-probe: the lost probe's task is held again and a fresh check starts", async () => {
+    const t = await heldSetup();
+    t.setWorker(() => new Promise<void>(() => {}));
+    await t.answer(CHECK_AGAIN);
+    await waitFor(() => t.ledger.getTask("T1")!.status === "ready", "the probe's task ready");
+    const lost = await t.start("T1");
+    expect(envHolds(t.ledger)[0]!.checking?.agent).toBe(lost.id);
+    await t.bot.stop();
+    await t.supervisor.stop();
+    // A new daemon on the same project.
+    const runner = new FakeSessionRunner((_m, s) => {
+      if (s.options.env.ORCHID_ROLE === "worker") s.bashResult("git status", "On branch feat/s-t1", undefined, false);
+    });
+    const again = testSupervisor({ project: t.project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10 });
+    await again.start();
+    const h = envHolds(t.ledger)[0]!;
+    expect(h.checking).toMatchObject({ by: "start", task: "T1" });
+    expect(h.checking!.agent).toBeUndefined();
+    expect(t.ledger.getTask("T1")).toMatchObject({ status: "ready" });
+    expect(t.ledger.getTask("T1")!.owner_agent ?? null).toBeNull();
+    t.ledger.registerAgent({ id: "w9", role: "worker", task_id: "T1", stream_id: "s-t1", worktree_path: t.places.T1, status: "queued" });
+    expect(spawnProblem({ project: t.project, config: DEFAULT_CONFIG }, "w9", "agent", "agent start", "orchid:implementer")).toBeUndefined();
+    await again.startWorker({ agent: "w9", type: "orchid:implementer", prompt: "Do T1." });
+    await waitFor(() => envHolds(t.ledger).length === 0, "the hold cleared");
+  });
+});
+
+describe("the owner's answer to the cause's question (#500 review)", () => {
+  it("takes 'fixed, check again' in any case", async () => {
+    const t = await heldSetup();
+    await t.answer("fixed, check again");
+    await waitFor(() => envHolds(t.ledger)[0]?.checking !== undefined, "the check");
+    expect(t.ledger.getTask("T1")!.status).toBe("ready");
+  });
+
+  it("asks again after another answer or a dismissal, so the label never names an answered question; a later check resumes it", async () => {
+    const t = await heldSetup();
+    const first = envQuestions(t.project)[0]!;
+    await t.answer("not sure");
+    await waitFor(() => envQuestions(t.project).filter((q) => q.status === "open").length === 1 && envQuestions(t.project).length === 2, "asked again");
+    expect(envHolds(t.ledger)[0]!.checking).toBeUndefined();
+    t.ledger.cancelQuestion(envQuestions(t.project).find((q) => q.status === "open")!.id);
+    await waitFor(() => envQuestions(t.project).length === 3 && envQuestions(t.project).some((q) => q.status === "open"), "asked again after the dismissal");
+    expect(statusLabel(t.ledger, t.ledger.getTask("T1")!)).not.toContain(`question #${first.id} `);
+    await expectHeldAgain(t);
+    await expectResumes(t);
   });
 });

@@ -629,7 +629,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const config = loadConfig(p.paths.root);
       const row = p.ledger.getAgent(id);
       const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
-      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent");
+      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
       if (problem) {
         refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
         deps.err(`Refused: ${problem}`);

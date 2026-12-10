@@ -152,14 +152,45 @@ describe("the worker pool (#106)", () => {
     expect(t.ended[0]).toMatchObject({ ok: false });
   });
 
+  it("takes a report of blocked, or a wait on its own question, as a report: not a failed attempt (#500 review)", async () => {
+    const t = setup();
+    t.runner.script = (_m, s) => {
+      t.ledger.updateAgent("wa", { status: "blocked", last_summary: "needs the API key" }, "wa");
+      s.emit({ type: "text", text: "Blocked." });
+    };
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(failedAttempts(t.ledger, "T1")).toEqual([]);
+    t.ledger.updateTask("T1", { status: "running" });
+    t.ledger.registerAgent({ id: "wq", role: "worker", task_id: "T1", worktree_path: t.place("q"), status: "queued" });
+    t.runner.script = (_m, s) => {
+      t.ledger.askQuestion({ text: "Which date format?", agent_id: "wq", recommend: "ISO", options: ["ISO", "US"], why: "Test reason." });
+      s.emit({ type: "text", text: "Waiting for the owner." });
+    };
+    await t.pool.start({ agent: "wq", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(t.ledger.getAgent("wq")!.status).not.toBe("failed");
+    expect(failedAttempts(t.ledger, "T1")).toEqual([]);
+  });
+
+  it("keeps the old rule for other types: a reviewer's end sends its task on as before (#500 review)", async () => {
+    const t = setup();
+    t.ledger.updateAgent("wb", { task_id: "T1" });
+    t.runner.script = (_m, s) => s.emit({ type: "text", text: "Looked." });
+    await t.pool.start({ agent: "wb", type: "orchid:reviewer", prompt: "Review." });
+    await settle();
+    expect(t.ledger.getAgent("wb")!.status).toBe("done");
+    expect(t.ledger.getTask("T1")!.status).toBe("verifying");
+  });
+
   it("sends a task to be checked only when its worker reported done (#500)", () => {
     const t = setup();
-    agentEnded(t.project, t.ledger.getAgent("wa")!, { summary: "ended" }, "hook");
+    agentEnded(t.project, t.ledger.getAgent("wa")!, { summary: "ended", implementer: true }, "hook");
     expect(t.ledger.getTask("T1")!.status).toBe("running");
     t.ledger.updateTask("T1", { status: "running" });
     t.ledger.registerAgent({ id: "wc", role: "worker", task_id: "T1", worktree_path: t.place("c"), status: "running" });
     t.ledger.updateAgent("wc", { status: "done" }, "wc");
-    agentEnded(t.project, t.ledger.getAgent("wc")!, { summary: "built" }, "hook");
+    agentEnded(t.project, t.ledger.getAgent("wc")!, { summary: "built", implementer: true }, "hook");
     expect(t.ledger.getTask("T1")!.status).toBe("verifying");
   });
 
