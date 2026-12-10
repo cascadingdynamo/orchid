@@ -214,6 +214,15 @@ describe.skipIf(!posix)("orchid supervise on a failed start (#495)", () => {
     stubHome(home);
     return runCli(["supervise", "--no-keeper", "--no-discord", ...args], { cwd: tempRepo(), env: testEnv(env), home, out: () => {}, err: () => {}, echoRuns: false });
   }
+  /**
+   * A projects file whose one project is not a git repository: a plain error after the record is
+   * written (a missing or malformed projects file is a setup problem since #489, exit EXIT_CONFIG).
+   */
+  function notARepoProjects(): string {
+    const file = path.join(tempDir(), "projects.json");
+    writeFileSync(file, JSON.stringify([{ name: "nowhere", root: path.join(tempDir(), "no-such-folder") }]));
+    return file;
+  }
   /** A record left by an Orchid that is gone: supervise takes it over, so it is gone after a stop only if supervise wrote and then removed its own. */
   function staleRecord(home: string, env: NodeJS.ProcessEnv): string {
     const file = runningUserDirRecord(env, "linux", home);
@@ -226,7 +235,7 @@ describe.skipIf(!posix)("orchid supervise on a failed start (#495)", () => {
   it("a plain error removes its own record, and nothing is written in the home folder", async () => {
     const { home, env } = isolated();
     const file = staleRecord(home, env);
-    expect(await supervise(["--watch-only", "--projects", path.join(tempDir(), "missing.json")], home, env)).toBe(1);
+    expect(await supervise(["--watch-only", "--projects", notARepoProjects()], home, env)).toBe(1);
     expect(existsSync(file)).toBe(false);
     expect(readdirSync(home)).toEqual([]);
   });
@@ -248,7 +257,7 @@ describe.skipIf(!posix)("orchid supervise on a failed start (#495)", () => {
     const dir = orchidUserDir(env, "linux", home);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeRecord(file, { dir, ...other });
-    expect(await supervise(["--watch-only", "--projects", path.join(tempDir(), "missing.json")], home, env)).toBe(1);
+    expect(await supervise(["--watch-only", "--projects", notARepoProjects()], home, env)).toBe(1);
     expect(recordAt(file)).toEqual({ dir, ...other });
   });
 });

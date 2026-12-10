@@ -5,6 +5,7 @@ import { detectForge, forgeProblem, kindOfHost, makeForge, projectForge } from "
 import { GlabCiSource, GlabIssueSource, GlabPullRequests, GlabReleasePublisher } from "../../src/forge/gitlab.js";
 import { TeaCiSource, TeaIssueSource, TeaPullRequests, TeaReleasePublisher } from "../../src/forge/gitea.js";
 import { GhPullRequests, OPEN_THREADS } from "../../src/forge/pulls.js";
+import { latestRuns } from "../../src/github/ci.js";
 import { releaseNotes } from "../../src/release/release.js";
 import { git, tempRepo } from "../helpers.js";
 import { writeFileSync } from "node:fs";
@@ -127,11 +128,12 @@ describe("GitLab through glab", () => {
         { id: 4, name: "build", status: "running" },
       ]],
     ]);
-    const runs = await new GlabCiSource("g/app", undefined, run).checkRuns("abc");
+    // The adapter gives every status with its id; the one reader keeps the latest of each (#446).
+    const runs = await latestRuns(new GlabCiSource("g/app", undefined, run), "abc");
     expect(runs).toEqual([
-      { name: "test", status: "completed", conclusion: "success", url: undefined },
-      { name: "lint", status: "completed", conclusion: "neutral", url: undefined },
-      { name: "build", status: "in_progress", conclusion: null, url: undefined },
+      { id: 2, name: "test", status: "completed", conclusion: "success", url: undefined },
+      { id: 3, name: "lint", status: "completed", conclusion: "neutral", url: undefined },
+      { id: 4, name: "build", status: "in_progress", conclusion: null, url: undefined },
     ]);
   });
 

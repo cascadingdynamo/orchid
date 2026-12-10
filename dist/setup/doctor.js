@@ -1,4 +1,6 @@
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { firstRun, firstRunProblem } from "../git/first-run.js";
+import { FIRST_COMMIT, IDENTITY_FIX, shortBranch } from "../git/unborn.js";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig } from "../config.js";
@@ -547,6 +549,19 @@ export function projectSteps(o) {
     const settings = once(() => [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n"));
     return [
         { name: "Project", run: () => project().line ?? { name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` } },
+        // What stops `orchid supervise` on a first run (#489): no commits yet, or no git name and email. Silent when neither.
+        withConfig("Commits", () => {
+            const state = firstRun(root);
+            const problem = firstRunProblem(root, state);
+            if (!problem)
+                return undefined;
+            const [detail, fix] = state.unborn && state.existing
+                ? [`this checkout's branch ${shortBranch(state.branch ?? "HEAD")} has no commits: Orchid needs one with commits to start`, `git switch ${shortBranch(state.existing)}`]
+                : state.unborn
+                    ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`]
+                    : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
+            return { name: "Commits", level: "fail", blocking: false, detail, fix };
+        }),
         withConfig("Usage pacing", usagePacingCheck),
         withConfig(".gitignore", () => {
             const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";

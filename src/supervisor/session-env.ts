@@ -1,3 +1,4 @@
+import { BASE_ENV } from "../git/base-kept.js";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -14,7 +15,7 @@ import { subagentModelEnv } from "../models/subagent.js";
  * one builder, so a variable hidden from one session is hidden from all of them.
  */
 export interface SessionEnvInput {
-  config: Pick<OrchidConfig, "allowApiBilling" | "hookCommand" | "models">;
+  config: Pick<OrchidConfig, "allowApiBilling" | "hookCommand" | "models" | "base">;
   /** The project's main checkout. */
   root: string;
   /** Orchid's folder (.orchid), where the `orchid` shim goes. */
@@ -60,6 +61,9 @@ export function sessionEnv(input: SessionEnvInput): Record<string, string | unde
     // The key that proves this session's processes (its hooks) are this session (src/authority/session-record.ts).
     [SESSION_KEY_VAR]: id.key,
     ORCHID_ROOT: input.root,
+    // The base branch the daemon resolved at its start (#497): the session's hooks land on it too,
+    // never resolve their own from refs an agent could move.
+    [BASE_ENV]: input.config.base,
     // The plugin copy this session loads; hooks from any other copy stand down.
     ...(input.pluginDir ? { ORCHID_PLUGIN_DIR: input.pluginDir } : {}),
     // A bare `orchid` works in the session even when it is not installed on PATH.

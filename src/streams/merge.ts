@@ -8,7 +8,7 @@ import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/att
 import type { OrchidConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, OPEN_THREADS, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
-import type { CheckRun, CiSource } from "../github/ci.js";
+import { latestRuns, UnreadableChecks, type CheckRun, type CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
@@ -310,7 +310,14 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
 export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Config }, base: string, sha: string): Promise<CiWait | undefined> {
   const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
   if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
-  const runs = await o.ci.checkRuns(sha);
+  let runs: CheckRun[];
+  try {
+    runs = await latestRuns(o.ci, sha);
+  } catch (err) {
+    // Not every result could be read: never green, and the reason says why (#446).
+    if (err instanceof UnreadableChecks) return { kind: "setup", text: err.message, noRunner: [], neverStarted: [] };
+    throw err;
+  }
   const state = checksState(runs, required);
   if (state.green) return undefined;
   // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.
@@ -318,7 +325,8 @@ export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Con
   // on for a rerun only when it is all that stands in the way: no required check failed, skipped,
   // still running or queued, so a rerun can't run anything else again or land on a run still going.
   const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
-  const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
+  // The exact jobs to rerun, from the run that decides each check: its own, or a joined check's parts no runner took (#527).
+  const noRunner = alone ? state.noRunnerJobs : [];
   return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 

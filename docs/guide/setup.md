@@ -9,6 +9,18 @@ or config, and only reports the rest) and writes `orchid.config.json` from
 a preset. Git is required: Orchid keeps branches, worktrees and evidence in it. If the folder
 is not a repository yet, setup offers to run `git init` and make a first commit, and `--yes`
 accepts. It never sets your git name or email; if git has none, it tells you the command to run.
+The branch is the one git picks (your init.defaultBranch), and setup and `orchid init` say which
+branch Orchid will land work on and why, or ask you to set `merge.base` when they can't tell
+([Merging](merging.md#required-checks)); neither writes a branch into your config.
+`orchid init` never commits. In a repository with no commits yet it ends with the commands to run
+(`git add -A`, then `git commit -m "chore: initial commit"`), and `orchid supervise` stops there
+with the same sentence until that first commit exists; with no git name and email it says to set
+them first (`git config user.name` and `user.email`, here or with `--global`). When the checkout's
+branch has no commits but another branch does, it says to switch to that one instead. Supervise stops before it reads
+or writes anything else, so after the fix the same command keeps every answer already given. A
+start that can't work on the machine (no `claude` CLI, no login) ends with exit 70 and the reason;
+any other failure is restarted ([Updates](updates.md))
+([decision](../decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md)).
 `orchid doctor` links the git installer for your platform when git is missing, and checks
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
 subscription login Orchid's sessions use, not an API key. When the project has a lockfile but

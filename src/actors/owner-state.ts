@@ -42,9 +42,11 @@ export type ResumeOutcome = "left-idle" | "no-supervisor" | "halted" | "pause-li
 /**
  * Leave Idle and, unless the orchestrator is already running, resume it (#111, #120). `config`
  * carries the working hours: outside them the Resume lasts until the next window starts (#415).
+ * `now` is when the Resume happens, judged against those hours; tests pass it so the wall clock
+ * never decides the outcome (#516).
  */
-export async function ownerResume(ledger: Ledger, sup: ResumableSupervisor | undefined, by: string, config?: HoursSource): Promise<ResumeOutcome> {
-  if (ownerLeaveIdle(ledger, by, config)) {
+export async function ownerResume(ledger: Ledger, sup: ResumableSupervisor | undefined, by: string, config?: HoursSource, now = new Date()): Promise<ResumeOutcome> {
+  if (ownerLeaveIdle(ledger, by, config, now)) {
     sup?.noticeIdle?.();
     if (!sup || sup.state === "running") return "left-idle";
   }

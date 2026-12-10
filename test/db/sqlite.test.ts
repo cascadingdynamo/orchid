@@ -196,3 +196,30 @@ describe("sqlite wrapper", () => {
     expect(() => db.close()).not.toThrow();
   });
 });
+
+describe("afterCommit (#506 review L1: an in-memory note of a write rolled back must not stay)", () => {
+  it("runs at once outside a transaction, after the outer commit inside one, and never for work rolled back", () => {
+    const ran: string[] = [];
+    db.afterCommit(() => ran.push("now"));
+    expect(ran).toEqual(["now"]);
+    db.transaction(() => {
+      db.afterCommit(() => ran.push("outer"));
+      db.transaction(() => db.afterCommit(() => ran.push("released")))();
+      expect(() =>
+        db.transaction(() => {
+          db.afterCommit(() => ran.push("savepoint rolled back"));
+          throw new Error("no");
+        })(),
+      ).toThrow("no");
+      expect(ran).toEqual(["now"]);
+    })();
+    expect(ran).toEqual(["now", "outer", "released"]);
+    expect(() =>
+      db.transaction(() => {
+        db.afterCommit(() => ran.push("rolled back"));
+        throw new Error("no");
+      })(),
+    ).toThrow("no");
+    expect(ran).toEqual(["now", "outer", "released"]);
+  });
+});

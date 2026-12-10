@@ -7,6 +7,7 @@ import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, OPEN_THREADS } from "../forge/pulls.js";
+import { latestRuns, UnreadableChecks } from "../github/ci.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
@@ -300,7 +301,16 @@ export async function ciWait(o, base, sha) {
     const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
     if (!required?.length)
         return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
-    const runs = await o.ci.checkRuns(sha);
+    let runs;
+    try {
+        runs = await latestRuns(o.ci, sha);
+    }
+    catch (err) {
+        // Not every result could be read: never green, and the reason says why (#446).
+        if (err instanceof UnreadableChecks)
+            return { kind: "setup", text: err.message, noRunner: [], neverStarted: [] };
+        throw err;
+    }
     const state = checksState(runs, required);
     if (state.green)
         return undefined;
@@ -309,7 +319,8 @@ export async function ciWait(o, base, sha) {
     // on for a rerun only when it is all that stands in the way: no required check failed, skipped,
     // still running or queued, so a rerun can't run anything else again or land on a run still going.
     const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
-    const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
+    // The exact jobs to rerun, from the run that decides each check: its own, or a joined check's parts no runner took (#527).
+    const noRunner = alone ? state.noRunnerJobs : [];
     return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 /**

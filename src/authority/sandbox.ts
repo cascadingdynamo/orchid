@@ -1,9 +1,9 @@
-import { existsSync, readdirSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync, type Dirent, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
-import { socketRoots } from "../daemon/socket-path.js";
+import { socketFolders, socketRoots, thisHost, type SocketHost } from "../daemon/socket-path.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
@@ -11,7 +11,7 @@ import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
 import { lockfilesIn } from "../setup/lockfile.js";
 import { globStart, pathKey, streamless, tryReal, within } from "./real-path.js";
-import { globEscape, globUnescape } from "../shell/glob.js";
+import { braceWords, componentRegex, globEscape, globUnescape, hasGlob, toolPattern } from "../shell/glob.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -151,9 +151,9 @@ function withTargets(list: string[]): string[] {
  * that wrote there could point the owner's commands at a folder it reads, or plant settings, or
  * put its own socket where another agent reaches the daemon.
  */
-export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = []): string[] {
+export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = [], host: SocketHost = thisHost()): string[] {
   const running = runningUserDir(env, process.platform, home);
-  return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots()])];
+  return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots(host)])];
 }
 
 /** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
@@ -267,8 +267,8 @@ export function credentialPath(file: string, extra: string[] = [], home = os.hom
 }
 
 /** credentialPath for many paths in one check (every word of a command), the credential paths resolved once. */
-export function credentialJudge(extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env, places: string[] = []): (file: string) => string | undefined {
-  return judgeAgainst([...credentialPaths(env, home, places), ...extra], home, allowed);
+export function credentialJudge(extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env, places: string[] = [], unresolved: "hit" | "pass" = "hit"): (file: string) => string | undefined {
+  return judgeAgainst([...credentialPaths(env, home, places), ...extra], home, allowed, unresolved);
 }
 
 /**
@@ -288,7 +288,36 @@ export function processSecretPath(file: string): string | undefined {
     const m = /^\/proc(?:\/+([^/]*))?/.exec(c);
     if (!m) continue;
     const first = m[1] ?? "";
-    if (!first || /^\d+$/.test(first) || first === "self" || first === "thread-self" || /[*?[\]{}]/.test(first)) return "another process's memory, command line or environment (/proc)";
+    if (!first || /^\d+$/.test(first) || first === "self" || first === "thread-self" || /[*?[\]{}]/.test(first)) return PROCESS_SECRET;
+  }
+  return undefined;
+}
+
+const PROCESS_SECRET = "another process's memory, command line or environment (/proc)";
+
+/**
+ * processSecretPath for a glob source (the Glob tool's pattern, src/shell/glob.ts), decided from the
+ * pattern alone, never from what it matches on disk (#447): each brace alternative, from `root` when
+ * it is relative (`{/proc/self,x}` holds an absolute one) and with `.` and `..` folded by name, whose first folder may be `proc` (`/proc`, `/pro?`, `/{proc,x}`)
+ * and whose next name is a process folder (digits, self, thread-self) or a glob that may stand for
+ * one. A pattern with too many alternatives is left to the caller's cap, which refuses it. Matching
+ * is componentRegex's, as wide as the expander's, so no pattern the expander would lead into a
+ * process folder passes here.
+ */
+export function processSecretPattern(source: string, root: string): string | undefined {
+  const alts = braceWords(source);
+  if (alts === undefined) return undefined;
+  const sep = process.platform === "win32" ? /[\\/]/ : /\//;
+  for (const alt of alts) {
+    const parts: string[] = [];
+    for (const c of (path.isAbsolute(globUnescape(alt)) ? alt : globEscape(root) + path.sep + alt).split(sep)) {
+      if (c === "" || c === ".") continue;
+      if (c === "..") parts.pop();
+      else parts.push(c);
+    }
+    const [top, next] = parts;
+    if (top === undefined || !(hasGlob(top) ? componentRegex(top).test("proc") : globUnescape(top) === "proc")) continue;
+    if (next === undefined ? !hasGlob(top) : hasGlob(next) || /^(\d+|self|thread-self)$/.test(globUnescape(next))) return PROCESS_SECRET;
   }
   return undefined;
 }
@@ -298,7 +327,13 @@ export const READ_TOOLS: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", 
 
 /**
  * Why a read tool's call reaches another process's memory or environment (processSecretPath), by
- * any path it names, Glob's pattern included; else undefined. Relative paths count from `base`.
+ * any path it names, Glob's pattern included; else undefined. Relative paths count from `base`, and
+ * Glob's pattern from its `path` when it names one (#353), as the tool reads it.
+ *
+ * Decided by names and the pattern only (#447), so the permission callback asks it before anything
+ * else reads the disk: before a glob is expanded (a host with more than MATCH_CAP processes answered
+ * with the glob cap) and before a path's links are followed (a live process of the user answered as a
+ * credential). Which rule refuses a call into /proc does not depend on what runs on the machine.
  */
 export function readToolProcessProblem(tool: string, input: Record<string, unknown>, base: string): string | undefined {
   if (!READ_TOOLS.has(tool)) return undefined;
@@ -306,6 +341,13 @@ export function readToolProcessProblem(tool: string, input: Record<string, unkno
     if (typeof named !== "string" || !named) continue;
     const proc = processSecretPath(path.isAbsolute(named) ? named : path.join(base, named));
     if (proc) return `Orchid denied this: ${named} is ${proc}, which no agent reads.`;
+  }
+  const pattern = tool === "Glob" && typeof input.pattern === "string" ? input.pattern : "";
+  if (pattern) {
+    const given = typeof input.path === "string" && input.path ? input.path : undefined;
+    const root = given === undefined ? base : path.isAbsolute(given) ? given : path.join(base, given);
+    const proc = processSecretPattern(toolPattern(pattern), root);
+    if (proc) return `Orchid denied this: ${pattern} is ${proc}, which no agent reads.`;
   }
   return undefined;
 }
@@ -381,7 +423,9 @@ function otherCaches(root: string, own: string): string[] {
  * starts a process outside it), Docker, the SSH and GPG agents. On Linux the sandbox's seccomp
  * filter blocks every Unix socket unless all are allowed (allowUnixSockets is honoured on macOS
  * only), and agents need one, the daemon's; so all are allowed and these are hidden instead.
- * Abstract sockets are bound to the network namespace, which the sandbox does not share.
+ * Abstract sockets are bound to the network namespace, which the sandbox does not share. The
+ * owner's own servers in the shared folders (tmux, screen, a terminal's remote control) are found
+ * by rule instead, in ownerSocketDenies (#536).
  */
 export function socketDenies(env: NodeJS.ProcessEnv = process.env, uid: number | undefined = process.getuid?.()): string[] {
   return [
@@ -413,6 +457,173 @@ export function socketFileDenies(env: NodeJS.ProcessEnv = process.env, uid: numb
     ...(uid !== undefined ? [`/run/user/${uid}/bus`] : []),
     ...(env.XDG_RUNTIME_DIR ? [path.join(env.XDG_RUNTIME_DIR, "bus")] : []),
   ];
+}
+
+/** The sandbox runtime's own network bridges (sandbox-runtime's claude-http-/claude-socks- sockets): bound in by it, and left alone. */
+const RUNTIME_SOCKET = /^claude-(?:http|socks)-.*\.sock$/;
+
+/** The settings where terminal multiplexers are told to keep their sockets (tmux, GNU screen, zellij). */
+const SOCKET_FOLDER_VARS = ["TMUX_TMPDIR", "SCREENDIR", "ZELLIJ_SOCKET_DIR"];
+
+/**
+ * How deep below a shared folder the scan looks: /tmp/zellij-<uid>/<version>/<session> and
+ * /run/screen/S-<user>/<pid>.<tty> are 3. Folder entries are read with their types, so only a
+ * socket costs a stat (for its owner): about a tenth of a second for a /tmp of 2,000 entries.
+ */
+const SOCKET_SCAN_DEPTH = 3;
+
+/** The folders any process of the machine shares, where the owner's servers put their sockets. */
+export function sharedSocketPlaces(tmp: string = os.tmpdir()): string[] {
+  return [tmp, os.tmpdir(), "/tmp", "/var/tmp", "/dev/shm", "/run", "/var/run"];
+}
+
+/**
+ * Where tmux, GNU screen and zellij keep the owner's server sockets, by their documented defaults
+ * and settings, whether the folder is there yet or not (#536 review): tmux's tmux-<uid> in
+ * TMUX_TMPDIR and /tmp, zellij's zellij-<uid> (or ZELLIJ_SOCKET_DIR), screen's S-<user> under
+ * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR. A backstop for ownerSocketDenies'
+ * rule, which can only see a socket that is there when the plan is made.
+ */
+export function multiplexerFolders(env: NodeJS.ProcessEnv, uid: number, user?: string): string[] {
+  const name = user ?? env.USER ?? env.LOGNAME ?? safeUserName();
+  const abs = (v: string | undefined) => (v && path.isAbsolute(v) ? [v] : []);
+  return [
+    ...abs(env.TMUX_TMPDIR).map((d) => path.join(d, `tmux-${uid}`)),
+    `/tmp/tmux-${uid}`,
+    `/tmp/zellij-${uid}`,
+    ...abs(env.ZELLIJ_SOCKET_DIR),
+    ...(name ? [`/run/screen/S-${name}`, `/var/run/screen/S-${name}`] : []),
+    "/tmp/screens",
+    ...abs(env.SCREENDIR),
+  ];
+}
+
+function safeUserName(): string | undefined {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface OwnerSocketScan {
+  env: NodeJS.ProcessEnv;
+  /** The owner's uid: the daemon's. */
+  uid: number | undefined;
+  /** The shared folders to look in (sharedSocketPlaces): their entries are judged, never the folder itself. */
+  places?: string[];
+  /** What the session must reach: never hidden, and not looked inside. */
+  needed: string[];
+  /** What the session writes: never hidden as a whole, but looked inside (#408: a deny inside a written folder holds). */
+  writes: string[];
+  /** The owner's login name, for GNU screen's S-<user> folder; else the process's. */
+  user?: string;
+  /** What the plan hides already: not hidden again, and a folder holding one is looked inside instead (bubblewrap masks nothing inside a folder it emptied). */
+  hidden?: string[];
+}
+
+/**
+ * Every Unix socket of the owner's that a sandboxed process could reach in the shared temp and
+ * runtime folders (#536), as the paths to hide: on Linux all Unix sockets are allowed (socketDenies),
+ * so any server the owner runs there (tmux, GNU screen, zellij, kitty or wezterm remote control, an
+ * editor's server) would take commands from an agent, as the owner, outside the sandbox. The rule
+ * is the class, not a list of programs: an entry of those folders is hidden when it is one of the
+ * owner's sockets, or a folder holding one (the folder, so a socket made in it later is hidden too).
+ * Also the owner's sockets the environment names (TMUX, KITTY_LISTEN_ON, WEZTERM_UNIX_SOCKET, ...)
+ * and the folders the multiplexers' settings name (SOCKET_FOLDER_VARS). Another user's socket is
+ * that user's to guard (the kernel checks its folder's permissions); the privileged ones are in
+ * socketDenies. Abstract sockets are bound to the network namespace, which the sandbox does not share.
+ */
+export function ownerSocketDenies(scan: OwnerSocketScan): string[] {
+  const { uid, env } = scan;
+  if (uid === undefined) return [];
+  const spellings = (ps: string[]) => [...new Set(ps.flatMap((p) => [path.resolve(p), tryReal(p)]).filter((p): p is string => !!p))];
+  const hidden = spellings(scan.hidden ?? []);
+  const skip = spellings([...scan.needed, ...(scan.hidden ?? [])]);
+  const reach = spellings([...scan.needed, ...scan.writes, ...(scan.hidden ?? [])]);
+  const inside = (dir: string, p: string) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+  // A folder it cannot list but may pass through (search permission only) is one a command could
+  // still connect through to a socket whose name it knows: counted as holding one (fail closed).
+  const list = (dir: string): Dirent[] | "unlistable" => {
+    try {
+      return readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EACCES" && code !== "EPERM") return [];
+      try {
+        accessSync(dir, fsConstants.X_OK);
+        return "unlistable";
+      } catch {
+        return [];
+      }
+    }
+  };
+  const owners = (p: string) => {
+    if (RUNTIME_SOCKET.test(path.basename(p))) return false;
+    try {
+      const st = lstatSync(p);
+      return st.isSocket() && st.uid === uid;
+    } catch {
+      return false;
+    }
+  };
+  const holdsSocket = (dir: string, depth: number): boolean => {
+    if (depth <= 0) return false;
+    const entries = list(dir);
+    if (entries === "unlistable") return true;
+    return entries.some((e) => (e.isSocket() && owners(path.join(dir, e.name))) || (e.isDirectory() && holdsSocket(path.join(dir, e.name), depth - 1)));
+  };
+  const out = new Set<string>();
+  const visit = (p: string, kind: "socket" | "dir", depth: number) => {
+    if (skip.some((n) => inside(n, p))) return;
+    if (reach.some((r) => inside(p, r))) {
+      if (kind === "dir") look(p, depth);
+      return;
+    }
+    if (kind === "socket" ? owners(p) : holdsSocket(p, depth)) out.add(p);
+  };
+  const look = (dir: string, depth: number) => {
+    // A shared folder, or one holding what the session reaches, is never hidden whole: unlistable, it is passed over.
+    const entries = depth > 0 ? list(dir) : [];
+    if (entries === "unlistable") return;
+    for (const e of entries) if (e.isSocket() || e.isDirectory()) visit(path.join(dir, e.name), e.isSocket() ? "socket" : "dir", depth - 1);
+  };
+  const places = [...new Set((scan.places ?? sharedSocketPlaces()).map((p) => tryReal(p)).filter((p): p is string => !!p))];
+  for (const place of places) if (!skip.some((n) => inside(n, place))) look(place, SOCKET_SCAN_DEPTH);
+  // A folder the multiplexers' settings name: hidden whole when it is the owner's own and private
+  // (SCREENDIR=~/.screen, 0700), so a session started later is hidden too; else looked inside, as above.
+  for (const v of SOCKET_FOLDER_VARS) {
+    const dir = env[v] && path.isAbsolute(env[v]!) ? tryReal(env[v]!) : undefined;
+    let st: Stats | undefined;
+    try {
+      st = dir ? lstatSync(dir) : undefined;
+    } catch {
+      st = undefined;
+    }
+    if (!dir || !st?.isDirectory()) continue;
+    if (st.uid === uid && (st.mode & 0o077) === 0) visit(dir, "dir", SOCKET_SCAN_DEPTH);
+    else if (!skip.some((n) => inside(n, dir))) look(dir, SOCKET_SCAN_DEPTH);
+  }
+  // The multiplexers' own folders, there or not (#536 review): one that holds no socket when the plan
+  // is made (absent, or left empty by a server that exited) would let a server started later through.
+  // sandbox-runtime decides a deny when it wraps each command: a folder that is absent then is not
+  // mounted over, and one made since is hidden from that command on, so a worker's plan, made once,
+  // still covers a server started after it. Not one that holds what the session reaches.
+  for (const p of multiplexerFolders(env, uid, scan.user)) {
+    const at = tryReal(p) ?? path.resolve(p);
+    if (!skip.some((n) => inside(n, at)) && !reach.some((r) => inside(at, r))) out.add(at);
+  }
+  // A socket the environment names: a path, TMUX's "<socket>,<pid>,<session>", or kitty's "unix:<path>".
+  for (const value of Object.values(env)) {
+    if (!value) continue;
+    for (const p of new Set([value, value.split(",")[0]!, value.replace(/^unix:/, "")])) {
+      if (path.isAbsolute(p) && !skip.some((n) => inside(n, path.resolve(p))) && owners(p)) out.add(path.resolve(p));
+    }
+  }
+  // Only the outermost of nested paths, and none inside what the plan hides already: bubblewrap
+  // cannot mask a file inside a folder it already emptied.
+  const all = [...out].filter((p) => !hidden.some((h) => inside(h, p)));
+  return all.filter((p) => !all.some((q) => q !== p && inside(q, p)));
 }
 
 /**
@@ -517,6 +728,15 @@ export interface PlanInput {
   places?: string[];
   /** One agent session's own sandbox (#106): see SessionSandbox. */
   session?: SessionSandbox;
+  /** The owner's uid for the socket scan (tests; null for none); else the daemon's. */
+  uid?: number | null;
+  /** The shared folders the socket scan looks in (tests); else sharedSocketPlaces. */
+  socketPlaces?: string[];
+  /**
+   * The daemon's host, whose temp folder and user decide where its sockets go (src/daemon/socket-path.ts).
+   * Production never sets it, so it is always thisHost(); it exists so tests can plan for other socket layouts.
+   */
+  socketHost?: SocketHost;
   /**
    * Plugin folders the session reports loading (its init message, #266). The enabled plugins in
    * installed_plugins.json are added either way; skillReadPaths keeps only plugin code.
@@ -675,9 +895,9 @@ export interface SessionSandbox {
  * What the sandbox allows, for one project. Agents write only their own places (clones beside the
  * project, src/git/admin.ts), the temp folder and their caches: the main repository, its `.git`
  * included, is read-only to them, and so is Orchid's machine state. The orchestrator's cwd is its
- * own place, so Claude Code's always-writable cwd is not the main checkout. With `session`, the plan
- * is that one session's: only its place, cache and temp folder are writable, and of the daemon's
- * sockets it reaches only its own.
+ * own place, so Claude Code's always-writable cwd is not the main checkout. Of the daemon's sockets
+ * each session reaches only its own: the shared socket for the orchestrator, or `session.socket`.
+ * With `session`, the plan is that one session's: only its place, cache and temp folder are writable.
  */
 export function sandboxPlan(input: PlanInput): SandboxPlan {
   const home = input.home ?? os.homedir();
@@ -721,7 +941,8 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // A worker's own place: the owner's local Claude Code files Orchid copied in (#265) stay its own,
   // while the project's tracked Claude Code files there are the worker's to change.
   const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
-  const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach)];
+  const socketHost = input.socketHost ?? thisHost();
+  const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach, socketHost)];
   // Other projects next to this one stay unread: the folder that holds them is denied, and what this
   // session must reach in it is given back (allowRead below). Only a folder of projects inside the
   // home directory (~/Projects): never home itself, a folder above it, /tmp or /.
@@ -747,15 +968,38 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
   // credentialPaths, so the Read tool and the shell's name check refuse it too.
   const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
-  // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden,
-  // and so is every socket in the per-user socket folders (other projects' too), the own one aside (#304).
-  // Other agents' caches and temp folders too: the agents' cache folder is hidden, and the session's
-  // own is written, so it comes back (and supervisor/sandboxing.ts gives it back to read).
-  const own = session?.socket ?? agentSocketPath(root);
-  const run = [...(session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : []), ...socketRoots()];
+  // Every session, the orchestrator's included, reaches the daemon only through its own socket: every
+  // folder a socket of this project may go in is hidden (socketFolders: .orchid/run/ and the per-user
+  // socket folders, other projects' sockets too), the own socket aside (#304, #393). They come from the
+  // list orchidSocketPath places sockets from, so a socket can't land outside them.
+  // A worker's sandbox hides other agents' caches and temp folders too: the agents' cache folder is
+  // hidden, and the session's own is written, so it comes back (and supervisor/sandboxing.ts gives it
+  // back to read).
+  const own = session?.socket ?? agentSocketPath(root, socketHost);
+  const run = [...socketFolders(root, socketHost), ...(session ? [agentCacheDir(root)] : [])];
   const credentials = withTargets(credentialPaths(planEnv, home, reach));
   const ownerDenies = input.config.extraDenyRead.map(expand);
-  const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...socketFiles, ...run, ...ownerDenies];
+  // Every other socket of the owner's in the shared temp and runtime folders, and those the
+  // environment names (#536): a tmux or screen server, a terminal's remote control. Its folder is
+  // hidden, or the socket itself inside a folder the session writes (the orchestrator's temp folder).
+  // Not what the session must reach, nor what a deny above already hides.
+  // Claude Code's own temp folder (claude-<uid>, where a command's output and working directory are
+  // kept) is written from inside the sandbox: a socket in it is hidden by itself, never the folder.
+  const others_ = [...credentials, ...private_, ...siblings, ...sockets, ...run, ...ownerDenies];
+  const owner = input.uid === undefined ? process.getuid?.() : input.uid ?? undefined;
+  const socketPlaces = input.socketPlaces ?? sharedSocketPlaces(input.tmp ?? os.tmpdir());
+  const ownerSockets = linux
+    ? ownerSocketDenies({
+        env: planEnv,
+        uid: owner,
+        places: socketPlaces,
+        needed: [root, wt, checksRoot(root), ...places, cache, own, ...run, ...(input.orchidRoot ? [input.orchidRoot] : [])],
+        writes: [...allowWrite, ...socketPlaces.map((p) => path.join(p, `claude-${owner}`))],
+        hidden: others_,
+      })
+    : [];
+  const fileDenies = socketFiles.filter((f) => !ownerSockets.some((d) => holds(d, f) && !holds(f, d)));
+  const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...fileDenies, ...ownerSockets, ...run, ...ownerDenies];
   // What the session writes inside a folder denied above is given back to read too: on Linux bubblewrap
   // binds a write path back over the deny's empty folder anyway, but macOS's Seatbelt profile reads
   // only allowRead back (sandbox-runtime's generateReadRules), so without it a file written there
@@ -767,10 +1011,13 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
   const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins)];
   // The own socket is given back as itself, the one file, never its folder, and without looking at it:
-  // not through readableAround, whose holds() resolves links (realpath). On Windows it is a named pipe,
-  // and a file-system probe of a pipe (existsSync: an access and a stat; realpath: an open) opens it as
-  // a client: each probe takes one of the few pipe instances the daemon keeps waiting until the daemon
-  // serves that empty call, so a few probes in a row make the pipe look gone to the next one (#304).
+  // not through readableAround, whose holds() resolves links (realpath), and not through `exists`.
+  // On Windows it is a named pipe, and a file-system probe of a pipe (existsSync: an access and a stat;
+  // realpath: an open) opens it as a client, taking one of the few pipe instances the daemon keeps
+  // waiting. In production this code does not run on native Windows (sandboxSupport says unsupported,
+  // so the plan returns above); the fake session runner reports a sandbox there, so Windows CI reached
+  // it, and a few probes in a row made the pipe look gone (#304). Not probing keeps it safe should
+  // Windows ever get a sandbox, and the guard (test/daemon/socket-path-guard.test.ts) holds it.
   const allowRead = [...readableAround(readBack, allowWrite, denyRead), ...writtenInside, own];
   const mkdirs = session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp);
   return {
@@ -793,7 +1040,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
         strictAllowlist: true,
         allowLocalBinding: false,
         // The daemon's socket (a session's own, with `session`), through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured
-        // on macOS; on Linux the list is ignored, so all Unix sockets are open and socketDenies hides the dangerous ones.
+        // on macOS; on Linux the list is ignored, so all Unix sockets are open and socketDenies and ownerSocketDenies hide the dangerous ones.
         allowUnixSockets: [own],
         allowAllUnixSockets: linux,
       },

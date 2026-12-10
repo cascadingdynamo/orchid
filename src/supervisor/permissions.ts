@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine, type ApprovalAsk, type WorkState } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
-import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith } from "../shell/glob.js";
+import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, toolPattern } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
@@ -663,7 +663,10 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
    * matches, a `~name` it cannot look up, a relative path from an unknown folder) is a hit.
    */
   let view: DiskView = STEADY;
-  const judgeWord = (dir: string, source: string, reach: Reach): void => {
+  /** The refusal for a path through a per-process link (round 16): an irregular form, with its own reason, not as a credential. */
+  const processLink = (text: string, shown: string) =>
+    found(`${text} (it ${PROCESS_WHY})`, "reach", `\`${shown}\` ${PROCESS_WHY}, so Orchid can't tell what it reads, and it may be the owner's credentials. Write the path from the folder the command runs in, or as an absolute path.`);
+  const judgeWord =(dir: string, source: string, reach: Reach): void => {
     const alts = braceWords(source);
     if (alts === undefined) {
       found(globUnescape(source), "braces");
@@ -681,6 +684,15 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
       }
       // A bare name on Windows is the file Win32 makes of it: trailing dots and spaces dropped, a `:` stream its file.
       if (win && !/[\\/]/.test(w) && !/^\.+$/.test(w)) w = w.replace(/:.*$/, "").replace(/[. ]+$/, "") || w;
+      // A pattern that names a per-process link (`/proc/*/cwd`) is refused for the link by its name, before
+      // it is expanded (#447): past the glob cap the expansion answers with the cap instead, so the reason
+      // would depend on how many processes the machine runs.
+      const byName = hasGlob(w) ? expandWord(dir, w, { match: false }) : undefined;
+      const link = byName && "paths" in byName ? byName.paths.map(globUnescape).find((p) => processPath(p, "read")) : undefined;
+      if (link !== undefined) {
+        processLink(link, shown);
+        continue;
+      }
       let expanded = expandWord(dir, w);
       // A glob another command of the line may change the matches of is judged by its pattern (round 15).
       if ("paths" in expanded && hasGlob(w)) {
@@ -730,7 +742,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
         if (standardStream(text)) continue;
         // A per-process link (round 16): an irregular form, refused with its own reason, not as a credential.
         if (processPath(text, "read")) {
-          found(`${text} (it ${PROCESS_WHY})`, "reach", `\`${shown}\` ${PROCESS_WHY}, so Orchid can't tell what it reads, and it may be the owner's credentials. Write the path from the folder the command runs in, or as an absolute path.`);
+          processLink(text, shown);
           continue;
         }
         if (judge(p)) found(text);
@@ -963,25 +975,6 @@ function reachable(context: PermissionContext, config: OrchidConfig): string[] {
 const READERS = READ_TOOLS;
 
 /**
- * A Glob tool pattern as a glob source (src/shell/glob.ts), read wider than the tool reads it (#226
- * round 7): `\\x` (an escape there) may be any one character, an extglob's `@( ) !( ) +( )` any
- * text, and `$` is text. `[...]`, `*`, `?` and braces are as in bash.
- */
-function toolPattern(pattern: string): string {
-  let out = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i]!;
-    if (c === "\\" && process.platform !== "win32") {
-      out += "?";
-      i++;
-    } else if ("()|!+@".includes(c)) out += "*";
-    else if (c === "$" || c === LIT) out += LIT + c;
-    else out += c;
-  }
-  return out;
-}
-
-/**
  * What a reading tool reaches, as [what the agent wrote, the glob source judged] (#226). Read
  * and LS name one path, literal whatever it holds (`e/[n]etrc` is that file); one written `~/x`
  * is judged as the home folder's and as the folder named `~` in the working folder. Grep and Glob
@@ -1052,7 +1045,13 @@ function decision(tool: string, input: Record<string, unknown>, context: Permiss
   }
   // Secrets: the Read tools are not sandboxed (only Bash is), so the same list is refused here.
   if (READERS.has(tool)) {
-    const credential = credentialJudge(extraDeny, undefined, [], context.env, reachable(context, config));
+    // Other processes' environments hold their session keys and secrets: no read tool goes there. Decided
+    // by names, before anything reads the disk (#447), and it refuses before the glob cap does, so a host
+    // with more than MATCH_CAP processes gives the same reason. A credential still speaks first, but a path
+    // it cannot resolve (a live process's cwd or root link, which real() refuses to follow) is no hit when
+    // this rule refuses the call anyway: that fallback would make the reason depend on which PIDs exist.
+    const proc = readToolProcessProblem(tool, input, context.cwd ?? context.root ?? process.cwd());
+    const credential = credentialJudge(extraDeny, undefined, [], context.env, reachable(context, config), proc ? "pass" : "hit");
     let targets: [string, string | undefined][];
     try {
       targets = readTargets(tool, input, context.cwd ?? context.root ?? process.cwd());
@@ -1064,11 +1063,9 @@ function decision(tool: string, input: Record<string, unknown>, context: Permiss
       const hit = judged === undefined ? undefined : credential(judged);
       if (hit) return { allow: false, reason: `Orchid denied this: ${readable(target)} ${tool === "Grep" || tool === "Glob" ? "reaches" : "holds"} the owner's credentials (${readable(hit)}), which no agent reads.` };
     }
+    if (proc) return { allow: false, reason: proc };
     const over = targets.find(([, judged]) => judged === undefined);
     if (over) return { allow: false, reason: overReason(over[0], braceWords(over[0]) === undefined ? "braces" : "glob") };
-    // Other processes' environments hold their session keys and secrets: no read tool goes there.
-    const proc = readToolProcessProblem(tool, input, context.cwd ?? context.root ?? process.cwd());
-    if (proc) return { allow: false, reason: proc };
   }
   if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool)) return { allow: true };
 

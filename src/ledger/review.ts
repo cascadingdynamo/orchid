@@ -3,6 +3,7 @@ import type { GateName } from "./gate-names.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
+import { baseOf } from "../streams/landed.js";
 import { docAreas } from "../docs/docs.js";
 import { commentFindings } from "../maintenance/comments.js";
 import { unreadableFinding } from "../maintenance/diff.js";
@@ -69,7 +70,7 @@ const REVIEWED = (task: string) => `review.head:${task}`;
  * the commit's subject and the line, not its hash, so an amended commit keeps the warning's id.
  */
 function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
-  const lines = branchCreditLines(cwd, config.attribution, config.merge?.base);
+  const lines = branchCreditLines(cwd, config.attribution, baseOf(config));
   // Not "no credit lines": the gate can't tell, and says so in its own mode (#307).
   if (!lines.ok) return [unreadableFinding("Orchid can't read this branch's commit messages", lines)];
   return lines.out.map((c) => ({
@@ -84,9 +85,9 @@ function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
 /** Modularity, then comment hygiene, then credit lines, on what the branch in `cwd` adds; `head` is the commit judged. */
 export function reviewGates(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string, head?: string): GateResult {
   if (head) ledger.setSetting(REVIEWED(task.id), head);
-  const mod = modularityFindings(cwd, { areas: docAreas(cwd, config.docs), window: config.modularity.window, decided: decided(ledger, cwd, config) });
+  const mod = modularityFindings(cwd, { areas: docAreas(cwd, config.docs), window: config.modularity.window, decided: decided(ledger, cwd, config), base: baseOf(config) });
   const m = findingsGate(ledger, config, task, "modularity", mod);
-  const c = findingsGate(ledger, config, task, "comments", commentFindings(cwd, config.comments.maxRatio));
+  const c = findingsGate(ledger, config, task, "comments", commentFindings(cwd, config.comments.maxRatio, baseOf(config)));
   const a = findingsGate(ledger, config, task, "attribution", attributionFindings(cwd, config));
   return m ?? c ?? a;
 }
