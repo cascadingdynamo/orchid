@@ -162,32 +162,33 @@ export async function startDaemon(options) {
         if (discordProjects && !options.discordProjects)
             await quietly(() => discordProjects.close());
     };
-    // The base branch, resolved once here before anything starts (#497): a config naming a branch the
-    // repository doesn't have stops Orchid with what to change, never a guess or a rename.
-    // The answer is kept (.orchid/base-branch.json) and held for this process and its sessions: nothing
-    // resolves it again until Orchid restarts. In a multi-project daemon a project with a problem is
-    // left out with its message; the others start.
     const skipped = new Set();
-    for (const entry of options.projects) {
-        if (entry.supervise === false)
-            continue;
-        const base = projectBase(entry.root);
-        const problem = baseBranchProblem(entry.root, base);
-        if (problem && !multi)
-            throw new SetupProblem(problem);
-        if (problem) {
-            log(`[${entry.name}] Not started: ${problem}`);
-            skipped.add(entry.root);
-            continue;
-        }
-        for (const line of [baseMoved(entry.root, base), baseNotice(base)])
-            if (line)
-                log(`[${entry.name}] ${line}`);
-        mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
-        keepBase(entry.root, base);
-        holdBase(entry.root, base.branch);
-    }
     try {
+        // The base branch, resolved once here before anything starts (#497): a config naming a branch the
+        // repository doesn't have stops Orchid with what to change, never a guess or a rename.
+        // The answer is kept (.orchid/base-branch.json) and held for this process and its sessions: nothing
+        // resolves it again until Orchid restarts. In a multi-project daemon a project with a problem is
+        // left out with its message; the others start. Inside the try: a throw here is torn down like any
+        // failed start, every held base let go.
+        for (const entry of options.projects) {
+            if (entry.supervise === false)
+                continue;
+            const base = projectBase(entry.root);
+            const problem = baseBranchProblem(entry.root, base);
+            if (problem && !multi)
+                throw new SetupProblem(problem);
+            if (problem) {
+                log(`[${entry.name}] Not started: ${problem}`);
+                skipped.add(entry.root);
+                continue;
+            }
+            for (const line of [baseMoved(entry.root, base), baseNotice(base)])
+                if (line)
+                    log(`[${entry.name}] ${line}`);
+            mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
+            keepBase(entry.root, base);
+            holdBase(entry.root, base.branch);
+        }
         for (const [i, entry] of options.projects.entries()) {
             if (skipped.has(entry.root))
                 continue;
