@@ -254,9 +254,14 @@ your main repository, through the checked reader src/git/gate-read.ts and its ti
 writes the merged objects, never a ref, the index or your checkout. A merge runs the merge driver
 an attribute picks (`merge.<driver>.driver`, a named key no override can reach), so:
 
-- While any config git reads there names a merge driver, Orchid merges no pair at all. Every pair
-  is judged by the files it shares, and the event log says so once
-  (`stream.conflicts_unchecked`). The same holds when git can't list the drivers.
+- A pair is not merged while a merge driver would run (#473): an attribute picks a driver your
+  config defines (any config git reads there, your global one too) for a file that differs
+  between the two PR heads, or `merge.default` names one for a file with no `merge` attribute.
+  git's own `check-attr` reads the attributes, with the same `--attr-source` as the merge. That
+  pair is judged by the files it shares, and the event log says so once
+  (`stream.conflicts_unchecked`). The same holds when git can't list the drivers or read the
+  attributes, and for two heads with more than one merge base (git would merge the bases too, on
+  other files). A driver no attribute picks for the pair's files stops nothing.
 - Attributes come from the empty tree (`--attr-source`, the SHA-1 or SHA-256 one as the
   repository names its objects), so a `.gitattributes` in your checkout
   can't change a merge's answer. `$GIT_DIR/info/attributes` and `core.attributesFile`, which only
