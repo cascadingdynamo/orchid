@@ -12,7 +12,7 @@ import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { loadConfig, type OrchidConfig } from "./config.js";
+import { CONFIG_FILE, loadConfig, type OrchidConfig } from "./config.js";
 import type { ChatClient } from "./discord/chat.js";
 import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
 import { DiscordProjects } from "./discord/projects.js";
@@ -193,6 +193,25 @@ const INTENT_DONE: Record<IntentKind, string> = {
   "out-of-scope": "Kept your answer about what is out of scope",
 };
 
+/**
+ * Why a project can't start (#514): its config does not load (a ConfigError for a folder or a
+ * named pipe at orchid.config.json), or its roadmap or TODO.md is not a regular file (a
+ * SetupProblem). Undefined when it can.
+ */
+function projectFilesProblem(root: string): Error | undefined {
+  let config: OrchidConfig;
+  try {
+    config = loadConfig(root);
+  } catch (err) {
+    return err as Error;
+  }
+  for (const f of sectionFiles(config.roadmap)) {
+    const kind = notRegularFile(path.join(root, f));
+    if (kind) return new SetupProblem(`${f} is ${kind}, not a file. Orchid reads the roadmap only from a regular file: move it out of the way and put the file back, then start Orchid again.`);
+  }
+  return undefined;
+}
+
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? ((t: string) => console.log(t));
   const multi = options.projects.length > 1;
@@ -211,10 +230,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * undefined when it does not load (bad JSON, a folder, a named pipe an agent made), and the pass
    * skips the project. Its problem is logged and sent to the owner once, until the config loads again.
    */
-  const configOf = (r: RunningProject): OrchidConfig | undefined => {
+  const configOf = (r: { entry: { name: string }; project: { paths: { root: string } }; bot?: { alert(text: string): Promise<unknown> } }): OrchidConfig | undefined => {
     try {
       const cfg = loadConfig(r.project.paths.root);
-      configTold.delete(r.entry.name);
+      if (configTold.delete(r.entry.name)) {
+        const text = `${CONFIG_FILE} loads again: Orchid's timed jobs run for this project again.`;
+        log(`[${r.entry.name}] ${text}`);
+        void r.bot?.alert(text);
+      }
       return cfg;
     } catch (err) {
       const text = `Orchid's timed jobs are skipping this project: ${(err as Error).message}`;
@@ -240,18 +263,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
   makeProcessGitSafe(ownerGlobalConfig());
   // Before any project opens anything (#514): a config or roadmap that is a folder or a named pipe
-  // is the owner's to fix, said now as a setup problem rather than a hang or a failed start later.
+  // (or a config that does not load) is the owner's to fix, said now rather than as a hang or a
+  // failed start later. A single-project daemon stops with it as a setup problem; a multi-project
+  // daemon leaves that project out with its message and starts the others, as for base-branch problems.
+  const unreadable = new Set<string>();
   for (const entry of options.projects) {
-    const config = loadConfig(entry.root);
-    for (const f of sectionFiles(config.roadmap)) {
-      const kind = notRegularFile(path.join(entry.root, f));
-      if (kind) throw new SetupProblem(`[${entry.name}] ${f} is ${kind}, not a file. Orchid reads the roadmap only from a regular file: move it out of the way and put the file back, then start Orchid again.`);
-    }
+    const problem = projectFilesProblem(entry.root);
+    if (!problem) continue;
+    if (!multi) throw problem;
+    log(`[${entry.name}] Not started: ${problem.message}`);
+    unreadable.add(entry.root);
   }
   const checks: (() => void)[] = [];
   /** Resume advice for halts, on the surface the owner uses. */
   const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
   for (const [i, entry] of options.projects.entries()) {
+    if (unreadable.has(entry.root)) continue;
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
     // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
     const forgotten = forgetAllSessions(project.ledger);
@@ -367,8 +394,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         busy = true;
         try {
           // Re-read the config and roadmap each pass, so edits apply without a restart.
-          const cfg = loadConfig(project.paths.root);
-          if (!actorRuns(project.ledger, cfg, "githubSync")) return;
+          const cfg = configOf({ entry, project, bot });
+          if (!cfg || !actorRuns(project.ledger, cfg, "githubSync")) return;
           const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
           // A step that keeps failing (no project scope, say) is logged once, not every pass.
           const skipped = r.skipped.join("\n");
@@ -413,7 +440,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const checkUpdate = async () => {
     const state = readUpdateState(env);
     if (!state || restarting) return;
-    if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart"))) return;
+    // A project whose config does not load holds the restart: its switches are not known.
+    if (running.some((r) => {
+      const cfg = configOf(r);
+      return !cfg || !actorRuns(r.project.ledger, cfg, "updateRestart");
+    })) return;
     if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
       writeUpdateState({ ...state, announced: true }, env);
       alertAll(
@@ -616,7 +647,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const shell = options.shell ?? realShell;
     const root = options.orchidRoot ?? orchidRoot();
     try {
-      if (!actorRuns(first.project.ledger, loadConfig(first.project.paths.root), "updateOffer")) return;
+      const cfg = configOf(first);
+      if (!cfg || !actorRuns(first.project.ledger, cfg, "updateOffer")) return;
       const check = checkForUpdate(shell, root, env, now);
       const q = offerUpdate(first.project.ledger, check);
       if (q) act(first, "updateOffer", `Orchid ${check.latest} is available; asked whether to update (question #${q}).`);

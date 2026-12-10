@@ -50,19 +50,20 @@ async function timed<T>(f: () => T | Promise<T>): Promise<{ ms: number; value?: 
   }
 }
 
-const KINDS = [
-  ["a named pipe", mkfifo],
-  ["a folder", folder],
-] as const;
+/** Windows has no named pipes in the file system: only the folder cases run there. */
+const KINDS = [...(process.platform === "win32" ? [] : ([["a named pipe", mkfifo]] as const)), ["a folder", folder]] as const;
 
-describe.skipIf(process.platform === "win32")("reads of replaceable files take regular files only (#514)", () => {
+const fifoOnly = it.skipIf(process.platform === "win32");
+
+describe("reads of replaceable files take regular files only (#514)", () => {
   for (const [kind, make] of KINDS) {
     it(`readText and rewriteText refuse ${kind} at once`, async () => {
       const file = path.join(tempRepo(), "NOTES.md");
       make(file);
       const read = await timed(() => readText(file));
       expect(read.ms).toBeLessThan(QUICK_MS);
-      expect(String(read.error)).toContain("not a regular file");
+      expect(read.error).toBeDefined();
+      if (process.platform !== "win32") expect(String(read.error)).toContain("not a regular file");
       const rewrite = await timed(() => rewriteText(file, (t) => t + "x"));
       expect(rewrite.ms).toBeLessThan(QUICK_MS);
       expect(rewrite.error).toBeDefined();
@@ -106,9 +107,40 @@ describe.skipIf(process.platform === "win32")("reads of replaceable files take r
       expect(r.error).toBeUndefined();
       expect(r.value).toEqual([{ file: "TODO.md", heading: "Open thing" }]);
     });
+
+    it(`a multi-project daemon leaves out a project with ${kind} at its roadmap or config, and starts the others`, async () => {
+      const bad = tempRepo();
+      const worse = tempRepo();
+      const good = tempRepo();
+      make(path.join(bad, "ROADMAP.md"));
+      make(path.join(worse, CONFIG_FILE));
+      const lines: string[] = [];
+      const r = await timed(() =>
+        startDaemon({
+          projects: [
+            { name: "bad", root: bad },
+            { name: "worse", root: worse },
+            { name: "good", root: good },
+          ],
+          runner: new FakeSessionRunner(),
+          pollMs: 0,
+          watchMs: 0,
+          log: (l) => lines.push(l),
+        }),
+      );
+      try {
+        expect(r.ms).toBeLessThan(QUICK_MS);
+        expect(r.error).toBeUndefined();
+        expect(r.value!.projects.map((p) => p.entry.name)).toEqual(["good"]);
+        expect(lines.filter((l) => l.startsWith("[bad] Not started:") && l.includes(`ROADMAP.md is ${kind}`))).toHaveLength(1);
+        expect(lines.filter((l) => l.startsWith("[worse] Not started:") && l.includes(`${CONFIG_FILE} is ${kind}`))).toHaveLength(1);
+      } finally {
+        await r.value?.stop();
+      }
+    });
   }
 
-  it("the daemon's per-minute pass with a named pipe at the config does not hang, and says so once", async () => {
+  fifoOnly("the daemon's per-minute pass with a named pipe at the config does not hang, and says so once", async () => {
     const root = tempRepo();
     const lines: string[] = [];
     const daemon = await startDaemon({ projects: [{ name: "app", root, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
@@ -124,6 +156,12 @@ describe.skipIf(process.platform === "win32")("reads of replaceable files take r
       expect(r.error).toBeUndefined();
       const told = lines.filter((l) => l.includes(`${CONFIG_FILE} is a named pipe`));
       expect(told).toHaveLength(1);
+      // Put back as a file: said once that it loads again, and the passes use it.
+      rmSync(path.join(root, CONFIG_FILE));
+      writeFileSync(path.join(root, CONFIG_FILE), "{}\n");
+      daemon.approvals();
+      daemon.approvals();
+      expect(lines.filter((l) => l.includes(`${CONFIG_FILE} loads again`))).toHaveLength(1);
     } finally {
       await daemon.stop();
     }

@@ -46,17 +46,36 @@ function files(dir: string): string[] {
 }
 const rel = (p: string) => path.relative(SRC, p).split(path.sep).join("/");
 
-/** Raw readFileSync calls in `text`: not imports, not comments. */
+/** The node:fs reads that open a path as given: sync, callback, promise and stream forms. */
+const READS = ["readFileSync", "readFile", "createReadStream"];
+
+/**
+ * Raw reads in `text`, not counting imports or comments: a call of any READS name, bare or as a
+ * member (`fs.readFileSync(`, `fs.promises.readFile(`, `fsp.readFile(`), and an alias imported under
+ * another name (`readFileSync as read`), which counts as a call so it can't slip past.
+ */
 export function rawReads(text: string): number {
-  return text
-    .split("\n")
-    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
-    .reduce((n, l) => n + [...l.matchAll(/(?<![\w.])readFileSync\s*\(/g)].length, 0);
+  const aliases = [...text.matchAll(new RegExp(`\\b(?:${READS.join("|")})\\s+as\\s+(\\w+)`, "g"))].map((m) => m[1]!);
+  const names = [...READS, ...aliases];
+  const call = new RegExp(`(?<![\\w])(?:${names.join("|")})\\s*\\(`, "g");
+  return (
+    aliases.length +
+    text
+      .split("\n")
+      .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && !/^\s*import\b/.test(l))
+      .reduce((n, l) => n + [...l.matchAll(call)].length, 0)
+  );
 }
 
 describe("raw readFileSync only where nothing replaceable is read (#514)", () => {
   it("finds a call, and skips comments and imports", () => {
     expect(rawReads('import { readFileSync } from "node:fs";\nconst a = readFileSync(f, "utf8");\n// readFileSync(x)\n')).toBe(1);
+  });
+
+  it("finds member calls, the promise and stream forms, and aliases", () => {
+    expect(rawReads('const a = fs.readFileSync(f);\nconst b = await fs.promises.readFile(f);\nconst c = await fsp.readFile(f);\nconst d = createReadStream(f);\n')).toBe(4);
+    expect(rawReads('import { readFileSync as slurp } from "node:fs";\nconst a = slurp(f);\n')).toBe(2);
+    expect(rawReads("const a = readRegularFile(f);\nconst b = myreadFile(f);\n")).toBe(0);
   });
 
   it("every raw readFileSync in src is listed with its reason", () => {
