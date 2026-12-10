@@ -146,7 +146,7 @@ const isGlob = (p) => /[*?]/.test(p);
 /** `p` is `q`, or a folder holding it. */
 const holds = (p, q) => p !== "" && (q === p || q.startsWith(p.endsWith("/") ? p : `${p}/`));
 /** One path or glob reaches into another: a glob matches the path, one holds the other, or two globs share a folder. */
-function overlaps(a, b) {
+export function overlaps(a, b) {
     if (ownsPath([a], b) || ownsPath([b], a))
         return true;
     if (isGlob(a) && isGlob(b))
