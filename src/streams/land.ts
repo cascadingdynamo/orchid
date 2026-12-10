@@ -247,8 +247,9 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
   const ci = r.ci?.wait;
   const head = r.pr?.state === "open" ? r.pr.headSha : undefined;
   if (ci && head) {
-    // Runs Orchid cancelled while queued read as never started, so they count here as well as failed ones.
-    const cancelled = ci.kind === "ci-failed" || r.ci!.noRunner.length ? cancelledByOrchid(env.ledger, stream, head) : undefined;
+    // Runs Orchid cancelled while queued read as never started, so they count here as well as failed ones,
+    // even while another check still runs (#461); the rerun below uses only the gated list.
+    const cancelled = ci.kind === "ci-failed" || r.ci!.neverStarted.length ? cancelledByOrchid(env.ledger, stream, head) : undefined;
     const s = env.ledger.getStream(stream);
     const said: { text: string; blocker?: string } | undefined = cancelled ? { text: `${cancelled} (${ci.text})` } : s && r.ci!.noRunner.length ? await noRunnerWait(env, s, { number: r.pr!.number, headSha: head }, r.ci!.noRunner) : undefined;
     if (said?.text) {
