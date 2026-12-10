@@ -48,10 +48,10 @@ name or email.
 7. **setup says it last.** With no first commit (or no identity), setup ends with "Not ready to
    start yet." and the commands, `git add -A` included, instead of "Done."; the mid-setup line only
    says the commit is missing.
-8. **No branch is assumed, none is invented.** init records `release.branch` only for a brand-new
-   repository (HEAD on a branch with no commits, no other branch) not on `main`, and says so.
-   Any other repository gets no branch from init: which branch Orchid works against is resolved by
-   #497 (owner config, the forge's default, then the checked-out branch).
+8. **No branch is assumed, none is invented.** Amended by
+   [the base branch decision](2026-12-10-the-base-branch-is-resolved-not-assumed.md) (#497): init
+   records no branch in the config. A brand-new repository's branch (unborn HEAD) is what the
+   resolver answers, kept in `.orchid/base-branch.json`, and init says which branch and why.
 9. **History elsewhere.** When HEAD names a branch with no commits but another branch has some
    (a fetched origin/main), a first commit would start an unrelated history: Orchid says to switch
    to that branch instead (`git switch <name>`).

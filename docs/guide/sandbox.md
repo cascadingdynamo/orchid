@@ -151,6 +151,16 @@ The settings are built in `src/authority/sandbox.ts`:
     because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
     socket and the session bus are hidden as files instead. Other sockets in such a folder (in
     `/run/user/<uid>` as an `extraWrite`) are reachable.
+  - Every other socket of yours in the shared temp and runtime folders (the temp folder, /tmp,
+    /var/tmp, /dev/shm, /run) is hidden too, with any folder that holds one: a tmux, GNU screen or
+    zellij server, kitty's or wezterm's remote control (#536). So is a socket your environment names
+    (`TMUX`, `KITTY_LISTEN_ON`) and what `TMUX_TMPDIR`, `SCREENDIR` or `ZELLIJ_SOCKET_DIR` point at.
+    The orchestrator's sandbox is checked again before each of its commands; a worker's when it
+    starts. tmux's, screen's and zellij's own folders are hidden always, there or not yet, so their
+    servers started later are hidden too; another program's socket in a new folder made after a
+    worker started is reachable to it until its next start (#545).
+    A socket elsewhere in your home folder is not looked for: keep control sockets in those folders,
+    or add their folder to `extraDenyRead`.
 
 ### Git under the sandbox
 

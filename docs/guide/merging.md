@@ -156,7 +156,14 @@ the same gates.
 
 ## Required checks
 
-Landing and releases read the same branch: `merge.base`, else `release.branch`, else `main`.
+Streams land on the base branch: `merge.base`, else `release.branch`, else the branch Orchid
+found and kept in `.orchid/base-branch.json`: the remote's default branch (`origin/HEAD`), else a
+new repository's branch, its only branch, or the branch its first commit was made on. When git
+can't tell, Orchid lands nothing in that project: it lists the branches and asks you to set
+`merge.base`. A project that landed on main before keeps main and is told how to switch. While
+Orchid runs the base doesn't change, and the kept file is watched like your config. Orchid never
+renames branches. Releases are cut from `release.branch`, by default main where it exists, else
+the base branch.
 The checks that must pass come from the forge's branch protection on main when it can be read
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
 come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
@@ -227,4 +234,5 @@ check never reports and the merge waits for it.
 
 `"merge": {"requirePr": false}` lets streams merge locally again, for a repository whose CI
 you don't want to wait on. With no remote, no forge or no CI files it is off by itself.
-`merge.base` names the branch streams land on when it isn't `release.branch` (default main).
+`merge.base` names the branch streams land on when it isn't `release.branch` (by default the
+base branch found as above).

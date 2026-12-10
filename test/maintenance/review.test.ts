@@ -38,15 +38,15 @@ describe("comment hygiene", () => {
     git(repo, "checkout", "-q", "-b", "feat/x");
     write(repo, "src/sum.ts", "// Adds two numbers.\nexport function sum(a: number, b: number) {\n  return a * b;\n}\n");
     commit(repo);
-    const stale = commentFindings(repo, 0.35);
+    const stale = commentFindings(repo, 0.35, "main");
     expect(stale).toEqual([expect.objectContaining({ kind: "stale", file: "src/sum.ts", line: 1 })]);
     expect(stale[0]!.message).toMatch(/body of `export function sum.*changed but the comment above it did not: "\/\/ Adds two numbers\."/);
 
     write(repo, "src/sum.ts", "// Multiplies two numbers.\n// It used to add them.\nexport function sum(a: number, b: number) {\n  return a * b;\n}\n");
     commit(repo);
-    const kinds = commentFindings(repo, 0.35).map((f) => f.kind).sort();
+    const kinds = commentFindings(repo, 0.35, "main").map((f) => f.kind).sort();
     expect(kinds).toEqual(["changelog", "growth"]);
-    expect(commentFindings(repo, 0.35).find((f) => f.kind === "growth")!.message).toBe("comments grew from 1 to 2 lines: check each says why.");
+    expect(commentFindings(repo, 0.35, "main").find((f) => f.kind === "growth")!.message).toBe("comments grew from 1 to 2 lines: check each says why.");
   });
 
   it("warns at the moment an agent writes a bad comment, once, with the line", () => {
@@ -75,7 +75,7 @@ describe("modularity", () => {
     return repo;
   }
   const run = (repo: string, decided: (n: string) => boolean = () => false) =>
-    modularityFindings(repo, { areas: [{ name: "parse", code: ["src/parse/**"], docs: [] }, { name: "ui", code: ["src/ui/**"], docs: [] }], window: 6, decided });
+    modularityFindings(repo, { areas: [{ name: "parse", code: ["src/parse/**"], docs: [] }, { name: "ui", code: ["src/ui/**"], docs: [] }], window: 6, decided, base: "main" });
 
   it("flags copied logic, and calls a third copy a pattern to extract", () => {
     const repo = repoWithAreas();
