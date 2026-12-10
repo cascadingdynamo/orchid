@@ -1,5 +1,6 @@
 import type { SandboxPlan } from "../authority/index.js";
 import type { OrchidConfig } from "../config.js";
+import type { SessionModel } from "../models/session.js";
 import { sessionEnv, type SessionEnvInput } from "./session-env.js";
 import type { StartOptions } from "./session.js";
 
@@ -36,6 +37,12 @@ export interface SessionStartInput {
   /** The only built-in tools the session has (a worker type's), else all of them. */
   tools?: string[];
   hooks: SessionHooks;
+  /**
+   * The session's model, its fallback and where Claude Code's reports of the model it runs go
+   * (sessionModel in src/models/session.ts, #256). Required, so every session start picks and
+   * records its model through the one call; without `models` in config it is `config.model`.
+   */
+  model: SessionModel;
 }
 
 export function sessionStartOptions(input: SessionStartInput): StartOptions {
@@ -49,7 +56,7 @@ export function sessionStartOptions(input: SessionStartInput): StartOptions {
     env: sessionEnv({ ...input.env, config, planEnv: plan.env, pluginDir }),
     claudeExecutable: input.claudeExecutable,
     permissionMode: config.permissionMode,
-    model: config.model,
+    ...input.model,
     allowedTools: config.allowedTools,
     ...(input.tools ? { tools: input.tools } : {}),
     plugins: pluginDir ? [pluginDir] : undefined,
