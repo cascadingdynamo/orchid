@@ -1,8 +1,8 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ownerSocketDenies, sandboxPlan } from "../../src/authority/sandbox.js";
+import { multiplexerFolders, ownerSocketDenies as allDenies, sandboxPlan, type OwnerSocketScan } from "../../src/authority/sandbox.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { tempDir } from "../helpers.js";
 
@@ -11,6 +11,12 @@ import { tempDir } from "../helpers.js";
  * the rule (the owner's socket, or a folder holding one), never by a list of known programs. tmux,
  * screen, zellij, kitty and wezterm are cases of it. Real sockets in a temp folder standing in for /tmp.
  */
+/** What the rule finds: the scan's answer without the multiplexers' fixed default folders, which are always in it (tested on their own below). */
+const ownerSocketDenies = (scan: OwnerSocketScan) => {
+  const fixed = multiplexerFolders({}, scan.uid!, scan.user);
+  return allDenies(scan).filter((p) => !fixed.includes(p));
+};
+
 const describeUnix = process.platform === "win32" ? describe.skip : describe;
 
 describeUnix("ownerSocketDenies (#536)", () => {
@@ -86,5 +92,41 @@ describeUnix("ownerSocketDenies (#536)", () => {
     expect(deny).toContain(path.join(claude, "task"));
     expect(deny).not.toContain(claude);
     expect(deny.some((d) => d === sock || d === claude)).toBe(false);
+  });
+
+  it("always hides the multiplexers' own folders, there or not yet, so a server started after the plan is out of reach", () => {
+    const home = tempDir();
+    const tm = path.join(home, "tm");
+    const denies = allDenies({ env: { TMUX_TMPDIR: tm, SCREENDIR: path.join(home, "scr"), ZELLIJ_SOCKET_DIR: path.join(home, "zj") }, uid, user: "someone", places: [], needed: [], writes: [] });
+    expect(denies).toEqual(
+      expect.arrayContaining([
+        path.join(tm, `tmux-${uid}`),
+        `/tmp/tmux-${uid}`,
+        `/tmp/zellij-${uid}`,
+        "/tmp/screens",
+        "/run/screen/S-someone",
+        path.join(home, "scr"),
+        path.join(home, "zj"),
+      ]),
+    );
+  });
+
+  it("never hides a multiplexer folder that holds what the session reaches", () => {
+    const tmp = tempDir();
+    const ownTmp = path.join(tmp, `tmux-${uid}`, "mine");
+    const denies = allDenies({ env: { TMUX_TMPDIR: tmp }, uid, user: "someone", places: [], needed: [], writes: [ownTmp] });
+    expect(denies).not.toContain(path.join(tmp, `tmux-${uid}`));
+  });
+
+  it("hides a folder it may pass through but cannot list, as one that may hold a socket", async () => {
+    const tmp = tempDir();
+    const locked = path.join(tmp, "locked");
+    await listen(path.join(locked, "s"));
+    chmodSync(locked, 0o100);
+    try {
+      expect(ownerSocketDenies({ env: {}, uid, places: [tmp], needed: [], writes: [] })).toEqual([locked]);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
   });
 });

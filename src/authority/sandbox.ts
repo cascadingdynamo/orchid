@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, type Dirent, type Stats } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync, type Dirent, type Stats } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
@@ -435,6 +435,35 @@ export function sharedSocketPlaces(tmp: string = os.tmpdir()): string[] {
   return [tmp, os.tmpdir(), "/tmp", "/var/tmp", "/dev/shm", "/run", "/var/run"];
 }
 
+/**
+ * Where tmux, GNU screen and zellij keep the owner's server sockets, by their documented defaults
+ * and settings, whether the folder is there yet or not (#536 review): tmux's tmux-<uid> in
+ * TMUX_TMPDIR and /tmp, zellij's zellij-<uid> (or ZELLIJ_SOCKET_DIR), screen's S-<user> under
+ * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR. A backstop for ownerSocketDenies'
+ * rule, which can only see a socket that is there when the plan is made.
+ */
+export function multiplexerFolders(env: NodeJS.ProcessEnv, uid: number, user?: string): string[] {
+  const name = user ?? env.USER ?? env.LOGNAME ?? safeUserName();
+  const abs = (v: string | undefined) => (v && path.isAbsolute(v) ? [v] : []);
+  return [
+    ...abs(env.TMUX_TMPDIR).map((d) => path.join(d, `tmux-${uid}`)),
+    `/tmp/tmux-${uid}`,
+    `/tmp/zellij-${uid}`,
+    ...abs(env.ZELLIJ_SOCKET_DIR),
+    ...(name ? [`/run/screen/S-${name}`, `/var/run/screen/S-${name}`] : []),
+    "/tmp/screens",
+    ...abs(env.SCREENDIR),
+  ];
+}
+
+function safeUserName(): string | undefined {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface OwnerSocketScan {
   env: NodeJS.ProcessEnv;
   /** The owner's uid: the daemon's. */
@@ -445,6 +474,8 @@ export interface OwnerSocketScan {
   needed: string[];
   /** What the session writes: never hidden as a whole, but looked inside (#408: a deny inside a written folder holds). */
   writes: string[];
+  /** The owner's login name, for GNU screen's S-<user> folder; else the process's. */
+  user?: string;
   /** What the plan hides already: not hidden again, and a folder holding one is looked inside instead (bubblewrap masks nothing inside a folder it emptied). */
   hidden?: string[];
 }
@@ -469,11 +500,20 @@ export function ownerSocketDenies(scan: OwnerSocketScan): string[] {
   const skip = spellings([...scan.needed, ...(scan.hidden ?? [])]);
   const reach = spellings([...scan.needed, ...scan.writes, ...(scan.hidden ?? [])]);
   const inside = (dir: string, p: string) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
-  const list = (dir: string): Dirent[] => {
+  // A folder it cannot list but may pass through (search permission only) is one a command could
+  // still connect through to a socket whose name it knows: counted as holding one (fail closed).
+  const list = (dir: string): Dirent[] | "unlistable" => {
     try {
       return readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return [];
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EACCES" && code !== "EPERM") return [];
+      try {
+        accessSync(dir, fsConstants.X_OK);
+        return "unlistable";
+      } catch {
+        return [];
+      }
     }
   };
   const owners = (p: string) => {
@@ -485,8 +525,12 @@ export function ownerSocketDenies(scan: OwnerSocketScan): string[] {
       return false;
     }
   };
-  const holdsSocket = (dir: string, depth: number): boolean =>
-    depth > 0 && list(dir).some((e) => (e.isSocket() && owners(path.join(dir, e.name))) || (e.isDirectory() && holdsSocket(path.join(dir, e.name), depth - 1)));
+  const holdsSocket = (dir: string, depth: number): boolean => {
+    if (depth <= 0) return false;
+    const entries = list(dir);
+    if (entries === "unlistable") return true;
+    return entries.some((e) => (e.isSocket() && owners(path.join(dir, e.name))) || (e.isDirectory() && holdsSocket(path.join(dir, e.name), depth - 1)));
+  };
   const out = new Set<string>();
   const visit = (p: string, kind: "socket" | "dir", depth: number) => {
     if (skip.some((n) => inside(n, p))) return;
@@ -497,7 +541,10 @@ export function ownerSocketDenies(scan: OwnerSocketScan): string[] {
     if (kind === "socket" ? owners(p) : holdsSocket(p, depth)) out.add(p);
   };
   const look = (dir: string, depth: number) => {
-    if (depth > 0) for (const e of list(dir)) if (e.isSocket() || e.isDirectory()) visit(path.join(dir, e.name), e.isSocket() ? "socket" : "dir", depth - 1);
+    // A shared folder, or one holding what the session reaches, is never hidden whole: unlistable, it is passed over.
+    const entries = depth > 0 ? list(dir) : [];
+    if (entries === "unlistable") return;
+    for (const e of entries) if (e.isSocket() || e.isDirectory()) visit(path.join(dir, e.name), e.isSocket() ? "socket" : "dir", depth - 1);
   };
   const places = [...new Set((scan.places ?? sharedSocketPlaces()).map((p) => tryReal(p)).filter((p): p is string => !!p))];
   for (const place of places) if (!skip.some((n) => inside(n, place))) look(place, SOCKET_SCAN_DEPTH);
@@ -514,6 +561,15 @@ export function ownerSocketDenies(scan: OwnerSocketScan): string[] {
     if (!dir || !st?.isDirectory()) continue;
     if (st.uid === uid && (st.mode & 0o077) === 0) visit(dir, "dir", SOCKET_SCAN_DEPTH);
     else if (!skip.some((n) => inside(n, dir))) look(dir, SOCKET_SCAN_DEPTH);
+  }
+  // The multiplexers' own folders, there or not (#536 review): one that holds no socket when the plan
+  // is made (absent, or left empty by a server that exited) would let a server started later through.
+  // sandbox-runtime decides a deny when it wraps each command: a folder that is absent then is not
+  // mounted over, and one made since is hidden from that command on, so a worker's plan, made once,
+  // still covers a server started after it. Not one that holds what the session reaches.
+  for (const p of multiplexerFolders(env, uid, scan.user)) {
+    const at = tryReal(p) ?? path.resolve(p);
+    if (!skip.some((n) => inside(n, at)) && !reach.some((r) => inside(at, r))) out.add(at);
   }
   // A socket the environment names: a path, TMUX's "<socket>,<pid>,<session>", or kitty's "unix:<path>".
   for (const value of Object.values(env)) {

@@ -365,4 +365,32 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("keeps a worker from reaching a tmux server started after its plan was made, its folder empty or not there yet (#536 review)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    if (!onPath("tmux")) return noTmux(ctx);
+    try {
+      for (const before of ["absent", "empty"] as const) {
+        const { common, runner, pool } = fakeProjects();
+        // tmux's own folder setting, so the folder's state when the plan is made is the test's to set.
+        const tmuxTmp = tempDir();
+        if (before === "empty") mkdirSync(path.join(tmuxTmp, `tmux-${process.getuid!()}`), { mode: 0o700 });
+        vi.stubEnv("TMUX_TMPDIR", tmuxTmp);
+        try {
+          const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+          const options = runner.sessions.at(-1)!.options;
+          // The server starts only now, after the worker's sandbox settings are fixed.
+          const tmux = privateTmux(tmuxTmp)!;
+          const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp: options.env.TMPDIR! }, sock: { own: started.socket, tmux } });
+          if (typeof worker === "string") return noRealRun(ctx, worker);
+          expect(worker, before).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, own: true, tmux: false });
+        } finally {
+          await pool.stopAll();
+          vi.unstubAllEnvs();
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
