@@ -8,6 +8,7 @@ import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { readText } from "../text/lines.js";
+import { projectBase } from "../config.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -118,7 +119,7 @@ export class OwnerWatch {
     private readonly ledger: Ledger,
     private readonly root: string,
     /** The base branch on its remote: when HEAD moves to a commit on it, its protected files are the new baseline. */
-    private readonly landedOn: { remote: string; base: string } = { remote: "origin", base: "main" },
+    private readonly landedOn: { remote: string; base: string } = { remote: "origin", base: projectBase(root).branch },
   ) {
     this.configFile = path.join(root, "orchid.config.json");
     this.claudeDir = path.join(root, ".claude");

@@ -9,6 +9,9 @@ or config, and only reports the rest) and writes `orchid.config.json` from
 a preset. Git is required: Orchid keeps branches, worktrees and evidence in it. If the folder
 is not a repository yet, setup offers to run `git init` and make a first commit, and `--yes`
 accepts. It never sets your git name or email; if git has none, it tells you the command to run.
+The branch is the one git picks (your init.defaultBranch), and setup and `orchid init` say which
+branch Orchid will land work on: `merge.base` if you set it, else the remote's default branch, else
+the branch the repository is on, such as master ([Merging](merging.md#required-checks)).
 `orchid doctor` links the git installer for your platform when git is missing, and checks
 the Claude login with `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed, so it reports the
 subscription login Orchid's sessions use, not an API key. When the project has a lockfile but

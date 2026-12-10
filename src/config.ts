@@ -1,5 +1,6 @@
 import { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity/identity-config.js";
 import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
+import { resolveBaseBranch, type BaseBranch, type ConfiguredBase } from "./git/base-branch.js";
 import { docsConfig, type DocsConfig } from "./docs/docs-config.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -405,7 +406,7 @@ export function laneMinimum(lanes: OrchidConfig["lanes"]): number {
 
 export function loadConfig(root: string): OrchidConfig {
   const file = path.join(root, CONFIG_FILE);
-  if (!existsSync(file)) return { ...DEFAULT_CONFIG };
+  if (!existsSync(file)) return withBase(root, { ...DEFAULT_CONFIG }, {});
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(file, "utf8"));
@@ -631,7 +632,29 @@ export function loadConfig(root: string): OrchidConfig {
       if (problem) throw new Error(problem);
     }
   }
-  return config;
+  return withBase(root, config, raw as ConfiguredBase);
+}
+
+/**
+ * The base branch, resolved once (src/git/base-branch.ts) and written into the loaded config as
+ * `release.branch` when the owner named neither it nor `merge.base`: baseOf and the release code
+ * then read one answer, never a guessed name (#497).
+ */
+function withBase(root: string, config: OrchidConfig, raw: ConfiguredBase): OrchidConfig {
+  if (typeof raw.release?.branch === "string" && raw.release.branch) return config;
+  return { ...config, release: { ...config.release, branch: resolveBaseBranch(root, raw).branch } };
+}
+
+/** The project's base branch and where it came from: the owner's config, the remote's default branch, or the repository's own branch. */
+export function projectBase(root: string): BaseBranch {
+  const file = path.join(root, CONFIG_FILE);
+  let raw: ConfiguredBase = {};
+  try {
+    if (existsSync(file)) raw = (JSON.parse(readFileSync(file, "utf8")) as ConfiguredBase | null) ?? {};
+  } catch {
+    // An unreadable config is loadConfig's to report; the base then comes from git.
+  }
+  return resolveBaseBranch(root, typeof raw === "object" && !Array.isArray(raw) ? raw : {});
 }
 
 /**
