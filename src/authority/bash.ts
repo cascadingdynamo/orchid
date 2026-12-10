@@ -3,6 +3,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
 import { parseShell } from "../shell/shell.js";
+import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
 import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
@@ -38,7 +39,7 @@ export interface ShellScope {
   worktree?: string;
   /** Where the command starts, when known. */
   cwd?: string;
-  /** The base branch and its remote (merge.base, merge.remote): the orchestrator may fast-forward the main checkout to it. Default origin/main. */
+  /** The base branch and its remote (baseOf, remoteOf: the resolved base, src/git/base-branch.ts): the orchestrator may fast-forward the main checkout to it. Every caller passes them; unset, the resolver's last resort. */
   base?: string;
   remote?: string;
   /** What the other commands of the line may do to the disk (line-disk.ts); set per command by shellAuthorityProblem. */
@@ -265,9 +266,12 @@ const TREE_WRITERS = new Set(["checkout", "switch", "restore", "reset", "merge",
  * remote, which holds only work that landed through a PR (protected changes held for the owner);
  * the daemon's watch takes the new tree's protected files as the baseline (watch.ts).
  */
+/** The scope's base branch, as its caller resolved it (baseOf). */
+const scopeBase = (scope: ShellScope) => scope.base ?? UNRESOLVED_BASE;
+
 function fastForwardToBase(sub: string, args: string[], scope: ShellScope): boolean {
   const remote = scope.remote ?? "origin";
-  const base = scope.base ?? "main";
+  const base = scopeBase(scope);
   const opts = args.filter((a) => a.startsWith("-"));
   const rest = args.filter((a) => !a.startsWith("-"));
   if (!opts.includes("--ff-only") || opts.some((o) => !["--ff-only", "-q", "--quiet"].includes(o))) return false;
@@ -661,11 +665,11 @@ function gitProblem(words: string[], at: Where, scope: ShellScope): string | und
     }
   }
   if ([dir, ...trees].some((d) => d === UNKNOWN || inMainCheckout(scope.root, d))) {
-    const upstream = upstreamWriteProblem(sub, args, scope.base ?? "main");
+    const upstream = upstreamWriteProblem(sub, args, scopeBase(scope));
     if (upstream) return upstream;
   }
   if (scope.kind === "orchestrator" && TREE_WRITERS.has(sub) && !readsOnly(sub, args, read) && !fastForwardToBase(sub, args, scope) && [dir, ...trees].some((d) => inMainCheckout(scope.root, d))) {
-    return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scope.base ?? "main"}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scope.base ?? "main"}\`.`;
+    return `\`git ${sub}\` rewrites files in the main checkout, which is the owner's. Do the work in a stream's worktree; it lands through a PR (orchid stream pr). To bring the checkout up to date: \`git fetch ${scope.remote ?? "origin"} ${scopeBase(scope)}\` then \`git merge --ff-only ${scope.remote ?? "origin"}/${scopeBase(scope)}\`.`;
   }
   // Merge, reset, stash pop, cherry-pick and the like write what commits hold: a protected change on
   // a branch waits for the owner before it lands, the main checkout's protected files are watched

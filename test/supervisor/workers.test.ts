@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
+import { tmpFits, workerTmpDir } from "../../src/authority/worker-tmp.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -73,8 +74,8 @@ describe("the worker pool (#106)", () => {
     expect(fs.denyWrite).toContain(t.b.worktree_path);
     expect(fs.allowWrite).toContain(sessionCacheDir(t.repo, "wa"));
     expect(s.options.sandbox!.network.allowUnixSockets).toEqual([info.socket]);
-    expect(s.options.env).toMatchObject({ ORCHID_ROLE: "worker", ORCHID_AGENT_ID: "wa", ORCHID_TASK_ID: "T1", ORCHID_SESSION_ID: info.session, [SOCKET_VAR]: info.socket, TMPDIR: path.join(sessionCacheDir(t.repo, "wa"), "tmp") });
-    expect(existsSync(path.join(sessionCacheDir(t.repo, "wa"), "tmp"))).toBe(true);
+    expect(s.options.env).toMatchObject({ ORCHID_ROLE: "worker", ORCHID_AGENT_ID: "wa", ORCHID_TASK_ID: "T1", ORCHID_SESSION_ID: info.session, [SOCKET_VAR]: info.socket, TMPDIR: workerTmpDir(t.repo, "wa") });
+    expect(existsSync(workerTmpDir(t.repo, "wa"))).toBe(true);
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: info.session });
     expect(t.pool.list().map((w) => w.agent)).toEqual(["wa"]);
   });
@@ -143,6 +144,24 @@ describe("the worker pool (#106)", () => {
     expect(t.ledger.getAgent("wa")!.last_summary).toContain("process exited with code 1");
     expect(t.ledger.getTask("T1")!.status).toBe("running");
     expect(t.ended[0]).toMatchObject({ ok: false, error: "process exited with code 1" });
+  });
+
+  it("gives a worker a temp folder the sandbox's sockets fit in, kept while it runs and through a restart, removed when it ends (#498)", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    const start = () => t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." }).then(() => t.runner.current!.options.env.TMPDIR!);
+    const tmp = await start();
+    expect(tmpFits(tmp)).toBe(true);
+    expect(existsSync(tmp)).toBe(true);
+    // A stop and a start at once: the old session's end never removes the folder the new one made.
+    const stopping = t.pool.stop("wa");
+    const again = await start();
+    await stopping;
+    expect(again).toBe(tmp);
+    expect(existsSync(tmp)).toBe(true);
+    await t.pool.stopAll();
+    // In the agent cache it stays, as before; in Orchid's per-user folder it goes.
+    expect(existsSync(tmp)).toBe(tmp.startsWith(sessionCacheDir(t.repo, "wa")));
   });
 
   it("stops sessions for Orchid's own reasons without ending their agents", async () => {

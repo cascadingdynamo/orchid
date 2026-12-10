@@ -10,6 +10,11 @@
  * head is going back for fixes: src/streams/verify-stage.ts). So the final head of every PR, a
  * push to main and a manual run get every job.
  *
+ * The PR's draft state and labels are read when the plan runs (the workflow writes the pulls API's
+ * answer to a file), never taken from the event that started the run (#476): two runs of one
+ * branch share a concurrency group, and the one that survives can carry an event from before the
+ * PR was marked ready. A state that can't be read counts as a landing candidate: costly, never wrong.
+ *
  * Bug class ended: a required check that passes because it was skipped. A deferred job is left
  * out of the matrix, so its check never reports on that head and the merge waits for it; it is
  * never a job that runs and skips (GitHub counts a skipped required check as passed). Nothing
@@ -32,7 +37,10 @@ export interface Policy {
 
 export interface PlanInput {
   event: string;
-  /** For a pull request: whether it is a draft, and its labels. */
+  /**
+   * For a pull request: whether it is a draft, and its labels, as they are now. Undefined when they
+   * could not be read, and then the head counts as a landing candidate.
+   */
   draft?: boolean;
   labels?: string[];
   /** The files the change touches, or undefined when they could not be read (then every platform is relevant). */
@@ -74,10 +82,11 @@ export function globRegExp(glob: string): RegExp {
 
 const matches = (globs: string[] | undefined, file: string) => (globs ?? []).some((g) => globRegExp(g).test(file));
 
-/** Whether the head is ready to land: anything but an open PR marked as still being worked on. */
+/** Whether the head is ready to land: anything but an open PR marked as still being worked on. A PR whose state is unknown is a candidate. */
 export function isCandidate(policy: Policy, input: PlanInput): boolean {
   if (input.event !== "pull_request") return true;
-  return !input.draft && !(input.labels ?? []).includes(policy.notReadyLabel);
+  if (input.draft === undefined || input.labels === undefined) return true;
+  return !input.draft && !input.labels.includes(policy.notReadyLabel);
 }
 
 /** Why a costly platform's checks are relevant to this change now, or undefined when they can wait. */
@@ -159,17 +168,32 @@ export function changedPaths(nameStatusZ: string): string[] {
   return [...new Set(out)];
 }
 
-/** What the plan job reads: `read` gives one of its own files (the policy, the diff in the runner's temp folder). */
-export function planInput(env: Record<string, string | undefined>, read: (file: string) => string | undefined): PlanInput {
-  let labels: string[] = [];
+/**
+ * A pull request's draft state and label names from the pulls API's JSON (`gh api
+ * repos/<repo>/pulls/<n>`), or undefined when the text is missing or not that shape.
+ */
+export function prState(json: string | undefined): { draft: boolean; labels: string[] } | undefined {
+  if (!json) return undefined;
+  let pr: unknown;
   try {
-    labels = JSON.parse(env.PR_LABELS || "[]") as string[];
+    pr = JSON.parse(json);
   } catch {
-    labels = [];
+    return undefined;
   }
+  if (typeof pr !== "object" || pr === null) return undefined;
+  const { draft, labels } = pr as { draft?: unknown; labels?: unknown };
+  if (typeof draft !== "boolean" || !Array.isArray(labels)) return undefined;
+  const names = labels.map((l: unknown) => (typeof l === "object" && l !== null ? (l as { name?: unknown }).name : undefined));
+  if (!names.every((n): n is string => typeof n === "string")) return undefined;
+  return { draft, labels: names };
+}
+
+/** What the plan job reads: `read` gives one of its own files (the policy, the PR, the diff in the runner's temp folder). */
+export function planInput(env: Record<string, string | undefined>, read: (file: string) => string | undefined): PlanInput {
+  const pr = env.EVENT_NAME === "pull_request" && env.PR_STATE !== undefined ? prState(read(env.PR_STATE)) : undefined;
   const raw = env.CHANGED_FILES === undefined ? undefined : read(env.CHANGED_FILES);
   const linesText = env.CHANGED_LINES === undefined ? undefined : read(env.CHANGED_LINES);
-  return { event: env.EVENT_NAME ?? "", draft: env.PR_DRAFT === "true", labels, changed: raw === undefined ? undefined : changedPaths(raw), lines: linesText?.split("\n").filter(Boolean), idle: env.CI_IDLE === "true" };
+  return { event: env.EVENT_NAME ?? "", draft: pr?.draft, labels: pr?.labels, changed: raw === undefined ? undefined : changedPaths(raw), lines: linesText?.split("\n").filter(Boolean), idle: env.CI_IDLE === "true" };
 }
 
 function readOwn(file: string): string | undefined {
@@ -190,7 +214,11 @@ export function runPlan(env: Record<string, string | undefined>, read: (file: st
   const outputs = [`test=${JSON.stringify(plan.test)}`, `parts=${JSON.stringify(plan.parts)}`, `probes=${JSON.stringify(plan.probes)}`, `readme=${JSON.stringify(plan.readme)}`];
   const summary = [
     `### Which checks run on this head`,
-    plan.candidate ? "This head is a landing candidate: every job runs." : `This head is still being worked on (${input.draft ? "a draft" : `labelled "${policy.notReadyLabel}"`}).`,
+    plan.candidate
+      ? input.event === "pull_request" && (input.draft === undefined || input.labels === undefined)
+        ? "The PR's draft state and labels could not be read, so this head counts as a landing candidate: every job runs."
+        : "This head is a landing candidate: every job runs."
+      : `This head is still being worked on (${input.draft ? "a draft" : `labelled "${policy.notReadyLabel}"`}).`,
     ...Object.entries(plan.run).map(([p, why]) => `- ${p}: runs (${why})`),
     ...Object.entries(plan.deferred).map(([p, why]) => `- ${p}: waits. ${why}`),
   ];

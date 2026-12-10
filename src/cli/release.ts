@@ -1,3 +1,4 @@
+import { baseOf } from "../streams/landed.js";
 import { execGit } from "../git/daemon-git.js";
 import { projectForge, requireForge } from "../forge/forge.js";
 import { callerOf, requireOwner } from "../authority/index.js";
@@ -62,6 +63,7 @@ function releaseLedger(ctx: Ctx) {
 export function releaseDocProblems(program: Command, root: string, config: OrchidConfig) {
   const catalog = loadCatalog(path.join(root, ".orchid"));
   return blockingDocFindings(checkDocs(root, config.docs, {
+    base: baseOf(config),
     commands: new Set(commandPaths(program).map((c) => c.path)),
     configKeys: configKeys(),
     symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,

@@ -34,3 +34,7 @@ const deps = {
 // that the agent's sandbox keeps out of its reach (src/daemon/rpc.ts).
 const code = sendsToDaemon(argv, deps.env) ? await runThroughDaemon(argv, deps) : await runCli(argv, { ...deps, processCheck: (sup) => processVerdict(sup) });
 process.exitCode = code;
+// `orchid supervise` that failed ends, whatever it left open (a socket, a timer): a daemon or
+// keeper that failed must never sit there silent (#489). A second lets its last lines drain; the
+// timer is unref'd, so a process with nothing left open ends at once.
+if (code !== 0 && runsDaemon(argv)) setTimeout(() => process.exit(code), 1000).unref();

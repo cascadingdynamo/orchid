@@ -1,5 +1,6 @@
 import { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identity/identity-config.js";
 import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
+import { releaseDefault, resolveBaseBranch, type BaseBranch, type ConfiguredBase } from "./git/base-branch.js";
 import { docsConfig, type DocsConfig } from "./docs/docs-config.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -308,6 +309,12 @@ export interface OrchidConfig {
   contracts: { registry: string; tests: string }[];
   /** Visual identity: which paths are UI work, the project's look tests, and when screenshots are required. */
   identity: IdentityConfig;
+  /**
+   * The base branch streams land on, resolved when the config is loaded (src/git/base-branch.ts,
+   * #497): merge.base, else release.branch, else the daemon's or the kept answer, else git's.
+   * Never in orchid.config.json itself; read it through baseOf.
+   */
+  base?: string;
   /** Versioning and releases (`orchid release`): scheme, bumps, tags, version files, changelog, gates. A preset plus overrides. */
   release: ReleaseConfig;
   /** Claude Code plugins every session in this project needs, as "name@marketplace". `orchid init` enables them; `orchid skills` flags missing ones. */
@@ -406,7 +413,7 @@ export function laneMinimum(lanes: OrchidConfig["lanes"]): number {
 
 export function loadConfig(root: string): OrchidConfig {
   const file = path.join(root, CONFIG_FILE);
-  if (!existsSync(file)) return { ...DEFAULT_CONFIG };
+  if (!existsSync(file)) return withBase(root, { ...DEFAULT_CONFIG }, {});
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(file, "utf8"));
@@ -634,7 +641,32 @@ export function loadConfig(root: string): OrchidConfig {
       if (problem) throw new Error(problem);
     }
   }
-  return config;
+  return withBase(root, config, raw as ConfiguredBase);
+}
+
+/**
+ * The base branch (src/git/base-branch.ts) in the loaded config as `base`, which baseOf reads, so
+ * every caller lands on one answer, never a guessed name (#497). Releases keep their old default:
+ * an unset `release.branch` stays main where main exists (an explicit merge.base never moved
+ * releases), and takes the base only where there is no main.
+ */
+function withBase(root: string, config: OrchidConfig, raw: ConfiguredBase): OrchidConfig {
+  const base = resolveBaseBranch(root, raw);
+  const explicit = typeof raw.release?.branch === "string" && raw.release.branch;
+  const branch = explicit ? config.release.branch : releaseDefault(root, base);
+  return { ...config, base: base.branch, release: { ...config.release, branch } };
+}
+
+/** The project's base branch and where it came from: the owner's config, the remote's default branch, or the repository's own branch. */
+export function projectBase(root: string): BaseBranch {
+  const file = path.join(root, CONFIG_FILE);
+  let raw: ConfiguredBase = {};
+  try {
+    if (existsSync(file)) raw = (JSON.parse(readFileSync(file, "utf8")) as ConfiguredBase | null) ?? {};
+  } catch {
+    // An unreadable config is loadConfig's to report; the base then comes from git.
+  }
+  return resolveBaseBranch(root, typeof raw === "object" && !Array.isArray(raw) ? raw : {});
 }
 
 /**

@@ -5,13 +5,15 @@ import { CONFIG_FILE } from "../config.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { projectPaths } from "../ledger/project.js";
 import { readClaudeVersion } from "../update/versions.js";
+import { currentUpdateRecord } from "../update/record.js";
+import { knownLedgers } from "../update/schema-guard.js";
 import {
   applyUpdate,
   describePlan,
   orchidRoot,
   defaultUpdateRef,
+  installIdentity,
   planInstallUpdate,
-  readUpdateState,
   realShell,
   runningKeeper,
   writeUpdateState,
@@ -63,13 +65,15 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
     .option("--ref <ref>", "what to update to: a release tag such as v0.3.0, or a branch such as origin/main (default: the newest release)")
     .option("--status", "show the update in flight, if any")
     .action((opts: { check?: boolean; allowMigration?: boolean; ref?: string; status?: boolean }) => {
-      if (opts.status) {
-        const s = readUpdateState(deps.env);
-        deps.out(s ? `${s.status}: ${s.from.slice(0, 7)} → ${s.to.slice(0, 7)}${s.error ? ` (${s.error})` : ""}` : "No update in flight.");
-        return;
-      }
       const shell = deps.shell ?? realShell;
       const root = deps.orchidRoot ?? orchidRoot();
+      if (opts.status) {
+        // Read-only: a stale record is shown as stale, and dropped by the next Orchid start (#488).
+        const r = currentUpdateRecord(shell, root, deps.env, { drop: false });
+        const s = r.state;
+        deps.out(s ? `${s.status}: ${s.from.slice(0, 7)} → ${s.to.slice(0, 7)}${s.error ? ` (${s.error})` : ""}` : (r.stale ?? r.elsewhere ?? r.unverified ?? "No update in flight."));
+        return;
+      }
       let ref = opts.ref;
       if (!ref) {
         const d = defaultUpdateRef(shell, root);
@@ -91,7 +95,7 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
         setExit(1);
         return;
       }
-      const base = { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: Boolean(opts.allowMigration), pluginOnly: plan.pluginOnly, requestedAt: new Date().toISOString() };
+      const base = { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: Boolean(opts.allowMigration), pluginOnly: plan.pluginOnly, requestedAt: new Date().toISOString() };
       const keeper = (deps.keeper ?? (() => runningKeeper(deps.env)))();
       if (keeper && !plan.pluginOnly) {
         writeUpdateState({ ...base, status: "requested", announced: false }, deps.env);
@@ -100,7 +104,14 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
         );
         return;
       }
-      const r = applyUpdate(shell, plan);
+      const here = (() => {
+        try {
+          return deps.cwd ? [projectPaths(deps.cwd, deps.env).root] : [];
+        } catch {
+          return [];
+        }
+      })();
+      const r = applyUpdate(shell, plan, () => knownLedgers(deps.env, here));
       for (const l of r.log) deps.err(l);
       writeUpdateState({ ...base, status: r.ok ? (plan.pluginOnly ? "done" : "applied") : r.rolledBack ? "rolled-back" : "failed", appliedAt: new Date().toISOString(), error: r.error, announced: false }, deps.env);
       if (!r.ok) {

@@ -1,10 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
+import { artifactProblem } from "../../src/ledger/artifacts.js";
 import { setTaskKind } from "../../src/ledger/spec.js";
 import { streamNotesPath } from "../../src/streams/next.js";
 import { addWorktree, tempRepo, testProject } from "../helpers.js";
@@ -16,7 +17,20 @@ import { addWorktree, tempRepo, testProject } from "../helpers.js";
  */
 
 const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" };
+/**
+ * 120 KB that gzip cannot shrink, the same bytes every run. Not randomBytes: the share check reads
+ * content, and about 1 random file in 4,000 starts with a gzip or compress magic or has a block
+ * with a valid tar checksum, so it was refused (#511).
+ */
+const BIN = Buffer.concat(Array.from({ length: 3750 }, (_, i) => createHash("sha256").update(`app.bin ${i}`).digest()));
 const PAGE = '<!doctype html><html><body><h1>Two columns</h1><script>document.title = "ok";</script></body></html>\n';
+
+/** Awaits a run and expects it to succeed; a failure shows the command's stderr. */
+async function ok(run: Promise<{ code: number; err: string }>) {
+  const r = await run;
+  expect(r.code, r.err).toBe(0);
+  return r;
+}
 
 async function setup() {
   const repo = tempRepo();
@@ -66,7 +80,7 @@ describe("orchid share", () => {
     const t = await setup();
     t.file("proto/index.html", PAGE);
     const r = await t.orchid("share", "proto/index.html", "--task", "S1", "--note", "Try the two-column layout at 1280px; the save button is not wired.");
-    expect(r.code).toBe(0);
+    expect(r.code, r.err).toBe(0);
     await t.sync();
     expect(t.uploads()).toHaveLength(1);
     expect(t.uploads()[0]!.files).toEqual(["index.html"]);
@@ -74,7 +88,7 @@ describe("orchid share", () => {
     expect(t.notes()).toMatch(/artifact: \S+artifacts[\\/]1-index\.html — posted index\.html: Try the two-column layout/);
     // A revision lands in the same thread, marked as one.
     t.file("proto/index.html", PAGE.replace("Two columns", "Two columns, wider preview"));
-    expect((await t.orchid("share", "proto/index.html", "--task", "S1", "--note", "Wider preview column.")).code).toBe(0);
+    await ok(t.orchid("share", "proto/index.html", "--task", "S1", "--note", "Wider preview column."));
     await t.sync();
     expect(t.client.posts.filter((p) => p.title === "Try the layout")).toHaveLength(1);
     expect(t.uploads()).toHaveLength(2);
@@ -87,7 +101,7 @@ describe("orchid share", () => {
     const t = await setup();
     t.file("out/config.json", JSON.stringify({ token: "ghp_" + "Q7w8E9r0T1".repeat(4) }));
     const secret = await t.orchid("share", "out/config.json", "--task", "S1", "--note", "Config.");
-    expect(secret.code).not.toBe(0);
+    expect(secret.code, secret.err).not.toBe(0);
     expect(secret.err).toContain("contains what looks like a GitHub token");
     t.file(".env", "FAKE_ONLY=1\n");
     expect((await t.orchid("share", ".env", "--task", "S1", "--note", "Env.")).err).toContain("looks like it holds secrets");
@@ -105,7 +119,7 @@ describe("orchid share", () => {
     const t = await setup();
     t.file("data/rows.csv", "a,b,c\n".repeat(20_000));
     t.client.uploadLimitBytes = 50_000;
-    expect((await t.orchid("share", "data/rows.csv", "--task", "S1", "--note", "Rows from the trial run.")).code).toBe(0);
+    await ok(t.orchid("share", "data/rows.csv", "--task", "S1", "--note", "Rows from the trial run."));
     await t.sync();
     expect(t.uploads().at(-1)!.files).toEqual(["rows.csv.gz"]);
     expect(t.uploads().at(-1)!.content).toContain("Compressed to rows.csv.gz");
@@ -113,7 +127,7 @@ describe("orchid share", () => {
     t.client.uploadLimitBytes = undefined;
     t.client.rejectAboveBytes = 50_000;
     t.file("data/more.csv", "d,e,f\n".repeat(20_000));
-    expect((await t.orchid("share", "data/more.csv", "--task", "S1", "--note", "More rows.")).code).toBe(0);
+    await ok(t.orchid("share", "data/more.csv", "--task", "S1", "--note", "More rows."));
     await t.sync();
     expect(t.uploads().at(-1)!.files).toEqual(["more.csv.gz"]);
     expect(t.alerts()).toEqual([]);
@@ -122,9 +136,11 @@ describe("orchid share", () => {
   it("keeps a file that does not fit here: posts its path and size with the preview, and tells the owner once", async () => {
     const t = await setup();
     t.client.uploadLimitBytes = 40_000;
-    t.file("build/app.bin", randomBytes(120_000));
+    expect(artifactProblem("app.bin", BIN)).toBeUndefined();
+    t.file("build/app.bin", BIN);
     t.file("build/shot.txt", "A text preview of the main screen.\n");
-    expect((await t.orchid("share", "build/app.bin", "--task", "S1", "--note", "The packaged build.", "--preview", "build/shot.txt")).code).toBe(0);
+    const r = await t.orchid("share", "build/app.bin", "--task", "S1", "--note", "The packaged build.", "--preview", "build/shot.txt");
+    expect(r.code, r.err).toBe(0);
     await t.sync();
     const last = t.uploads().at(-1)!;
     expect(last.files).toEqual(["shot.txt"]);
@@ -141,14 +157,14 @@ describe("orchid share", () => {
     setTaskKind(t.ledger, "S2", "spike");
     t.file("report.md", "# Findings\n");
     const other = await t.worker("share", "report.md", "--task", "S2", "--note", "x");
-    expect(other.code).not.toBe(0);
+    expect(other.code, other.err).not.toBe(0);
     expect(other.err).toContain("you work on S1, so orchid share posts for S1 only, not S2");
     t.file("shot.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]));
     expect((await t.worker("image", "shot.png", "--task", "S2")).err).toContain("orchid image posts for S1 only");
-    expect((await t.worker("share", "report.md", "--task", "S1", "--note", "Mine.")).code).toBe(0);
-    expect((await t.worker("share", "report.md", "--note", "Mine again.")).code).toBe(0);
+    await ok(t.worker("share", "report.md", "--task", "S1", "--note", "Mine."));
+    await ok(t.worker("share", "report.md", "--note", "Mine again."));
     // The owner may name any task.
-    expect((await t.orchid("share", "report.md", "--task", "S2", "--note", "For S2.")).code).toBe(0);
+    await ok(t.orchid("share", "report.md", "--task", "S2", "--note", "For S2."));
   });
 });
 

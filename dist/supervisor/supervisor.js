@@ -29,7 +29,7 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
+import { approve, backupTick, before, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 /**
  * Which agent a session's call is: a worker's own session is always that worker; in the
@@ -292,8 +292,16 @@ export class Supervisor {
             throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
         return this.workers.start(req);
     }
-    /** A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it through healStreams. */
+    /**
+     * A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it
+     * through healStreams, except one for a cause in the machine, which gets no fresh agent and is told here (#498).
+     */
     workerEnded(end) {
+        if (!end.ok && end.cause) {
+            const task = end.agent.task_id ? ` ${end.agent.task_id} is paused; start no other worker for it until this is fixed.` : "";
+            this.sendFromHuman(`Orchid: worker ${end.agent.id} stopped: ${end.error ?? "its sandbox did not start"}${task}`);
+            return;
+        }
         if (!end.ok)
             return;
         const what = [end.type, end.agent.task_id ? `task ${end.agent.task_id}` : undefined].filter(Boolean).join(", ");
@@ -820,6 +828,13 @@ export class Supervisor {
                 this.activeSkills.delete("orchestrator");
                 this.turnEnded(event);
                 break;
+            case "sandbox_failed": {
+                // Told once per session (the adapter sends it once): none of the orchestrator's commands can run (#498).
+                const why = sandboxStartFailure("orchestrator", event.error, os.tmpdir());
+                this.ledger.logEvent("orchestrator.sandbox_failed", { session: this.sessionId ?? null, error: event.error }, "supervisor");
+                this.emit("alert", why);
+                break;
+            }
             case "exit":
                 this.turnActive = false;
                 this.current?.done({ ok: false });

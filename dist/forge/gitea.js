@@ -184,7 +184,10 @@ const TEA_STATE = {
     failure: ["completed", "failure"],
     error: ["completed", "failure"],
 };
-/** The combined status: the newest status per context (Gitea and Forgejo Actions report here). */
+/**
+ * The combined status (Gitea and Forgejo Actions report here), with each status's id and when it
+ * was set: should the forge give more than one per context, latestPerCheck keeps the latest (#446).
+ */
 export class TeaCiSource {
     t;
     constructor(repo, options = {}) {
@@ -194,7 +197,8 @@ export class TeaCiSource {
         const body = (await this.t.api("GET", this.t.r(`/commits/${sha}/status?limit=50`)));
         return (body.statuses ?? []).map((s) => {
             const [status, conclusion] = TEA_STATE[s.status] ?? ["queued", null];
-            return { name: s.context, status, conclusion, url: s.target_url ?? undefined };
+            const at = s.updated_at || s.created_at;
+            return { ...(s.id !== undefined ? { id: s.id } : {}), name: s.context, status, conclusion, url: s.target_url ?? undefined, ...(conclusion && at ? { completedAt: at } : {}) };
         });
     }
 }

@@ -156,6 +156,32 @@ function bashOutput(response: unknown): string {
   return JSON.stringify(response ?? "");
 }
 
+/**
+ * What Claude Code answers a tool call with when its sandbox is required and could not start: the whole
+ * result, from its first character. Anchored, so a command's own output that quotes it (a failing
+ * test, a log, text in the repository) is never taken for it: that output starts "Exit code N".
+ */
+const SANDBOX_FAILED = /^(?:Error: )?Sandbox is required but failed to initialize: *([^\n]*)/;
+
+/**
+ * Claude Code's own reason, when this message is a tool result saying the sandbox could not start
+ * (#498): every sandboxed command of the session then fails the same way, so the first one is enough.
+ * A subagent's result counts too: it runs in the same sandbox.
+ */
+export function sandboxFailureOf(message: SDKMessage): string | undefined {
+  if (message.type !== "user") return undefined;
+  const content = (message.message as { content?: unknown }).content;
+  if (!Array.isArray(content)) return undefined;
+  for (const block of content as { type?: unknown; is_error?: unknown; content?: unknown }[]) {
+    if (block?.type !== "tool_result" || block.is_error !== true) continue;
+    const text = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? (block.content as { type?: unknown; text?: unknown }[]).map((b) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("\n") : "";
+    const m = SANDBOX_FAILED.exec(text.trimStart());
+    // Its advice to restart and its refusal to run unsandboxed are Claude Code's, not the cause.
+    if (m) return (m[1] ?? "").replace(/\s*Restart to retry\..*$/, "").trim() || "no reason given";
+  }
+  return undefined;
+}
+
 class SdkSession implements OrchestratorSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private readonly output = new AsyncQueue<SessionEvent>();
@@ -163,6 +189,8 @@ class SdkSession implements OrchestratorSession {
   private readonly onModel?: StartOptions["onModel"];
   private closing = false;
   private rateLimited = false;
+  /** The sandbox's start failure was told: once per session (#498). */
+  private sandboxFailed = false;
 
   constructor(options: StartOptions) {
     const opts = sdkOptions(options);
@@ -225,6 +253,14 @@ class SdkSession implements OrchestratorSession {
           .join("\n")
           .trim();
         if (text) this.output.push({ type: "text", text });
+        break;
+      }
+      case "user": {
+        const error = this.sandboxFailed ? undefined : sandboxFailureOf(message);
+        if (error) {
+          this.sandboxFailed = true;
+          this.output.push({ type: "sandbox_failed", error });
+        }
         break;
       }
       case "result":

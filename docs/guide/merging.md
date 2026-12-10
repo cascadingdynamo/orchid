@@ -118,7 +118,12 @@ same file really conflict, by merging them in memory with git (src/streams/confl
 nothing for real and changes no PR. The later PR of a conflicting pair waits on `conflict`, which
 holds only new work in the conflicting paths ([integration pressure](operations.md)). Each pair of
 heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
-and the rest of the pass still runs.
+and the rest of the pass still runs. A conflict only in generated files, the ones you declare in
+`generated` included, is not real: `orchid stream regenerate` rebuilds them. A file both PRs
+change that their own `.gitattributes` keep from a text merge (`binary`, `-merge`, a merge
+driver) counts as a conflict, since a real merge stops there. A pair is not merged while an
+attribute picks a merge driver your git config defines for a file the merge could merge
+([sandbox](sandbox.md#merges-orchid-makes-to-find-conflicts)).
 
 ## Generated files on a merge of main
 
@@ -136,6 +141,11 @@ among the conflicts. Those are left to the agent.
 CI's check that the built files match their sources verifies the result, and required checks
 still run on the final commit. Each use is a `merge.regenerated` event, so how often it happens
 is counted.
+
+Declare only files a command really builds. Orchid also leaves the declared paths out when it
+looks for [conflicts between its own PRs](#conflicts-between-orchids-own-prs): they never hold
+new work and never make a conflict real. Declaring sources (`src/**`, say) turns conflict
+detection off for them, and two PRs that collide there are found only when one is merged.
 
 ## The main-landing refusal
 
@@ -156,12 +166,25 @@ the same gates.
 
 ## Required checks
 
-Landing and releases read the same branch: `merge.base`, else `release.branch`, else `main`.
+Streams land on the base branch: `merge.base`, else `release.branch`, else the branch Orchid
+found and kept in `.orchid/base-branch.json`: the remote's default branch (`origin/HEAD`), else a
+new repository's branch, its only branch, or the branch its first commit was made on. When git
+can't tell, Orchid lands nothing in that project: it lists the branches and asks you to set
+`merge.base`. A project that landed on main before keeps main and is told how to switch. While
+Orchid runs the base doesn't change, and the kept file is watched like your config. Orchid never
+renames branches. Releases are cut from `release.branch`, by default main where it exists, else
+the base branch.
 The checks that must pass come from the forge's branch protection on main when it can be read
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
 come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
 set `merge.requiredChecks`, because "every check that ran passed" can be true before slower
-workflows have even started. A check that failed and then passed on a rerun counts as passed.
+workflows have even started. Only the latest result of each check on the commit counts: a check
+that failed and then passed on a rerun counts as passed, and one that passed and then failed on a
+rerun counts as failed. The latest is the one created last (the forge's newer id; a rerun is
+always created after the run it repeats), even when an older run on the same commit finished
+after it; a rerun still running or queued makes the check wait, whatever finished before it. If
+the forge has more results on the commit than Orchid reads (GitLab: 2,000 statuses), CI is not
+green and the reason says so.
 
 When a PR waits on its checks, the reason names each one by state: `failed: …`, `still running:
 …`, `waiting for a CI runner: …` (queued, with no runner yet) and `not reported: …` (not started on
@@ -221,10 +244,15 @@ Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.j
 when the change touches a folder or file where that platform's code lives (on either side of a
 rename) or a changed line names the platform, or when CI has nothing else queued. A diff that
 can't be read counts as touching every platform. A job that waits is left out of its run, so its
-check never reports and the merge waits for it.
+check never reports and the merge waits for it. The plan reads the PR's draft state and labels
+from the API when it runs, not from the event that started the run: a PR marked ready seconds
+after a push could otherwise keep the light plan, because the run that survives the branch's
+concurrency group can carry the push's older event. A PR the API can't give counts as a landing
+candidate, so every job runs. Your own CI should do the same if it reads the label.
 
 ## Turning it off
 
 `"merge": {"requirePr": false}` lets streams merge locally again, for a repository whose CI
 you don't want to wait on. With no remote, no forge or no CI files it is off by itself.
-`merge.base` names the branch streams land on when it isn't `release.branch` (default main).
+`merge.base` names the branch streams land on when it isn't `release.branch` (by default the
+base branch found as above).
