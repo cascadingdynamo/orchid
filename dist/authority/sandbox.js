@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
-import { socketRoots } from "../daemon/socket-path.js";
+import { socketFolders, socketRoots, thisHost } from "../daemon/socket-path.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
@@ -126,9 +126,9 @@ function withTargets(list) {
  * that wrote there could point the owner's commands at a folder it reads, or plant settings, or
  * put its own socket where another agent reaches the daemon.
  */
-export function writeDeniedPaths(env = process.env, home = os.homedir(), places = []) {
+export function writeDeniedPaths(env = process.env, home = os.homedir(), places = [], host = thisHost()) {
     const running = runningUserDir(home);
-    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots()])];
+    return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots(host)])];
 }
 /** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
 export function privateWriteDenied(env = process.env, home = os.homedir(), places = []) {
@@ -720,9 +720,9 @@ export function readableAround(folders, writes, denyRead) {
  * What the sandbox allows, for one project. Agents write only their own places (clones beside the
  * project, src/git/admin.ts), the temp folder and their caches: the main repository, its `.git`
  * included, is read-only to them, and so is Orchid's machine state. The orchestrator's cwd is its
- * own place, so Claude Code's always-writable cwd is not the main checkout. With `session`, the plan
- * is that one session's: only its place, cache and temp folder are writable, and of the daemon's
- * sockets it reaches only its own.
+ * own place, so Claude Code's always-writable cwd is not the main checkout. Of the daemon's sockets
+ * each session reaches only its own: the shared socket for the orchestrator, or `session.socket`.
+ * With `session`, the plan is that one session's: only its place, cache and temp folder are writable.
  */
 export function sandboxPlan(input) {
     const home = input.home ?? os.homedir();
@@ -766,7 +766,8 @@ export function sandboxPlan(input) {
     // A worker's own place: the owner's local Claude Code files Orchid copied in (#265) stay its own,
     // while the project's tracked Claude Code files there are the worker's to change.
     const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
-    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach)];
+    const socketHost = input.socketHost ?? thisHost();
+    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach, socketHost)];
     // Other projects next to this one stay unread: the folder that holds them is denied, and what this
     // session must reach in it is given back (allowRead below). Only a folder of projects inside the
     // home directory (~/Projects): never home itself, a folder above it, /tmp or /.
@@ -792,12 +793,15 @@ export function sandboxPlan(input) {
     // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
     // credentialPaths, so the Read tool and the shell's name check refuse it too.
     const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
-    // A session reaches the daemon only through its own socket: the others in .orchid/run/ are hidden,
-    // and so is every socket in the per-user socket folders (other projects' too), the own one aside (#304).
-    // Other agents' caches and temp folders too: the agents' cache folder is hidden, and the session's
-    // own is written, so it comes back (and supervisor/sandboxing.ts gives it back to read).
-    const own = session?.socket ?? agentSocketPath(root);
-    const run = [...(session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : []), ...socketRoots()];
+    // Every session, the orchestrator's included, reaches the daemon only through its own socket: every
+    // folder a socket of this project may go in is hidden (socketFolders: .orchid/run/ and the per-user
+    // socket folders, other projects' sockets too), the own socket aside (#304, #393). They come from the
+    // list orchidSocketPath places sockets from, so a socket can't land outside them.
+    // A worker's sandbox hides other agents' caches and temp folders too: the agents' cache folder is
+    // hidden, and the session's own is written, so it comes back (and supervisor/sandboxing.ts gives it
+    // back to read).
+    const own = session?.socket ?? agentSocketPath(root, socketHost);
+    const run = [...socketFolders(root, socketHost), ...(session ? [agentCacheDir(root)] : [])];
     const credentials = withTargets(credentialPaths(planEnv, home, reach));
     const ownerDenies = input.config.extraDenyRead.map(expand);
     // Every other socket of the owner's in the shared temp and runtime folders, and those the
@@ -832,10 +836,13 @@ export function sandboxPlan(input) {
     // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
     const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins)];
     // The own socket is given back as itself, the one file, never its folder, and without looking at it:
-    // not through readableAround, whose holds() resolves links (realpath). On Windows it is a named pipe,
-    // and a file-system probe of a pipe (existsSync: an access and a stat; realpath: an open) opens it as
-    // a client: each probe takes one of the few pipe instances the daemon keeps waiting until the daemon
-    // serves that empty call, so a few probes in a row make the pipe look gone to the next one (#304).
+    // not through readableAround, whose holds() resolves links (realpath), and not through `exists`.
+    // On Windows it is a named pipe, and a file-system probe of a pipe (existsSync: an access and a stat;
+    // realpath: an open) opens it as a client, taking one of the few pipe instances the daemon keeps
+    // waiting. In production this code does not run on native Windows (sandboxSupport says unsupported,
+    // so the plan returns above); the fake session runner reports a sandbox there, so Windows CI reached
+    // it, and a few probes in a row made the pipe look gone (#304). Not probing keeps it safe should
+    // Windows ever get a sandbox, and the guard (test/daemon/socket-path-guard.test.ts) holds it.
     const allowRead = [...readableAround(readBack, allowWrite, denyRead), ...writtenInside, own];
     const mkdirs = session ? [wt, checksRoot(root), cache, tmp] : [wt, checksRoot(root), cache].filter((d) => d !== tmp);
     return {
