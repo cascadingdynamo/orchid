@@ -9,7 +9,7 @@ import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
-import { heldBase, readKept } from "./base-kept.js";
+import { heldBase, passedBase, readKept } from "./base-kept.js";
 import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
 import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget } from "./process.js";
 const AREAS = [
@@ -595,7 +595,7 @@ export function syncMirror(p, force = false) {
     // base branch in its clone does not stand in for the project's. The base is the one the daemon
     // resolved at its start, else the kept one (#497), never a guessed main or master.
     const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
-    const base = heldBase(p.root) ?? readKept(p.root)?.branch;
+    const base = heldBase(p.root) ?? readKept(p.root)?.branch ?? passedBase(p.root);
     const wanted = [...(base ? [`refs/heads/${base}`] : []), ...(mainHead ? [mainHead] : [])];
     // for-each-ref with no pattern lists every ref: nothing named, nothing to fetch.
     const lines = wanted.length ? plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", ...wanted], p.root) : "";
