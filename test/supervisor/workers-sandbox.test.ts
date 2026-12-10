@@ -10,6 +10,7 @@ import { orchestratorPlace } from "../../src/git/admin.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath, serveAgents, workerSocketPath, type AgentServer } from "../../src/daemon/rpc.js";
 import { socketRoots } from "../../src/daemon/socket-path.js";
+import { tmpFits } from "../../src/authority/worker-tmp.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { prepareSandbox } from "../../src/supervisor/sandboxing.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
@@ -59,7 +60,7 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       runtime = started.runtime;
       const args = {
         own: a.place, tmp: a.tmp, other: b.place, orchestrator: orchestratorPlace(repo), main: repo, orchid: path.join(repo, ".orchid"),
-        otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt"), otherCache: path.dirname(b.tmp), ownSock: a.socket, otherSock: b.socket, shared: w.shared.path,
+        otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt"), otherCache: b.options.env.XDG_CACHE_HOME!, ownSock: a.socket, otherSock: b.socket, shared: w.shared.path,
       };
       const r = await runSandboxed(runtime, PROBE, args);
       expect(r.code, r.stderr).toBe(0);
@@ -185,9 +186,12 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
         const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
         const options = runner.sessions.at(-1)!.options;
         const tmp = options.env.TMPDIR!;
-        // The worker's temp folder is inside the folder of projects: the case #403 found open.
-        expect(tmp.startsWith(path.join(home, "p") + path.sep)).toBe(true);
-        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp, cache: path.dirname(tmp) } });
+        // The worker's temp folder is inside the folder of projects when the sandbox's sockets fit there: the
+        // case #403 found open. Where this machine's temp folder makes the project too deep, it is in
+        // Orchid's per-user folder instead (#498), and must be just as reachable.
+        const cache = options.env.XDG_CACHE_HOME!;
+        expect(tmp.startsWith(path.join(home, "p") + path.sep)).toBe(tmpFits(path.join(cache, "tmp")));
+        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp, cache } });
         if (typeof worker === "string") return noRealRun(ctx, worker);
         expect(worker).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, cache: true });
       } finally {
@@ -392,5 +396,55 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+/** Runs in the sandbox, in a worker's place: an ordinary command, and what of the other worker's temp folder it reaches. */
+const DEEP_PROBE = `
+const fs = require("node:fs"), cp = require("node:child_process");
+const a = JSON.parse(process.argv[1]);
+const status = cp.spawnSync("git", ["status", "--porcelain=v1"], { cwd: a.place, encoding: "utf8" });
+const put = (f) => { try { fs.writeFileSync(f, "x"); return fs.readFileSync(f, "utf8") === "x"; } catch { return false; } };
+const read = (f) => { try { fs.readFileSync(f, "utf8"); return true; } catch { return false; } };
+const list = (d) => { try { fs.readdirSync(d); return true; } catch { return false; } };
+console.log(JSON.stringify({ gitStatus: status.status === 0 ? "ok" : (status.stderr || String(status.error)), ownTmp: put(a.tmp + "/probe.txt"), otherTmp: read(a.otherSecret) || list(a.otherTmp) || put(a.otherTmp + "/probe.txt") }));
+`;
+
+describe("a worker of a deeply nested project with spaces in its path, run by sandbox-runtime (#498)", () => {
+  // #317 class 4: a path Orchid chooses (the worker's TMPDIR) must fit what is put in it, here the
+  // sandbox's network bridge sockets. Under the old `<project>-worktrees/.agent-cache/<agent>/tmp` the
+  // runtime could not start: "Failed to create bridge sockets after 5 attempts", and no command ran.
+  it("starts the worker's real sandbox and runs git status in its place, its temp folder its own", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing) return noRealRun(ctx, missing);
+    const repo = path.join(tempDir(), "lint checker tests", "client work in progress", "a deeply nested folder", "orchid-full");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    // The old place would not fit: that is what this guards.
+    expect(tmpFits(path.join(agentCacheDir(repo), "wa", "tmp"))).toBe(false);
+    const w = await startTwoWorkers(repo, undefined, (b) => writeFileSync(path.join(b.tmp, "secret.txt"), "B's"));
+    let runtime: Runtime | undefined;
+    try {
+      const { a, b } = w;
+      expect(tmpFits(a.tmp), a.tmp).toBe(true);
+      expect(a.tmp).not.toContain(" ");
+      git(a.place, "init", "-q", "-b", "main");
+      // Claude Code makes its bridge sockets in its own TMPDIR, which Orchid sets to the worker's (plan.env).
+      vi.stubEnv("TMPDIR", a.tmp);
+      const started = await startRuntime(a.options.sandbox!);
+      // Never skipped: a sandbox that cannot start here is the bug itself.
+      if ("error" in started) throw new Error(started.error);
+      runtime = started.runtime;
+      const r = await runSandboxed(runtime, DEEP_PROBE, { place: a.place, tmp: a.tmp, otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt") });
+      expect(r.code, r.stderr).toBe(0);
+      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ gitStatus: "ok", ownTmp: true, otherTmp: false });
+    } finally {
+      await runtime?.SandboxManager.reset();
+      vi.unstubAllEnvs();
+      await w.stop();
+    }
+    // Its temp folder outside the agent cache goes when its session does.
+    expect(existsSync(w.a.tmp)).toBe(false);
+    expect(existsSync(w.b.tmp)).toBe(false);
   });
 });

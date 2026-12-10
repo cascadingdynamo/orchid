@@ -43,6 +43,8 @@ const TCP_FILES: Record<string, string> = {
 /** Socket names other than Orchid's own, allowed where they are written: the sandbox hides these system sockets. */
 const SYSTEM_SOCKETS: Record<string, string[]> = {
   "src/authority/sandbox.ts": ["/run/docker.sock", "/var/run/docker.sock"],
+  // The longest name Claude Code's sandbox gives a socket in a worker's TMPDIR, to leave room for it (#498).
+  "src/authority/worker-tmp.ts": ["claude-socks-0123456789abcdef.sock"],
 };
 
 /** A file-system probe whose argument names a socket. */

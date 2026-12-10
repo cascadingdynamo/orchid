@@ -23,6 +23,8 @@ import { withoutAgentGitEnv } from "../src/git/safe.js";
 export const PROTECTED_VAR = "VITEST_ORCHID_PROTECTED";
 /** The suite's own state folder, standing in for ~/.local/state and ~/.config. */
 export const SANDBOX_VAR = "VITEST_ORCHID_SANDBOX";
+/** The run's root for workers' temp folders (src/authority/worker-tmp-root.ts, useWorkerTmpRootForTests). */
+export const WORKER_TMP_VAR = "VITEST_ORCHID_WORKER_TMP";
 
 /**
  * The temp folder the outermost run started with, before TMPDIR pointed into its sandbox. Every
@@ -351,5 +353,13 @@ export default function setup(): () => void {
   const short = tempSpaceProblem(tmp);
   if (short) throw new Error(short);
   const sandbox = prepare(process.env, true);
-  return () => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // Workers' temp folders (#498) need a root short enough for the sandbox's sockets, which the
+  // sandbox's own folders are not: a fresh one of this run's in /tmp, never the per-user
+  // orchid-tmp-<uid> a real Orchid uses. A nested run uses its parent's.
+  const ownWorkerRoot = process.platform !== "win32" && !process.env[WORKER_TMP_VAR] ? realpathSync.native(mkdtempSync(path.join(realpathSync.native("/tmp"), "orchid-wt-"))) : undefined;
+  if (ownWorkerRoot) process.env[WORKER_TMP_VAR] = ownWorkerRoot;
+  return () => {
+    rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    if (ownWorkerRoot) rmSync(ownWorkerRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  };
 }
