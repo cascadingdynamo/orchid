@@ -1,123 +1,31 @@
-import { builtinModules } from "node:module";
-import { blobAt, changedFiles, isAncestor, linesWith, mergeBase, parentsOf, treeFiles } from "../git/gate-read.js";
+import { blobAt, changedFiles, isAncestor, mergeBase, parentsOf } from "../git/gate-read.js";
 import { effectiveMode, taskModes } from "../ledger/modes.js";
-import { importSpecifiers, reExportSpecifiers, resolveImport } from "../maintenance/imports.js";
 import { baseOf, streamTasks } from "./merge.js";
 import { ownsPath } from "./next.js";
-/** The files whose imports Orchid reads: JS and TS modules. */
-const MODULE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-const MODULE_GLOBS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mts", "*.cts", "*.mjs", "*.cjs"];
-/** The words every import, re-export and require holds: only those lines are read. */
-const IMPORT_WORDS = ["import", "export", "require", "from"];
-/** An import or require whose argument is not one quoted name: what it loads is computed. */
-const COMPUTED = /\b(?:import|require)\s*\(\s*(?!["'][^"'\n]*["']\s*\))/;
+/**
+ * The documentation a base change may touch and still leave a passed review valid: the user guides
+ * (docs/guide/**.md). Orchid's code reads them only to check the docs themselves (`docs check`, the
+ * docs walk), and the tests that read a guide only check it says what the code does, which the
+ * required checks on the final commit run again. Left out, each because code decides on it:
+ * docs/decisions/ (parsed for recall and to refuse a duplicate decision record), docs/principles.md
+ * (the modularity and comment checks follow it), docs/doc-map.json (the areas, and which are held),
+ * README.md (the project's stated purpose and the README install checks), ROADMAP.md (the purpose
+ * and the roadmap's tasks), CHANGELOG.md (release notes), CLAUDE.md and .orchid-rules/ (agents'
+ * rules), and every other file. A path not matched here is not allowed.
+ */
+export const READ_ONLY_DOCS = /^docs\/guide\/(?:[^/]+\/)*[^/]+\.md$/;
+const READ_ONLY_DOCS_RULE = "only docs/guide/**.md is";
+export const isReadOnlyDoc = (file) => READ_ONLY_DOCS.test(file);
 const short = (sha) => sha.slice(0, 7);
 const list = (files) => files.slice(0, 5).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
-/** Is any task of the stream high-risk or strict: complete, independent review of every head. */
+/**
+ * The stream's tasks that are high-risk or strict: complete, independent review of every head. Risk
+ * high makes a task strict (modes.ts), so the task's mode says both; a gate made strict alone counts too.
+ */
 function strictWork(ledger, config, stream) {
     return streamTasks(ledger, stream)
-        .filter((t) => t.risk === "high" || effectiveMode(ledger, config, undefined, t) === "strict" || Object.values(taskModes(ledger, t.id).gates).includes("strict"))
+        .filter((t) => effectiveMode(ledger, config, undefined, t) === "strict" || Object.values(taskModes(ledger, t.id).gates).includes("strict"))
         .map((t) => t.id);
-}
-function treeAt(root, sha) {
-    const files = treeFiles(root, sha, ".");
-    if (!files.ok)
-        return { unsure: files.why };
-    const lines = linesWith(root, sha, MODULE_GLOBS, IMPORT_WORDS);
-    if (!lines.ok)
-        return { unsure: lines.why };
-    return { files: new Set(files.out), lines: lines.out };
-}
-/** The packages a bare import may name: a Node built-in, or a dependency in package.json. Undefined when that can't be told. */
-function packagesAt(root, sha) {
-    const entry = blobAt(root, sha, "package.json");
-    if (!entry.ok)
-        return { unsure: entry.why };
-    const known = new Set(builtinModules);
-    if (entry.out.kind === "absent")
-        return known;
-    if (entry.out.kind === "other")
-        return { unsure: `package.json is ${entry.out.what}` };
-    let pkg;
-    try {
-        pkg = JSON.parse(entry.out.text);
-    }
-    catch {
-        return { unsure: "package.json does not parse" };
-    }
-    // A workspace's packages are local code under a package's name.
-    if (pkg.workspaces !== undefined)
-        return { unsure: "package.json has workspaces, whose packages are local code" };
-    for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
-        const deps = pkg[field];
-        if (deps && typeof deps === "object")
-            for (const name of Object.keys(deps))
-                known.add(name);
-    }
-    return known;
-}
-/** The package a bare specifier names: `@scope/name` or `name`. */
-const packageOf = (spec) => (spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]);
-/**
- * What `file` uses in `t`: the files its imports name, followed through the re-exports of each,
- * or why that can't be told (an import by a computed name, or a bare one that is no known package).
- */
-function uses(t, file, packages) {
-    const out = new Set();
-    const seen = new Set([file]);
-    const queue = [file];
-    while (queue.length) {
-        const f = queue.shift();
-        const text = (t.lines.get(f) ?? []).join("\n");
-        if (COMPUTED.test(text))
-            return { unsure: `${f} imports a module by a computed name` };
-        // The file's own imports; past it, only what a module hands on as its own (a re-export).
-        const specs = f === file ? importSpecifiers(text) : reExportSpecifiers(text);
-        for (const spec of specs) {
-            if (!spec.startsWith(".")) {
-                if (spec.startsWith("node:") || packages.has(spec) || packages.has(packageOf(spec)))
-                    continue;
-                return { unsure: `${f} imports ${spec}, which is no Node built-in or dependency in package.json` };
-            }
-            const target = resolveImport(f, spec, (x) => t.files.has(x));
-            if (!target)
-                continue;
-            out.add(target);
-            if (!seen.has(target))
-                (seen.add(target), queue.push(target));
-        }
-    }
-    return out;
-}
-/**
- * Condition (c): why the base's changed files `main` and the PR's files `pr` touch each other's
- * code in either head's tree, or undefined when they don't.
- */
-export function sharedCode(root, heads, pr, main) {
-    const other = [...pr, ...main].find((f) => !MODULE.test(f));
-    if (other)
-        return `${other} is not a JS or TS module, so Orchid can't tell what relies on it`;
-    const prSet = new Set(pr);
-    const mainSet = new Set(main);
-    for (const sha of heads) {
-        const t = treeAt(root, sha);
-        if ("unsure" in t)
-            return `Orchid can't read the imports at ${short(sha)}: ${t.unsure}`;
-        const packages = packagesAt(root, sha);
-        if ("unsure" in packages)
-            return `Orchid can't tell which imports are packages at ${short(sha)}: ${packages.unsure}`;
-        for (const [from, to, side] of [[pr, mainSet, "the PR's"], [main, prSet, "the base's"]]) {
-            for (const f of from) {
-                const used = uses(t, f, packages);
-                if (!(used instanceof Set))
-                    return `${used.unsure} (at ${short(sha)})`;
-                const hit = [...used].find((u) => to.has(u));
-                if (hit)
-                    return `${side} ${f} uses ${hit}, which ${side === "the PR's" ? "the base" : "the PR"} changed (at ${short(sha)})`;
-            }
-        }
-    }
-    return undefined;
 }
 /**
  * Whether the passed pre-merge review `prior` still covers the PR's new head `pr.headSha`, by the
@@ -132,6 +40,9 @@ export function reviewReuse(ledger, root, config, stream, prior, pr, map) {
     const base = baseOf(config);
     const no = (why) => ({ reuse: false, why });
     const unsure = (why) => no(`Orchid can't tell whether the review of ${short(reviewed)} still holds: ${why}`);
+    // (e) An owner's yes covers the one commit it was given for.
+    if (prior.byOwner)
+        return no(`the review of ${short(reviewed)} was the owner's own, which covers that commit only`);
     // (e) A reused review is never the evidence for another.
     if (prior.reused)
         return no(`the review of ${short(reviewed)} was itself reused from ${short(prior.reused.from)}, and a reuse is never reused`);
@@ -185,14 +96,21 @@ export function reviewReuse(ledger, root, config, stream, prior, pr, map) {
     const critical = map.areas.filter((a) => a.review === "before-merge" && mainFiles.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
     if (critical.length)
         return no(`${base}'s changes touch before-merge areas (${critical.join(", ")})`);
-    // (c) Neither side's changed code uses the other's.
-    const shared = sharedCode(root, [reviewed, head], prFiles, mainFiles);
-    if (shared)
-        return no(shared);
+    // (c) The base changed only documentation no Orchid code decides on.
+    const code = mainFiles.filter((f) => !isReadOnlyDoc(f));
+    if (code.length)
+        return no(`${base} changed ${list(code)}, which is not documentation Orchid decides nothing on (${READ_ONLY_DOCS_RULE})`);
+    for (const f of mainFiles) {
+        const entry = blobAt(root, merged, f);
+        if (!entry.ok)
+            return unsure(entry.why);
+        if (entry.out.kind === "other")
+            return no(`${f} is ${entry.out.what} on ${base}, not a documentation file`);
+    }
     return {
         reuse: true,
         merge: merged,
         files: mainFiles,
-        why: `${short(head)} only merges ${short(merged)} from ${base} into the reviewed ${short(reviewed)}: no file changed on both sides, nothing else changed in the merge, no before-merge area, and none of the ${mainFiles.length} file(s) it brings uses or is used by the PR's files`,
+        why: `${short(head)} only merges ${short(merged)} from ${base} into the reviewed ${short(reviewed)}: no file changed on both sides, nothing else changed in the merge, and the ${mainFiles.length} file(s) it brings are only documentation (${list(mainFiles)})`,
     };
 }
