@@ -3,6 +3,7 @@ import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
 import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { FIRST_COMMIT, IDENTITY_FIX, NO_IDENTITY_SAID, unbornText } from "./unborn.js";
 
 /**
  * The one place a git process starts (#364, #375; #317 class 5: a rule in one path only). Every
@@ -30,8 +31,12 @@ import { GIT_OUTPUT } from "../text/lines.js";
  * Only daemon-git.ts imports this module: what it starts is hardened there first.
  */
 
-/** How a git run failed: git missing, too slow, stopped by a signal, too much output, refused by Orchid, no repository, a lock held, or git's own error (a bad revision, a damaged object). */
-export type FailureKind = "missing" | "timeout" | "signal" | "too-big" | "refused" | "no-repo" | "lock" | "error";
+/**
+ * How a git run failed: git missing, too slow, stopped by a signal, too much output, refused by
+ * Orchid, no repository, a lock held, a repository with no commits yet (src/git/unborn.ts), no git
+ * name and email to commit with, or git's own error (a bad revision, a damaged object).
+ */
+export type FailureKind = "missing" | "timeout" | "signal" | "too-big" | "refused" | "no-repo" | "lock" | "unborn" | "no-identity" | "error";
 
 /**
  * An answer worked out from git, or why there is none: a failed answer has no `out` to mistake
@@ -130,6 +135,26 @@ export class GitRefusal extends Error {
   }
 }
 
+/**
+ * A read of HEAD in a repository with no commits yet (#489): a typed answer, not git's "Needed a
+ * single revision" with the full command line. `repo` is the repository's folder, `branch` the
+ * branch HEAD names (refs/heads/main). Its message is the one plain sentence (src/git/unborn.ts).
+ */
+export class UnbornHead extends GitRefusal {
+  constructor(
+    readonly repo: string,
+    readonly branch: string,
+  ) {
+    super(unbornText(repo), "unborn", `Run: ${FIRST_COMMIT}`);
+    this.name = "UnbornHead";
+  }
+}
+
+/** Whether `err` is an unborn HEAD: the runner's UnbornHead, or a refusal that carries its kind. */
+export function isUnborn(err: unknown): boolean {
+  return err instanceof GitRefusal && err.kind === "unborn";
+}
+
 /** What to do when git's objects can't be read: a dropped object, or a branch fetched in part. */
 export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
 
@@ -153,6 +178,9 @@ export function failureOf(err: unknown, budget: number = budgets.git): Failure {
   if (e.signal) return { kind: "signal", cause: `git was stopped (${e.signal})`, fix: "Something stopped git (the system ran low on memory, or a person or program ended it); Orchid tries again on its own." };
   if (e.status === undefined || e.status === null) return { kind: "refused", cause: `Orchid refused to run git (${String(e.message ?? err).split(GIT_OUTPUT)[0]})`, fix: "Fix what the refusal names; Orchid tries again on its own." };
   if (/\.lock\b/.test(stderr)) return { kind: "lock", cause: `another git holds a lock (${stderr})`, fix: "Wait for the other git to finish; if none is running, remove the .lock file it names. Orchid tries again on its own." };
+  // git's identity error starts with a blank-line-wrapped "Author identity unknown": any line counts.
+  if (NO_IDENTITY_SAID.test(String(e.stderr ?? ""))) return { kind: "no-identity", cause: "git has no name and email to commit with", fix: IDENTITY_FIX };
+  if (/does not have any commits yet/i.test(stderr)) return { kind: "unborn", cause: "the branch has no commits yet", fix: `Run: ${FIRST_COMMIT}` };
   if (/not a git repository/i.test(stderr)) return { kind: "no-repo", cause: `there is no git repository there (${stderr})`, fix: "Run Orchid in the project's checkout, or recreate the worktree; Orchid tries again on its own." };
   return { kind: "error", cause: "", fix: REFETCH };
 }

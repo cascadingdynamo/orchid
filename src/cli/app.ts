@@ -38,6 +38,8 @@ import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentS
 import { renderStateMarkdown } from "../ledger/state.js";
 import { ConfigError, gateMode, loadConfig, type OrchidConfig } from "../config.js";
 import { EXIT_CONFIG, SetupProblem } from "../setup/setup-problem.js";
+import { isUnborn } from "../git/process.js";
+import { firstRunProblem } from "../git/first-run.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
@@ -2177,6 +2179,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
       for (const n of report.notes) deps.out(n);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+      // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
+      const first = firstRunProblem(root);
+      if (first) deps.out(first);
     });
 
   program
@@ -2767,6 +2772,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
     .addOption(new Option("--child", "run as the keeper's daemon process").hideHelp())
     .action(async (opts: { projects?: string; discord: boolean; dashboard?: number; dashboardHost?: string; watchOnly?: boolean; keeper: boolean; child?: boolean }) => {
+      // A first run stops here, before the keeper starts anything, when a project has no commits
+      // yet or git has no name and email to commit with: one plain sentence naming what to run,
+      // never git's own error (#489). A setup problem: the keeper does not restart it.
+      supervising = true;
+      if (!opts.watchOnly) {
+        const roots = opts.projects ? (await import("../daemon.js")).loadProjects(path.resolve(deps.cwd, opts.projects)).filter((p) => p.supervise !== false) : [{ name: "", root: projectPaths(deps.cwd, deps.env).root }];
+        const problems = roots.flatMap((p) => {
+          const problem = firstRunProblem(p.root);
+          return problem ? [opts.projects ? `${p.name}: ${problem}` : problem] : [];
+        });
+        if (problems.length) throw new SetupProblem(problems.join("\n"));
+      }
       // The keeper: run the daemon as a child, restart it onto a new version when an update is ready.
       if (opts.keeper && !opts.child) {
         const { spawn } = await import("node:child_process");
@@ -2790,7 +2807,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         });
         return;
       }
-      supervising = true;
       const { startDaemon, loadProjects } = await import("../daemon.js");
       // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
       const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
@@ -2919,7 +2935,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.err(`orchid: ${(err as Error).message}`);
     // A setup problem (a bad secrets file, a bad config, missing Discord values) stops Orchid for
     // good: a restart would only repeat it (src/setup/setup-problem.ts).
-    if (supervising && (err instanceof SetupProblem || err instanceof ConfigError)) {
+    // An unborn HEAD found later than the first-run check (a project's history reset under it) is the same setup problem.
+    if (supervising && (err instanceof SetupProblem || err instanceof ConfigError || isUnborn(err))) {
       (await import("../setup/env.js")).clearRunningUserDir(deps.home);
       deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
       return EXIT_CONFIG;

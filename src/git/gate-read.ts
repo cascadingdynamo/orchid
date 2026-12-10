@@ -430,6 +430,21 @@ export function symbolicTarget(root: string, ref: string): GateRead<string | und
   return ok(r.status === 1 ? undefined : r.out.split(GIT_OUTPUT)[0] || undefined);
 }
 
+/**
+ * Whether git can commit in `root` as things are (#489): `git var` works out the author and the
+ * committer the way a commit does (config, the environment, then the machine's user and host
+ * name), so it fails exactly where a commit would. False only on git's own identity error; any
+ * other failure is not ok.
+ */
+export function canCommit(root: string): GateRead<boolean> {
+  for (const who of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
+    const r = run(root, ["var", who]);
+    if (!r.ok && r.kind === "no-identity") return ok(false);
+    if (!r.ok) return fail(r, "git could not tell who a commit here would be by");
+  }
+  return ok(true);
+}
+
 /** Whether the tracked files in `root` are as HEAD has them (untracked files aside). */
 export function trackedClean(root: string): GateRead<boolean> {
   const r = run(root, ["status", "--porcelain", "-z", "--untracked-files=no"]);
