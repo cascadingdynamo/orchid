@@ -426,7 +426,9 @@ Before every agent tool call that can change files (Bash, Write, Edit, MultiEdit
 share one sandbox, so one agent can delete another's place; that place's files from a moment
 before are kept.
 
-A snapshot includes uncommitted and untracked files that are not ignored. It also records every
+A snapshot includes uncommitted and untracked files that are not ignored. It never includes
+`.orchid/`, even when the project's `.gitignore` doesn't list it: that folder holds backup.git and
+the ledger, not your work (#457). It also records every
 branch and tag tip, of the main repository and of each clone (read through its mirror).
 
 They are kept in `<project>/.orchid/backup.git`:
