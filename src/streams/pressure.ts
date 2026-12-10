@@ -25,7 +25,8 @@ import { savedPr } from "./work-state.js";
 /** Why a PR does not merge yet, as one kind; the text is what the land pass says about it. */
 export const WAIT_KINDS = [
   // Orchid can act on these now.
-  "changes", // a reviewer asked for changes, or review threads are open
+  "changes", // a reviewer with write access asked for changes
+  "changes-held", // changes only the owner turns into work: their no, a review without write access, open threads
   "findings", // review warnings or a blind review's findings with no fix yet
   "ci-failed", // a required check failed
   "stale-head", // the PR is not at the branch's head
@@ -54,7 +55,7 @@ export interface Wait {
   blocker?: string;
 }
 
-const ACTIONABLE = new Set<WaitKind>(["changes", "findings", "ci-failed", "stale-head", "tasks"]);
+const ACTIONABLE = new Set<WaitKind>(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks"]);
 const EXTERNAL = new Set<WaitKind>(["ci-queued", "ci-running", "review-pending", "owner"]);
 
 export const isActionable = (k: WaitKind) => ACTIONABLE.has(k);
@@ -76,6 +77,8 @@ interface WaitRecord {
   blocker?: string;
   /** With a `conflict` wait: the paths where it really conflicts with another of Orchid's PRs (conflicts.ts). */
   conflicts?: string[];
+  /** When the pass wrote it. */
+  at?: string;
 }
 
 const waitKey = (stream: string) => `land.wait:${stream}`;
@@ -121,6 +124,7 @@ export function recordWait(ledger: Ledger, o: { root: string; config: OrchidConf
     pass: passesDone(ledger) + 1,
     blocker: waits.find((w) => w.blocker)?.blocker,
     conflicts: kinds.includes("conflict") ? old?.conflicts : undefined,
+    at,
   };
   ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
@@ -147,10 +151,10 @@ export function landPassDone(ledger: Ledger): void {
  * Why the stream's saved PR waits now, as the land pass last recorded it: the PR, the head it saw,
  * and the kinds. Undefined when there is no fresh record for that PR.
  */
-export function headWaits(ledger: Ledger, stream: string): { pr: number; head: string; kinds: WaitKind[] } | undefined {
+export function headWaits(ledger: Ledger, stream: string): { pr: number; head: string; kinds: WaitKind[]; at?: string } | undefined {
   const rec = readWait(ledger, stream);
   const pr = savedPr(ledger, stream);
-  return rec && pr && rec.pr === pr.number ? { pr: rec.pr, head: rec.head, kinds: rec.kinds } : undefined;
+  return rec && pr && rec.pr === pr.number ? { pr: rec.pr, head: rec.head, kinds: rec.kinds, at: rec.at } : undefined;
 }
 
 /** A merged, dropped or closed PR's stream waits on nothing. */
@@ -265,8 +269,8 @@ export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "
 /**
  * Files tooling rebuilds, which never hold work and never make a real conflict: a change to them is
  * regenerated after the other lands. Narrow on purpose, since a project's hand-written `.d.ts` or
- * patched vendor code is real work. When the owner-only `generated` setting (#463) lands, it is the
- * source of this list.
+ * patched vendor code is real work. TODO: the owner-only `generated` setting (#463, config.generated)
+ * is now on main; this list should come from its paths.
  */
 const GENERATED = ["**/dist/**", "**/node_modules/**", "**/*.min.js"];
 export const authored = (file: string) => !ownsPath(GENERATED, file);
@@ -331,7 +335,7 @@ export function waitLabel(ledger: Ledger, stream: Stream): string {
   const rec = readWait(ledger, stream.id);
   const pr = savedPr(ledger, stream.id);
   const kinds = rec && pr && rec.pr === pr.number ? rec.kinds : [];
-  if (kinds.includes("changes") || kinds.includes("findings")) return "waiting on review fixes";
+  if (kinds.includes("changes") || kinds.includes("changes-held") || kinds.includes("findings")) return "waiting on review fixes";
   if (kinds.includes("ci-failed")) return "CI failed";
   if (kinds.includes("ci-queued") && rec?.blocker) return "blocked: no CI runner";
   if (kinds.includes("conflict")) return "conflicts with another of Orchid's PRs";

@@ -32,6 +32,9 @@
   "worktreeSetup": [
     "npm ci"
   ],
+  "generated": [
+    { "paths": ["dist/**"], "command": "npm run compile" }
+  ],
   "merge": {
     "requiredChecks": [
       "ubuntu-latest · Node 22",

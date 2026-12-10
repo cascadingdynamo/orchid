@@ -299,7 +299,7 @@ export async function ciNotGreen(o, base, sha) {
 export async function ciWait(o, base, sha) {
     const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
     if (!required?.length)
-        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [] };
+        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
     const runs = await o.ci.checkRuns(sha);
     const state = checksState(runs, required);
     if (state.green)
@@ -310,7 +310,7 @@ export async function ciWait(o, base, sha) {
     // still running or queued, so a rerun can't run anything else again or land on a run still going.
     const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
     const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
-    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner };
+    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
@@ -390,10 +390,17 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         hold("findings", `Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
     const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
     const reviewers = changes.filter((c) => c !== OPEN_THREADS);
-    if (reviewers.length)
-        hold("changes", `Changes requested on PR #${pr.number} by ${reviewers.join(", ")}.`);
+    // Every request holds the merge. Only one from a reviewer with write access is work Orchid may
+    // start by itself (a finish task, src/streams/finish.ts); anyone else's waits for the owner (#428 review).
+    const trusted = new Set(reviewers.length && pulls.trustedChangesRequested ? await pulls.trustedChangesRequested(pr.number) : []);
+    const inside = reviewers.filter((r) => trusted.has(r));
+    const outside = reviewers.filter((r) => !trusted.has(r));
+    if (inside.length)
+        hold("changes", `Changes requested on PR #${pr.number} by ${inside.join(", ")}.`);
+    if (outside.length)
+        hold("changes-held", `Changes requested on PR #${pr.number} by ${outside.join(", ")}, who can't write to the repository (or the forge can't tell): the owner decides whether they are work.`);
     if (changes.includes(OPEN_THREADS))
-        hold("changes", `PR #${pr.number} has open review threads the project requires resolved.`);
+        hold("changes-held", `PR #${pr.number} has open review threads the project requires resolved.`);
     const links = prLinksVerdict(env, stream, pr);
     if (links.block)
         hold("setup", links.block);
@@ -403,7 +410,7 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         const notGreen = await ciWait({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
         if (notGreen) {
             hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
-            out.ci = { wait: out.waits.at(-1), noRunner: notGreen.noRunner };
+            out.ci = { wait: out.waits.at(-1), noRunner: notGreen.noRunner, neverStarted: notGreen.neverStarted };
         }
     }
     const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha, baseSha: real.sha });

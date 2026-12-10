@@ -1,8 +1,8 @@
 # Working on Orchid
 
 Orchid is a supervisor for a long-running Claude Code orchestrator. Its design is in
-ROADMAP.md, and the reasons behind its choices are in docs/decisions/ (one per file; the README there
-indexes them). Read the roadmap and the decisions your change touches before you change
+ROADMAP.md, and the reasons behind its choices are in docs/decisions/ (one per file;
+`orchid decisions list` lists them). Read the roadmap and the decisions your change touches before you change
 behaviour: `orchid docs find <topic>` returns only the matching sections.
 
 ## Rules

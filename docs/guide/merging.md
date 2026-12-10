@@ -117,6 +117,23 @@ holds only new work in the conflicting paths ([integration pressure](operations.
 heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
 and the rest of the pass still runs.
 
+## Generated files on a merge of main
+
+A project may commit files it builds from others (Orchid commits dist/). Two branches that
+change the sources both change those files, so a merge of main conflicts in files nobody edits.
+Declare them with their command in `generated` (`[{ "paths": ["dist/**"], "command": "npm run
+compile" }]`); the key is the owner's, so a branch changing it waits for the owner. When a merge
+stops and every conflicted path is under those paths, the agent runs `orchid stream
+regenerate`: it removes each conflicted file, runs the command through the job queue in the
+agent's sandbox, and stages what the command wrote; a conflicted file the command did not make
+again is staged as deleted. They are never resolved by hand. A failed command stages nothing:
+the conflict stays in the index. Refused, with nothing changed: no merge in progress (a rebase,
+cherry-pick or stash pop), a conflicted path outside the declared paths, or a submodule link
+among the conflicts. Those are left to the agent.
+CI's check that the built files match their sources verifies the result, and required checks
+still run on the final commit. Each use is a `merge.regenerated` event, so how often it happens
+is counted.
+
 ## The main-landing refusal
 
 A pre-tool-use hook refuses, for every session, any command that would move main locally, and

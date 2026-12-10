@@ -174,7 +174,7 @@ export function decisionNotes(root, config) {
     })
         .sort((a, b) => a.date.localeCompare(b.date) || a.file.localeCompare(b.file));
 }
-/** The decision index, for the decisions folder's README (generated). */
+/** The decision index (`orchid decisions list`): read from the files each time, never committed (#329). */
 export function decisionIndex(root, config) {
     return decisionNotes(root, config)
         .map((d) => `- ${d.date} [${d.title}](${path.posix.basename(d.file)})${d.description ? `: ${d.description}` : ""}${d.areas.length ? ` (${d.areas.join(", ")})` : ""}`)

@@ -39,6 +39,12 @@ export interface PullRequests {
    * `OPEN_THREADS` in the list means threads the project requires resolved are still open.
    */
   changesRequested(number: number): Promise<string[]>;
+  /**
+   * Of those, the reviewers the repository's owner let in (#428 review): only their requests may
+   * become work Orchid starts by itself. Which reviewers count is each forge's (GitHub: WRITE_ACCESS
+   * below). A forge that can't tell leaves it out, and then none do.
+   */
+  trustedChangesRequested?(number: number): Promise<string[]>;
   /** The last `limit` comments on the PR's conversation, oldest first. */
   comments(number: number, limit: number): Promise<IssueComment[]>;
   /**
@@ -134,6 +140,11 @@ export class GhPullRequests implements PullRequests {
   async changesRequested(number: number): Promise<string[]> {
     const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}/reviews`, "-f", "per_page=100"])) as { user: { login: string } | null; state: string }[];
     return latestReviewers(rows.map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "CHANGES_REQUESTED", ["COMMENTED", "PENDING"]);
+  }
+
+  async trustedChangesRequested(number: number): Promise<string[]> {
+    const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}/reviews`, "-f", "per_page=100"])) as { user: { login: string } | null; state: string; author_association?: string }[];
+    return latestReviewers(rows.filter((r) => r.user && WRITE_ACCESS.has(r.author_association ?? "")).map((r) => ({ who: r.user!.login, state: r.state })), "CHANGES_REQUESTED", ["COMMENTED", "PENDING"]);
   }
 
   async requiredChecks(branch: string): Promise<string[] | undefined> {
@@ -232,6 +243,11 @@ export class FakePullRequests implements PullRequests {
   async changesRequested(number: number): Promise<string[]> {
     return this.reviews.get(number) ?? [];
   }
+  /** Reviewers without write access to the repository; everyone else has it. */
+  readonly outsiders = new Set<string>();
+  async trustedChangesRequested(number: number): Promise<string[]> {
+    return (this.reviews.get(number) ?? []).filter((r) => !this.outsiders.has(r));
+  }
   async comments(number: number, limit: number): Promise<IssueComment[]> {
     return (this.conversation.get(number) ?? []).slice(-limit);
   }
@@ -260,6 +276,18 @@ export const OPEN_THREADS = "open review threads";
  * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request
  * changes, dismiss) replaces an earlier one; a comment does not.
  */
+/**
+ * The GitHub `author_association` values Orchid trusts with a change request (#428 review):
+ * - OWNER: the repository's owner;
+ * - MEMBER: any member of the organization that owns it, whatever their permission;
+ * - COLLABORATOR: anyone invited to the repository, at any permission level, read included.
+ * This is not "write access". On a user-owned repository it is enough: MEMBER never appears, and a
+ * collaborator is someone the owner invited by name, so a stranger's review never becomes work. On
+ * an organization's repository it is wider than write access; #470 confirms the permission there
+ * (`repos/{repo}/collaborators/{login}/permission`).
+ */
+const WRITE_ACCESS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
 export function latestReviewers(reviews: { who: string; state: string }[], blocking: string, ignore: string[]): string[] {
   const last = new Map<string, string>();
   for (const r of reviews) if (!ignore.includes(r.state)) last.set(r.who, r.state);

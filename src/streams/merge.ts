@@ -309,7 +309,7 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
  */
 export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Config }, base: string, sha: string): Promise<CiWait | undefined> {
   const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
-  if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [] };
+  if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
   const runs = await o.ci.checkRuns(sha);
   const state = checksState(runs, required);
   if (state.green) return undefined;
@@ -319,12 +319,14 @@ export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Con
   // still running or queued, so a rerun can't run anything else again or land on a run still going.
   const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
   const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
-  return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner };
+  return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 
 /** CI's wait, with the runs of required checks no runner took (#260) when nothing else holds CI, for the land pass to rerun once. */
 export interface CiWait extends Wait {
   noRunner: CheckRun[];
+  /** Every required check no runner took, ungated: for wording only (#461), never for a rerun. */
+  neverStarted: string[];
 }
 
 /**
@@ -348,7 +350,7 @@ export interface MergeOutcome {
   waits: Wait[];
   warnings: string[];
   /** CI's own wait among `waits`, when CI on the head is not green, and the runs no runner took (#260). */
-  ci?: { wait: Wait; noRunner: CheckRun[] };
+  ci?: { wait: Wait; noRunner: CheckRun[]; neverStarted: string[] };
 }
 
 /**
@@ -408,8 +410,14 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   if (warned.length) hold("findings", `Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
   const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
   const reviewers = changes.filter((c) => c !== OPEN_THREADS);
-  if (reviewers.length) hold("changes", `Changes requested on PR #${pr.number} by ${reviewers.join(", ")}.`);
-  if (changes.includes(OPEN_THREADS)) hold("changes", `PR #${pr.number} has open review threads the project requires resolved.`);
+  // Every request holds the merge. Only one from a reviewer with write access is work Orchid may
+  // start by itself (a finish task, src/streams/finish.ts); anyone else's waits for the owner (#428 review).
+  const trusted = new Set(reviewers.length && pulls.trustedChangesRequested ? await pulls.trustedChangesRequested(pr.number) : []);
+  const inside = reviewers.filter((r) => trusted.has(r));
+  const outside = reviewers.filter((r) => !trusted.has(r));
+  if (inside.length) hold("changes", `Changes requested on PR #${pr.number} by ${inside.join(", ")}.`);
+  if (outside.length) hold("changes-held", `Changes requested on PR #${pr.number} by ${outside.join(", ")}, who can't write to the repository (or the forge can't tell): the owner decides whether they are work.`);
+  if (changes.includes(OPEN_THREADS)) hold("changes-held", `PR #${pr.number} has open review threads the project requires resolved.`);
   const links = prLinksVerdict(env, stream, pr);
   if (links.block) hold("setup", links.block);
   if (links.warn) out.warnings.push(links.warn);
@@ -417,7 +425,7 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
     const notGreen = await ciWait({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
     if (notGreen) {
       hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
-      out.ci = { wait: out.waits.at(-1)!, noRunner: notGreen.noRunner };
+      out.ci = { wait: out.waits.at(-1)!, noRunner: notGreen.noRunner, neverStarted: notGreen.neverStarted };
     }
   }
   const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha!, baseSha: real.sha });

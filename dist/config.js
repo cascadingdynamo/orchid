@@ -83,6 +83,7 @@ export const DEFAULT_CONFIG = {
     release: DEFAULT_RELEASE,
     identity: DEFAULT_IDENTITY,
     worktreeSetup: [],
+    generated: [],
     agentSandbox: DEFAULT_AGENT_SANDBOX,
     backups: DEFAULT_BACKUPS,
     jobKinds: {
@@ -195,6 +196,9 @@ export function loadConfig(root) {
     }
     if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
         throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
+    }
+    if (!Array.isArray(config.generated) || !config.generated.every((g) => g && typeof g === "object" && Array.isArray(g.paths) && g.paths.length > 0 && g.paths.every((p) => typeof p === "string" && p.trim() !== "") && typeof g.command === "string" && g.command.trim() !== "")) {
+        throw new Error(`${CONFIG_FILE}: generated must be a list of { "paths": [globs], "command": "..." }, such as [{ "paths": ["dist/**"], "command": "npm run compile" }]`);
     }
     if (config.forge !== undefined) {
         const f = config.forge;
@@ -404,6 +408,8 @@ export function configPaths(config) {
         many("docs.map.docs", area.docs);
     }
     many("identity.ui", config.identity.ui);
+    for (const g of config.generated ?? [])
+        many("generated.paths", g.paths);
     return out.filter(([, v]) => typeof v === "string");
 }
 /**

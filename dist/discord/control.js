@@ -1,3 +1,4 @@
+import { FINISH_ROUNDS, finishRoundsLine } from "../streams/finish.js";
 import { apiLine } from "../streams/spend.js";
 import { declinedText, modelLabel } from "../models/label.js";
 import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
@@ -876,6 +877,9 @@ export class ControlBot {
                 // A decline that went on with another model is a model.changed; this one ended the turn.
                 if (p.to === null && p.stream)
                     await this.streamLine(String(p.stream), `${declinedText(String(p.from), p.category === null || p.category === undefined ? null : String(p.category))}, so its turn ended.${declineHold(p)}`);
+                break;
+            case FINISH_ROUNDS:
+                await this.streamLine(String(p.stream), finishRoundsLine(p));
                 break;
             case "stream.pr_merged":
                 await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);
@@ -1965,6 +1969,8 @@ export class ControlBot {
                     return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
                 if (next.action === "open")
                     return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
+                if (next.action === "finish")
+                    return reply(`Finish stream **${next.stream.id}**: PR #${next.pr} is stuck and gets one fix task when the orchestrator next asks.`);
                 if (next.action === "plan")
                     return reply(`Plan ${next.task.id}: ${next.task.title}, then mark it ready.`);
                 if (next.action === "roadmap")
