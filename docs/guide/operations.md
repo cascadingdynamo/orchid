@@ -126,13 +126,14 @@ streams can worsen a backlog too.
   land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
   a fixed count.
 - **Other projects on the account.** A backlogged project wants only work that does not worsen
-  its backlog, and its share falls with how far past its norm it is. The slots it leaves go to
+  its backlog, and its place in the line falls with how far past its norm it is. The slots it leaves go to
   other projects, except its fix-round floor, which no project's new work takes. The floor is never
-  more than the project could run itself, nor more than its fair share of the account leaves, so
-  one backlogged project can't starve the others. Both come back as its PRs land.
+  more than the project could run itself, nor more than its configured fair share of the account
+  leaves, so one backlogged project can't starve the others. Both come back as its PRs land.
 - **Old records don't hold work.** The land pass refreshes each PR's wait every pass. A record it
   has not refreshed for 3 passes (landing off, or the pass failing) is ignored, and a closed PR's
-  record is cleared.
+  record is cleared. Passes are counted, not minutes: while the daemon is stopped or the machine
+  sleeps, records don't age.
 - **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
 - **Foundations and tiers.** A change to a shared foundation notes the open streams that also
   change it when it goes ready, and an idle stream takes work by area only while it holds none, so a
@@ -179,7 +180,7 @@ machine. The agent, its edits and Orchid stay here; only commands move.
 `sandbox` is the default for every stream; `orchid sandbox set <stream> lab|off|default` changes
 one. Docker runs each command in a fresh `docker run --rm` with the worktree and repository
 mounted at the same paths. SSH copies the worktree to `path` with rsync before the command and
-copies results back after, never with `--delete`; git commands stay local. `orchid` commands
+copies results back after, never with `--delete` and never `.orchid/` either way; git commands stay local. `orchid` commands
 always run here, and `orchid run` runs its command in the sandbox and keeps the result as
 evidence. For an agent, that command (`docker run` or `ssh`) starts from the agent's own shell,
 like every command `orchid run` runs for an agent. `orchid sandbox show <name> <command>` prints the command Orchid would run.

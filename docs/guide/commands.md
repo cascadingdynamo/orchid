@@ -24,7 +24,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task ready <id>`: planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.
 - `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner within its lane.
-- `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.
+- `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, its last runs and reviews, and a finding's evidence (with the class round from pre-merge review round 3).
 - `orchid task list`: List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
 - `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.

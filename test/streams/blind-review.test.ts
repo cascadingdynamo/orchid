@@ -41,6 +41,8 @@ describe("blind review of a landed stream", () => {
     expect(brief).toContain("- Tabs count as one column (issue #7)");
     expect(brief).toContain("  - errors name the column");
     expect(brief).not.toMatch(/NOTES\.md|HANDOFF|\.orchid\/plans/);
+    // The plan's class answer is checked from the code, without reading it (#339 P1).
+    expect(brief).toContain("Is the rule this diff changes made in one place?");
   });
 
   it("turns each reproduced finding into an inbox task with its evidence, filed as an issue", async () => {

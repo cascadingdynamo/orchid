@@ -5,6 +5,7 @@ import { runGit } from "./daemon-git.js";
 import { REFETCH } from "./process.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { fromGit } from "./reported-path.js";
+import { EXCLUDE_ORCHID } from "./own-state.js";
 export { failureOf, REFETCH } from "./process.js";
 const ok = (out) => ({ ok: true, out });
 const failed = (why, fix, kind = "error") => ({ ok: false, why, fix, kind });
@@ -432,7 +433,7 @@ export function trackedClean(root) {
  * file outside Orchid's own `.orchid/` folder.
  */
 export function treeClean(root) {
-    const r = run(root, ["status", "--porcelain", "-z", "--", ":(top)", ":(top,exclude).orchid"], [], false);
+    const r = run(root, ["status", "--porcelain", "-z", "--", ":(top)", EXCLUDE_ORCHID], [], false);
     if (!r.ok)
         return fail(r, "git could not tell whether this checkout has uncommitted changes");
     return ok(r.out === "");

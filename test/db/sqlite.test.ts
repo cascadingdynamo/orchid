@@ -2,7 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
 import Database, { inWriteTransaction } from "../../src/db/sqlite.js";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
 let dir: string;
 let db: Database;
@@ -22,7 +25,7 @@ const count = () => (db.prepare("SELECT COUNT(*) AS n FROM t").get() as { n: num
 
 describe("sqlite wrapper", () => {
   it("prepares each SQL text once and reuses the statement (#248)", () => {
-    const spy = vi.spyOn(db.raw, "prepare");
+    const spy = vi.spyOn(DatabaseSync.prototype, "prepare");
     for (let i = 0; i < 5; i++) db.prepare("INSERT INTO t (v) VALUES (?)").run(String(i));
     expect(spy).toHaveBeenCalledTimes(1);
     expect(count()).toBe(5);
@@ -129,7 +132,7 @@ describe("sqlite wrapper", () => {
     expect(() =>
       db.transaction(() => {
         db.transaction(() => {
-          db.raw.exec("ROLLBACK"); // as SQLITE_FULL or an interrupt would
+          db.exec("ROLLBACK"); // as SQLITE_FULL or an interrupt would
           throw new Error("original");
         })();
       })(),
@@ -138,11 +141,11 @@ describe("sqlite wrapper", () => {
   });
 
   it("immediate takes the write lock up front", () => {
-    const other = new Database(path.join(dir, "t.db"), { busyTimeoutMs: 5000 });
-    other.pragma("busy_timeout = 0");
+    // The driver itself, so the attempt does not wait (Database always does: #438).
+    const other = new DatabaseSync(path.join(dir, "t.db"));
     try {
       db.transaction(() => {
-        expect(() => other.raw.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
+        expect(() => other.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
       }).immediate();
     } finally {
       other.close();
@@ -170,9 +173,12 @@ describe("sqlite wrapper", () => {
       expect(db.inTransaction).toBe(false);
       expect(inWriteTransaction()).toBe(false);
     }
-    // A BEGIN followed by a failing statement keeps the statement's error and leaves nothing open.
-    expect(() => db.exec("BEGIN; INSERT INTO missing VALUES (1)")).toThrow(/no such table/);
+    // Several statements with a BEGIN among them are refused before any runs (#438), so nothing is
+    // left open and nothing written.
+    expect(() => db.exec("BEGIN; INSERT INTO missing VALUES (1)")).toThrow(/transaction\(\)/);
+    expect(() => db.exec("INSERT INTO t (v) VALUES ('early'); BEGIN")).toThrow(/transaction\(\)/);
     expect(db.inTransaction).toBe(false);
+    expect(count()).toBe(0);
     // Statements that open nothing still run.
     db.exec("INSERT INTO t (v) VALUES ('x')");
     expect(count()).toBe(1);

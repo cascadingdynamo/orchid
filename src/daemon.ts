@@ -5,7 +5,7 @@ import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
 import { landReady } from "./streams/land.js";
-import { LAND_PASS_MS } from "./streams/pressure.js";
+import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
@@ -740,6 +740,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
         } catch (err) {
           log(`[${r.entry.name}] landing pass failed: ${(err as Error).message}`);
+        } finally {
+          // However it ended (landing off, held, failed): wait records age by these passes (#434).
+          // Its own catch: a count that fails to save never costs the next project its pass.
+          try {
+            landPassDone(r.project.ledger);
+          } catch (err) {
+            log(`[${r.entry.name}] could not count the landing pass: ${(err as Error).message}`);
+          }
         }
       }
     } finally {

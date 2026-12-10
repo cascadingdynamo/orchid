@@ -113,7 +113,7 @@ Only your answers count. An agent's `orchid question answer` is refused, the led
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own
 name: `--agent` with one of Orchid's tags (`selfcheck:`, `closecheck:`, `plan:`, `landing:`,
-`spec:`, `regression:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
+`spec:`, `regression:`, `finding-test:`, `maintenance-poll:` and any other tag with a `:`) is refused. An agent's
 own name is never such a tag or a reserved name (`supervisor`, `owner`, `orchid`, `hook`,
 `github`, `daemon`, or any name that starts with `owner`, such as `owner2` or `Owner (Discord)`).
 Orchid compares names the way you read them. It folds fullwidth letters and colons (`heal：T7` is

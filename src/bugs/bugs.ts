@@ -5,7 +5,10 @@ import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
 import { noteStream } from "../streams/heal.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { findingEvidence } from "../streams/blind-review.js";
+import { existsSync } from "node:fs";
+import path from "node:path";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -273,8 +276,28 @@ export function branchFiles(cwd: string, base = "main"): { files?: string[]; pro
   return listed.ok ? { files: listed.out } : { problem: listed.why };
 }
 
-/** The extra done-gate rule for a bug's root-cause task: a test file changed on its branch. */
+/** The owner's way past a finding's test for one exact commit (override.ts), when it can't be tested deterministically. */
+export const findingTestTag = (task: string) => `finding-test:${task}`;
+
+/**
+ * A pre-merge finding's fix task (#339 P2): a test this branch adds or changes names the task, so
+ * the reproduced case stays in the suite, preferably as a guard or table row for its whole class.
+ */
+function findingTestCheck(config: OrchidConfig, task: Task, head: string | null, cwd: string): string | undefined {
+  const { files: changed, problem } = branchFiles(cwd);
+  const need = `${task.id} fixes a finding of the pre-merge review${head ? ` of ${head.slice(0, 10)}` : ""}, so it needs a test that fails there and names ${task.id} (in its name or a comment)`;
+  if (problem) return `${need}, but Orchid can't tell whether one changed: ${problem}.`;
+  if (!changed) return undefined;
+  const pattern = new RegExp(config.bugs.testPattern);
+  const named = new RegExp(`(^|[^\\w-])${task.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`);
+  if (changed.some((f) => pattern.test(f) && existsSync(path.join(cwd, f)) && named.test(readText(path.join(cwd, f))))) return undefined;
+  return `${need}: none of this branch's tests does. One guard or table row for the whole class is better than a narrow test. If it can't be tested deterministically, give --reason to ask the owner to pass this commit.`;
+}
+
+/** The extra done-gate rule for a bug's root-cause task, or a pre-merge finding's fix: a test changed on its branch. */
 export function regressionTestCheck(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string): string | undefined {
+  const finding = findingEvidence(ledger, task.id);
+  if (finding?.when === "before-merge") return findingTestCheck(config, task, finding.head, cwd);
   const bug = bugForTask(ledger, task.id);
   if (!bug) return undefined;
   const { files: changed, problem } = branchFiles(cwd);

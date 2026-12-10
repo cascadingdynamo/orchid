@@ -127,7 +127,7 @@ const ALWAYS_PLANNED: RegExp[] = [/^SELECT kind, task_id, wait_reason FROM jobs 
 /** The plan lines of `sql` that read a whole table, whatever its name or alias, unless the allowlist bounds them. */
 function fullScans(db: Database, sql: string): string[] {
   if (!/^\s*(WITH|SELECT|UPDATE|DELETE|INSERT|REPLACE)\b/i.test(sql)) return [];
-  const details = (db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
+  const details = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
   // A scan of something the query itself built (a named CTE, a subquery, a json_each) reads only what an
   // inner, checked line already bounded. The streams table is one row per stream, not history.
   const ctes = new Set([...sql.matchAll(/\b(\w+)\s+AS\s+(?:NOT\s+)?(?:MATERIALIZED\s+)?\(/gi)].map((m) => m[1]!.toLowerCase()));
@@ -158,7 +158,7 @@ describe("status, stream list and the dashboard read no table of history in full
   it("one stream's agents and the open questions are read through an index (the history-lookup-indexes migration)", () => {
     const ledger = new Ledger(path.join(tempRepo(), ".orchid", "orchid.db"));
     try {
-      const plan = (sql: string) => (ledger.db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
+      const plan = (sql: string) => (ledger.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail);
       const streamAgents = plan("SELECT * FROM agents WHERE stream_id = ? ORDER BY started_at, id");
       expect(streamAgents.filter((d) => /^SCAN agents\b/.test(d))).toEqual([]);
       expect(streamAgents.join("\n")).toMatch(/SEARCH agents USING INDEX agents_stream \(stream_id=\?\)/);

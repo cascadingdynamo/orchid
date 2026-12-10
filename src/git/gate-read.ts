@@ -6,6 +6,7 @@ import type { Checked, Failure, FailureKind } from "./process.js";
 import { REFETCH } from "./process.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { fromGit } from "./reported-path.js";
+import { EXCLUDE_ORCHID } from "./own-state.js";
 
 /**
  * The one reader for git questions a gate, a hold or a check asks (#322, #307, part of #317): what
@@ -441,7 +442,7 @@ export function trackedClean(root: string): GateRead<boolean> {
  * file outside Orchid's own `.orchid/` folder.
  */
 export function treeClean(root: string): GateRead<boolean> {
-  const r = run(root, ["status", "--porcelain", "-z", "--", ":(top)", ":(top,exclude).orchid"], [], false);
+  const r = run(root, ["status", "--porcelain", "-z", "--", ":(top)", EXCLUDE_ORCHID], [], false);
   if (!r.ok) return fail(r, "git could not tell whether this checkout has uncommitted changes");
   return ok(r.out === "");
 }

@@ -36,12 +36,12 @@ export type VerifyStage = "candidate" | "working";
 /** Wait kinds that mean the PR's head goes back for fixes: a new head will replace it. */
 const SENT_BACK = new Set<WaitKind>(["changes", "findings"]);
 
-export function verifyStage(ledger: Ledger, stream: Stream, now = Date.now()): { stage: VerifyStage; why: string; head?: string } {
+export function verifyStage(ledger: Ledger, stream: Stream): { stage: VerifyStage; why: string; head?: string } {
   if (!awaitingMerge(ledger, stream)) {
     const open = ledger.streamTasks(stream.id).filter((t) => t.status !== "done" && t.status !== "dropped");
     return { stage: "working", why: open.length ? `tasks not done: ${open.map((t) => t.id).join(", ")}` : holdsSlot(ledger, stream) ? "an editor is at work on it" : `the stream is ${stream.status}` };
   }
-  const waits = headWaits(ledger, stream.id, now);
+  const waits = headWaits(ledger, stream.id);
   const back = waits?.kinds.filter((k) => SENT_BACK.has(k)) ?? [];
   if (back.length) return { stage: "working", why: `its head ${waits!.head.slice(0, 7)} was sent back (${back.join(", ")})`, head: waits!.head };
   return { stage: "candidate", why: "its tasks are done and no review sent its head back" };

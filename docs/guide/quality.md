@@ -28,6 +28,10 @@ default; past them only the owner's yes to a question counts, never an agent's r
 gate runs before any mode applies, so a reason given for a warning never carries the move past a
 blocking `selfcheck` (the refusal names the warnings too).
 
+The `regression` gate holds a bug's root-cause task until its branch changes a test, and a
+pre-merge finding's fix task until a test its branch changes names it
+([Review before merge](honesty.md#review-before-merge-for-critical-areas)).
+
 Evidence is a passing run on the final commit. When `release.checks` names a test command (one
 the `test` job kind's patterns match), the `evidence_command` gate notes evidence that ran something
 else, such as `orchid run test -- true`. The test command with more arguments counts, but not

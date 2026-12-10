@@ -84,17 +84,20 @@ function trackedFiles(root: string, keep: (file: string) => boolean = () => true
 
 const lineCount = (text: string) => (text === "" ? 0 : toLf(text).replace(/\n$/, "").split(LINE_BREAK).length);
 
-/** Tracked files, plus Orchid's own untracked docs (.orchid is usually ignored). */
+/** Whether `file` is a regular file: a path counted as a doc must be one, never a folder named like a doc. */
+const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+
+/** Tracked files, plus Orchid's own untracked docs (.orchid is usually ignored); regular files only. */
 export function docFiles(root: string, globs: string[]): string[] {
   const tracked = trackedFiles(root);
-  const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f) && existsSync(path.join(root, f))));
+  const out = new Set(tracked.filter((f) => f.endsWith(".md") && ownsPath(globs, f) && isFile(path.join(root, f))));
   const orchid = path.join(root, ".orchid");
   for (const sub of ["streams", "plans"]) {
     const dir = path.join(orchid, sub);
     if (!existsSync(dir)) continue;
     for (const name of readdirSync(dir)) {
       const candidates = sub === "plans" ? [`.orchid/plans/${name}`] : [`.orchid/streams/${name}/NOTES.md`, `.orchid/streams/${name}/HANDOFF.md`];
-      for (const c of candidates) if (c.endsWith(".md") && existsSync(path.join(root, c)) && ownsPath(globs, c)) out.add(c);
+      for (const c of candidates) if (c.endsWith(".md") && isFile(path.join(root, c)) && ownsPath(globs, c)) out.add(c);
     }
   }
   return [...out].sort();
