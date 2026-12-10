@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
@@ -401,6 +401,34 @@ export function sharedSocketPlaces(tmp = os.tmpdir()) {
     return [tmp, os.tmpdir(), "/tmp", "/var/tmp", "/dev/shm", "/run", "/var/run"];
 }
 /**
+ * Where tmux, GNU screen and zellij keep the owner's server sockets, by their documented defaults
+ * and settings, whether the folder is there yet or not (#536 review): tmux's tmux-<uid> in
+ * TMUX_TMPDIR and /tmp, zellij's zellij-<uid> (or ZELLIJ_SOCKET_DIR), screen's S-<user> under
+ * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR. A backstop for ownerSocketDenies'
+ * rule, which can only see a socket that is there when the plan is made.
+ */
+export function multiplexerFolders(env, uid, user) {
+    const name = user ?? env.USER ?? env.LOGNAME ?? safeUserName();
+    const abs = (v) => (v && path.isAbsolute(v) ? [v] : []);
+    return [
+        ...abs(env.TMUX_TMPDIR).map((d) => path.join(d, `tmux-${uid}`)),
+        `/tmp/tmux-${uid}`,
+        `/tmp/zellij-${uid}`,
+        ...abs(env.ZELLIJ_SOCKET_DIR),
+        ...(name ? [`/run/screen/S-${name}`, `/var/run/screen/S-${name}`] : []),
+        "/tmp/screens",
+        ...abs(env.SCREENDIR),
+    ];
+}
+function safeUserName() {
+    try {
+        return os.userInfo().username;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
  * Every Unix socket of the owner's that a sandboxed process could reach in the shared temp and
  * runtime folders (#536), as the paths to hide: on Linux all Unix sockets are allowed (socketDenies),
  * so any server the owner runs there (tmux, GNU screen, zellij, kitty or wezterm remote control, an
@@ -421,12 +449,23 @@ export function ownerSocketDenies(scan) {
     const skip = spellings([...scan.needed, ...(scan.hidden ?? [])]);
     const reach = spellings([...scan.needed, ...scan.writes, ...(scan.hidden ?? [])]);
     const inside = (dir, p) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+    // A folder it cannot list but may pass through (search permission only) is one a command could
+    // still connect through to a socket whose name it knows: counted as holding one (fail closed).
     const list = (dir) => {
         try {
             return readdirSync(dir, { withFileTypes: true });
         }
-        catch {
-            return [];
+        catch (err) {
+            const code = err.code;
+            if (code !== "EACCES" && code !== "EPERM")
+                return [];
+            try {
+                accessSync(dir, fsConstants.X_OK);
+                return "unlistable";
+            }
+            catch {
+                return [];
+            }
         }
     };
     const owners = (p) => {
@@ -440,7 +479,14 @@ export function ownerSocketDenies(scan) {
             return false;
         }
     };
-    const holdsSocket = (dir, depth) => depth > 0 && list(dir).some((e) => (e.isSocket() && owners(path.join(dir, e.name))) || (e.isDirectory() && holdsSocket(path.join(dir, e.name), depth - 1)));
+    const holdsSocket = (dir, depth) => {
+        if (depth <= 0)
+            return false;
+        const entries = list(dir);
+        if (entries === "unlistable")
+            return true;
+        return entries.some((e) => (e.isSocket() && owners(path.join(dir, e.name))) || (e.isDirectory() && holdsSocket(path.join(dir, e.name), depth - 1)));
+    };
     const out = new Set();
     const visit = (p, kind, depth) => {
         if (skip.some((n) => inside(n, p)))
@@ -454,10 +500,13 @@ export function ownerSocketDenies(scan) {
             out.add(p);
     };
     const look = (dir, depth) => {
-        if (depth > 0)
-            for (const e of list(dir))
-                if (e.isSocket() || e.isDirectory())
-                    visit(path.join(dir, e.name), e.isSocket() ? "socket" : "dir", depth - 1);
+        // A shared folder, or one holding what the session reaches, is never hidden whole: unlistable, it is passed over.
+        const entries = depth > 0 ? list(dir) : [];
+        if (entries === "unlistable")
+            return;
+        for (const e of entries)
+            if (e.isSocket() || e.isDirectory())
+                visit(path.join(dir, e.name), e.isSocket() ? "socket" : "dir", depth - 1);
     };
     const places = [...new Set((scan.places ?? sharedSocketPlaces()).map((p) => tryReal(p)).filter((p) => !!p))];
     for (const place of places)
@@ -480,6 +529,16 @@ export function ownerSocketDenies(scan) {
             visit(dir, "dir", SOCKET_SCAN_DEPTH);
         else if (!skip.some((n) => inside(n, dir)))
             look(dir, SOCKET_SCAN_DEPTH);
+    }
+    // The multiplexers' own folders, there or not (#536 review): one that holds no socket when the plan
+    // is made (absent, or left empty by a server that exited) would let a server started later through.
+    // sandbox-runtime decides a deny when it wraps each command: a folder that is absent then is not
+    // mounted over, and one made since is hidden from that command on, so a worker's plan, made once,
+    // still covers a server started after it. Not one that holds what the session reaches.
+    for (const p of multiplexerFolders(env, uid, scan.user)) {
+        const at = tryReal(p) ?? path.resolve(p);
+        if (!skip.some((n) => inside(n, at)) && !reach.some((r) => inside(at, r)))
+            out.add(at);
     }
     // A socket the environment names: a path, TMUX's "<socket>,<pid>,<session>", or kitty's "unix:<path>".
     for (const value of Object.values(env)) {
