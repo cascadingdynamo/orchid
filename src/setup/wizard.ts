@@ -7,6 +7,7 @@ import type { ChatClient } from "../discord/chat.js";
 import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
 import { initProject, ORCHID_REPO } from "../init.js";
+import { firstRunProblem } from "../git/first-run.js";
 import type { AttributionConfig } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
@@ -98,6 +99,7 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   await apiBudgetStep(o, ask, api);
   if (report.created.length) o.out(`Created: ${report.created.join(", ")}`);
   if (report.updated.length) o.out(`Updated: ${report.updated.join(", ")}`);
+  if (report.branchNote) o.out(report.branchNote);
   if (!existsSync(path.join(o.root, PRINCIPLES_FILE)) && yesNo(await ask(`Add ${PRINCIPLES_FILE}, a short "how we build here" (small modules, clear interfaces, comments that say why) that workers are pointed at? [Y/n] `, { default: "y" }), true)) {
     writePrinciples(o.root);
     o.out(`Created: ${PRINCIPLES_FILE}. Edit it to fit the project; the modularity and comment checks follow it.`);
@@ -132,8 +134,13 @@ export async function runWizard(o: WizardOptions): Promise<number> {
     if (code) return code;
   }
 
-  o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin })));
-  o.out(`\nDone. Start it here with: orchid supervise${wantDiscord || configured ? "" : " --no-discord"}\nCheck everything again any time with: orchid doctor`);
+  // A repository with no commits, or no git name and email, is said once, as the last thing setup
+  // says, with what to run before supervise can start (#489); doctor's Commits line says the same,
+  // so it is left out of the list here.
+  const first = firstRunProblem(o.root);
+  o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin }).filter((c) => !first || c.name !== "Commits")));
+  const start = `orchid supervise${wantDiscord || configured ? "" : " --no-discord"}`;
+  o.out(first ? `\nNot ready to start yet. ${first}\nThen start it here with: ${start}\nCheck everything again any time with: orchid doctor` : `\nDone. Start it here with: ${start}\nCheck everything again any time with: orchid doctor`);
   return 0;
 }
 

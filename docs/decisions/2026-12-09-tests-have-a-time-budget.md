@@ -39,8 +39,11 @@ one cancelled at the old 20-minute limit with every test passing.
 - **Windows runs in two parts.** Its test files add up to about 3,600 s on a 4-core runner, and
   merge.test.ts alone takes 400–580 s; `vitest --shard` splits them into about 1,600 s and 2,000 s.
   Each part has 30 minutes. The required checks keep their names: one job per Windows Node version
-  passes only when both of its parts passed. Linux (140–210 s of 20 minutes) and macOS (360–600 s
-  of 20 minutes) stay whole.
+  passes only when both of its parts passed. Linux (140–210 s of 20 minutes) stays whole.
+- **macOS runs in two parts too (2026-12-10).** Whole, it grew to 918–1,045 s of its 20 minutes,
+  past the 75% guard with every test passing (PR #519, run 48518000208). It is split like Windows,
+  and the same joining job reports `macos-latest · Node N`. This doubles macOS runner jobs, which
+  #260 counts as scarce; the landing-candidate deferral (#339) keeps them to ready heads.
 
 **Rejected.** Raising timeouts or retrying failed tests: both hide the cost instead of showing it.
 A per-file budget table: vitest's own per-test timeout already states a budget beside the test,

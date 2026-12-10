@@ -1,4 +1,5 @@
 import { repoRelative } from "./git/worktrees.js";
+import { branchWithCommits, commitAt, currentBranch } from "./git/gate-read.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
@@ -94,6 +95,24 @@ function writeIfMissing(file, content, report, root, write = writeFileSync) {
     write(file, content);
     report.created.push(rel);
 }
+/**
+ * The branch a brand-new repository is on, when it is not `main`: HEAD names a branch with no
+ * commits and the repository has no other branch (a plain `git init`, which makes `master`). With
+ * nothing recorded Orchid would branch from and land on a `main` that never comes (#489). Any
+ * other repository gets nothing here: the branch Orchid works against is the owner's to set, and
+ * #497 resolves it (owner config, the forge's default, then the checked-out branch).
+ */
+function newRepositoryBranch(root) {
+    const head = commitAt(root, "HEAD");
+    if (!head.ok || head.out !== undefined)
+        return undefined;
+    const others = branchWithCommits(root);
+    if (!others.ok || others.out)
+        return undefined;
+    const on = currentBranch(root);
+    const name = on.ok && on.out ? on.out.replace(/^refs\/heads\//, "") : undefined;
+    return name && name !== "main" ? name : undefined;
+}
 /** Set up a repository for Orchid. Overwrites nothing: .gitignore and Claude settings are merged into, an existing config is kept. */
 export function initProject(options) {
     const { root } = options;
@@ -102,18 +121,23 @@ export function initProject(options) {
     if (!template)
         throw new Error(`Unknown template "${options.template}". Choose one of: ${Object.keys(TEMPLATES).join(", ")}`);
     const command = options.command ?? DEFAULT_CONFIG.hookCommand;
+    const newBranch = existsSync(path.join(root, CONFIG_FILE)) ? undefined : newRepositoryBranch(root);
     // The release block is written short (a preset and the template's overrides); the rest comes from the preset.
     const { release: _release, ...defaults } = DEFAULT_CONFIG;
     const config = {
         ...defaults,
         ...template.config,
-        release: template.config.release ?? { preset: "semver" },
+        release: { ...(template.config.release ?? { preset: "semver" }), ...(newBranch ? { branch: newBranch } : {}) },
         hookCommand: command,
         rules: options.rules ?? template.config.rules ?? DEFAULT_CONFIG.rules,
         worktreeSetup: template.config.worktreeSetup ?? setupFromLockfile(root),
         attribution: options.attribution ?? defaults.attribution,
     };
     writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, (file, text) => writeProtected(file, text, root));
+    if (newBranch) {
+        report.branchNote = `This new repository is on ${newBranch}, so Orchid will land work on ${newBranch} (release.branch in ${CONFIG_FILE}).`;
+        report.notes.push(report.branchNote);
+    }
     writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);
     for (const [file, content] of Object.entries(template.files ?? {})) {
         writeIfMissing(path.join(root, file), content, report, root);

@@ -421,6 +421,33 @@ export function symbolicTarget(root, ref) {
         return fail(r, `git could not tell whether ${ref} is a symbolic ref`);
     return ok(r.status === 1 ? undefined : r.out.split(GIT_OUTPUT)[0] || undefined);
 }
+/**
+ * A branch of `root` that has commits, local first, then a remote's (never a remote's HEAD), or
+ * undefined when the repository has none (a new one). For HEAD on a branch with no commits: a
+ * commit there would start an unrelated history when one exists (#489).
+ */
+export function branchWithCommits(root) {
+    const r = run(root, ["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+    if (!r.ok)
+        return fail(r, "git could not list this repository's branches");
+    return ok(r.out.split(GIT_OUTPUT).find((ref) => ref && !ref.endsWith("/HEAD")));
+}
+/**
+ * Whether git can commit in `root` as things are (#489): `git var` works out the author and the
+ * committer the way a commit does (config, the environment, then the machine's user and host
+ * name), so it fails exactly where a commit would. False only on git's own identity error; any
+ * other failure is not ok.
+ */
+export function canCommit(root) {
+    for (const who of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
+        const r = run(root, ["var", who]);
+        if (!r.ok && r.kind === "no-identity")
+            return ok(false);
+        if (!r.ok)
+            return fail(r, "git could not tell who a commit here would be by");
+    }
+    return ok(true);
+}
 /** Whether the tracked files in `root` are as HEAD has them (untracked files aside). */
 export function trackedClean(root) {
     const r = run(root, ["status", "--porcelain", "-z", "--untracked-files=no"]);
