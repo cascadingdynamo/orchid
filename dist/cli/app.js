@@ -73,6 +73,7 @@ import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDisco
 import { confirmInDiscord } from "./owner-confirm.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
+import { registerRegenerateCommand } from "./regenerate.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -2677,6 +2678,7 @@ export async function runCli(argv, deps) {
     registerSetupCommands(program, deps, (code) => (hookExit = code));
     registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+    registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
     registerActorCommands(program, { deps, open, json });
     registerUndoCommands(program, { deps, open });
     /** The private folder the owner's dashboard commands share with the running Orchid (src/setup/user-paths.ts). */

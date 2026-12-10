@@ -34,7 +34,7 @@ const WRITERS = ["fs/daemon-write.ts", "authority/protected-write.ts", "git/admi
 const FOLLOWS = /\b(writeFileSync|appendFileSync|copyFileSync|cpSync|createWriteStream|writeFile|appendFile|copyFile)\(|\bmkdirSync\([^)]*recursive/;
 
 /** Who may call the protected writers, by module: each writes under a root it names. */
-const PROTECTED_CALLERS = ["authority/after-edit.ts", "authority/watch.ts", "init.ts", "setup/adopt.ts", "setup/wizard.ts", "skills/manage.ts", "attribution/attribution.ts"];
+const PROTECTED_CALLERS = ["authority/after-edit.ts", "authority/watch.ts", "init.ts", "setup/adopt.ts", "setup/wizard.ts", "skills/manage.ts", "attribution/attribution.ts", "streams/generated.ts"];
 
 describe("the daemon's writes where agents can write never follow a link (#333, #273)", () => {
   it("knows a link-following write when it sees one", () => {

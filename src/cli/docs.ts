@@ -5,7 +5,7 @@ import type { Command } from "commander";
 import { DEFAULT_CONFIG, loadConfig } from "../config.js";
 import { agentPath } from "../authority/index.js";
 import { projectPaths } from "../ledger/project.js";
-import { decisionIndex, docIndex, findSections } from "../docs/lean.js";
+import { docIndex, findSections } from "../docs/lean.js";
 import { blockingDocFindings, checkDocs, docAreas, formatDocFinding, markVerified, regenerate, sizeReport, type Generators } from "../docs/docs.js";
 import { walkReport } from "../docs/walk.js";
 import { loadCatalog } from "../reuse/catalog.js";
@@ -84,7 +84,6 @@ export function generators(program: Command, root: () => string = () => process.
     skills: bundledSkills,
     actors: () => ACTORS.map((a) => `- \`${switchKey(a.name)}\` (${a.label}; ${a.kind}; ${a.every}): ${a.does} ${"safety" in a && a.safety ? a.off : `Off: ${a.off}`}`).join("\n"),
     "doc-index": () => docIndex(root(), loadConfig(root()).docs),
-    "decision-index": () => decisionIndex(root(), loadConfig(root()).docs),
   };
 }
 

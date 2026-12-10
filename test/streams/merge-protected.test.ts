@@ -169,6 +169,21 @@ describe("protected files on a branch", () => {
     expect(opened.err).not.toMatch(/protected files/);
   });
 
+  it("holds a PR that changes which paths a merge rebuilds (generated, #339 P8)", async () => {
+    const w = await world();
+    const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));
+    // Sources named as generated would have a merge drop main's side of a source conflict.
+    onBranch(w, "orchid.config.json", JSON.stringify({ ...cfg, generated: [{ paths: ["src/**"], command: "true" }] }));
+    const env = landEnv(w);
+    finish(w);
+    expect((await w.orchid("stream", "pr", "parser")).err).toMatch(/changes protected files.*orchid\.config\.json/);
+    w.ci.set(w.head(), "success");
+    const held = await landReady(env);
+    expect(held[0]!.action).toBe("waiting");
+    expect(held[0]!.lines.join(" ")).toMatch(/protected files.*orchid\.config\.json/);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+  });
+
   it("lets other keys of the config and the rest of ROADMAP.md through", async () => {
     const w = await world();
     const cfg = JSON.parse(execFileSync("git", ["-C", w.repo, "show", "main:orchid.config.json"], { encoding: "utf8" }));

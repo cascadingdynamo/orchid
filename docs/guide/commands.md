@@ -68,6 +68,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid stream notes <name>`: Print the stream's notes.
 - `orchid stream list`
 - `orchid stream not-now <name>`: Owner only: the stream can wait. Its open tasks go back to the inbox under Next release, the stream stops, and its branch is kept and archived as refs/archive/<branch>.
+- `orchid stream regenerate`: While a merge stops on conflicts that are all in the project's generated files (config generated), rebuild them with their command through the job queue and stage the result; conflicts anywhere else are left to you. Never resolve generated files by hand.
 - `orchid branch`: Branch upkeep: merged branches are deleted, idle unmerged ones archived, and either can be restored.
 - `orchid branch tidy`: Tidy Orchid's own stream branches: delete merged ones (with their clean worktrees); archive unmerged ones with no commits for branches.archiveAfterDays as refs/archive/<name>, never deleting them. Live streams' branches and branches with an open PR are left alone.
 - `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote (a spike's branch here only).
@@ -166,6 +167,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid recall [topic]`: What the project already knows about a topic: tasks and specs, the owner's answers, reasons given past warnings, runs, checkpoints, stream notes and active decisions. Short entries, each with where to read more.
 - `orchid decisions`: Decisions as data: find duplicates and conflicts, merge with the owner's approval.
 - `orchid decisions check`: Pairs to look at: active decisions on one topic (always), and ones with much the same text.
+- `orchid decisions list`: Every decision in the decisions folder, oldest first: date, title, file and its one-line description. Derived from the files each time, never kept in a committed list (#329).
 - `orchid decisions pair <a> <b>`: The two decisions side by side, short: what each decided, so an agent can judge only this pair.
 - `orchid decisions distinct <a> <b>`: Record that two decisions were checked and are not duplicates, so the pair stops being flagged.
 - `orchid decisions merge <names>`: Ask the owner to replace these decisions with the merged draft. When approved, the draft becomes the decision and the old ones are marked superseded and archived.
