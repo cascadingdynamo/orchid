@@ -5,13 +5,13 @@ import { runCli, type CliDeps } from "../../src/cli/app.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, extra: Partial<CliDeps> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false, ...extra });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false, ...extra });
   jobs.close();
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
@@ -67,7 +67,7 @@ describe("orchid ci sync", () => {
     const repo = repoWith({ enforcement: "block", gates: { selfcheck: "off" }, checks: { requiredKinds: ["ci"] } });
     const ci = new FakeCi();
     await orchid(repo, ["task", "add", "T1", "x", "--status", "verifying"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
     expect((await orchid(repo, ["task", "done", "T1"])).err).toMatch(/also needs a passing ci run/);
 
     expect((await orchid(repo, ["ci", "sync", "--task", "T1"], {}, { ci })).out).toMatch(/No checks on [0-9a-f]{10} yet/);

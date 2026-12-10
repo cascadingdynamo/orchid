@@ -10,7 +10,7 @@ import { syncGitHub } from "../../src/github/record.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { recordVerification } from "../../src/streams/verify.js";
-import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
 
@@ -174,7 +174,7 @@ describe("selfcheck and close_verify block by default", () => {
     const out: string[] = [];
     const err: string[] = [];
     const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-    const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
     jobs.close();
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
@@ -190,7 +190,7 @@ describe("selfcheck and close_verify block by default", () => {
     let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     l.addTask({ id: "T1", title: "Sum", status: "verifying" });
     l.close();
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
     const agent = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
     const refused = await orchid(repo, ["task", "done", "T1", "--reason", "the tests cover it"], agent);
     expect(refused.code).toBe(1);
@@ -300,7 +300,7 @@ describe("selfcheck and close_verify block by default", () => {
     let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     l.addTask({ id: "T1", title: "Sum", status: "verifying" });
     l.close();
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
     const agent = { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" };
     const refused = await orchid(repo, ["task", "done", "T1", "--reason", "docs come later"], agent);
     expect(refused.code).toBe(1);
@@ -317,7 +317,7 @@ describe("selfcheck and close_verify block by default", () => {
     let l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     l.addTask({ id: "T1", title: "Sum", status: "verifying" });
     l.close();
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
     const done = await orchid(repo, ["task", "done", "T1", "--reason", "docs come later"], { ORCHID_ROLE: "worker", ORCHID_ACTOR: "w1" });
     expect(done.err).toMatch(/\[docs\]: "docs come later"/);
     expect(done.out).toBe("T1: built");

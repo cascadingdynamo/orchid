@@ -8,7 +8,7 @@ import { setTaskKind } from "../../src/ledger/spec.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { noteFoundationChange } from "../../src/streams/foundations.js";
 import { nextWork, streamNotesPath } from "../../src/streams/next.js";
-import { git, tempRepo, testLedger, testProject } from "../helpers.js";
+import { git, tempRepo, testLedger, testProject, testEnv } from "../helpers.js";
 
 /**
  * #339 P7 and P9: shared foundations are declared in the doc map and announced to the concurrent
@@ -62,7 +62,7 @@ function cliRepo(): string {
 
 async function cli(r: string, argv: string[]) {
   const err: string[] = [];
-  const code = await runCli(argv, { cwd: r, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t), stdin: async () => "" });
+  const code = await runCli(argv, { cwd: r, env: testEnv(), out: () => {}, err: (t) => err.push(t), stdin: async () => "" });
   return { code, err: err.join("\n") };
 }
 
@@ -118,7 +118,7 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     streamWithChanges(r, ledger, "app", ["src/text/lines.ts"]);
     taskWithPlan(r, ledger, "F1", ["src/text/lines.ts"]);
     ledger.close();
-    const code = await runCli(["task", "ready", "F1"], { cwd: r, env: { PATH: process.env.PATH }, out: () => {}, err: () => {}, stdin: async () => "" });
+    const code = await runCli(["task", "ready", "F1"], { cwd: r, env: testEnv(), out: () => {}, err: () => {}, stdin: async () => "" });
     expect(code).toBe(0);
     expect(notes(r, "app")).toContain("F1 (Change src/text/lines.ts) is ready and changes the shared foundation");
     ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
@@ -126,7 +126,7 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     ledger.updateTask("F1", { status: "blocked" });
     ledger.close();
     // Back from blocked is not a new change: no second note.
-    expect(await runCli(["task", "ready", "F1"], { cwd: r, env: { PATH: process.env.PATH }, out: () => {}, err: () => {}, stdin: async () => "" })).toBe(0);
+    expect(await runCli(["task", "ready", "F1"], { cwd: r, env: testEnv(), out: () => {}, err: () => {}, stdin: async () => "" })).toBe(0);
     expect(notes(r, "app").match(/Foundation change: F1/g)).toHaveLength(1);
   });
 

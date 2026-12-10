@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { findPurpose, getPurpose, statedPurpose, withPurposeSection } from "../../src/direction/purpose.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { git, tempRepo } from "../helpers.js";
+import { git, tempRepo, testEnv } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
 const SENTENCE = "Make a video editor app anyone can script.";
@@ -12,7 +12,7 @@ const SENTENCE = "Make a video editor app anyone can script.";
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 

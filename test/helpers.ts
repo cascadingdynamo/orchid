@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, ftruncateSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
@@ -74,6 +74,52 @@ export function onCleanup(fn: () => void | Promise<void>): void {
  * A guard test (test/env/host-neutral.test.ts) refuses the spawn-and-wait pattern.
  */
 export const NO_SUCH_PID = 2 ** 30;
+
+/**
+ * The environment a test hands Orchid (runCli's `env`, and so every command a run spawns): PATH and
+ * npm's offline settings from the suite's environment (isolateEnv in test/global-setup.ts), then
+ * `env`. test/env/host-neutral.test.ts refuses a PATH-only env built anywhere else (#454).
+ */
+export function testEnv(env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const { PATH, npm_config_offline, npm_config_cache } = process.env;
+  return { PATH, npm_config_offline, npm_config_cache, ...env };
+}
+
+/** What an orchid call in a test returns: runCli's exit code, or a helper's `{ code, out, err }`. */
+export type CliOutcome = number | { code: number; out?: string; err?: string; text?: string };
+
+/**
+ * `run` (an `orchid run ...` call), checked to have passed. One that did not fails the test here,
+ * with what it printed and its run log, instead of at a later assertion's empty string (#454).
+ * `said` is the stderr lines a helper that returns only the exit code collected.
+ */
+export async function runPassed<T extends CliOutcome>(run: Promise<T> | T, said: readonly string[] = []): Promise<T> {
+  const r = await run;
+  const code = typeof r === "number" ? r : r.code;
+  if (code !== 0) expect.fail(`This run was expected to pass but exited ${code}.\n${runReport(r, said)}`);
+  return r;
+}
+
+/** `run`, checked to have failed: a run that is meant to fail says so, and one that passes fails the test. */
+export async function runFailed<T extends CliOutcome>(run: Promise<T> | T, said: readonly string[] = []): Promise<T> {
+  const r = await run;
+  const code = typeof r === "number" ? r : r.code;
+  if (code === 0) expect.fail(`This run was expected to fail but passed.\n${runReport(r, said)}`);
+  return r;
+}
+
+/** What a run printed, then the end of the log file it names (`Run #N, log <path>`). */
+function runReport(r: CliOutcome, said: readonly string[]): string {
+  const printed = [...(typeof r === "number" ? [] : [r.out, r.err, r.text]), ...said].filter(Boolean).join("\n");
+  const logs = [...printed.matchAll(/Run #\d+, log (.+\.log)$/gm)].map((m) => {
+    try {
+      return `--- ${m[1]}\n${readFileSync(m[1]!, "utf8").slice(-4000)}`;
+    } catch (e) {
+      return `--- ${m[1]}: ${(e as Error).message}`;
+    }
+  });
+  return [printed || "(it printed nothing)", ...logs].join("\n");
+}
 
 /**
  * A fresh folder in the suite's temp folder, removed after the test. Its path is the one spelling
