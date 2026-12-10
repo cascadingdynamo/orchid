@@ -31,6 +31,7 @@ import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadma
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
+import { oneLine } from "../ledger/answer-how.js";
 /**
  * Which agent a session's call is: a worker's own session is always that worker; in the
  * orchestrator's, a subagent by the SDK's agentId, else the orchestrator. Skills, refusals and hidden
@@ -694,9 +695,13 @@ export class Supervisor {
             const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
             if (!this.deniedKeys.has(key)) {
                 this.deniedKeys.add(key);
-                const program = tool === "Bash" ? String(input.command ?? "").trim().split(/\s+/)[0] : "";
+                // An agent wrote the command: its first word, flattened and without control characters (answer-how.ts).
+                const program = tool === "Bash" ? oneLine(String(input.command ?? "")).split(/\s+/)[0].slice(0, 40) : "";
+                // The settings the full text names, so the owner knows a change of theirs would allow it.
+                const settings = [...new Set(d.reason.match(/\b(?:allowedTools|workerBash|orchestratorBash|skillBash)\b/g) ?? [])];
                 // The terminal gets one line; the reason, in full, goes to the daemon's log and the ledger's permission.denied event.
-                const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${who}'s`} ${tool}${program ? ` (${program.slice(0, 40)})` : ""}${skill ? ` in the ${skill} skill` : ""}; the agent was told why.`;
+                const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${oneLine(who)}'s`} ${tool}${program ? ` (${program})` : ""}${skill ? ` in the ${oneLine(skill)} skill` : ""}; the agent was told why.` +
+                    (settings.length || codeSkill ? ` You can allow it with ${[...new Set([...(codeSkill ? ["skillBash"] : []), ...settings])].join(" or ")} in orchid.config.json.` : "");
                 this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`, { brief });
             }
             return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };

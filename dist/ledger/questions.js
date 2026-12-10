@@ -27,7 +27,47 @@ import { isReservedTag } from "../authority/actor.js";
  */
 export const QUESTION_KINDS = ["confirm", "choose", "text", "poll", "action"];
 const MAX_OPTION = 80; // Discord's button label, select option and poll answer limits are 80, 100 and 55.
-export function normalizeQuestion(input, now) {
+/** Control and format characters (ESC, CR, BEL, bidi overrides, zero-width...): never stored in a question (#495). */
+const CONTROLS = /[\p{Cc}\p{Cf}]/u;
+const CONTROLS_ALL = /[\p{Cc}\p{Cf}]/gu;
+/**
+ * Question fields reach the owner's terminal (src/ledger/answer-how.ts) and Discord. An agent's
+ * question with a control character is refused, as plan text is (src/streams/pre-merge.ts): an
+ * escape sequence could write the owner's clipboard or redraw a line, and a carriage return could
+ * print a fake command over a real one. A plain newline is allowed only in the question's text and
+ * in --why (which is flattened to one line).
+ * Orchid's own questions (its reserved tags, a terminal confirm, a quoted command or repo heading)
+ * quote text it did not write, so theirs are cleaned instead of refused.
+ */
+function withoutControls(input) {
+    const own = !!input.terminal || !!input.quotesCommand || (input.agent_id !== undefined && isReservedTag(input.agent_id));
+    const field = (name, v, newlines = false) => {
+        if (v === undefined)
+            return v;
+        const text = newlines ? v.replace(/\r\n/g, "\n") : v;
+        const bad = newlines ? text.replace(/\n/g, "") : text;
+        if (!CONTROLS.test(bad))
+            return text;
+        if (own)
+            return newlines ? text.split("\n").map((l) => l.replace(CONTROLS_ALL, "")).join("\n") : text.replace(/[\r\n]+/g, " ").replace(CONTROLS_ALL, "");
+        const code = bad.match(CONTROLS)[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+        throw new Error(`The question's ${name} has a control character (U+${code}). Write plain text${newlines ? "; a plain newline is the only break allowed" : " on one line"}.`);
+    };
+    return {
+        ...input,
+        text: field("text", input.text, true),
+        options: input.options?.map((o) => field("option", o)),
+        recommend: field("--recommend", input.recommend),
+        // A plain newline in --why is fine: it is flattened to one line below (normalizeRecommendation).
+        why: field("--why", input.why, true),
+        unblocks: field("--unblocks", input.unblocks),
+        subject: field("--about", input.subject),
+        run: field("--run", input.run),
+        terminal: input.terminal?.map((a) => a.replace(CONTROLS_ALL, "")),
+    };
+}
+export function normalizeQuestion(raw, now) {
+    const input = withoutControls(raw);
     const options = (input.options ?? []).map((o) => o.trim()).filter(Boolean);
     const kind = input.kind ?? (input.run || input.terminal ? "action" : options.length ? "choose" : "confirm");
     if (!QUESTION_KINDS.includes(kind))

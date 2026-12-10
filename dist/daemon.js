@@ -51,7 +51,7 @@ import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
-import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD } from "./ledger/answer-how.js";
+import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -90,7 +90,15 @@ const INTENT_DONE = {
     "out-of-scope": "Kept your answer about what is out of scope",
 };
 export async function startDaemon(options) {
-    const log = options.log ?? ((t) => console.log(t));
+    const out = options.log ?? ((t) => console.log(t));
+    /**
+     * Every terminal line goes through terminalSafe: agents write much of what is printed (questions,
+     * task titles, the orchestrator's text, refused commands), and none of it may carry a control
+     * character or start like an owner line. Only `tell` prints lines Orchid built itself with
+     * NEEDS_YOU: question blocks (agent fields rendered by answer-how.ts) and owner lines (#495).
+     */
+    const log = (t) => out(terminalSafe(t));
+    const tell = (t) => out(t);
     const multi = options.projects.length > 1;
     const running = [];
     // Recurring work. Each stops itself once the ledger it touches is closed; stop() clears them all
@@ -221,7 +229,11 @@ export async function startDaemon(options) {
                     const brief = o?.brief && options.detail ? `${o.brief} Full text: ${options.detail.where}` : undefined;
                     if (brief)
                         options.detail.write(`[${entry.name}] ${plainTimestamps(t)}`);
-                    log(`${o?.owner ? `${NEEDS_YOU} ` : ""}[${entry.name}] ${brief ?? plainTimestamps(t)}`);
+                    const line = terminalSafe(`[${entry.name}] ${brief ?? plainTimestamps(t)}`);
+                    if (o?.owner)
+                        tell(`${NEEDS_YOU} ${line}`);
+                    else
+                        log(line);
                 },
                 state: (s) => log(`[${entry.name}] state: ${s}`),
             });
@@ -293,11 +305,11 @@ export async function startDaemon(options) {
         }
         running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
         // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
-        const needs = options.chat ? "" : `${NEEDS_YOU} `;
+        const needs = (t) => (options.chat ? log(t) : tell(`${NEEDS_YOU} ${terminalSafe(t)}`));
         if (supervisor?.state === "halted")
-            log(`${needs}[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+            needs(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
         else if (supervisor?.state === "paused")
-            log(`${needs}[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+            needs(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
         else
             log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
         // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
@@ -308,7 +320,7 @@ export async function startDaemon(options) {
         if (!options.chat) {
             const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open"), { running: !!supervisor, start: startCommand });
             if (block)
-                log(block);
+                tell(block);
             told.set(project, project.ledger.lastEventId());
         }
     }
@@ -784,12 +796,24 @@ export async function startDaemon(options) {
                 continue;
             // Up to the newest event now, so one another process writes meanwhile is seen next time, not skipped.
             const top = r.project.ledger.lastEventId();
-            for (const e of r.project.ledger.eventsSince(since, "question.asked")) {
+            // A new question, or an open one asked again with new text or choices (ledger.ask updates it in
+            // place): each printed once per look, as it stands now, so the owner never answers stale choices.
+            const seen = new Map();
+            for (const e of r.project.ledger.eventsSince(since)) {
                 if (e.id > top)
                     break;
-                const q = r.project.ledger.getQuestion(Number(e.payload.question.id));
+                if (e.kind === "question.asked")
+                    seen.set(Number(e.payload.question.id), false);
+                else if (e.kind === "question.updated") {
+                    const id = Number(e.payload.id);
+                    if (!seen.has(id))
+                        seen.set(id, true);
+                }
+            }
+            for (const [id, updated] of seen) {
+                const q = r.project.ledger.getQuestion(id);
                 if (q?.status === "open")
-                    log(questionBlock(r.entry.name, q, { running: !!r.supervisor, start: startCommand }));
+                    tell(questionBlock(r.entry.name, q, { running: !!r.supervisor, start: startCommand, updated }));
             }
             told.set(r.project, top);
         }

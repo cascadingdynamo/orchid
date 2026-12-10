@@ -1,17 +1,52 @@
-import { LINE_BREAK } from "../text/lines.js";
 /**
  * How the owner answers a question from a terminal, written once for every terminal place that
  * shows one: the supervise window without Discord (src/daemon.ts), `orchid question list`, and the
  * end of `orchid setup`, `orchid adopt` and `orchid init`. The class this closes: owner-facing
  * output written for one interface (Discord) only, so a terminal owner was asked and never told.
  * Nothing here names Discord: a caller that runs with it says so itself.
+ *
+ * Its second class: agent-written text printed raw where the owner copies commands from. Question
+ * fields are written by agents, so every terminal sink renders them through this module: control
+ * characters never reach the terminal (no escape sequence, no carriage return redrawing a line),
+ * a field that may span lines (the question's text) is quoted line by line with AGENT_QUOTE, the
+ * rest are flattened to one line after a label, and every command argument is single-quoted. Only
+ * Orchid's own lines start with NEEDS_YOU followed by its labels or command indent.
  */
 /** The prefix every owner-facing line in the supervise window starts with, so it stands apart from routine lines. */
 export const NEEDS_YOU = ">>";
 /** How Orchid starts again without Discord; the daemon passes its own when it was started another way (--projects). */
 export const START_NO_DISCORD = "orchid supervise --no-discord";
-/** A command argument, quoted only when the shell needs it. */
-export const shellArg = (s) => (/^[\w.:/@%+=-]+$/.test(s) ? s : `"${s.replace(/(["\\$`])/g, "\\$1")}"`);
+/** Characters that never reach a terminal from agent text: C0/C1 controls (ESC, CR, BEL...) and format characters (bidi overrides, zero-width). */
+export const CONTROL_CHARS = /[\p{Cc}\p{Cf}]/gu;
+/** Where agent text breaks lines: every line break a terminal honours. */
+const BREAKS = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/;
+/** One line of agent text, safe for a terminal: line breaks become spaces, controls go. */
+export const oneLine = (s) => s.replace(new RegExp(BREAKS.source, "g"), " ").replace(CONTROL_CHARS, "").trim();
+/** Agent text that may span lines, as lines safe for a terminal, each still to be quoted by the caller. */
+export const agentLines = (s) => s.trim().split(BREAKS).map((l) => l.replace(CONTROL_CHARS, "").trimEnd());
+/** How a line of the asker's text is quoted, so it can never look like one of Orchid's own lines. */
+export const AGENT_QUOTE = "| ";
+/**
+ * Text for a terminal line Orchid did not build itself (orchestrator text, alerts, sync reports):
+ * controls stripped, and any line that starts like an owner-facing line (">") quoted, so only
+ * Orchid's own question blocks and owner lines carry NEEDS_YOU.
+ */
+export function terminalSafe(text) {
+    return text
+        .split(BREAKS)
+        // A tab is kept: it moves the cursor right only, and reports use it.
+        .map((l) => l.replace(CONTROL_CHARS, (c) => (c === "\t" ? c : "")))
+        .map((l) => (/^\s*>/.test(l) ? `${AGENT_QUOTE}${l}` : l))
+        .join("\n");
+}
+/**
+ * A command argument, quoted only when the shell needs it: single quotes, which nothing inside
+ * expands (no $, `, \ or history !), with ' written as '\''. Controls never reach it.
+ */
+export const shellArg = (raw) => {
+    const s = oneLine(raw);
+    return /^[\w.:/@%+=-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+};
 const ANSWER = (id, a) => `orchid question answer ${id} ${a}`;
 /** At most this many choices get a ready command each; more get one with a placeholder. */
 const MAX_LISTED = 6;
@@ -53,13 +88,14 @@ export function answerCommands(q) {
 }
 /** A question's text, kind, choices and recommendation, then its commands: lines without a prefix. */
 function questionBody(q) {
-    const lines = q.text.trim().split(LINE_BREAK).map((l) => `  ${l}`);
+    // The asker's words: quoted line by line, never at a command's indent; the labelled fields stay on their label's line.
+    const lines = agentLines(q.text).map((l) => `  ${AGENT_QUOTE}${l}`);
     if ((q.kind === "choose" || q.kind === "poll") && (q.options.length > MAX_LISTED || q.multi))
-        lines.push(`  Choices: ${q.options.join(" / ")}`);
+        lines.push(`  Choices: ${q.options.map(oneLine).join(" / ")}`);
     if (q.recommended && (q.kind === "text" || answerCommands(q).every((c) => !c.endsWith("(recommended)"))))
-        lines.push(`  Recommended: ${q.recommended}`);
+        lines.push(`  Recommended: ${oneLine(q.recommended)}`);
     if (q.recommend_why)
-        lines.push(`  Why: ${q.recommend_why}`);
+        lines.push(`  Why: ${oneLine(q.recommend_why)}`);
     const cmds = answerCommands(q);
     lines.push(cmds.length > 1 ? "  Answer with one of:" : "  Answer with:", ...cmds.map((c) => `    ${c}`));
     return lines;
@@ -69,15 +105,15 @@ function questionBody(q) {
  * an agent's (src/cli/owner-confirm.ts), so the answer waits until Orchid is stopped.
  */
 export function stopToAnswer(start = START_NO_DISCORD, what = "the command") {
-    return `Orchid is running, so it cannot tell your command from an agent's. Stop Orchid (Ctrl-C in its window; its agents stop with it), run ${what}, then start it again: ${start}`;
+    return `Orchid is running, so it cannot tell your command from an agent's. Stop Orchid (Ctrl-C in its window; its agents stop with it), run ${oneLine(what)}, then start it again: ${oneLine(start)}`;
 }
-const prefixed = (label, lines) => lines.map((l, i) => (i === 0 && label ? `${NEEDS_YOU} [${label}] ${l}` : `${NEEDS_YOU} ${l}`));
+const prefixed = (label, lines) => lines.map((l, i) => (i === 0 && label ? `${NEEDS_YOU} [${oneLine(label)}] ${l}` : `${NEEDS_YOU} ${l}`));
 /**
  * The block the supervise window prints for one new question: set apart by blank lines, every line
  * starting with NEEDS_YOU, with the question, the kind of answer and exactly how to answer it.
  */
 export function questionBlock(label, q, ctx) {
-    const lines = [`Orchid needs you: question #${q.id}, ${answerKind(q)}`, ...questionBody(q)];
+    const lines = [`Orchid needs you: question #${q.id}${ctx.updated ? " (changed)" : ""}, ${answerKind(q)}`, ...questionBody(q)];
     if (ctx.running)
         lines.push(`  ${stopToAnswer(ctx.start)}`);
     return ["", ...prefixed(label, lines), ""].join("\n");
