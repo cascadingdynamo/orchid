@@ -113,10 +113,14 @@ update --status merged` refuses it even with `--force` ([spikes](building-well.m
 A project may commit files it builds from others (Orchid commits dist/). Two branches that
 change the sources both change those files, so a merge of main conflicts in files nobody edits.
 Declare them with their command in `generated` (`[{ "paths": ["dist/**"], "command": "npm run
-compile" }]`). When a merge stops and every conflicted path is under those paths, the agent runs
-`orchid stream regenerate`: it takes the branch's side of each conflicted file, runs the command
-through the job queue in the agent's sandbox, and stages what the command wrote. They are never
-resolved by hand. One conflicted path outside them makes it a normal conflict, left to the agent.
+compile" }]`); the key is the owner's, so a branch changing it waits for the owner. When a merge
+stops and every conflicted path is under those paths, the agent runs `orchid stream
+regenerate`: it removes each conflicted file, runs the command through the job queue in the
+agent's sandbox, and stages what the command wrote; a conflicted file the command did not make
+again is staged as deleted. They are never resolved by hand. A failed command stages nothing:
+the conflict stays in the index. Refused, with nothing changed: no merge in progress (a rebase,
+cherry-pick or stash pop), a conflicted path outside the declared paths, or a submodule link
+among the conflicts. Those are left to the agent.
 CI's check that the built files match their sources verifies the result, and required checks
 still run on the final commit. Each use is a `merge.regenerated` event, so how often it happens
 is counted.

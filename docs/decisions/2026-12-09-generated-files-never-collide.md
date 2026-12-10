@@ -27,11 +27,19 @@ doc, and requires every committed generated section to stay up to date.
 
 dist/ stays committed until v1 (owner, 2026-12-09). Orchid runs no merge of main itself: agents
 do, in their worktree, and `afterMerged` gives them the task. So the hook is a command the agent
-runs when its merge stops: `orchid stream regenerate`. It acts only when every conflicted path is
-in the config's `generated` paths, takes the branch's side of each, runs the declared command
-through the job queue (in the agent's sandbox, as `orchid run` does: an agent can edit the
-script, so the daemon never runs it), and stages what changed under those paths. One conflict
-anywhere else leaves the merge untouched for the agent. CI's "dist/ matches src/" check verifies
+runs when its merge stops: `orchid stream regenerate`. It acts only on a merge in progress
+(MERGE_HEAD) whose conflicted paths are all in the config's `generated` paths and none a
+submodule link. It removes each conflicted file (never through a link), runs the declared
+command through the job queue (in the agent's sandbox, as `orchid run` does: an agent can edit
+the script, so the daemon never runs it), and stages what changed under those paths, so a file
+the command did not make again is staged as deleted, never as either side's old copy. Its git is
+only the subcommands checked for agents' places (ls-files, rev-parse, status, add); a failed
+command stages nothing and the conflict stays in the index. Anything else leaves the merge
+untouched for the agent.
+
+`generated` is an owner key (OWNER_CONFIG_KEYS): naming sources there would have a merge drop
+main's side of a source conflict while the rebuilt files still match, so CI stays green. A branch
+that changes it waits for the owner. CI's "dist/ matches src/" check verifies
 the result; required checks still run on the final commit. `merge.regenerated` events count how
 often it happens.
 
@@ -40,4 +48,6 @@ only classifies commands), so `generated` is a new config key with no default: a
 declares nothing gets the old behaviour.
 
 Guard: test/streams/generated.test.ts, table-driven over which conflicts are regenerate-only,
-and real merges for the rebuilt, mixed and failed-build cases.
+and real merges in a stream worktree inside the agent area (rebuilt, mixed, failed build, a file
+not made again, modify/delete, a submodule link, a cherry-pick, an add that leaves a path
+unmerged); test/streams/merge-protected.test.ts holds a branch that changes `generated`.

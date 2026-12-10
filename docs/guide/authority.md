@@ -160,7 +160,8 @@ its own worktree and never under `.orchid/`. In a worktree's orchid.config.json 
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks,
 release.remote/branch, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling and
-apiBudget), and the models sessions run on (model and models), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+apiBudget), the models sessions run on (model and models), and the generated paths a merge
+rebuilds (generated), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced

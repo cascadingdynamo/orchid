@@ -213,8 +213,9 @@ Agents should find what they need without loading whole explainers.
   (gate `doc_read`); block mode refuses the read and gives the map.
 - Docs and decisions tagged `areas:` are offered as one line each to a worker editing that
   area's code.
-- One decision per file in docs/decisions/; `orchid adr add` writes them that way, and the
-  index there is generated. Each has a `topic` and `status`, so duplicates and conflicts are
+- One decision per file in docs/decisions/; `orchid adr add` writes them that way. Their index
+  is never committed: `orchid decisions list` derives it from the files, so two pull requests
+  that each add a decision don't conflict (#329). Each has a `topic` and `status`, so duplicates and conflicts are
   found in code ([decisions as data](operations.md#decisions-as-data)). Topics compare in lower
   case, words only; `adr add` refuses a second open one on a topic, so changes go through
   `orchid adr amend` or `--supersedes`.
