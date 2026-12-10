@@ -69,7 +69,7 @@ The update in flight is kept in `update.json`, beside the job queue. Orchid acts
 it, rolls it back, announces it) only while the install is still at the commit that record
 expects: its `from` before the update and after a rollback, its `to` once applied. If the
 install has moved since (a `git pull` by hand, another update), the record is stale: the next
-Orchid start moves it aside into `update-stale/` beside it, says so once, and changes nothing.
+Orchid start moves it aside into the update-stale folder beside it, says so once, and changes nothing.
 A record names the install it moves: another Orchid checkout sharing the same state folder (a
 development checkout next to the installed one) leaves it alone.
 `orchid update --status` shows a stale record without moving it.
