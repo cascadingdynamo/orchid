@@ -25,7 +25,8 @@ import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
-import { activeReview, bindReviewer, evidenceLines } from "../streams/blind-review.js";
+import { activeReview, bindReviewer, evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
+import { classRoundBrief } from "../streams/pre-merge.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
@@ -48,7 +49,7 @@ import { categoryName, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } fro
 import { DiscordProjects } from "../discord/projects.js";
 import { defaultAccountDbPath } from "../streams/account.js";
 import { writePreview } from "../identity/identity.js";
-import { addLesson, bugHits, bugReport, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
+import { addLesson, bugHits, bugReport, findingTestTag, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
@@ -105,7 +106,7 @@ import { shareArtifact } from "../ledger/artifacts.js";
 import { finishSpikeStream, findingLine, isSpikeTask, kindMix, requireKindChange, spikeBranches, SPIKE_FINDING, spikeNeverLands, spikeStreamEver } from "../streams/spike.js";
 import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
-import { ALL, describeStreamModes, effectiveMode, setStreamMode, setTaskMode, type GateOrAll, type StreamLevel } from "../ledger/modes.js";
+import { ALL, describeStreamModes, effectiveMode, RANK, setStreamMode, setTaskMode, type GateOrAll, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { RESTART_CODE, type Shell } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
@@ -710,6 +711,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       result = { ...result, reason: `${result.reason} A reason does not pass this gate; the owner is asked (question #${q.id}).` };
     }
     const mode = effectiveMode(p.ledger, config, result.gate, result.patch?.risk ? { ...task, risk: result.patch.risk } : task);
+    // So is a pre-merge finding's fix without its test, where the gate blocks (#339 P2).
+    if (!result.ok && to === "done" && result.gate === "regression" && opts.reason && RANK[mode] >= RANK.block && isPreMergeFix(p.ledger, id)) {
+      const head = gitState(taskWorktree(ctx, task)).commit?.slice(0, 10) ?? "unknown";
+      const q = askOwnerOverride(p.ledger, findingTestTag(id), head, `Call ${id} (${task.title}) built without a test for its finding? The worker says: "${opts.reason}". ${result.reason}`, "reject", "Approve only a finding that can't be tested deterministically, such as a race.");
+      result = { ...result, reason: `${result.reason} A reason does not pass this gate; the owner is asked (question #${q.id}).` };
+    }
     const actor = who().kind === "owner" ? ownerLabel("cli") : "agent";
     // Warn mode makes an agent think twice: it goes past a warning only with a one-line reason.
     const outcome = enforce(p.ledger, mode, task, to, result, { force: opts.force, actor, reason: opts.reason, requireReason: who().kind !== "owner", hookCommand: config.hookCommand });
@@ -1170,7 +1177,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   task
     .command("show <id>")
-    .description("A task: status, stream, plan, risk, its effective gate mode, and its last runs and reviews.")
+    .description("A task: status, stream, plan, risk, its effective gate mode, its last runs and reviews, and a finding's evidence (with the class round from pre-merge review round 3).")
     .option("--json", "print JSON")
     .action((id: string, opts: { json?: boolean }) => {
       const p = open();
@@ -1193,6 +1200,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
           ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
           ...evidenceLines(p.ledger, t.id).filter(Boolean),
+          ...classRoundBrief(p.ledger, t.id, config.hookCommand).filter(Boolean),
         ]
           .filter(Boolean)
           .join("\n"),

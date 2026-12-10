@@ -6,8 +6,8 @@ import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { templateComments } from "../../src/ledger/plans.js";
-import { acceptanceIds, approvalTag, checkSpec, departsFrom, isConfiguredTestLine, type ProjectChecks, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
+import { filesInPlan, templateComments } from "../../src/ledger/plans.js";
+import { acceptanceIds, approvalTag, checkSpec, departsFrom, isConfiguredTestLine, type ProjectChecks, planClass, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
 import { ownerHold } from "../../src/streams/land.js";
 import { git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
@@ -21,6 +21,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
 }
 
 const BASE = `# F1\n\n## Scope\nCSV export.\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\nexport.js\n\n## Redo-better candidates\nNone found.\n`;
+const CLASS = `## Class and foundation\n- Class: 5, one rule written in several places.\n- Rule lives in: quote() in export.js; a search finds no other place that quotes.\n- Enforced by: the CSV writer itself; nothing is parsed.\n- Tests: test/export.test.js, one table of inputs.\n`;
 const SPEC = `## Problem\nUsers want their data out.\n\n## Extends\nThe JSON exporter in export.js.\n\n## Acceptance criteria\n- AC1: rows export as CSV.\n- AC2: commas are quoted.\n\n## Non-goals\nExcel.\n\n## Assumed reading\n"Export" means CSV, the format asked for.\n\n## Easier next time\nA format registry; not needed yet.\n`;
 
 function repo(gates: Record<string, string> = { spec: "block", acceptance: "block", selfcheck: "off" }) {
@@ -93,7 +94,7 @@ describe("specs", () => {
     let l = new Ledger(path.join(r, ".orchid", "orchid.db"));
     expect(l.listQuestions()).toEqual([]);
     l.close();
-    plan(r, "H1", HIGH + SPEC);
+    plan(r, "H1", HIGH + SPEC + CLASS);
     const asked = await orchid(r, ["task", "ready", "H1"]);
     expect(asked.err).toMatch(/needs the owner's approval of its plan\..*Asked the owner \(question #(\d+)\)/);
     l = new Ledger(path.join(r, ".orchid", "orchid.db"));
@@ -111,7 +112,7 @@ describe("specs", () => {
   it("landing high-risk work rides on the plan approval; it asks again only when the work departs from the plan (#286 D3)", async () => {
     const r = repo({ spec: "block", acceptance: "block", selfcheck: "off", approval: "block" });
     await orchid(r, ["task", "add", "H1", "Rotate the signing keys", "--status", "planned"]);
-    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC + CLASS;
     plan(r, "H1", HIGH);
     await orchid(r, ["task", "ready", "H1"]);
     const l = new Ledger(path.join(r, ".orchid", "orchid.db"));
@@ -327,5 +328,102 @@ describe("specs", () => {
     expect(l.getSetting("task.kind:B2")).toBe("foundation");
     l.close();
     expect((await orchid(r, ["roadmap", "render"])).out).toMatch(/> B2 · planned · foundation · Split huge.ts/);
+  });
+  it("a high-risk plan, and a plan whose Files fall in a before-merge area, answer Class and foundation (#339 P1)", async () => {
+    expect(SPEC_TEMPLATE).toContain("## Class and foundation\n");
+    expect(checkSpec(BASE + SPEC, "feature", true).missing).toEqual(["Class and foundation"]);
+    expect(checkSpec(BASE + SPEC + CLASS, "feature", true).missing).toEqual([]);
+    expect(checkSpec(BASE + SPEC, "feature").missing).toEqual([]);
+    expect(planClass(BASE + SPEC + CLASS)).toBe("5, one rule written in several places.");
+    expect(planClass(BASE + SPEC)).toBeUndefined();
+
+    const r = repo();
+    mkdirSync(path.join(r, "docs"), { recursive: true });
+    writeFileSync(path.join(r, "docs", "doc-map.json"), JSON.stringify({ areas: [{ name: "authority", code: ["src/authority/**"], docs: ["README.md"], review: "before-merge" }, { name: "export", code: ["export.js"], docs: ["README.md"] }, { name: "toolchain", code: ["vitest.config.ts"], docs: ["README.md"], review: "before-merge" }] }));
+    // High risk: the spec needs the section too.
+    await orchid(r, ["task", "add", "H1", "Rotate the signing keys", "--status", "planned"]);
+    plan(r, "H1", BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC);
+    expect((await orchid(r, ["task", "ready", "H1"])).err).toMatch(/H1 is high risk, so its plan needs a spec: Class and foundation\./);
+    // A small low-risk task whose Files fall in a before-merge area needs only this section, not a whole spec.
+    await orchid(r, ["task", "add", "T1", "Grant check", "--status", "planned"]);
+    plan(r, "T1", BASE.replace("export.js", "src/authority/grant.ts"));
+    const held = await orchid(r, ["task", "ready", "T1"]);
+    expect(held.code).toBe(1);
+    expect(held.err).toMatch(/T1's plan Files fall in a before-merge area \(authority\), so its plan needs: Class and foundation\./);
+    plan(r, "T1", BASE.replace("export.js", "src/authority/grant.ts") + CLASS);
+    expect((await orchid(r, ["task", "ready", "T1"])).out).toBe("T1: ready");
+    // A path read as the one Files parser reads it: annotated lines and two paths on a line count too.
+    for (const [id, files] of [["T3", "- src/authority/grant.ts (owner check)"], ["T4", "- `src/authority/grant.ts`: the owner check"], ["T5", "- export.js, src/authority/grant.ts"]]) {
+      await orchid(r, ["task", "add", id!, "Grant check", "--status", "planned"]);
+      plan(r, id!, BASE.replace("export.js", files!));
+      expect((await orchid(r, ["task", "ready", id!])).err).toContain(`${id}'s plan Files fall in a before-merge area (authority)`);
+    }
+    // A broad path that reaches a before-merge area counts, as in blockedBy's two-way test.
+    for (const [id, files] of [["T7", "- src/**"], ["T8", "- src/"]]) {
+      await orchid(r, ["task", "add", id!, "Broad", "--status", "planned"]);
+      plan(r, id!, BASE.replace("export.js", files!));
+      expect((await orchid(r, ["task", "ready", id!])).err).toContain(`${id}'s plan Files fall in a before-merge area (authority)`);
+    }
+    // A name with more than one dot is read whole.
+    await orchid(r, ["task", "add", "T10", "Test config", "--status", "planned"]);
+    plan(r, "T10", BASE.replace("export.js", "- vitest.config.ts"));
+    expect((await orchid(r, ["task", "ready", "T10"])).err).toContain("T10's plan Files fall in a before-merge area (toolchain)");
+    // A large plan with a spec names the area too when only the section is missing.
+    await orchid(r, ["task", "add", "T6", "Large", "--status", "planned"]);
+    plan(r, "T6", BASE.replace("export.js", "a.js\nb.js\nc.js\nd.js\nsrc/authority/grant.ts") + SPEC);
+    expect((await orchid(r, ["task", "ready", "T6"])).err).toContain("so its plan needs a spec: Class and foundation (its Files fall in a before-merge area: authority).");
+    // Files outside every before-merge area: no section asked.
+    await orchid(r, ["task", "add", "T2", "Export", "--status", "planned"]);
+    plan(r, "T2", BASE);
+    expect((await orchid(r, ["task", "ready", "T2"])).out).toBe("T2: ready");
+  });
+
+  it("a high-risk plan the owner approved as written before Class and foundation existed is not asked again; an edit is (#339 P1)", async () => {
+    const r = repo({ spec: "block", acceptance: "block", selfcheck: "off", approval: "block" });
+    await orchid(r, ["task", "add", "H2", "Rotate the signing keys", "--status", "planned"]);
+    const HIGH = BASE.replace("## Risk\nlow", "## Risk\nhigh: it changes who can sign releases.") + SPEC;
+    plan(r, "H2", HIGH);
+    let l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    const q = l.askQuestion({ agent_id: approvalTag("H2"), text: "Approve the high-risk plan for H2?", options: ["Approve", "Reject"], recommend: "Approve", why: "test" });
+    recordPlanAsked(l, DEFAULT_CONFIG, "H2", q.id, HIGH);
+    l.answerQuestion(q.id, "Approve", OWNER);
+    l.close();
+    expect((await orchid(r, ["task", "ready", "H2"])).out).toBe("H2: ready");
+    l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    expect(l.listQuestions().map((x) => x.id)).toEqual([q.id]);
+    l.close();
+    // Edited after the approval, it answers the section like any new high-risk plan.
+    await orchid(r, ["task", "add", "H3", "Rotate the signing keys", "--status", "planned"]);
+    plan(r, "H3", HIGH);
+    l = new Ledger(path.join(r, ".orchid", "orchid.db"));
+    const q3 = l.askQuestion({ agent_id: approvalTag("H3"), text: "Approve the high-risk plan for H3?", options: ["Approve", "Reject"], recommend: "Approve", why: "test" });
+    recordPlanAsked(l, DEFAULT_CONFIG, "H3", q3.id, HIGH);
+    l.answerQuestion(q3.id, "Approve", OWNER);
+    l.close();
+    plan(r, "H3", HIGH.replace("CSV export.", "CSV export, and key storage."));
+    expect((await orchid(r, ["task", "ready", "H3"])).err).toMatch(/H3 is high risk, so its plan needs a spec: Class and foundation\./);
+  });
+
+  it("reads a plan's Files the one way: every path on a line, dotted names whole, backticked names as written (#339, #317 class 5)", () => {
+    const files = (lines: string) => filesInPlan(`# T\n\n## Files\n${lines}\n\n## Risk\nlow\n`);
+    for (const [line, want] of [
+      ["- vitest.config.ts", ["vitest.config.ts"]],
+      ["- `a.b.c.ts`", ["a.b.c.ts"]],
+      ["- foo.test.ts (its tests)", ["foo.test.ts"]],
+      ["- `Makefile`", ["Makefile"]],
+      ["- `README.MD`", ["README.MD"]],
+      ["- README.MD", ["README.MD"]],
+      ["- src/cli/app.ts (task show)", ["src/cli/app.ts"]],
+      ["- export.js, src/authority/grant.ts", ["export.js", "src/authority/grant.ts"]],
+      ["- ./src/a.ts", ["src/a.ts"]],
+      ["- the process layer (wherever `spawn` is wrapped)", []],
+    ] as const) expect(files(line), line).toEqual(want);
+  });
+
+  it("counts the larger of the paths found and the Files lines toward a spec, so prose can't dodge it (#339)", async () => {
+    const r = repo();
+    await orchid(r, ["task", "add", "T9", "Prose files", "--status", "planned"]);
+    plan(r, "T9", BASE.replace("export.js", "the exporter\nthe importer\nthe CLI\nthe docs\nthe tests"));
+    expect((await orchid(r, ["task", "ready", "T9"])).err).toMatch(/touches 5 or more files/);
   });
 });

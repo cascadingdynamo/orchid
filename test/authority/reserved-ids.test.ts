@@ -30,6 +30,8 @@ const ledgerOf = (repo: string) => testLedger(path.join(repo, ".orchid", "orchid
 describe("reserved identities come only from Orchid's call sites (#317)", () => {
   it("every reserved prefix and name is reserved, and a plain id is not", () => {
     for (const id of RESERVED) expect(isReservedTag(id), id).toBe(true);
+    // Each tag Orchid asks the owner under is listed, the owner's pass on a finding's test included (#339 P2).
+    expect(RESERVED_TAG_PREFIXES).toContain("finding-test:");
     for (const id of ["w1", "worker-3", "orch-1", "planner", "orchestrator", "worker"]) expect(isReservedTag(id), id).toBe(false);
   });
 

@@ -79,28 +79,29 @@ function testHints(section) {
 function pathHints(section) {
     return [...new Set([...section.matchAll(/`([\w./-]+\/[\w./-]*|[\w-]+\.[a-z]{1,5})`/g)].map((m) => m[1]))].slice(0, 10);
 }
-/** The paths a plan's `## Files` section names, backticked or as a list item's first word. */
-export function planFiles(plan) {
-    const m = /^#{1,3}\s+Files\s*$/im.exec(plan);
-    if (!m)
+/** A path in plan prose: one with a folder, or a file name whose last dot starts its extension (`vitest.config.ts`). */
+const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,5}\b/g;
+/** The text of a plan's `## Files` section, if it has one. */
+export const filesSection = (plan) => /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(plan)?.[1];
+/**
+ * The paths a plan's `## Files` section names, wherever they sit in a line: annotated
+ * (`- src/a.ts (why)`), several on one line, or backticked, which is taken whole as written
+ * when it reads as a file (`Makefile`, not `spawn`). The one reader of a plan's Files (#317 class 5): streams, the spec gate and a
+ * task's reach all read Files through it.
+ */
+export function filesInPlan(plan) {
+    const section = filesSection(plan);
+    if (section === undefined)
         return [];
-    const rest = plan.slice(m.index + m[0].length);
-    const end = rest.search(/^#{1,3}\s/m);
-    const section = end < 0 ? rest : rest.slice(0, end);
-    const out = new Set();
-    for (const line of section.split(LINE_BREAK)) {
-        const ticked = [...line.matchAll(/`([^`\s]+)`/g)].map((t) => t[1]);
-        const bare = /^\s*[-*]\s+([\w.@*/-]+)/.exec(line)?.[1];
-        for (const t of ticked.length ? ticked : bare ? [bare] : [])
-            if (t.includes("/") || /\.\w{1,5}$/.test(t))
-                out.add(t);
-    }
-    return [...out];
+    // A backticked name counts whole when it reads as a file: a folder, a dot, or a capital (`Makefile`), not `spawn`.
+    const ticked = [...section.matchAll(/`([^`\s]+)`/g)].map((t) => t[1]).filter((t) => /[/.]|^[A-Z]/.test(t));
+    const rest = section.replace(/`[^`\s]+`/g, " ");
+    return [...new Set([...ticked, ...[...rest.matchAll(PATH_TOKEN)].map((x) => x[0])].map((p) => p.replace(/^\.\//, "")))];
 }
 /** What a task touches: its stream's paths and the files its plan names. */
 export function taskFiles(orchidDir, root, task, owned = []) {
     const plan = path.resolve(root, task.plan_path ?? planPath(orchidDir, task.id));
-    return [...owned, ...(existsSync(plan) ? planFiles(readText(plan)) : [])];
+    return [...owned, ...(existsSync(plan) ? filesInPlan(readText(plan)) : [])];
 }
 export function draftPlanText(task, roadmap, kind = "normal") {
     const section = task.roadmap_ref && roadmap ? roadmapSection(roadmap, task.roadmap_ref) : undefined;

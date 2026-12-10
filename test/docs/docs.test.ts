@@ -1,11 +1,11 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it } from "vitest";
 import { releaseDocProblems } from "../../src/cli/release.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { blockingDocFindings, checkGenerated, checkSizes, docAreas, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
+import { blockingDocFindings, checkGenerated, checkSizes, docAreas, docFiles, docsConfig, markVerified, mergeBase, regenerate, sizeReport, staleDocs, touchedWithoutDocs } from "../../src/docs/docs.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
 import { dropObject, FakeSessionProbe, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
@@ -272,5 +272,22 @@ describe("docs in the workflow", () => {
     const code = await runCli(["docs", "check", "--strict"], { cwd: repo, env: {}, out: (s) => out.push(s), err: (s) => out.push(s), echoRuns: false });
     expect(out[0]).toBe("docs/x.md:4: unknown command `orchid some-new-command`");
     expect(code).toBe(1);
+  });
+});
+
+describe("which paths are docs", () => {
+  it("counts only regular files as docs: a folder named like a doc is not one, and reading the docs never fails on it (#339, #452)", () => {
+    const r = tempRepo();
+    mkdirSync(path.join(r, "docs"), { recursive: true });
+    writeFileSync(path.join(r, "docs", "a.md"), "<!-- orchid:covers src/a/** -->\n# A\n");
+    writeFileSync(path.join(r, "docs", "gone.md"), "# Gone\n");
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "docs");
+    // A tracked doc replaced by a folder, and Orchid's own note, handoff and plan candidates as folders.
+    rmSync(path.join(r, "docs", "gone.md"));
+    for (const d of ["docs/gone.md", ".orchid/streams/s1/NOTES.md", ".orchid/streams/s1/HANDOFF.md", ".orchid/plans/P1.md"]) mkdirSync(path.join(r, d), { recursive: true });
+    const scan = ["docs/**", ".orchid/**"];
+    expect(docFiles(r, scan)).toEqual(["docs/a.md"]);
+    expect(docAreas(r, { ...DEFAULT_CONFIG.docs, map: [], scan }).map((a) => a.name)).toEqual(["docs/a.md"]);
   });
 });
