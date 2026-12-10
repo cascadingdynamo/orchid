@@ -138,7 +138,8 @@ describe.skipIf(process.platform === "win32")("orchid supervise under repeated S
     // A GitHub project, and a `gh` that never answers and ignores signals: the start waits on it.
     const p = await pausedProject();
     const ghCalled = path.join(p.dir, "gh-called");
-    writeFileSync(path.join(p.dir, "bin", "gh"), `#!/bin/sh\necho "$@" >> '${ghCalled}'\ntrap "" INT TERM\nsleep 120\n`);
+    // The trap comes first: a SIGINT between the marker and the trap would end gh, and the start with it.
+    writeFileSync(path.join(p.dir, "bin", "gh"), `#!/bin/sh\ntrap "" INT TERM\necho "$@" >> '${ghCalled}'\nsleep 120\n`);
     chmodSync(path.join(p.dir, "bin", "gh"), 0o755);
     execFileSync("git", ["remote", "add", "origin", "https://github.com/example/demo.git"], { cwd: p.repo });
     const config = path.join(p.repo, "orchid.config.json");
