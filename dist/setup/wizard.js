@@ -6,6 +6,7 @@ import { CONFIG_FILE } from "../config.js";
 import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
 import { initProject, ORCHID_REPO } from "../init.js";
+import { firstRunProblem } from "../git/first-run.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { TEMPLATES } from "../templates.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
@@ -68,6 +69,10 @@ export async function runWizard(o) {
         o.out(`Created: ${report.created.join(", ")}`);
     if (report.updated.length)
         o.out(`Updated: ${report.updated.join(", ")}`);
+    // A repository with no commits, or no git name and email: said once, with what to run (#489).
+    const first = firstRunProblem(o.root);
+    if (first)
+        o.out(first);
     if (!existsSync(path.join(o.root, PRINCIPLES_FILE)) && yesNo(await ask(`Add ${PRINCIPLES_FILE}, a short "how we build here" (small modules, clear interfaces, comments that say why) that workers are pointed at? [Y/n] `, { default: "y" }), true)) {
         writePrinciples(o.root);
         o.out(`Created: ${PRINCIPLES_FILE}. Edit it to fit the project; the modularity and comment checks follow it.`);

@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSy
 import path from "node:path";
 import { IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
+import { fromGit } from "./reported-path.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
 import { outsideProjects } from "../setup/empty-dir.js";
@@ -10,7 +11,7 @@ import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
-import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget } from "./process.js";
+import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget, UnbornHead } from "./process.js";
 const AREAS = [
     ["-worktrees", "worktrees"],
     ["-checks", "checks"],
@@ -508,7 +509,67 @@ function ownEnv() {
 }
 function plain(args, cwd) {
     const env = ownEnv();
-    return gitProcessOut(hardened(args, env, cwd), { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const full = hardened(args, env, cwd);
+    try {
+        return gitProcessOut(full, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    }
+    catch (err) {
+        throw unbornOr(err, full, cwd, env);
+    }
+}
+/**
+ * git's words when a revision can't be resolved: on HEAD in a repository with no commits, these
+ * are what it says (rev-parse's "Needed a single revision", log's "does not have any commits yet",
+ * a range's "ambiguous argument 'HEAD'", ...).
+ */
+const UNRESOLVED_SAID = /Needed a single revision|unknown revision|bad (default )?revision|(not a valid|invalid|malformed) object name|invalid reference|not a valid commit name|not a valid ref/i;
+/** git's own words for a branch with no commits, whatever the arguments named (`git log` with none). */
+const NO_COMMITS_SAID = /does not have any commits yet/i;
+/** An argument that names HEAD, alone or in a revision expression (HEAD^{commit}, HEAD~1, x..HEAD, @). */
+const HEAD_WORD = /(^|\.\.\.?|\^)(HEAD|@)(?=$|[~^:]|\.\.|@\{|\{)/;
+/**
+ * The typed answer for a read of HEAD that failed because the repository has no commits yet (#489):
+ * `err` (git's failure, its command line in the message) becomes UnbornHead when git said the
+ * branch has no commits, or the subcommand's arguments name HEAD and git said it could not resolve
+ * a revision; and in both cases a look of its own proves HEAD names a branch that does not exist.
+ * Anything else is `err` as it was.
+ */
+export function unbornOr(err, args, cwd, env) {
+    if (err instanceof GitRefusal)
+        return err;
+    const at = subcommandAt(args);
+    if (at < 0)
+        return err;
+    const said = String(err.stderr ?? "");
+    if (!NO_COMMITS_SAID.test(said) && !(args.slice(at + 1).some((a) => HEAD_WORD.test(a)) && UNRESOLVED_SAID.test(said)))
+        return err;
+    const unborn = unbornAt(args.slice(0, at), cwd, env);
+    return unborn ? new UnbornHead(unborn.repo, unborn.branch) : err;
+}
+/**
+ * Whether git run with `global` (its options before the subcommand: -C, --git-dir, -c) works in a
+ * repository whose HEAD names a branch that does not exist: the branch and the repository's
+ * folder, or undefined when that is not proven (a detached HEAD, a branch that exists, any read
+ * that fails). Helper reads, timed with the helper budget.
+ */
+function unbornAt(global, cwd, env) {
+    const read = (args) => gitProcess([...global, ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: helperBudget() });
+    const sym = read(["symbolic-ref", "--quiet", "HEAD"]);
+    const branch = sym.status === 0 ? sym.stdout.trim() : "";
+    if (!branch.startsWith("refs/heads/"))
+        return undefined;
+    // git's quiet 1: no such ref; then no ref listed under the name either (not one it can't read).
+    const tip = read(["rev-parse", "--verify", "--quiet", "--end-of-options", branch]);
+    if (tip.status !== 1 || tip.stdout.trim() || String(tip.stderr ?? "").trim())
+        return undefined;
+    const listed = read(["for-each-ref", "--format=%(refname)", "--end-of-options", branch]);
+    if (listed.status !== 0 || listed.stdout.trim())
+        return undefined;
+    const top = read(["rev-parse", "--absolute-git-dir"]);
+    if (top.status !== 0)
+        return undefined;
+    const gitDir = fromGit(top.stdout.trim());
+    return { repo: path.basename(gitDir) === ".git" ? path.dirname(gitDir) : gitDir, branch };
 }
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
 function fingerprint(gitdir) {
@@ -1186,7 +1247,12 @@ function placedInvocation(args, cwd, env, { exact = false } = {}) {
 }
 export function execGit(args, { exact, ...options }) {
     const inv = gitInvocation(args, placedCwd(options.cwd), options.env, { exact });
-    return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd, env: inv.env });
+    try {
+        return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd, env: inv.env });
+    }
+    catch (err) {
+        throw unbornOr(err, inv.args, options.cwd, inv.env);
+    }
 }
 /**
  * The checked form of Orchid's git (#364, #375): `ok` with git's output and its exit status, or not,
@@ -1311,6 +1377,15 @@ function existingTip(root, branch) {
         return "";
     throw new Error(`git could not read the branch ${branch}: ${(failureOf(r).cause || r.stderr || r.error?.message || `git ended with ${r.status ?? r.signal}`).trim()}`);
 }
+/** One value of git's config as git in the main repository reads it (its own, the global, the system's), or undefined when unset or unreadable. */
+function ownConfigValue(root, key) {
+    try {
+        return plain(["--git-dir", path.join(root, ".git"), "config", "--get", key], root) || undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 /**
  * Make an agent's place `<project>-<area>/<name>`: a clone of the main repository, built where
  * agents cannot reach (`.orchid/staging`, unreadable in the sandbox) and moved into place. Agents
@@ -1338,6 +1413,14 @@ export function makePlace(root, area, name, opts) {
             plain([...wt, "checkout", "-q", "-B", opts.branch, want], root);
         else
             plain([...wt, "checkout", "-q", "--detach", want], root);
+        // The name and email the owner's git commits with here, so an agent's commit in its clone has
+        // them too: a clone has none of the main repository's own config, where `git config user.name`
+        // without --global puts them (#489).
+        for (const key of ["user.name", "user.email"]) {
+            const value = ownConfigValue(root, key);
+            if (value)
+                plain(["--git-dir", path.join(staging, ".git"), "config", key, value], root);
+        }
         if (!existsSync(areaPath))
             mkdirSync(areaPath);
         const expected = path.join(real(path.dirname(root)), path.basename(areaPath));

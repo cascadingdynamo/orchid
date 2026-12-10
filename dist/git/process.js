@@ -3,6 +3,7 @@ import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
 import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { FIRST_COMMIT, IDENTITY_FIX, NO_IDENTITY_SAID, unbornText } from "./unborn.js";
 /** The default budget of one git process. */
 export const GIT_BUDGET_MS = 5 * 60_000;
 /** The budget of a helper read Orchid makes before the git it was asked for: a config value, a remote's URL, a repository's top folder. */
@@ -74,6 +75,25 @@ export class GitRefusal extends Error {
         this.fix = fix;
     }
 }
+/**
+ * A read of HEAD in a repository with no commits yet (#489): a typed answer, not git's "Needed a
+ * single revision" with the full command line. `repo` is the repository's folder, `branch` the
+ * branch HEAD names (refs/heads/main). Its message is the one plain sentence (src/git/unborn.ts).
+ */
+export class UnbornHead extends GitRefusal {
+    repo;
+    branch;
+    constructor(repo, branch) {
+        super(unbornText(repo), "unborn", `Run: ${FIRST_COMMIT}`);
+        this.repo = repo;
+        this.branch = branch;
+        this.name = "UnbornHead";
+    }
+}
+/** Whether `err` is an unborn HEAD: the runner's UnbornHead, or a refusal that carries its kind. */
+export function isUnborn(err) {
+    return err instanceof GitRefusal && err.kind === "unborn";
+}
 /** What to do when git's objects can't be read: a dropped object, or a branch fetched in part. */
 export const REFETCH = "Run `git fsck` to see what is missing, or fetch the branch again; Orchid tries again on its own.";
 const inWords = (ms) => (ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`);
@@ -102,6 +122,11 @@ export function failureOf(err, budget = budgets.git) {
         return { kind: "refused", cause: `Orchid refused to run git (${String(e.message ?? err).split(GIT_OUTPUT)[0]})`, fix: "Fix what the refusal names; Orchid tries again on its own." };
     if (/\.lock\b/.test(stderr))
         return { kind: "lock", cause: `another git holds a lock (${stderr})`, fix: "Wait for the other git to finish; if none is running, remove the .lock file it names. Orchid tries again on its own." };
+    // git's identity error starts with a blank-line-wrapped "Author identity unknown": any line counts.
+    if (NO_IDENTITY_SAID.test(String(e.stderr ?? "")))
+        return { kind: "no-identity", cause: "git has no name and email to commit with", fix: IDENTITY_FIX };
+    if (/does not have any commits yet/i.test(stderr))
+        return { kind: "unborn", cause: "the branch has no commits yet", fix: `Run: ${FIRST_COMMIT}` };
     if (/not a git repository/i.test(stderr))
         return { kind: "no-repo", cause: `there is no git repository there (${stderr})`, fix: "Run Orchid in the project's checkout, or recreate the worktree; Orchid tries again on its own." };
     return { kind: "error", cause: "", fix: REFETCH };
