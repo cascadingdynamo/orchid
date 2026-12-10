@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { osProcessProbe } from "../../src/jobs/process-probe.js";
 import { clearRunningUserDir, recordRunningUserDir } from "../../src/setup/env.js";
-import { orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecordFile, runningUserDirRecord } from "../../src/setup/user-paths.js";
+import { orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecordFile, runningUserDirRecord, runsSupervise } from "../../src/setup/user-paths.js";
+import { userDirCheck } from "../../src/setup/doctor.js";
 import { NO_SUCH_PID, onCleanup, stubHome, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 /**
@@ -28,9 +29,14 @@ function isolated(): { home: string; env: NodeJS.ProcessEnv } {
   return { home, env };
 }
 
-/** A live process that is not this one, for "another Orchid", with its start token; stopped after the test. */
-function otherProcess(): { pid: number; token: string | null } {
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+/**
+ * A live process that is not this one, with its start token; stopped after the test. By default it
+ * looks like another Orchid (its arguments end in an orchid main.js and supervise, as runsSupervise
+ * reads them); `{ supervise: false }` makes it any other process.
+ */
+function otherProcess(o: { supervise?: boolean } = {}): { pid: number; token: string | null } {
+  const args = o.supervise === false ? [] : [path.join(tempDir(), "orchid", "dist", "cli", "main.js"), "supervise", "--no-keeper"];
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", ...args], { stdio: "ignore" });
   onCleanup(() => {
     child.kill();
   });
@@ -155,6 +161,42 @@ describe.runIf(posix)("what the owner's commands read (#495)", () => {
     expect(readRunningRecord(shell, "linux", home)).toMatchObject({ state: "ok", dir: serviceDir });
     writeRecord(shellFile, "not json");
     expect(ownerUserDir(shell, "linux", home)).toBe(serviceDir);
+  });
+
+  // Re-review of #499: a record in the shell's folder naming that folder, and a live pid that is no Orchid.
+  it.runIf(process.platform === "linux")("does not trust a record naming a live process that is not orchid supervise (pid 1)", () => {
+    const { home, shell, serviceDir, shellFile } = serviceAndShell();
+    writeRecord(shellFile, { dir: path.dirname(shellFile), pid: 1, token: osProcessProbe.startToken(1) ?? null });
+    expect(readRunningRecordFile(shellFile)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("not `orchid supervise`") });
+    expect(ownerUserDir(shell, "linux", home)).toBe(serviceDir);
+    expect(userDirCheck(shell, "linux", home)?.detail).toContain(serviceDir);
+    // The same for any other process.
+    writeRecord(shellFile, { dir: path.dirname(shellFile), ...otherProcess({ supervise: false }) });
+    expect(readRunningRecordFile(shellFile).state).toBe("untrusted");
+  });
+
+  it("tells orchid supervise from other commands by its arguments", () => {
+    const probe = (argv: string[] | undefined) => ({ commandLine: () => argv });
+    expect(runsSupervise(NO_SUCH_PID, probe(["/usr/bin/node", "/home/me/.local/share/orchid/app/dist/cli/main.js", "supervise", "--child"]))).toBe(true);
+    expect(runsSupervise(NO_SUCH_PID, probe(["/usr/bin/orchid", "supervise"]))).toBe(true);
+    expect(runsSupervise(NO_SUCH_PID, probe(["/sbin/init", "splash"]))).toBe(false);
+    expect(runsSupervise(NO_SUCH_PID, probe(["supervise", "/etc/service/orchid"]))).toBe(false);
+    expect(runsSupervise(NO_SUCH_PID, probe(["/usr/bin/orchid", "status"]))).toBe(false);
+    // Where arguments can't be read, the pid and token are all there is.
+    expect(runsSupervise(NO_SUCH_PID, probe(undefined))).toBe(true);
+  });
+
+  it.runIf(process.platform === "linux")("with two live Orchids on different folders, uses the default one and the doctor warns", () => {
+    const { home, shell, serviceDir, shellFile } = serviceAndShell();
+    const other = otherProcess();
+    writeRecord(shellFile, { dir: path.dirname(shellFile), ...other });
+    expect(readRunningRecordFile(shellFile).state).toBe("ok");
+    expect(ownerUserDir(shell, "linux", home)).toBe(serviceDir);
+    const c = userDirCheck(shell, "linux", home)!;
+    expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
+    expect(c.detail).toContain("two running Orchids use different private folders");
+    expect(c.detail).toContain(path.dirname(shellFile));
+    expect(c.detail).toContain(`your dashboard commands use ${serviceDir}`);
   });
 
   it("still reports a stale record for the doctor when none is live", () => {

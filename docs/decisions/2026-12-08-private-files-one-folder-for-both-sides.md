@@ -28,8 +28,13 @@ bad state.
   of a start, names a dead process, so readers ignore it and the next start replaces it. The
   owner's `orchid dashboard` commands (`--open`, `on`, `off`, `key`, the status line) and the
   doctor's dashboard line use the recorded folder (`ownerUserDir`), reading this shell's folder
-  and the default `~/.config/orchid` (`runningRecordFiles`) and using the first record whose
-  Orchid runs. So a shell that sets `XDG_CONFIG_HOME` while the service does not (the usual
+  and the default `~/.config/orchid` (`runningRecordFiles`) and using the record whose Orchid
+  runs; when both do, the default folder's, which is always denied to agents, and `orchid doctor`
+  warns that two running Orchids use different private folders (re-review of #499). A record's
+  Orchid "runs" when its pid is alive with the recorded start token and, on Linux, the process's
+  arguments are `orchid supervise` (`runsSupervise`, from /proc/<pid>/cmdline), so a record
+  naming pid 1 or any other live process is not trusted. Elsewhere only the pid and token can be
+  checked. So a shell that sets `XDG_CONFIG_HOME` while the service does not (the usual
   mismatch: a shell profile is not a service's environment) still reaches the link the dashboard
   wrote. The other way round it does not, and the guide says to set the same variable in the
   shell; a different `%APPDATA%` has no fallback either. **A record names the folder it is in**

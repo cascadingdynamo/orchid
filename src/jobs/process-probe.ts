@@ -12,6 +12,8 @@ export interface ProcessProbe {
   /** A token that changes when a pid is reused (Linux: start time), or undefined if unknown. */
   startToken(pid: number): string | undefined;
   alive(pid: number, startToken?: string | null): boolean;
+  /** The process's arguments (Linux: /proc/<pid>/cmdline), or undefined where unknown. */
+  commandLine?(pid: number): string[] | undefined;
   /** End a process group. */
   killGroup(pgid: number): void;
   freeMb(): number;
@@ -37,6 +39,15 @@ export const osProcessProbe: ProcessProbe = {
     if (!startToken) return true;
     const now = this.startToken(pid);
     return now === undefined || now === startToken;
+  },
+  commandLine(pid) {
+    if (process.platform !== "linux") return undefined;
+    try {
+      const text = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      return text ? text.replace(/\0$/, "").split("\0") : undefined;
+    } catch {
+      return undefined;
+    }
   },
   killGroup(pgid) {
     try {

@@ -19,11 +19,20 @@ const RESOLVER = path.join("src", "setup", "user-paths.ts");
  * own global config is found as git finds it, XDG_CONFIG_HOME first. `.config` is one of the names
  * an agent may not create in a project (PROTECTED_NAMES), not a path.
  */
-const ALLOWED: { file: string; text: string }[] = [
-  { file: path.join("src", "authority", "sandbox.ts"), text: '"~/.config/orchid"' },
-  { file: path.join("src", "git", "daemon-git.ts"), text: '".config"' },
-  { file: path.join("src", "authority", "paths.ts"), text: '".config"' },
+const ALLOWED: { file: string; expr: string }[] = [
+  { file: path.join("src", "authority", "sandbox.ts"), expr: '  "~/.config/orchid",\n' },
+  { file: path.join("src", "git", "daemon-git.ts"), expr: 'path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config")' },
+  { file: path.join("src", "authority", "paths.ts"), expr: 'export const PROTECTED_NAMES: readonly string[] = [".git", ".gitconfig", ".config", "git",' },
 ];
+
+/** Where each allowed expression is in `src` (the file's code), as spans. */
+function allowedSpans(rel: string, src: string): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const a of ALLOWED.filter((x) => x.file === rel)) {
+    for (let at = src.indexOf(a.expr); at >= 0; at = src.indexOf(a.expr, at + 1)) spans.push([at, at + a.expr.length]);
+  }
+  return spans;
+}
 
 /** The text without comments, so a doc comment that names the default folder is not a hit. */
 function code(text: string): string {
@@ -41,8 +50,12 @@ const JOINED = /(["'`])[^"'`\n]*\.config(?:[/\\])+orchid[^"'`\n]*\1/g;
  * ".config/orchid"), homedir() + "/.config/orchid", `${home}/.config/orchid` and "~/.config/orchid".
  */
 export function builtUserDirs(text: string): string[] {
-  const src = code(text);
-  return [...src.matchAll(SEGMENT), ...src.matchAll(JOINED)].map((m) => m[0]);
+  return hitsIn(code(text)).map((h) => h.text);
+}
+
+/** builtUserDirs on code already stripped of comments, with where each is. */
+function hitsIn(src: string): { text: string; at: number }[] {
+  return [...src.matchAll(SEGMENT), ...src.matchAll(JOINED)].map((m) => ({ text: m[0], at: m.index }));
 }
 
 /** A function's body, as offsets: from the first `{` after `function name(...)` to its matching `}`. */
@@ -91,12 +104,21 @@ describe("Orchid's user folder comes from the one resolver (#495)", () => {
     for (const file of sources(path.join(root, "src"))) {
       const rel = path.relative(root, file);
       if (rel === RESOLVER) continue;
-      for (const hit of builtUserDirs(readFileSync(file, "utf8"))) {
-        if (ALLOWED.some((a) => a.file === rel && a.text === hit)) continue;
-        found.push(`${rel}: ${hit}`);
+      const src = code(readFileSync(file, "utf8"));
+      const spans = allowedSpans(rel, src);
+      for (const hit of hitsIn(src)) {
+        if (spans.some(([a, b]) => hit.at >= a && hit.at + hit.text.length <= b)) continue;
+        found.push(`${rel}: ${hit.text}`);
       }
     }
     expect(found, "Use orchidUserDir (src/setup/user-paths.ts), which honours XDG_CONFIG_HOME and %APPDATA%").toEqual([]);
+  });
+
+  // An entry allows one exact expression, not its file: one no longer there is stale and must go.
+  it("every allowed expression is still in its file", () => {
+    const root = path.resolve(__dirname, "..", "..");
+    const missing = ALLOWED.filter((a) => !code(readFileSync(path.join(root, a.file), "utf8")).includes(a.expr)).map((a) => `${a.file}: ${a.expr}`);
+    expect(missing, "Remove the entry from ALLOWED, or update its expression").toEqual([]);
   });
 
   // The record supervise writes was built from the home folder inside this very file: there, only

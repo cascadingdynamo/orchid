@@ -38,7 +38,9 @@ record as it is.
 
 When your shell sets `XDG_CONFIG_HOME` (in your shell profile, say) and the Orchid service does
 not, the `orchid dashboard` commands still use the running Orchid's folder: they look for a record
-in this shell's folder and in `~/.config/orchid`, and use the first whose Orchid is running.
+in this shell's folder and in `~/.config/orchid`, and use the one whose Orchid is running. When
+both are, they use `~/.config/orchid`'s, and `orchid doctor` warns that two running Orchids use
+different private folders.
 `orchid doctor` warns that the two folders differ, since `orchid setup` in that shell would save
 secrets the running Orchid neither reads nor hides from its agents. The other way round (the
 service sets `XDG_CONFIG_HOME` and your shell does not), your shell can't find the service's
@@ -47,7 +49,8 @@ such fallback either.
 
 A record is used only when it names the folder it is in, it and that folder are yours alone (not
 a link, mode 0600 and 0700 on Linux and macOS, the folder an absolute path named `orchid`), and
-its Orchid still runs. Your shell's folder may be one the running Orchid's sandbox does not cover,
+its Orchid still runs: on Linux, the process it names must be running `orchid supervise`, not
+just any live process. Your shell's folder may be one the running Orchid's sandbox does not cover,
 so a record there that points anywhere else is ignored. Otherwise your commands use this shell's
 folder, and `orchid doctor` says why: a record it does not trust, or a stale one left by an Orchid
 that is no longer running. No agent of the running Orchid can write its record or its folder; the
