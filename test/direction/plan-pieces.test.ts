@@ -607,7 +607,7 @@ describe("the plan, piece by piece (#97)", () => {
     await orchid(repo, ["question", "answer", "1", "Accept"]);
     const agent = await orchid(repo, ["plan", "apply"], AGENT);
     expect(agent.code).toBe(0);
-    expect(agent.out).toBe("Nothing applied: only Orchid itself or the owner's own terminal applies the owner's answers. Orchid applies the owner's answers itself on its next pass, within a minute.");
+    expect(agent.out).toBe("Nothing applied: only Orchid itself, or the owner in their own terminal with Orchid stopped, applies the owner's answers. Orchid applies them itself when it next runs.");
     const before = testProject(repo);
     expect(getGoal(before.ledger, "G")).toBeUndefined();
     before.close();

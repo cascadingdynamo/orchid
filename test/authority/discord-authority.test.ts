@@ -116,7 +116,7 @@ describe("B: forged owner writes are detected, put back and reported", () => {
       rawWrite(repo, "UPDATE questions SET status = 'answered', answer = 'Approved', answered_by = 'owner', answered_at = '2026-12-05T01:00:00.000Z' WHERE id = ?", q1.id);
       withOwnerInteraction({ id: "i-1", via: "button" }, () => l.answerQuestion(q2.id, "Approved", OWNER));
       const found = watch.check();
-      expect(found).toEqual([{ what: `question #${q1.id} answered "Approved" as the owner`, at: "2026-12-05T01:00:00.000Z" }]);
+      expect(found).toEqual([{ what: `question #${q1.id} answered "Approved" as the owner`, plain: `your answer to question #${q1.id}`, at: "2026-12-05T01:00:00.000Z" }]);
       expect(l.getQuestion(q1.id)).toMatchObject({ status: "open", answer: null, answered_by: null });
       expect(l.getQuestion(q2.id)).toMatchObject({ status: "answered", answered_by: "owner" });
       // The daemon's decision is recorded with the Discord interaction that made it.

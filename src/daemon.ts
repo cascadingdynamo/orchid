@@ -863,22 +863,33 @@ function forged(project: Project, bot: ControlBot | undefined, log: (text: strin
 
 const OUTSIDE = "written outside Orchid's own process";
 
-/** Who turned Idle on after a forgery, as `orchid idle status` shows it: "Orchid, after an owner decision (setting purpose) was written outside Orchid's own process". */
+/** What was changed, in the owner's words, each once: ["your answer about the purpose"]. */
+function plainNames(found: Forgery[]): string[] {
+  return [...new Set(found.map((f) => f.plain ?? "an owner decision"))];
+}
+
+/** The subject of the sentence: "Your answer about the purpose was", "3 owner decisions were". */
+function forgedSubject(found: Forgery[]): { text: string; one: boolean } {
+  const names = plainNames(found);
+  if (names.length === 1) return { text: `${names[0]!.charAt(0).toUpperCase()}${names[0]!.slice(1)} was`, one: true };
+  return { text: `${names.length} owner decisions (${names.join(", ")}) were`, one: false };
+}
+
+/** Who turned Idle on after a forgery, as `orchid idle status` shows it: "Orchid, after your answer about the purpose was written outside Orchid's own process". */
 export function forgedIdleLabel(found: Forgery[]): string {
-  const first = found[0]?.what ?? "unknown";
-  const what = first.length > 80 ? `${first.slice(0, 79).trimEnd()}…` : first;
-  return `Orchid, after ${found.length > 1 ? `${found.length} owner decisions (${what}, and more) were` : `an owner decision (${what}) was`} ${OUTSIDE}`;
+  const { text } = forgedSubject(found);
+  return `Orchid, after ${text.charAt(0).toLowerCase()}${text.slice(1)} ${OUTSIDE}`;
 }
 
 /** The alert for a forgery: what was undone, that Idle is on, and how the owner goes on with the way Orchid runs now (`discord`). */
 export function forgedAlert(found: Forgery[], running: string[], discord: boolean): string {
   const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
-  const one = found.length === 1;
+  const { text, one } = forgedSubject(found);
   const recovery = discord
     ? "If it was you, do it again from Discord, or stop Orchid first; then turn Idle off."
     : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
   return (
-    `${one ? "An owner decision was" : `${found.length} owner decisions were`} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
+    `${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
     `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
     `An agent may have written the ledger or the config directly. ${recovery}`
   );

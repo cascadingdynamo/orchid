@@ -1,13 +1,14 @@
 import { repoRelative } from "../git/worktrees.js";
 import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
 import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
-import { eolOf, readText, toLf, withEol } from "../text/lines.js";
+import { eolOf, toLf, withEol } from "../text/lines.js";
+import { readRegularFile } from "../fs/regular-file.js";
 import { ROADMAP_SECTION_SETTINGS, withOwnerSection } from "../direction/purpose.js";
 
 /**
@@ -37,6 +38,8 @@ import { ROADMAP_SECTION_SETTINGS, withOwnerSection } from "../direction/purpose
 export interface Forgery {
   /** What was changed: "question #5 answered "approve"", "setting idle", "orchid.config.json gates". */
   what: string;
+  /** The owner's name for it, for a sentence: "your answer about the purpose", "Idle". */
+  plain?: string;
   /** When it was written, as well as Orchid can tell. */
   at: string;
 }
@@ -63,6 +66,39 @@ const UNDO: Partial<Record<OwnerOnlyAction, string>> = {
   pause: "Orchid may have been paused or resumed, stopping or starting agents; `orchid status` shows the state, and `orchid pause` or `orchid resume` sets it.",
   "usage.free": "Spending freely may have been on, so streams may have opened past pacing; Orchid put the setting back, and `orchid usage` shows the mode now.",
 };
+
+/** The largest ROADMAP.md the watch reads to put a section back. */
+const ROADMAP_MAX = 16 << 20;
+
+/**
+ * A file on the watch's path, read so that nothing an agent puts there can stop the check: never
+ * waiting on a named pipe, only a regular file read (src/fs/regular-file.ts). The text, undefined
+ * when there is nothing at the name, null when something is there that can't be read as a file.
+ */
+function readWatched(file: string): string | null | undefined {
+  try {
+    return readRegularFile(file);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+  }
+}
+
+/** An owner setting as the owner knows it, for the Idle label and the alert's first words. */
+export function plainSetting(key: string): string {
+  const named: Record<string, string> = {
+    purpose: "your answer about the purpose",
+    "intent:purpose": "your answer about the purpose",
+    "intent:release": "your answer about the next release",
+    "intent:out-of-scope": "your answer about what is out of scope",
+    idle: "Idle",
+    "idle.hours.override": "your Resume outside working hours",
+    paused: "the pause",
+    "usage.free": "spending freely",
+  };
+  if (named[key]) return named[key]!;
+  if (key.startsWith("goal:")) return `the release goal "${key.slice("goal:".length)}"`;
+  return "an owner setting";
+}
 
 const OWNED = (row: OwnerQuestionRow | undefined) => row?.answered_by === "owner";
 const sameAnswer = (a: OwnerQuestionRow | undefined, b: OwnerQuestionRow | undefined) =>
@@ -108,15 +144,47 @@ export class OwnerWatch {
       this.roadmapDue.clear();
       return;
     }
-    const raw = existsSync(file) ? readFileSync(file, "utf8") : undefined;
-    const before = raw === undefined ? undefined : toLf(raw);
-    let after = before ?? "# Roadmap\n";
+    const shown = rel.split(path.sep).join("/");
+    // Nothing on this path may stop the check (an agent controls what is at the name): a folder, a
+    // link or a named pipe there is never read, only replaced; a file that can't be read is retried.
+    let st: Stats | undefined;
+    try {
+      st = lstatSync(file);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return this.stuckOnce(file, found, at, `${shown} could not be looked at to put its section back: ${(err as Error).message}. Orchid tries again on its next look`);
+    }
+    let raw: string | undefined;
+    let before: string;
+    let replace = false;
+    if (!st) before = "# Roadmap\n";
+    else if (st.isFile()) {
+      try {
+        raw = readRegularFile(file, ROADMAP_MAX, { noFollow: true });
+      } catch (err) {
+        return this.stuckOnce(file, found, at, `${shown} could not be read to put its section back: ${(err as Error).message}. Orchid tries again on its next look`);
+      }
+      before = toLf(raw);
+    } else {
+      // Not a plain file: rebuilt from the committed text (or a bare title), never read through.
+      const head = this.headNow();
+      const committed = head ? blobAt(this.root, head, shown) : undefined;
+      before = committed?.ok && committed.out.kind === "file" ? toLf(committed.out.text) : "# Roadmap\n";
+      replace = true;
+    }
+    let after = before;
     for (const key of this.roadmapDue) after = withOwnerSection(after, key, next.settings.get(key));
-    if (after === (before ?? "# Roadmap\n")) {
+    if (after === before && !replace) {
       this.roadmapDue.clear();
       return;
     }
     if (this.putBack(file, raw === undefined ? after : withEol(after, eolOf(raw)), found, at)) this.roadmapDue.clear();
+  }
+
+  /** Report a file the watch can't handle yet, once until it can; the check goes on and tries again on its next look. */
+  private stuckOnce(file: string, found: Forgery[], at: string, what: string): void {
+    if (this.stuck.has(file)) return;
+    this.stuck.add(file);
+    found.push({ what, at });
   }
 
   /** Remove a protected name that did not exist in the baseline (a link is removed itself, never followed). */
@@ -215,7 +283,8 @@ export class OwnerWatch {
       try {
         // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
         // where the committed baseline has LF, and line endings change no setting.
-        out.set(n, readText(path.join(this.claudeDir, n)));
+        const text = readWatched(path.join(this.claudeDir, n));
+        out.set(n, typeof text === "string" ? toLf(text) : null);
       } catch {
         out.set(n, null);
       }
@@ -229,9 +298,11 @@ export class OwnerWatch {
   }
 
   private readConfig(): Record<string, unknown> | undefined {
-    if (!existsSync(this.configFile)) return {};
+    const text = readWatched(this.configFile);
+    if (text === undefined) return {};
+    if (text === null) return undefined;
     try {
-      return JSON.parse(readFileSync(this.configFile, "utf8")) as Record<string, unknown>;
+      return JSON.parse(text) as Record<string, unknown>;
     } catch {
       return undefined;
     }
@@ -309,7 +380,7 @@ export class OwnerWatch {
         else this.granted.delete(q.id);
         continue;
       }
-      found.push({ what: `question #${q.id} ${OWNED(q) ? `answered "${q.answer ?? ""}" as the owner` : "had the owner's answer changed"}`, at: q.answered_at ?? at });
+      found.push({ what: `question #${q.id} ${OWNED(q) ? `answered "${q.answer ?? ""}" as the owner` : "had the owner's answer changed"}`, plain: `your answer to question #${q.id}`, at: q.answered_at ?? at });
       this.ledger.restoreAnswer(q.id, before);
       next.questions.set(q.id, before ?? { id: q.id, status: "open", answer: null, answered_by: null, answered_at: null });
     }
@@ -318,7 +389,7 @@ export class OwnerWatch {
     const current = new Map(now.settings.map((s) => [s.key, s.value]));
     for (const key of keys) {
       if (base.settings.get(key) === current.get(key) || taken(`setting:${key}`)) continue;
-      found.push({ what: `setting ${key}`, at });
+      found.push({ what: `setting ${key}`, plain: plainSetting(key), at });
       this.ledger.setSetting(key, base.settings.get(key));
       taken(`setting:${key}`);
       const was = base.settings.get(key);
@@ -327,7 +398,14 @@ export class OwnerWatch {
       if ((ROADMAP_SECTION_SETTINGS as readonly string[]).includes(key)) this.roadmapDue.add(key);
     }
     // What the forged setting wrote into ROADMAP.md goes back with it, so the file says what the ledger says (#495).
-    if (this.roadmapDue.size) this.restoreRoadmap(next, found, at);
+    if (this.roadmapDue.size) {
+      try {
+        this.restoreRoadmap(next, found, at);
+      } catch (err) {
+        // Never out of check(): the rest of the owner's state is still to be checked.
+        this.stuckOnce(path.join(this.root, "ROADMAP.md"), found, at, `ROADMAP.md's section could not be put back: ${(err as Error).message}. Orchid tries again on its next look`);
+      }
+    }
 
     for (const e of now.events) {
       const mine = taken(`event:${e.id}`);
@@ -384,7 +462,7 @@ export class OwnerWatch {
 
     // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
     const config = next.config;
-    const configText = existsSync(this.configFile) ? readFileSync(this.configFile, "utf8") : undefined;
+    const configText = readWatched(this.configFile) ?? undefined;
     if (JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config)) && !this.ownWrite(this.configFile, configText)) {
       const changed = OWNER_CONFIG_KEYS.filter((k) => JSON.stringify(configValue(config, k)) !== JSON.stringify(configValue(base.config, k)));
       let when = at;

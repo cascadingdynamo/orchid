@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
@@ -66,7 +67,7 @@ describe("owner decisions apply only for the owner's own authority (#495)", () =
       const ledger = r.project.ledger;
       const applied = await orchid(repo, ["plan", "apply"], { ORCHID_ROLE: "orchestrator" });
       expect(applied.code).toBe(0);
-      expect(applied.out).toMatch(/Orchid applies the owner's answers itself on its next pass, within a minute/);
+      expect(applied.out).toBe("Nothing applied: only Orchid itself, or the owner in their own terminal with Orchid stopped, applies the owner's answers. Orchid applies them itself on its next pass, within a minute.");
       expect(getPurpose(ledger)).toBeUndefined();
       expect(getIntent(ledger, "purpose")).toBeUndefined();
       expect(ledger.getQuestion(question)!.acted_at).toBeNull();
@@ -139,11 +140,11 @@ describe("owner decisions apply only for the owner's own authority (#495)", () =
       const said = lines.filter((l) => l.includes("outside Orchid's own process"));
       expect(said).toHaveLength(1);
       expect(said[0]).not.toMatch(/Discord/);
-      expect(said[0]).toMatch(/^\[app\] 2 owner decisions were written outside Orchid's own process, so Orchid undid them: setting purpose \(.*\); setting intent:purpose/);
+      expect(said[0]).toMatch(/^\[app\] Your answer about the purpose was written outside Orchid's own process, so Orchid undid it: setting purpose \(.*\); setting intent:purpose/);
       expect(said[0]).toContain("stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.");
       expect(said[0]).toContain("`orchid idle off`");
       expect(idleState(ledger)!.by).not.toMatch(/Discord/);
-      expect(idleState(ledger)!.by).toBe("Orchid, after 2 owner decisions (setting purpose, and more) were written outside Orchid's own process");
+      expect(idleState(ledger)!.by).toBe("Orchid, after your answer about the purpose was written outside Orchid's own process");
 
       daemon.approvals();
       expect(getPurpose(ledger)).toMatchObject({ sentence: ANSWER, set_by: "approvals" });
@@ -173,6 +174,76 @@ describe("owner decisions apply only for the owner's own authority (#495)", () =
       await daemon.stop();
     }
   });
+});
+
+/**
+ * Class (#506 review): an unguarded read on the watch's path lets an agent disable the watch. What
+ * an agent puts at ROADMAP.md or orchid.config.json (a folder, a file it can't read, a named pipe)
+ * must never throw out of the check or block it: the forgery is still reported once, and the next
+ * check still finds the next forgery.
+ */
+describe("nothing an agent puts on the watch's path stops the watch (#506 review)", () => {
+  const kinds = [
+    ["a folder", (f: string) => mkdirSync(f)],
+    ["a file Orchid can't read", (f: string) => (writeFileSync(f, "# Roadmap\n"), chmodSync(f, 0))],
+    ["a named pipe", (f: string) => execFileSync("mkfifo", [f])],
+  ] as const;
+  const skip = process.platform === "win32" || process.getuid?.() === 0;
+
+  for (const [what, make] of kinds) {
+    it.skipIf(skip)(`a forged purpose with ROADMAP.md as ${what}: one alert, and the next forgery is still found`, async () => {
+      const { repo } = await answeredRepo();
+      const { daemon, r, lines } = await daemonFor(repo);
+      const file = path.join(repo, "ROADMAP.md");
+      try {
+        const ledger = r.project.ledger;
+        rawSetting(repo, "purpose", JSON.stringify({ sentence: "Forged.", test: null, set_by: "x", set_at: "" }));
+        rmSync(file);
+        make(file);
+        expect(() => daemon.checkOwners()).not.toThrow();
+        expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);
+        expect(lines.filter((l) => l.includes("outside Orchid's own process"))).toHaveLength(1);
+        expect(getPurpose(ledger)).toBeUndefined();
+        expect(() => daemon.checkOwners()).not.toThrow();
+        rawSetting(repo, "paused", "1");
+        expect(() => daemon.checkOwners()).not.toThrow();
+        expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(2);
+        expect(ledger.getSetting("paused")).toBeUndefined();
+      } finally {
+        await daemon.stop();
+        try {
+          chmodSync(file, 0o644);
+        } catch {
+          // A folder or pipe already replaced.
+        }
+      }
+    });
+
+    it.skipIf(skip)(`orchid.config.json as ${what}: the check never throws or waits, and a forged pause is still found`, async () => {
+      const repo = tempRepo();
+      const { daemon, r } = await daemonFor(repo);
+      const file = path.join(repo, "orchid.config.json");
+      try {
+        const ledger = r.project.ledger;
+        rmSync(file, { force: true });
+        make(file);
+        expect(() => daemon.checkOwners()).not.toThrow();
+        expect(() => daemon.checkOwners()).not.toThrow();
+        const before = ledger.listEvents({ kind: "authority.forgery_detected" }).length;
+        rawSetting(repo, "paused", "1");
+        expect(() => daemon.checkOwners()).not.toThrow();
+        expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(before + 1);
+        expect(ledger.getSetting("paused")).toBeUndefined();
+      } finally {
+        await daemon.stop();
+        try {
+          chmodSync(file, 0o644);
+        } catch {
+          // Already replaced.
+        }
+      }
+    });
+  }
 });
 
 describe("source guard: owner authority is never asserted by a callee (#495)", () => {
