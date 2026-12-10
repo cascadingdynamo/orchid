@@ -77,7 +77,7 @@ describe("cold-agent walk (#101)", () => {
 
   it("is advice in docs check, never a failure", async () => {
     const repo = fixture();
-    const found = checkDocs(repo, docsConfig(undefined)).filter((f) => f.message.includes("reads from"));
+    const found = checkDocs(repo, docsConfig(undefined), { base: "main" }).filter((f) => f.message.includes("reads from"));
     expect(found.length).toBeGreaterThan(0);
     expect(blockingDocFindings(found)).toEqual([]);
   });

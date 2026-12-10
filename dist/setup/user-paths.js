@@ -303,10 +303,10 @@ export function jobsDbPath(env = process.env, platform = process.platform, home 
 export const SQLITE_SIDE_FILES = ["-wal", "-shm", "-journal"];
 /**
  * The files the updater and the daemon's keeper keep beside the job queue (src/update/update.ts):
- * the update in flight, the keeper's pid and the last update check. They name versions, project
- * roots and a pid.
+ * the update in flight, the keeper's pid, the last update check, and the folder of stale update
+ * records moved aside (src/update/record.ts, #488). They name versions, project roots and a pid.
  */
-export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json" };
+export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json", staleUpdates: "update-stale" };
 /**
  * The machine-state files, for the deny side: the account database and the job queue wherever
  * their variables put them, each with its SQLite side files, and the files kept beside the job

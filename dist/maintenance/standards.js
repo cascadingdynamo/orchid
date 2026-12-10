@@ -1,3 +1,4 @@
+import { baseOf } from "../streams/landed.js";
 import { baseRefs } from "../git/refs.js";
 import { commits, mergeBase, trackedFiles } from "../git/gate-read.js";
 import { existsSync } from "node:fs";
@@ -76,7 +77,7 @@ export function runStandards(cwd, config, base) {
     const on = new Set(config.standards);
     const out = [];
     if (on.has("conventional-commits"))
-        out.push(...conventionalCommits(cwd, base));
+        out.push(...conventionalCommits(cwd, base ?? baseOf(config)));
     if (on.has("docs-check"))
         out.push(...docsCheck(cwd, config));
     if (on.has("contract-kits"))

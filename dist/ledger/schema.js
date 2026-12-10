@@ -338,6 +338,16 @@ export const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS sessions_role ON sessions (role, started_at);
   `,
     },
+    // The exact thing an owner override is about (#451, src/ledger/override.ts): a commit, or a list of
+    // unchecked points, as a field Orchid sets, so a gate matches its key exactly and never by a
+    // substring of the question's text, which quotes the worker's own reason. Rows from before stay
+    // NULL and count for no key: their gates ask again.
+    {
+        name: "question-override-key",
+        sql: `
+  ALTER TABLE questions ADD COLUMN override_key TEXT;
+  `,
+    },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 /** The ledger's schema version, without migrating it. */

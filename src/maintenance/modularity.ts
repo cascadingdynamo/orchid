@@ -162,7 +162,7 @@ export function undocumentedInterfaces(changes: FileChange[], decided: (name: st
 }
 
 /** Every modularity finding on a branch. `decided(name)` says whether a decision names the interface. */
-export function modularityFindings(cwd: string, options: { areas: DocArea[]; window: number; decided: (name: string) => boolean; base?: string }): ModularityFinding[] {
+export function modularityFindings(cwd: string, options: { areas: DocArea[]; window: number; decided: (name: string) => boolean; base: string }): ModularityFinding[] {
   const read = branchChanges(cwd, options.base);
   if (!read) return [];
   if (!read.ok) return [unreadableFinding("Orchid can't check this branch for duplicates and boundaries", read)];

@@ -141,15 +141,15 @@ describe("a conflict only in generated files is rebuilt, never resolved by hand 
 
   it.each([
     { stages: ["1", "2", "3"], hint: "`git checkout -m -- f` brings the conflict back" },
-    { stages: ["1", "3"], hint: "this branch deleted f: `git checkout --theirs -- f` takes main's copy, or `git rm -- f` keeps it deleted" },
-    { stages: ["1", "2"], hint: "main deleted f: `git checkout --ours -- f` takes this branch's copy, or `git rm -- f` keeps it deleted" },
+    { stages: ["1", "3"], hint: "this branch deleted f: `git checkout --theirs -- f` takes the base branch's copy, or `git rm -- f` keeps it deleted" },
+    { stages: ["1", "2"], hint: "the base branch deleted f: `git checkout --ours -- f` takes this branch's copy, or `git rm -- f` keeps it deleted" },
   ])("after a failed build, says how to undo the removal for stages $stages", ({ stages, hint }) => {
     expect(restoreHint("f", stages)).toBe(hint);
   });
 
   it.each([
     { side: "this branch deleted", onFeat: (w: string) => git(w, "rm", "-q", "dist/old.txt"), onMain: (r: string) => write(r, "dist/old.txt", "old, changed\n"), back: ["checkout", "--theirs", "--", "dist/old.txt"] },
-    { side: "main deleted", onFeat: (w: string) => write(w, "dist/old.txt", "old, changed\n"), onMain: (r: string) => git(r, "rm", "-q", "dist/old.txt"), back: ["checkout", "--ours", "--", "dist/old.txt"] },
+    { side: "the base branch deleted", onFeat: (w: string) => write(w, "dist/old.txt", "old, changed\n"), onMain: (r: string) => git(r, "rm", "-q", "dist/old.txt"), back: ["checkout", "--ours", "--", "dist/old.txt"] },
   ])("a failed build with a modify/delete conflict ($side) names commands that work", async ({ side, onFeat, onMain, back }) => {
     const { wt } = diverged({ base: (r) => write(r, "dist/old.txt", "old\n"), onFeat, onMain });
     const outcome = await regenerateConflicts([DIST], { ...deps(wt), run: async () => 1 });

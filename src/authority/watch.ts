@@ -8,6 +8,8 @@ import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { readText } from "../text/lines.js";
+import { projectBase } from "../config.js";
+import { BASE_PIN } from "../git/base-kept.js";
 
 /**
  * The daemon's watch over the owner's decisions. Agents run as the owner's Unix user, so a
@@ -49,6 +51,8 @@ interface Snapshot {
   streams: Map<string, string>;
   /** `.claude/settings*.json` in the main checkout: content, or null when absent. */
   claude: Map<string, string | null>;
+  /** The kept base branch (.orchid/base-branch.json, #497): owner-trust state, content or undefined when absent. */
+  kept: string | undefined;
 }
 
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
@@ -118,7 +122,7 @@ export class OwnerWatch {
     private readonly ledger: Ledger,
     private readonly root: string,
     /** The base branch on its remote: when HEAD moves to a commit on it, its protected files are the new baseline. */
-    private readonly landedOn: { remote: string; base: string } = { remote: "origin", base: "main" },
+    private readonly landedOn: { remote: string; base: string } = { remote: "origin", base: projectBase(root).branch },
   ) {
     this.configFile = path.join(root, "orchid.config.json");
     this.claudeDir = path.join(root, ".claude");
@@ -196,6 +200,14 @@ export class OwnerWatch {
     return out;
   }
 
+  private readKeptBase(): string | undefined {
+    try {
+      return readFileSync(path.join(this.root, BASE_PIN), "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
   stop(): void {
     if (this.base) watching(this.ledger.file, false);
     this.base = undefined;
@@ -219,6 +231,7 @@ export class OwnerWatch {
       tasks: new Map(state.tasks.map((t) => [t.id, t.status])),
       streams: new Map(state.streams.map((t) => [t.id, t.status])),
       claude: this.readClaude(),
+      kept: this.readKeptBase(),
     };
   }
 
@@ -350,6 +363,15 @@ export class OwnerWatch {
       found.push({ what: `.claude/${name} ${was === undefined ? "created" : is === undefined ? "deleted" : "changed"}`, at });
       if (was === undefined) next.claude.delete(name);
       else next.claude.set(name, was);
+    }
+
+    // The kept base branch: only the daemon writes it, at start, so any change while it runs is not
+    // the daemon's (an agent deleting it and moving origin/HEAD would move the base, #497, #89).
+    if (next.kept !== base.kept) {
+      const file = path.join(this.root, BASE_PIN);
+      const put = base.kept === undefined ? this.removeStray(file, found, at) : this.putBack(file, base.kept, found, at);
+      if (put) found.push({ what: `${BASE_PIN.split(path.sep).join("/")} (the base branch Orchid lands work on) ${base.kept === undefined ? "created" : next.kept === undefined ? "deleted" : "changed"}`, at });
+      next.kept = base.kept;
     }
 
     // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
