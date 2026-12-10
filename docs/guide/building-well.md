@@ -26,7 +26,9 @@ a spec in its plan file. `orchid spec template` prints the sections:
   actually enforces the boundary (the OS sandbox, the real program, a ref permission), with any
   parsing allowed only to over-refuse; and where the reproduced cases will live as tests. A
   small plan in a before-merge area needs only this section, not a whole spec. Files are read
-  the way streams read them: every path on a line counts, annotated or several to a line. A
+  the way streams read them: every path on a line counts, annotated or several to a line, and
+  a broad path (`src/**`) that reaches a before-merge area counts too. Toward the spec's file
+  count, Orchid counts the paths it finds or the Files lines, whichever is more. A
   high-risk plan you approved as written before the section existed is not asked for it until
   it changes. The blind reviewer checks the same thing from the code without reading the answer.
 
