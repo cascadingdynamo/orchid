@@ -1,11 +1,12 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { randomBytes } from "node:crypto";
+import { describe, expect, it } from "vitest";
 import { DEFAULT_AGENT_SANDBOX, sandboxPlan, sessionCacheDir, worktreesRoot } from "../../src/authority/sandbox.js";
 import { otherWorkerTmps, prepareWorkerTmp, removeWorkerTmp, SANDBOX_SOCKET_NAME, tmpFits, tmpLimit, workerTmpDir, workerTmpRoots } from "../../src/authority/worker-tmp.js";
 import { socketFits, thisHost, type SocketHost } from "../../src/daemon/socket-path.js";
-import { tempDir } from "../helpers.js";
+import { onCleanup, tempDir } from "../helpers.js";
 
 /**
  * #498, #317 class 4 (a path Orchid chooses must fit every limit of what goes in it): a worker's
@@ -109,6 +110,15 @@ describe("preparing and removing a worker's temp folder (#498)", () => {
     expect(readdirSync(t)).toEqual([]);
     removeWorkerTmp(t, h);
     expect(existsSync(t)).toBe(false);
+    // Its project's folder goes with its last worker's, and stays while another's is there.
+    expect(existsSync(path.dirname(t))).toBe(false);
+    const [a, b] = [inRoot(h, "q".repeat(16), "w1"), inRoot(h, "q".repeat(16), "w2")];
+    prepareWorkerTmp(a, h);
+    prepareWorkerTmp(b, h);
+    removeWorkerTmp(a, h);
+    expect(existsSync(path.dirname(a))).toBe(true);
+    removeWorkerTmp(b, h);
+    expect(existsSync(path.dirname(a))).toBe(false);
   });
 
   it("refuses a root that is a link or open to others, and replaces a link in the worker's place without following it", () => {
@@ -154,24 +164,30 @@ describe("preparing and removing a worker's temp folder (#498)", () => {
 });
 
 describe("workers' temp folders in the sandbox plan (#498)", () => {
-  /** A project and two workers whose temp folders are in the per-user root under a stubbed temp folder. */
+  /** A project and two workers whose temp folders are in the root this machine's plans use (the run's own, test/setup-env.ts). */
   function setup() {
-    vi.stubEnv("TMPDIR", tempDir());
-    const host = thisHost();
     const root = path.join(tempDir(), "repo");
     const wt = worktreesRoot(root);
     for (const d of [path.join(wt, "A"), path.join(wt, "B"), path.join(root, ".orchid", "run")]) mkdirSync(d, { recursive: true });
-    const tmpRoot = workerTmpRoots(host)[0]!;
-    const tmpA = path.posix.join(tmpRoot, "a".repeat(16), "A");
-    const tmpB = path.posix.join(tmpRoot, "a".repeat(16), "B");
-    const otherProject = path.posix.join(tmpRoot, "b".repeat(16), "A");
-    for (const t of [tmpA, tmpB, otherProject]) prepareWorkerTmp(t, host);
+    const tmpRoot = workerTmpRoots()[0]!;
+    const [mine, theirs] = [randomBytes(8).toString("hex"), randomBytes(8).toString("hex")];
+    const tmpA = path.posix.join(tmpRoot, mine, "A");
+    const tmpB = path.posix.join(tmpRoot, mine, "B");
+    const otherProject = path.posix.join(tmpRoot, theirs, "A");
+    for (const t of [tmpA, tmpB, otherProject]) prepareWorkerTmp(t);
+    onCleanup(() => {
+      for (const t of [tmpA, tmpB, otherProject]) removeWorkerTmp(t);
+    });
     const session = { place: path.join(wt, "A"), socket: path.join(root, ".orchid", "run", "w-A.sock"), cache: sessionCacheDir(root, "A"), tmp: tmpA };
-    const plan = (withSession: boolean, extraWrite: string[] = []) =>
-      sandboxPlan({ root, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite }, base: "main", remote: "origin", home: tempDir(), platform: "linux", support: { supported: true, missing: [] }, env: {}, ...(withSession ? { session } : {}) }).settings!.filesystem;
-    return { tmpRoot, tmpA, tmpB, otherProject, plan };
+    const plan = (withSession: boolean, extraWrite: string[] = [], tmp = tmpA) =>
+      sandboxPlan({ root, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite }, base: "main", remote: "origin", home: tempDir(), platform: "linux", support: { supported: true, missing: [] }, env: {}, ...(withSession ? { session: { ...session, tmp } } : {}) }).settings!.filesystem;
+    return { tmpRoot, tmpA, tmpB, otherProject, plan, cacheTmp: path.join(session.cache, "tmp") };
   }
-  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the run's own root in tests, never the machine's orchid-tmp-<uid>", () => {
+    if (process.platform === "win32") return;
+    expect(path.basename(workerTmpRoots()[0]!)).toMatch(/^orchid-wt-/);
+  });
 
   it("hides every worker's temp folder from a worker but its own, which it reads and writes", () => {
     const t = setup();
@@ -191,6 +207,13 @@ describe("workers' temp folders in the sandbox plan (#498)", () => {
     const fs = t.plan(true, [path.dirname(t.tmpRoot)]);
     expect(fs.denyWrite).toEqual(expect.arrayContaining([t.tmpB, path.posix.dirname(t.otherProject)]));
     expect(fs.denyWrite).not.toContain(t.tmpA);
+  });
+
+  it("denies a worker whose own temp folder is in its cache every root whole, so a folder made there later is covered too", () => {
+    const t = setup();
+    const fs = t.plan(true, [path.dirname(t.tmpRoot)], t.cacheTmp);
+    expect(fs.denyWrite).toContain(t.tmpRoot);
+    expect(fs.denyRead).toContain(t.tmpRoot);
   });
 
   it("lets the orchestrator neither read nor write any worker's temp folder there", () => {

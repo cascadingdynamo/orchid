@@ -31,15 +31,25 @@ fixed the daemon's own sockets. The worker's TMPDIR, where Claude Code puts sock
   same order as #304's socket folders). Windows keeps the cache, since it has no bridge sockets.
 - The per-user folder and the project's folder are 0700 and checked before each use with the check
   #304's socket folders use (`privateFolderProblem`). The worker's folder is made empty at each
-  start, which replaces a link without following it, and removed when its session ends.
+  start, which replaces a link without following it, and removed when its session ends (its
+  project's folder too, once empty), or when its start is refused after it was made.
 - Isolation is unchanged or stronger. Every session's plan hides the per-user roots, and a worker
   gets back only its own folder. The orchestrator writes none of them (before, it could write
   workers' temp folders in the agent cache). A worker whose `extraWrite` covers the temp folder
-  still writes no other worker's folder. The roots are made before any session's plan, so a deny
+  still writes no other worker's folder: a root that doesn't hold its own is denied whole, and in
+  the one that does, each other worker's folder is denied as found when its plan is made (a deny on
+  that root would make its own read-only too). On Linux the read deny also hides folders made
+  later. On macOS, a folder another worker makes later in that root can be written by a worker
+  whose `extraWrite` holds the root. Only that case is left open. The roots are made before any session's plan, so a deny
   never leaves a bubblewrap placeholder where a worker then starts (#392).
-- Noticing it: the SDK adapter turns the first tool result that says "Sandbox is required but
-  failed to initialize" into one `sandbox_failed` event. A worker ends as failed, with
-  `worker.sandbox_failed` recorded once. The cause and the fix (`orchid doctor` for socat and
+- Noticing it: the SDK adapter turns the first tool result that *is* Claude Code's "Sandbox is
+  required but failed to initialize" error (anchored at its start; a command's output that quotes
+  it starts "Exit code N") into one `sandbox_failed` event. A worker ends as failed, with
+  `worker.sandbox_failed` recorded once (with its agent, session and task).
+- Not a failed attempt: an end with that event (`endedByEnvironment`, src/streams/heal.ts) isn't
+  counted by `failedAttempts`, and `healAfterFailure` starts no fresh agent for it, because
+  another would hit the same cause. Its task waits paused. The orchestrator is told the cause
+  directly (`WorkerEnd.cause`). #500 builds its hold and resume on this. The cause and the fix (`orchid doctor` for socat and
   bubblewrap, or a bug report when Orchid's own folder is too long) go to the orchestrator. Before,
   the worker went on and finished "done" while blocked. The orchestrator's own case is told to the
   owner as one alert. A preflight was not chosen: Orchid can't run a command in Claude Code's
@@ -51,6 +61,9 @@ TMPDIR fails it, and it checks the folder checks and the plan's hides. A real sa
 `test/supervisor/workers-sandbox.test.ts` starts a worker of a deep project with spaces, starts
 sandbox-runtime with the worker's TMPDIR, and runs `git status` in its place. It fails with the
 old folder. `test/supervisor/sandbox-failed.test.ts` checks the event and the messages.
+
+Tests use a root of their own run (`/tmp/orchid-wt-XXXXXX`, test/global-setup.ts,
+`useWorkerTmpRootForTests`), never the machine's `orchid-tmp-<uid>`.
 
 Checked: sandbox-runtime 0.0.83 in node_modules (linux-sandbox-utils.js, mux-proxy.js,
 linux-violation-monitor.js), and the names `claude-http-` and `claude-socks-` in the installed

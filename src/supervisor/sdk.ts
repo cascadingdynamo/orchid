@@ -156,8 +156,12 @@ function bashOutput(response: unknown): string {
   return JSON.stringify(response ?? "");
 }
 
-/** What Claude Code answers a tool call with when its sandbox is required and could not start. */
-const SANDBOX_FAILED = /Sandbox is required but failed to initialize: *([^\n]*)/;
+/**
+ * What Claude Code answers a tool call with when its sandbox is required and could not start: the whole
+ * result, from its first character. Anchored, so a command's own output that quotes it (a failing
+ * test, a log, text in the repository) is never taken for it: that output starts "Exit code N".
+ */
+const SANDBOX_FAILED = /^(?:Error: )?Sandbox is required but failed to initialize: *([^\n]*)/;
 
 /**
  * Claude Code's own reason, when this message is a tool result saying the sandbox could not start
@@ -171,7 +175,7 @@ export function sandboxFailureOf(message: SDKMessage): string | undefined {
   for (const block of content as { type?: unknown; is_error?: unknown; content?: unknown }[]) {
     if (block?.type !== "tool_result" || block.is_error !== true) continue;
     const text = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? (block.content as { type?: unknown; text?: unknown }[]).map((b) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("\n") : "";
-    const m = SANDBOX_FAILED.exec(text);
+    const m = SANDBOX_FAILED.exec(text.trimStart());
     // Its advice to restart and its refusal to run unsandboxed are Claude Code's, not the cause.
     if (m) return (m[1] ?? "").replace(/\s*Restart to retry\..*$/, "").trim() || "no reason given";
   }

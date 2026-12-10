@@ -428,8 +428,16 @@ export class Supervisor {
     return this.workers.start(req);
   }
 
-  /** A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it through healStreams. */
+  /**
+   * A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it
+   * through healStreams, except one for a cause in the machine, which gets no fresh agent and is told here (#498).
+   */
   private workerEnded(end: WorkerEnd): void {
+    if (!end.ok && end.cause) {
+      const task = end.agent.task_id ? ` ${end.agent.task_id} is paused; start no other worker for it until this is fixed.` : "";
+      this.sendFromHuman(`Orchid: worker ${end.agent.id} stopped: ${end.error ?? "its sandbox did not start"}${task}`);
+      return;
+    }
     if (!end.ok) return;
     const what = [end.type, end.agent.task_id ? `task ${end.agent.task_id}` : undefined].filter(Boolean).join(", ");
     const text = end.text?.trim() ? `Its last message:\n\n${end.text.trim().slice(-4000)}` : "It left no message.";

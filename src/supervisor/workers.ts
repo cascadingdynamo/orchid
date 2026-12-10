@@ -142,6 +142,12 @@ export interface WorkerEnd {
   /** Its last message: the worker's result. */
   text?: string;
   error?: string;
+  /**
+   * Set when it ended for a cause in the machine, not in its work: "sandbox" when its sandbox could not
+   * start (#498). Not a failed attempt: no fresh agent is started for it (healAfterFailure), and its
+   * task waits paused.
+   */
+  cause?: "sandbox";
 }
 
 export interface WorkerPoolOptions {
@@ -275,11 +281,13 @@ export class WorkerPool {
     } catch (err) {
       throw refuse((err as Error).message, place);
     }
-    if (plan.mode === "refused") throw refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place);
+    // A start refused from here on leaves no temp folder behind.
+    const discard = (err: Error) => (removeWorkerTmp(tmp), err);
+    if (plan.mode === "refused") throw discard(refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place));
 
     // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
     const claimed = kind === "bound-reviewer";
-    if (claimed && !claimReviewerSession(ledger, agent.id, session)) throw refuse(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`, place);
+    if (claimed && !claimReviewerSession(ledger, agent.id, session)) throw discard(refuse(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`, place));
     let started!: () => void;
     const r: Running = {
       info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() },
@@ -464,17 +472,19 @@ export class WorkerPool {
         break;
       case "sandbox_failed": {
         // No command of the session can run: told once, with the real cause, and the worker ends as
-        // failed instead of going on to report itself blocked (#498).
+        // failed instead of going on to report itself blocked (#498). The event is what marks the end as
+        // the machine's (endedByEnvironment): not counted against the task, and no fresh agent for it.
         if (r.closing) break;
         const why = sandboxStartFailure("worker", event.error, r.tmp);
-        this.o.project.ledger.logEvent("worker.sandbox_failed", { agent: r.info.agent, session: r.info.session, error: event.error, tmp: r.tmp }, "supervisor");
-        this.finish(r, why);
+        const task = this.o.project.ledger.getAgent(r.info.agent)?.task_id ?? undefined;
+        this.o.project.ledger.logEvent("worker.sandbox_failed", { agent: r.info.agent, session: r.info.session, ...(task ? { task } : {}), error: event.error, tmp: r.tmp }, "supervisor");
+        this.finish(r, why, "sandbox");
         break;
       }
     }
   }
 
-  private finish(r: Running, failed: string | undefined): void {
+  private finish(r: Running, failed: string | undefined, cause?: WorkerEnd["cause"]): void {
     if (r.closing) return;
     r.closing = true;
     this.forget(r);
@@ -486,8 +496,16 @@ export class WorkerPool {
     const row = project.ledger.getAgent(r.info.agent);
     if (!row) return;
     const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed }, "supervisor");
+    // Its task waits for the machine to be fixed, paused rather than handed to a fresh agent (#498, #500).
+    const task = cause && ended.task_id ? project.ledger.getTask(ended.task_id) : undefined;
+    if (task?.status === "running") {
+      project.ledger.transaction(() => {
+        project.ledger.updateTask(task.id, { status: "paused" });
+        project.ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+      });
+    }
     project.ledger.logEvent("worker.ended", { agent: row.id, session: r.info.session, ok: !failed, ...(failed ? { error: failed } : {}) }, "supervisor");
-    this.o.ended?.({ agent: ended, type: r.info.type, ok: !failed, ...(r.lastText ? { text: r.lastText } : {}), ...(failed ? { error: failed } : {}) });
+    this.o.ended?.({ agent: ended, type: r.info.type, ok: !failed, ...(r.lastText ? { text: r.lastText } : {}), ...(failed ? { error: failed } : {}), ...(cause ? { cause } : {}) });
   }
 }
 

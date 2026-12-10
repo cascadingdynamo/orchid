@@ -726,7 +726,12 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Only roots that are there (prepareWorkerTmpRoots makes them before any session starts): a deny of a
   // missing path would leave bubblewrap's placeholder where a worker's start then makes the folder (#392).
   const tmpRoots = workerTmpRoots().filter((r) => exists(r));
-  const tmpDenies = session ? otherWorkerTmps(session.tmp) : tmpRoots;
+  // A root that doesn't hold the session's own folder is denied whole, so a worker made there later is
+  // covered too. In the root that holds its own (a deny there would make its own read-only too), each
+  // other worker's folder is denied as found when the plan is made: on Linux the read deny hides any
+  // made later as well; on macOS one made later is writable to a worker whose extraWrite holds the root.
+  const ownRoot = session ? tmpRoots.find((r) => holds(r, session.tmp)) : undefined;
+  const tmpDenies = session ? [...tmpRoots.filter((r) => r !== ownRoot), ...otherWorkerTmps(session.tmp).filter((p) => ownRoot !== undefined && holds(ownRoot, p))] : tmpRoots;
   const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach), ...tmpDenies];
   // Other projects next to this one stay unread: the folder that holds them is denied, and what this
   // session must reach in it is given back (allowRead below). Only a folder of projects inside the

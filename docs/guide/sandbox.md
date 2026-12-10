@@ -40,7 +40,8 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
   no worker's temp folder in `orchid-tmp-<uid>` and reads none.
 - If Claude Code's sandbox can't start for a session, its first command says so. Orchid then
   records it once, ends a worker as failed with the cause and what to do, and tells you when it
-  is the orchestrator's.
+  is the orchestrator's. That end doesn't count against the task's retries, no fresh agent is
+  started into the same failure, and the task waits paused.
 - Every `orchid` call on its socket acts as that worker, whatever the call says it is.
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.
