@@ -436,10 +436,10 @@ describe("a required check no runner took (#260)", () => {
     const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
     const head = w.head();
     w.ci.runs.set(head, [
-      { name: UBUNTU, status: "completed", conclusion: "success", id: 1 },
-      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4 },
-      { name: PART2, status: "completed", id: 5, ...part2 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3 },
+      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, run: 55 },
+      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, run: 55 },
+      { name: PART2, status: "completed", id: 5, run: 55, ...part2 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
     ]);
     w.ci.dependents.set(5, [3]);
     return { w, env, head };
@@ -457,14 +457,14 @@ describe("a required check no runner took (#260)", () => {
     await landReady(env);
     // No runner takes the part again: the joined check fails again, and it is an infrastructure blocker.
     const runs = w.ci.runs.get(head)!.filter((r) => r.status !== "queued");
-    w.ci.runs.set(head, [...runs, { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 6 }, { name: MAC, status: "completed", conclusion: "failure", started: true, id: 7 }]);
+    w.ci.runs.set(head, [...runs, { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 6, run: 55 }, { name: MAC, status: "completed", conclusion: "failure", started: true, id: 7, run: 55 }]);
     const last = await landReady(env);
     for (let i = 0; i < 2; i++) await landReady(env);
     expect(w.ci.rerunJobIds).toEqual([5]);
     const blocker = `no runner was available for ${PART2} on ${short}, even after Orchid reran it once`;
     expect(last[0]!.waits).toEqual([{ kind: "ci-queued", blocker, text: `CI on ${short} is not green (no runner took: ${MAC}). Infrastructure blocker: ${blocker}. Rerun it on the forge when runners are free; it is not a failed check.` }]);
     // The rerun parts pass: the joined check passes with them.
-    w.ci.runs.set(head, [...w.ci.runs.get(head)!, { name: PART2, status: "completed", conclusion: "success", started: true, id: 8 }, { name: MAC, status: "completed", conclusion: "success", started: true, id: 9 }]);
+    w.ci.runs.set(head, [...w.ci.runs.get(head)!, { name: PART2, status: "completed", conclusion: "success", started: true, id: 8, run: 55 }, { name: MAC, status: "completed", conclusion: "success", started: true, id: 9, run: 55 }]);
     expect(checksState(w.ci.runs.get(head)!, [UBUNTU, MAC]).green).toBe(true);
   });
 
@@ -483,16 +483,79 @@ describe("a required check no runner took (#260)", () => {
     }
     // One part no runner took and another that failed: the joined check failed, nothing is rerun.
     const runs = [
-      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 4 },
-      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5 },
-      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3 },
+      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 4, run: 55 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, run: 55 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
     ];
     expect(checksState(runs, [MAC])).toMatchObject({ failed: [MAC], noRunner: [], noRunnerJobs: [] });
     // A joined check with no parts reported is a plain failure; a part named like another check's is not read.
     expect(checksState([runs[2]!], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
     expect(checksState([{ ...runs[1]!, name: `${MAC}x · part 2 of 2` }, runs[2]!], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
     // A joined check that never ran itself is a plain no-runner check, rerun as before.
-    expect(checksState([{ ...runs[2]!, conclusion: "cancelled", started: false }], [MAC])).toMatchObject({ noRunner: [MAC], noRunnerJobs: [MAC] });
+    expect(checksState([{ ...runs[2]!, conclusion: "cancelled", started: false }], [MAC])).toMatchObject({ noRunner: [MAC], noRunnerJobs: [{ id: 3 }] });
+    // Parts matched only by a known run: with no run id on either side, the joined check is a plain failure (review of #530).
+    const bare = runs.map(({ run: _run, ...r }) => r);
+    expect(checksState([{ ...bare[0]!, conclusion: "success" }, bare[1]!, bare[2]!], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
+  });
+
+  it("guard: a superseded run on the same commit never explains away or rescues the newest run's parts (review of #530)", async () => {
+    // Old run 55: part 1 passed, part 2 no runner, joined failed. New run 56 (ready for review): part 1 FAILED, part 2 no runner.
+    const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
+    const head = w.head();
+    w.ci.runs.set(head, [
+      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, run: 56 },
+      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, run: 55 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, run: 55 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
+      { name: PART1, status: "completed", conclusion: "failure", started: true, id: 14, run: 56 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 15, run: 56 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 13, run: 56 },
+    ]);
+    const r = await landReady(env);
+    await landReady(env);
+    expect(w.ci.rerunJobIds).toEqual([]);
+    expect(r[0]!.waits).toEqual([{ kind: "ci-failed", text: `CI on ${head.slice(0, 7)} is not green (failed: ${MAC}).` }]);
+    // The newest run's parts no runner took: only its own job is rerun, never the superseded run's.
+    w.ci.runs.get(head)!.find((x) => x.id === 14)!.conclusion = "success";
+    await landReady(env);
+    expect(w.ci.rerunJobIds).toEqual([15]);
+  });
+
+  it("guard: only the superseded run has a part no runner took while the newest run still runs: nothing is rerun (review of #530)", async () => {
+    const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
+    const head = w.head();
+    w.ci.runs.set(head, [
+      { name: UBUNTU, status: "completed", conclusion: "success", id: 1, run: 56 },
+      { name: PART1, status: "completed", conclusion: "success", started: true, id: 4, run: 55 },
+      { name: PART2, status: "completed", conclusion: "cancelled", started: false, id: 5, run: 55 },
+      { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 },
+      { name: PART1, status: "in_progress", conclusion: null, id: 14, run: 56 },
+      { name: PART2, status: "queued", conclusion: null, id: 15, run: 56 },
+      { name: MAC, status: "queued", conclusion: null, id: 13, run: 56 },
+    ]);
+    await landReady(env);
+    await landReady(env);
+    expect(w.ci.rerunJobIds).toEqual([]);
+    expect(JSON.parse(env.ledger.getSetting("land.stage:parser") ?? "{}").noRunner).toBeUndefined();
+  });
+
+  it("guard: a part missing from the run, with another no runner took, is a failure: the parts must number what their names say (review of #530)", async () => {
+    const PART3 = `${MAC} · part 3 of 3`;
+    const of3 = (n: number) => `${MAC} · part ${n} of 3`;
+    const joinedFail = { name: MAC, status: "completed", conclusion: "failure", started: true, id: 3, run: 55 };
+    const never = (name: string, id: number) => ({ name, status: "completed", conclusion: "cancelled", started: false, id, run: 55 });
+    const ok = (name: string, id: number) => ({ name, status: "completed", conclusion: "success", started: true, id, run: 55 });
+    // Part 2 of 3 never reported at all.
+    expect(checksState([ok(of3(1), 4), never(PART3, 6), joinedFail], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
+    // Parts that disagree on how many there are.
+    expect(checksState([ok(of3(1), 4), ok(of3(2), 5), never(PART2, 6), joinedFail], [MAC])).toMatchObject({ failed: [MAC], noRunner: [] });
+    // All three there: no runner, and the rerun is that part's own job.
+    expect(checksState([ok(of3(1), 4), ok(of3(2), 5), never(PART3, 6), joinedFail], [MAC])).toMatchObject({ failed: [], noRunner: [MAC], noRunnerJobs: [{ id: 6 }] });
+    const { w, env } = await opened({ merge: { requiredChecks: [MAC] } });
+    w.ci.runs.set(w.head(), [ok(of3(1), 4), never(PART3, 6), joinedFail]);
+    const r = await landReady(env);
+    expect(w.ci.rerunJobIds).toEqual([]);
+    expect(r[0]!.waits?.map((x) => x.kind)).toEqual(["ci-failed"]);
   });
 });
 
@@ -566,7 +629,7 @@ describe("each forge", () => {
     const joinedRun = { name: "mac", status: "completed", conclusion: "failure", started: true, id: 3, run: 55 };
     const part = { name: "mac · part 1 of 1", status: "completed", conclusion: "cancelled", started: false, id: 5 };
     expect(checksState([joinedRun, { ...part, run: 56 }], ["mac"])).toMatchObject({ failed: ["mac"], noRunner: [] });
-    expect(checksState([joinedRun, { ...part, run: 55 }], ["mac"])).toMatchObject({ failed: [], noRunner: ["mac"], noRunnerJobs: ["mac · part 1 of 1"] });
+    expect(checksState([joinedRun, { ...part, run: 55 }], ["mac"])).toMatchObject({ failed: [], noRunner: ["mac"], noRunnerJobs: [{ name: "mac · part 1 of 1", id: 5 }] });
   });
 
   it("GitHub labels the PR not ready, and taking a label that is not there off is fine", async () => {
