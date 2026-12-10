@@ -319,7 +319,8 @@ export async function ciWait(o, base, sha) {
     // on for a rerun only when it is all that stands in the way: no required check failed, skipped,
     // still running or queued, so a rerun can't run anything else again or land on a run still going.
     const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
-    const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
+    // The exact jobs to rerun, from the run that decides each check: its own, or a joined check's parts no runner took (#527).
+    const noRunner = alone ? state.noRunnerJobs : [];
     return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 /**
