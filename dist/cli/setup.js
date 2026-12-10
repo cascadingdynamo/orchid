@@ -65,7 +65,8 @@ function gitRoot(cwd) {
 /**
  * Make `dir` a git repository with a first commit of what is already there (respecting any
  * .gitignore). The branch is main. git's own identity settings are used, never changed: without a
- * user.name and user.email the commit is left for the user, with the commands to set them.
+ * name and email to commit with (checked first, #489) the commit is left for the user; setup's
+ * project step then says what to set and run (firstRunProblem).
  */
 export function initRepository(shell, dir) {
     const git = (...args) => shellGit(shell, args, dir);
@@ -78,11 +79,20 @@ export function initRepository(shell, dir) {
     const added = git("add", "-A");
     if (!added.ok)
         return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
+    // Checked before the commit (#489): without a name and email git can't commit, and says so in its own words.
+    const noIdentity = ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].some((who) => {
+        const r = git("var", who);
+        return !r.ok && r.kind === "no-identity";
+    });
+    // What to set and run next is said once, by setup's project step (firstRunProblem), not here too.
+    const later = `Made ${dir} a git repository (branch main), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
+    if (noIdentity)
+        return { message: later };
     const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
     if (!commit.ok) {
-        return {
-            message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
-        };
+        if (commit.kind === "no-identity")
+            return { message: later };
+        return { message: `Made ${dir} a git repository (branch main), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
     }
     return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
 }
