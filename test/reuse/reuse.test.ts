@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_REUSE, buildCatalog, similar, words } from "../../src/reuse/catalog.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testEnv } from "../helpers.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 
@@ -13,7 +13,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH, ...env },
+    env: testEnv(env),
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,

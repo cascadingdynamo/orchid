@@ -9,13 +9,13 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { templateComments } from "../../src/ledger/plans.js";
 import { acceptanceIds, approvalTag, checkSpec, departsFrom, isConfiguredTestLine, type ProjectChecks, planDeparture, planDigest, planFingerprint, recordPlanAsked, SPEC_TEMPLATE } from "../../src/ledger/spec.js";
 import { ownerHold } from "../../src/streams/land.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
   jobs.close();
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
@@ -298,13 +298,13 @@ describe("specs", () => {
     git(r, "commit", "-q", "-m", "feat: csv");
     await orchid(r, ["task", "update", "F1", "--status", "running"]);
     await orchid(r, ["task", "update", "F1", "--status", "verifying"]);
-    await orchid(r, ["run", "test", "--task", "F1", "--", "true"]);
+    await runPassed(orchid(r, ["run", "test", "--task", "F1", "--", "true"]));
     const missing = await orchid(r, ["task", "done", "F1"]);
     expect(missing.code).toBe(1);
     expect(missing.err).toMatch(/acceptance criteria AC2 have no test/);
     writeFileSync(path.join(r, "test/export.test.js"), "// AC1: rows export as CSV\n// AC2: commas are quoted\n");
     git(r, "commit", "-qam", "test: quoting");
-    await orchid(r, ["run", "test", "--task", "F1", "--", "true"]);
+    await runPassed(orchid(r, ["run", "test", "--task", "F1", "--", "true"]));
     expect((await orchid(r, ["task", "done", "F1"])).out).toBe("F1: built");
   });
 
