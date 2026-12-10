@@ -6,7 +6,7 @@ areas: src/streams, src/docs, src/orchestrator, src/cli
 ---
 # 2026-12-09: Foundations first, and batches by tier
 
-#339 P7 and P9, kept to the existing doc map, `hits`, the `foundation` task kind, `depends_on`,
+#339 P7 and P9, kept to the existing doc map, the `foundation` task kind, `depends_on`,
 the stream notes and `nextWork`.
 
 ## Which modules are shared foundations

@@ -648,7 +648,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const task = program.command("task").description("Add and update tasks.");
 
-  /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
   /** The foundation note is advice: one that can't be written says so in one line and never fails the move (#452 review). */
   const noteFoundation = (...args: Parameters<typeof noteFoundationChange>) => {
     try {
@@ -657,6 +656,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.err(`Note: the foundation note for ${args[1].id} was not written: ${(err as Error).message}`);
     }
   };
+  /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
   const move = (id: string, to: TaskStatus, opts: { force?: boolean; promoted?: boolean; reason?: string } = {}): boolean => {
     const p = open();
     const config = loadConfig(p.paths.root);
