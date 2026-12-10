@@ -299,7 +299,7 @@ export async function ciNotGreen(o, base, sha) {
 export async function ciWait(o, base, sha) {
     const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
     if (!required?.length)
-        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [] };
+        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
     const runs = await o.ci.checkRuns(sha);
     const state = checksState(runs, required);
     if (state.green)
@@ -310,7 +310,7 @@ export async function ciWait(o, base, sha) {
     // still running or queued, so a rerun can't run anything else again or land on a run still going.
     const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
     const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
-    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner };
+    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner, neverStarted: state.noRunner };
 }
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
@@ -403,7 +403,7 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         const notGreen = await ciWait({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
         if (notGreen) {
             hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
-            out.ci = { wait: out.waits.at(-1), noRunner: notGreen.noRunner };
+            out.ci = { wait: out.waits.at(-1), noRunner: notGreen.noRunner, neverStarted: notGreen.neverStarted };
         }
     }
     const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha, baseSha: real.sha });
