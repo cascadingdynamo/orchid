@@ -234,7 +234,11 @@ Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.j
 when the change touches a folder or file where that platform's code lives (on either side of a
 rename) or a changed line names the platform, or when CI has nothing else queued. A diff that
 can't be read counts as touching every platform. A job that waits is left out of its run, so its
-check never reports and the merge waits for it.
+check never reports and the merge waits for it. The plan reads the PR's draft state and labels
+from the API when it runs, not from the event that started the run: a PR marked ready seconds
+after a push could otherwise keep the light plan, because the run that survives the branch's
+concurrency group can carry the push's older event. A PR the API can't give counts as a landing
+candidate, so every job runs. Your own CI should do the same if it reads the label.
 
 ## Turning it off
 
