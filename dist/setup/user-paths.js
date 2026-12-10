@@ -108,15 +108,16 @@ function pause(ms) {
  * dashboard commands at a folder it reads, so it is used only when the record and the folder it
  * names are yours alone (notYoursAlone), the folder is absolute and named orchid, and the Orchid
  * that wrote it still runs. Every agent is also kept from writing there (writeDeniedPaths in
- * src/authority/sandbox.ts). The first record there, in runningRecordFiles' order, is the one judged.
+ * src/authority/sandbox.ts). A record names the folder it is in, or it is not trusted (#495): every
+ * Orchid records itself in its own folder, so a record can only confirm that folder, never point
+ * elsewhere. A shell's own folder may be one the running Orchid's sandbox does not deny; a record
+ * planted there could otherwise send the owner's commands to a folder an agent reads. Of the
+ * records in runningRecordFiles, the first ok one is used; with none ok, the first there (stale or
+ * not trusted) is returned, for the doctor to say why.
  */
 export function readRunningRecord(env = process.env, platform = process.platform, home = os.homedir(), o = {}) {
-    for (const file of runningRecordFiles(env, platform, home)) {
-        const r = readRunningRecordFile(file, o);
-        if (r.state !== "none")
-            return r;
-    }
-    return { state: "none" };
+    const read = runningRecordFiles(env, platform, home).map((file) => readRunningRecordFile(file, o));
+    return read.find((r) => r.state === "ok") ?? read.find((r) => r.state !== "none") ?? { state: "none" };
 }
 /** One record file, judged as readRunningRecord says. Also what `orchid supervise` asks before it writes its own (src/setup/env.ts). */
 export function readRunningRecordFile(file, o = {}) {
@@ -148,6 +149,8 @@ export function readRunningRecordFile(file, o = {}) {
     if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null))
         return { state: "untrusted", file, reason: `${file} is not a record Orchid wrote` };
     const dir = rec.dir;
+    if (path.resolve(dir) !== path.dirname(path.resolve(file)))
+        return { state: "untrusted", file, reason: `${file} names ${dir}, not the folder it is in` };
     if (!path.isAbsolute(dir) || path.basename(dir) !== "orchid")
         return { state: "untrusted", file, reason: `${dir} is not an absolute path to a folder named orchid` };
     let st;

@@ -37,21 +37,17 @@ export { orchidEnvFile };
  * With it go this process's pid and start token, so a record a dead Orchid left is ignored.
  *
  * The record is in this Orchid's own folder (runningUserDirRecord), and is never taken from
- * another live Orchid (#495): one that names this same folder is kept as it is, since it already
- * tells the owner's commands what they need; one that names another folder (written by an older
- * Orchid) stops this start with a SetupProblem that says which Orchid to stop. A record whose
- * Orchid is gone, or that Orchid does not trust, is replaced.
+ * another live Orchid (#495): a trusted record names the folder it is in (readRunningRecordFile),
+ * so a live one already tells the owner's commands what they need and is kept as it is. A record
+ * whose Orchid is gone, or that Orchid does not trust, is replaced.
  */
 export function recordRunningUserDir(env = process.env, platform = process.platform, home = os.homedir(), probe = osProcessProbe) {
     const dir = orchidUserDir(env, platform, home);
     makePrivateFolder(dir, platform);
     const file = runningUserDirRecord(env, platform, home);
     const there = readRunningRecordFile(file, { probe });
-    if (there.state === "ok" && there.pid !== process.pid) {
-        if (path.resolve(there.dir) === path.resolve(dir))
-            return;
-        throw new SetupProblem(`Another Orchid (process ${there.pid}) is running with its private folder in ${there.dir}, and its record in ${file} is where this one would write its own (${dir}). Stop that Orchid first, or start this one with the same XDG_CONFIG_HOME as that one.`);
-    }
+    if (there.state === "ok" && there.pid !== process.pid)
+        return;
     const record = { dir, pid: process.pid, token: probe.startToken(process.pid) ?? null };
     writePrivateFile(file, `${JSON.stringify(record)}\n`, { platform, again: "start Orchid again" });
 }
