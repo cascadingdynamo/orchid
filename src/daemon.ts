@@ -22,7 +22,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -48,7 +48,7 @@ import type { ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
 import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
-import { applyIntent, type IntentKind } from "./direction/intent.js";
+import { applyIntent, writePendingSections, type IntentKind } from "./direction/intent.js";
 import { applyPieces, askPieces } from "./direction/plan-pieces.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule.js";
@@ -199,6 +199,13 @@ export interface Daemon {
  * several, each project defaults to prefixed names (#myapp-inbox and so on).
  */
 /** The trace line for an applied intent answer. */
+/** The same, when the roadmap file could not be written. */
+const INTENT_KEPT: Record<IntentKind, string> = {
+  purpose: "Set the purpose from your answer",
+  release: "Kept your answer about the next release for the plan",
+  "out-of-scope": "Kept your answer about what is out of scope",
+};
+
 const INTENT_DONE: Record<IntentKind, string> = {
   purpose: "Set the purpose from your answer; ROADMAP.md has it at the top",
   release: "Kept your answer about the next release for the plan",
@@ -754,9 +761,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             }
             for (const p of applyProposals(ledger, root, now, by)) act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
             for (const m of applyMerges(ledger, root, cfg.docs, now, by)) act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
-            // The owner's intent and the plan's pieces (#97): one answer applies to one piece.
-            for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), by, now)) act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
-            for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, by)) {
+            // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
+            // pass, in the daemon's own process, is where the owner's answers become owner decisions:
+            // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
+            for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), OWNER, by, now)) {
+              if (!a.fileProblem) {
+                act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+                continue;
+              }
+              // Applied in the ledger, once; the section follows once the file is plain again (told once, not every minute).
+              const text = `${INTENT_KEPT[a.kind]} (#${a.question}), but ${cfg.roadmap} ${a.fileProblem}, so its section isn't there. Once ${cfg.roadmap} is a plain file again, Orchid writes the missing section into it on its next pass, within a minute, and changes nothing else in it.`;
+              act(r, "approvals", text);
+              void r.bot?.alert(text);
+            }
+            for (const kind of writePendingSections(ledger, path.join(root, cfg.roadmap))) act(r, "approvals", `Wrote ${kind === "purpose" ? "the purpose" : "what is out of scope"} into ${cfg.roadmap}, now that it is a plain file again`);
+            for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, OWNER, by)) {
               // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
               if (o.outcome === "dropped" || o.outcome === "change-asked") continue;
               const p = o.piece;
@@ -940,20 +959,54 @@ export async function runAsOwner(root: string, argv: string[]): Promise<{ code: 
 
 /**
  * Owner writes the daemon did not make were found and put back: record it, turn Idle on so no new
- * work starts, and tell the owner once, in #alerts, what was changed and when.
+ * work starts, and tell the owner once, in #alerts (or the terminal without Discord), what was
+ * changed and when. The Idle label and the alert name what happened; what to do next follows how
+ * Orchid runs: from Discord with it, the exact terminal steps without (#495).
  */
 function forged(project: Project, bot: ControlBot | undefined, log: (text: string) => void, found: Forgery[]): void {
   const ledger = project.ledger;
   const running = ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
   ledger.logEvent("authority.forgery_detected", { found, running }, "supervisor");
-  enterIdle(ledger, "Orchid (a change made as you, not from Discord)");
-  const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
-  const text =
-    `Something changed your decisions without you, and Orchid put them back: ${list}. ` +
-    `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
-    "An agent may have written the ledger or the config directly. If it was you, do it again from Discord, or stop Orchid first; then turn Idle off.";
+  enterIdle(ledger, forgedIdleLabel(found));
+  const text = forgedAlert(found, running, !!bot);
   log(text);
   void bot?.alert(text);
+}
+
+const OUTSIDE = "written outside Orchid's own process";
+
+/** What was changed, in the owner's words, each once: ["your answer about the purpose"]. */
+function plainNames(found: Forgery[]): string[] {
+  // A note about a file the watch could not handle (no `plain`) is no decision of the owner's.
+  const names = [...new Set(found.flatMap((f) => (f.plain ? [f.plain] : [])))];
+  return names.length ? names : ["an owner decision"];
+}
+
+/** The subject of the sentence: "Your answer about the purpose was", "3 owner decisions were". */
+function forgedSubject(found: Forgery[]): { text: string; one: boolean } {
+  const names = plainNames(found);
+  if (names.length === 1) return { text: `${names[0]!.charAt(0).toUpperCase()}${names[0]!.slice(1)} was`, one: true };
+  return { text: `${names.length} owner decisions (${names.join(", ")}) were`, one: false };
+}
+
+/** Who turned Idle on after a forgery, as `orchid idle status` shows it: "Orchid, after your answer about the purpose was written outside Orchid's own process". */
+export function forgedIdleLabel(found: Forgery[]): string {
+  const { text } = forgedSubject(found);
+  return `Orchid, after ${text.charAt(0).toLowerCase()}${text.slice(1)} ${OUTSIDE}`;
+}
+
+/** The alert for a forgery: what was undone, that Idle is on, and how the owner goes on with the way Orchid runs now (`discord`). */
+export function forgedAlert(found: Forgery[], running: string[], discord: boolean): string {
+  const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
+  const { text, one } = forgedSubject(found);
+  const recovery = discord
+    ? "If it was you, do it again from Discord, or stop Orchid first; then turn Idle off."
+    : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
+  return (
+    `${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
+    `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
+    `An agent may have written the ledger or the config directly. ${recovery}`
+  );
 }
 
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */

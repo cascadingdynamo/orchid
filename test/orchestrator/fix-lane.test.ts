@@ -16,11 +16,11 @@ function bugProject() {
   const paths = { orchidDir: path.join(root, ".orchid"), root, roadmap: "ROADMAP.md" };
   const asked = askIntent(ledger, "app", { headings: [], milestones: [], purpose: undefined }).asked;
   for (const q of asked) ledger.answerQuestion(q.id, q.agent_id === "intent:release" ? "Fix the crash on export" : "nothing yet", OWNER);
-  applyIntent(ledger, path.join(root, "ROADMAP.md"), "approvals");
+  applyIntent(ledger, path.join(root, "ROADMAP.md"), OWNER, "approvals");
   proposeGoal(ledger, { name: "v0.2", text: "x", servesPurpose: "it does" }, "orchestrator");
   askPieces(ledger);
   answerPiece(ledger, goalPieceId("v0.2"), "Accept");
-  applyPieces(ledger, paths, "approvals");
+  applyPieces(ledger, paths, OWNER, "approvals");
   return { ledger, paths, root };
 }
 
@@ -44,7 +44,7 @@ function pieceIn(state: FixLaneState | "under way", fix: boolean) {
   if (state === "under way") ledger.updateTask("R1", { status: "running" });
   if (state === "dropped") {
     answerPiece(ledger, taskPieceId("R1"), "Drop");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
   }
   proposeTask(ledger, { task: "Q1", title: "Add dark mode", goal: "v0.2" }, "orchestrator");
   expect(getPiece(ledger, taskPieceId("R1"))!.status).toBe(state === "under way" ? "accepted" : state);
@@ -53,7 +53,7 @@ function pieceIn(state: FixLaneState | "under way", fix: boolean) {
 
 function accept({ ledger, paths }: ReturnType<typeof bugProject>, task: string) {
   answerPiece(ledger, taskPieceId(task), "Accept");
-  applyPieces(ledger, paths, "approvals");
+  applyPieces(ledger, paths, OWNER, "approvals");
 }
 
 async function orchid(cwd: string, argv: string[]) {
@@ -192,7 +192,7 @@ describe("the fix-lane guard keeps to the first plan, and goes once it is settle
     expect(section(ledger)).not.toMatch(FALLBACK);
     askPieces(ledger);
     answerPiece(ledger, goalPieceId("v0.3"), "Accept");
-    applyPieces(ledger, t.paths, "approvals");
+    applyPieces(ledger, t.paths, OWNER, "approvals");
     askPieces(ledger);
     expect(guardLines(ledger)).toEqual([]);
   });

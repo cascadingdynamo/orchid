@@ -1,3 +1,5 @@
+import type { Actor } from "../authority/actor.js";
+import { requireOwnerDecision } from "../authority/owner-only.js";
 import { reservedIdReason } from "../ledger/task-ids.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
@@ -152,9 +154,26 @@ function refuseCommandWording(p: Piece): void {
  * A goal piece as it holds its name: one the owner accepted lets go of it once the owner dropped
  * that goal (`goal drop`), so the goal can be proposed again as a new piece (#211).
  */
+/** Whether the goal `name`'s piece still waits on the owner: drafted or asked, not settled. */
+function goalWaits(ledger: Ledger, name: string): boolean {
+  const g = getPiece(ledger, goalPieceId(name));
+  return g?.status === "draft" || g?.status === "asked";
+}
+
+/**
+ * Whether a piece still holds its name, given whether its goal is set: every piece does, except a
+ * goal piece the owner accepted whose goal they dropped since (`goal drop`). That one holds nothing:
+ * a new proposal of the same goal takes its place (#211). The one rule for both proposing
+ * (goalPieceHolding) and the daemon's watch, which takes only a settled piece that still holds as
+ * the owner's to keep (src/authority/watch.ts).
+ */
+export function pieceHolds(p: Pick<Piece, "kind" | "status">, goalSet: boolean): boolean {
+  return !(p.kind === "goal" && p.status === "accepted" && !goalSet);
+}
+
 function goalPieceHolding(ledger: Ledger, name: string): Piece | undefined {
   const p = getPiece(ledger, goalPieceId(name));
-  return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
+  return p && !pieceHolds(p, !!getGoal(ledger, p.name)) ? undefined : p;
 }
 
 function refuseTaken(p: Piece | undefined, what: string): void {
@@ -407,8 +426,8 @@ export interface PiecePaths {
  * The task's plan file is drafted after it; if that fails, the piece stays accepted (its task exists),
  * and the failure is logged: the plan check asks for the plan when the task moves on.
  */
-function accept(ledger: Ledger, p: Piece, q: Question, paths: PiecePaths, by: string, withListed = true): PieceOutcome {
-  const out = ledger.db.transaction(() => acceptInLedger(ledger, p, q, by, withListed))();
+function accept(ledger: Ledger, p: Piece, q: Question, paths: PiecePaths, caller: Actor, by: string, withListed = true): PieceOutcome {
+  const out = ledger.db.transaction(() => acceptInLedger(ledger, p, q, caller, by, withListed))();
   const added = out.outcome !== "accepted" ? [] : p.kind === "task" ? [p.task!] : (out.tasks ?? []);
   for (const id of added) {
     const task = ledger.getTask(id)!;
@@ -432,11 +451,11 @@ function addAcceptedTask(ledger: Ledger, p: Piece, goal: { name: string }, q: Qu
   return next;
 }
 
-function acceptInLedger(ledger: Ledger, p: Piece, q: Question, by: string, withListed: boolean): PieceOutcome {
+function acceptInLedger(ledger: Ledger, p: Piece, q: Question, caller: Actor, by: string, withListed: boolean): PieceOutcome {
   if (p.kind === "goal") {
     // Proposed before the purpose was set, so it names no way it serves it: say so rather than invent one.
     const serves = p.serves_purpose ?? (getPurpose(ledger) ? "proposed before the purpose was set" : undefined);
-    const r = setGoal(ledger, p.name, { text: p.text ?? undefined, servesPurpose: serves }, { owner: true, actor: by });
+    const r = setGoal(ledger, p.name, { text: p.text ?? undefined, servesPurpose: serves }, { owner: caller.kind === "owner", actor: by });
     if (!r.set) throw new Error("unreachable: the owner's goal applies at once");
     const was = getPiece(ledger, p.id);
     // A renamed goal carries its task drafts with it.
@@ -507,14 +526,20 @@ function drop(ledger: Ledger, p: Piece, q: Question, by: string): PieceOutcome {
 }
 
 /**
- * Apply the owner's answers to piece questions, one piece per answer. `by` carries them out (the
- * approvals actor); the owner's part is the question, recorded with each event. A question that
+ * Apply the owner's answers to piece questions, one piece per answer, for a caller with the owner's
+ * authority only (requireOwnerDecision: the daemon's approvals pass or the owner's own terminal).
+ * `by` carries them out (the approvals actor); the owner's part is the question, recorded with each event. A question that
  * was cancelled puts its piece back to draft, to be asked again.
  */
-export function applyPieces(ledger: Ledger, paths: PiecePaths, by: string): PieceOutcome[] {
+export function applyPieces(ledger: Ledger, paths: PiecePaths, caller: Actor, by: string): PieceOutcome[] {
+  requireOwnerDecision(caller);
   const out: PieceOutcome[] = [];
   for (const p of listPieces(ledger)) {
     if (p.status !== "asked") continue;
+    // A task whose goal is not set while the goal's own piece still waits on the owner (a forged
+    // Accept the watch put back, #507): its answer waits, untouched, for the goal's. Taken now, it
+    // would be skipped and dropped for good although the owner may yet accept the goal.
+    if (p.kind === "task" && !getGoal(ledger, p.goal ?? "") && goalWaits(ledger, p.goal ?? "")) continue;
     const q = consumeAnswer(ledger, p.change ?? p.question);
     if (!q || q.status === "cancelled") {
       save(ledger, { ...p, status: "draft", question: undefined, change: undefined });
@@ -524,8 +549,8 @@ export function applyPieces(ledger: Ledger, paths: PiecePaths, by: string): Piec
     const answer = q.answer.trim();
     try {
       // The owner reworded the goal: its tasks are asked on their own, not taken from the old card.
-      if (p.change !== undefined) out.push(accept(ledger, reworded(p, answer), q, paths, by, false));
-      else if (ACCEPTS.test(answer)) out.push(accept(ledger, p, q, paths, by));
+      if (p.change !== undefined) out.push(accept(ledger, reworded(p, answer), q, paths, caller, by, false));
+      else if (ACCEPTS.test(answer)) out.push(accept(ledger, p, q, paths, caller, by));
       else if (DROPS.test(answer)) out.push(drop(ledger, p, q, by));
       else if (CHANGES.test(answer)) out.push({ piece: askChange(ledger, p), outcome: "change-asked", question: q.id });
       else {

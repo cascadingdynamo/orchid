@@ -1,13 +1,17 @@
 import { repoRelative } from "../git/worktrees.js";
 import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
 import path from "node:path";
 import type { Ledger, OwnerQuestionRow, OwnerState } from "../ledger/ledger.js";
-import { ANSWER_USED_EVENT, nextRound, takeOwnerWrite, watching } from "./applied.js";
+import { ANSWER_USED_EVENT, isOwnerPiece, nextRound, PIECE_PREFIX, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT, type OwnerOnlyAction } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
-import { readText } from "../text/lines.js";
+import { eolOf, toLf, withEol } from "../text/lines.js";
+import { readRegularFile } from "../fs/regular-file.js";
+import { ROADMAP_SECTION_SETTINGS, withOwnerSection } from "../direction/purpose.js";
+import { goalSetting } from "../direction/goals.js";
+import { pieceHolds, type Piece } from "../direction/plan-pieces.js";
 import { projectBase } from "../config.js";
 import { BASE_PIN } from "../git/base-kept.js";
 
@@ -38,6 +42,8 @@ import { BASE_PIN } from "../git/base-kept.js";
 export interface Forgery {
   /** What was changed: "question #5 answered "approve"", "setting idle", "orchid.config.json gates". */
   what: string;
+  /** The owner's name for it, for a sentence: "your answer about the purpose", "Idle". */
+  plain?: string;
   /** When it was written, as well as Orchid can tell. */
   at: string;
 }
@@ -45,6 +51,8 @@ export interface Forgery {
 interface Snapshot {
   questions: Map<number, OwnerQuestionRow>;
   settings: Map<string, string>;
+  /** Every plan piece's row, by key (`piece:<id>`). */
+  pieces: Map<string, string>;
   lastEvent: number;
   config: Record<string, unknown> | undefined;
   tasks: Map<string, string>;
@@ -67,6 +75,44 @@ const UNDO: Partial<Record<OwnerOnlyAction, string>> = {
   "usage.free": "Spending freely may have been on, so streams may have opened past pacing; Orchid put the setting back, and `orchid usage` shows the mode now.",
 };
 
+/** The roadmap file's name, as the config read in this check says (orchid.config.json `roadmap`). */
+const roadmapName = (s: Snapshot): string => (typeof s.config?.roadmap === "string" ? s.config.roadmap : "ROADMAP.md");
+
+/** The largest ROADMAP.md the watch reads to put a section back. */
+const ROADMAP_MAX = 16 << 20;
+
+/**
+ * A file on the watch's path, read so that nothing an agent puts there can stop the check: never
+ * waiting on a named pipe, only a regular file read (src/fs/regular-file.ts). The text, undefined
+ * when there is nothing at the name, null when something is there that can't be read as a file.
+ */
+function readWatched(file: string): string | null | undefined {
+  try {
+    return readRegularFile(file);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+  }
+}
+
+/** An owner setting as the owner knows it, for the Idle label and the alert's first words. */
+export function plainSetting(key: string): string {
+  const named: Record<string, string> = {
+    purpose: "your answer about the purpose",
+    "intent:purpose": "your answer about the purpose",
+    "intent:release": "your answer about the next release",
+    "intent:out-of-scope": "your answer about what is out of scope",
+    idle: "Idle",
+    "idle.hours.override": "your Resume outside working hours",
+    paused: "the pause",
+    "usage.free": "spending freely",
+  };
+  if (named[key]) return named[key]!;
+  if (key.startsWith("goal:")) return `the release goal "${key.slice("goal:".length)}"`;
+  if (key.startsWith(`${PIECE_PREFIX}goal/`)) return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;
+  if (key.startsWith(`${PIECE_PREFIX}task/`)) return `your answer about the task ${key.slice(`${PIECE_PREFIX}task/`.length)}`;
+  return "an owner setting";
+}
+
 const OWNED = (row: OwnerQuestionRow | undefined) => row?.answered_by === "owner";
 const sameAnswer = (a: OwnerQuestionRow | undefined, b: OwnerQuestionRow | undefined) =>
   a?.status === b?.status && a?.answer === b?.answer && a?.answered_by === b?.answered_by && a?.answered_at === b?.answered_at;
@@ -87,6 +133,8 @@ export class OwnerWatch {
 
   /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
   private readonly stuck = new Set<string>();
+  /** Owner settings put back whose ROADMAP.md section is still to put back (a failed write is tried again on the next look). */
+  private readonly roadmapDue = new Set<string>();
 
   /** Put `text` back at a protected name, replacing a link with a plain file (never writing through one); a replaced link is told to the owner once. */
   private putBack(file: string, text: string, found: Forgery[], at: string): boolean {
@@ -94,6 +142,62 @@ export class OwnerWatch {
       const replaced = restoreFile(file, text, this.root);
       if (replaced) found.push({ what: replacedLinkNotice(path.relative(this.root, file).split(path.sep).join("/"), replaced), at });
     });
+  }
+
+  /**
+   * Put back ROADMAP.md's sections for the owner settings put back (the purpose, the owner's answer
+   * about what is out of scope): each as the setting now says, through the same link-safe write as
+   * every put-back. The rest of the file is left as it is.
+   */
+  private restoreRoadmap(next: Snapshot, found: Forgery[], at: string): void {
+    const name = roadmapName(next);
+    const file = path.resolve(this.root, name);
+    const rel = path.relative(this.root, file);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      this.roadmapDue.clear();
+      return;
+    }
+    const shown = rel.split(path.sep).join("/");
+    // Nothing on this path may stop the check (an agent controls what is at the name): a folder, a
+    // link or a named pipe there is never read, only replaced; a file that can't be read is retried.
+    let st: Stats | undefined;
+    try {
+      st = lstatSync(file);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return this.stuckOnce(file, found, at, `${shown} could not be looked at to put its section back: ${(err as Error).message}. Orchid tries again on its next look`);
+    }
+    let raw: string | undefined;
+    let before: string;
+    let replace = false;
+    if (!st) before = "# Roadmap\n";
+    else if (st.isFile()) {
+      try {
+        raw = readRegularFile(file, ROADMAP_MAX, { noFollow: true });
+      } catch (err) {
+        return this.stuckOnce(file, found, at, `${shown} could not be read to put its section back: ${(err as Error).message}. Orchid tries again on its next look`);
+      }
+      before = toLf(raw);
+    } else {
+      // Not a plain file: rebuilt from the committed text (or a bare title), never read through.
+      const head = this.headNow();
+      const committed = head ? blobAt(this.root, head, shown) : undefined;
+      before = committed?.ok && committed.out.kind === "file" ? toLf(committed.out.text) : "# Roadmap\n";
+      replace = true;
+    }
+    let after = before;
+    for (const key of this.roadmapDue) after = withOwnerSection(after, key, next.settings.get(key));
+    if (after === before && !replace) {
+      this.roadmapDue.clear();
+      return;
+    }
+    if (this.putBack(file, raw === undefined ? after : withEol(after, eolOf(raw)), found, at)) this.roadmapDue.clear();
+  }
+
+  /** Report a file the watch can't handle yet, once until it can; the check goes on and tries again on its next look. */
+  private stuckOnce(file: string, found: Forgery[], at: string, what: string): void {
+    if (this.stuck.has(file)) return;
+    this.stuck.add(file);
+    found.push({ what, at });
   }
 
   /** Remove a protected name that did not exist in the baseline (a link is removed itself, never followed). */
@@ -192,7 +296,8 @@ export class OwnerWatch {
       try {
         // Read as git stores it: a checkout with core.autocrlf (Git for Windows' default) has CRLF
         // where the committed baseline has LF, and line endings change no setting.
-        out.set(n, readText(path.join(this.claudeDir, n)));
+        const text = readWatched(path.join(this.claudeDir, n));
+        out.set(n, typeof text === "string" ? toLf(text) : null);
       } catch {
         out.set(n, null);
       }
@@ -200,12 +305,9 @@ export class OwnerWatch {
     return out;
   }
 
+  /** The kept base branch file, read like every file on the watch's path: a regular file only, never waiting on a pipe. */
   private readKeptBase(): string | undefined {
-    try {
-      return readFileSync(path.join(this.root, BASE_PIN), "utf8");
-    } catch {
-      return undefined;
-    }
+    return readWatched(path.join(this.root, BASE_PIN)) ?? undefined;
   }
 
   stop(): void {
@@ -214,9 +316,11 @@ export class OwnerWatch {
   }
 
   private readConfig(): Record<string, unknown> | undefined {
-    if (!existsSync(this.configFile)) return {};
+    const text = readWatched(this.configFile);
+    if (text === undefined) return {};
+    if (text === null) return undefined;
     try {
-      return JSON.parse(readFileSync(this.configFile, "utf8")) as Record<string, unknown>;
+      return JSON.parse(text) as Record<string, unknown>;
     } catch {
       return undefined;
     }
@@ -226,6 +330,7 @@ export class OwnerWatch {
     return {
       questions: new Map(state.questions.map((q) => [q.id, q])),
       settings: new Map(state.settings.map((s) => [s.key, s.value])),
+      pieces: new Map(state.pieces.map((s) => [s.key, s.value])),
       lastEvent: state.lastEvent,
       config: this.readConfig(),
       tasks: new Map(state.tasks.map((t) => [t.id, t.status])),
@@ -295,7 +400,7 @@ export class OwnerWatch {
         else this.granted.delete(q.id);
         continue;
       }
-      found.push({ what: `question #${q.id} ${OWNED(q) ? `answered "${q.answer ?? ""}" as the owner` : "had the owner's answer changed"}`, at: q.answered_at ?? at });
+      found.push({ what: `question #${q.id} ${OWNED(q) ? `answered "${q.answer ?? ""}" as the owner` : "had the owner's answer changed"}`, plain: `your answer to question #${q.id}`, at: q.answered_at ?? at });
       this.ledger.restoreAnswer(q.id, before);
       next.questions.set(q.id, before ?? { id: q.id, status: "open", answer: null, answered_by: null, answered_at: null });
     }
@@ -304,12 +409,43 @@ export class OwnerWatch {
     const current = new Map(now.settings.map((s) => [s.key, s.value]));
     for (const key of keys) {
       if (base.settings.get(key) === current.get(key) || taken(`setting:${key}`)) continue;
-      found.push({ what: `setting ${key}`, at });
+      found.push({ what: `setting ${key}`, plain: plainSetting(key), at });
       this.ledger.setSetting(key, base.settings.get(key));
       taken(`setting:${key}`);
       const was = base.settings.get(key);
       if (was === undefined) next.settings.delete(key);
       else next.settings.set(key, was);
+      if ((ROADMAP_SECTION_SETTINGS as readonly string[]).includes(key)) this.roadmapDue.add(key);
+    }
+    // A plan piece the owner settles (accepted, dropped) is theirs, like a setting: one the daemon did
+    // not settle (or unsettle) itself goes back whole, so the owner's real answer still applies (#507).
+    // Drafts and their asking are anyone's, and are taken as they are. So is replacing a goal piece
+    // that no longer holds (the owner dropped its goal, #211): judged by the goal as it stands after
+    // the settings above were checked, so a forged `goal drop` put back keeps its piece too.
+    const pieces = new Map(now.pieces.map((s) => [s.key, s.value]));
+    const holds = (value: string): boolean => {
+      const p = JSON.parse(value) as Piece;
+      return pieceHolds(p, next.settings.has(goalSetting(p.name)));
+    };
+    for (const key of new Set([...base.pieces.keys(), ...pieces.keys()])) {
+      const was = base.pieces.get(key);
+      const is = pieces.get(key);
+      if (was === is || !(isOwnerPiece(is) || (isOwnerPiece(was) && holds(was!))) || taken(`setting:${key}`)) continue;
+      found.push({ what: `setting ${key}`, plain: plainSetting(key), at });
+      this.ledger.setSetting(key, was);
+      taken(`setting:${key}`);
+      if (was === undefined) next.pieces.delete(key);
+      else next.pieces.set(key, was);
+    }
+    // What the forged setting wrote into ROADMAP.md goes back with it, so the file says what the ledger says (#495).
+    if (this.roadmapDue.size) {
+      try {
+        this.restoreRoadmap(next, found, at);
+      } catch (err) {
+        // Never out of check(): the rest of the owner's state is still to be checked.
+        const name = roadmapName(next);
+        this.stuckOnce(path.resolve(this.root, name), found, at, `${name}'s section could not be put back: ${(err as Error).message}. Orchid tries again on its next look`);
+      }
     }
 
     for (const e of now.events) {
@@ -376,7 +512,7 @@ export class OwnerWatch {
 
     // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
     const config = next.config;
-    const configText = existsSync(this.configFile) ? readFileSync(this.configFile, "utf8") : undefined;
+    const configText = readWatched(this.configFile) ?? undefined;
     if (JSON.stringify(ownerKeysOf(config)) !== JSON.stringify(ownerKeysOf(base.config)) && !this.ownWrite(this.configFile, configText)) {
       const changed = OWNER_CONFIG_KEYS.filter((k) => JSON.stringify(configValue(config, k)) !== JSON.stringify(configValue(base.config, k)));
       let when = at;

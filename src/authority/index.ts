@@ -5,7 +5,7 @@
  */
 export { actor, callerOf, isAgentLabel, isReservedTag, AGENT_LABEL, ORCHID_SUPERVISOR_ASKER, OWNER_LABEL_VAR, ROLE_IDS, SESSION_KEY_VAR, RESERVED_NAMES, RESERVED_TAG_PREFIXES, runsIn, discordActor, isAgentEnv, isOwner, OWNER, AGENT_MARKERS, tagWorkerCommand, UNCONFIRMED_VAR, untagWorkerCommand, workerTag, type Actor, type ActorKind, type AgentRow, type BoundCaller, type CallerSource, type SessionRecord, type Where, type WorkerIds } from "./actor.js";
 export { forgetAllSessions, forgetSession, recordSession, sessionRecord, type RecordStore } from "./session-record.js";
-export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_ONLY, ownerOnlyProblem, requireOwner, withOwnerActionLog, type OwnerOnlyAction } from "./owner-only.js";
+export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_DECISIONS_REFUSED, OWNER_ONLY, ownerOnlyProblem, requireOwner, requireOwnerDecision, withOwnerActionLog, type OwnerOnlyAction } from "./owner-only.js";
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
 export { askerTag, ownerAnswered } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, isProtectedPath, protectedChange, protectedUnder, real, shellWriteProblem, tryReal, UnresolvablePath, type EditRequest } from "./paths.js";

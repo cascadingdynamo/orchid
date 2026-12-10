@@ -52,6 +52,10 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "supervisor/restricted.ts", holds: 'rel.startsWith("..")', why: "a resolved relative path" },
   { file: "authority/paths.ts", holds: 'const eatsBreak = to === "" && !from.endsWith("\\n")', why: "an Edit tool's old_string (#288), not a command word" },
   { file: "supervisor/permissions.ts", holds: 'rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "authority/watch.ts", holds: 'rel.startsWith("..")', why: "a resolved relative path (the roadmap file the watch puts back, #495)" },
+  { file: "authority/watch.ts", holds: 'if (key.startsWith("goal:")) return', why: "a ledger setting key, named for the owner's alert, not a command word" },
+  { file: "authority/watch.ts", holds: "if (key.startsWith(`${PIECE_PREFIX}goal/`)) return", why: "a plan piece's ledger key, named for the owner's alert (#507), not a command word" },
+  { file: "authority/watch.ts", holds: "if (key.startsWith(`${PIECE_PREFIX}task/`)) return", why: "a plan piece's ledger key, named for the owner's alert (#507), not a command word" },
   // From main (#351, #352, #283), merged in round 31: texts that are no shell word.
   { file: "authority/actor.ts", holds: 'label && label.startsWith("owner")', why: "the owner label Orchid's own records give (#351), not a command word" },
   { file: "authority/bash.ts", holds: 'const planted = o.name === "--git-dir"', why: "the option name parseGitArgs gave, after it refused a word bash may rewrite into an option" },

@@ -109,7 +109,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     const paths = { orchidDir: p.paths.dir, root: repo, roadmap: "ROADMAP.md" };
     askIntent(ledger, "tally", foundInRepo(repo));
     ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "intent:release")!.id, BUG_INTENT, OWNER);
-    applyIntent(ledger, path.join(repo, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(repo, "ROADMAP.md"), OWNER, "approvals");
     proposeGoal(ledger, { name: "Correct counts" }, "orchestrator");
     // The prompt tells the drafter to pass --lane fix on the fix task; the answer alone decides nothing.
     proposeTask(ledger, { task: "T1", title: "tally counts lines, words, characters correctly", goal: "Correct counts", lane: "fix" }, "orchestrator");
@@ -117,7 +117,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     askPieces(ledger);
     answerPiece(ledger, goalPieceId("Correct counts"), "Accept");
     // The goal's Accept covers the tasks its question listed (#286 D1), each in its own lane.
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(ledger.getTask("T1")!.lane).toBe("fix");
     expect(ledger.getTask("T2")!.lane).toBe("feature");
     expect(listPieces(ledger).filter((x) => x.status !== "accepted")).toEqual([]);
@@ -134,7 +134,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     askPieces(other.ledger);
     answerPiece(other.ledger, goalPieceId("Plugins"), "Accept");
     answerPiece(other.ledger, goalPieceId("Stability"), "Accept");
-    applyPieces(other.ledger, otherPaths, "approvals");
+    applyPieces(other.ledger, otherPaths, OWNER, "approvals");
     expect([other.ledger.getTask("P1")!.lane, other.ledger.getTask("S1")!.lane]).toEqual(["feature", "feature"]);
     other.close();
   });
@@ -147,7 +147,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     const paths = { orchidDir: p.paths.dir, root: repo, roadmap: "ROADMAP.md" };
     askIntent(ledger, "editor", foundInRepo(repo));
     ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "intent:release")!.id, MIXED, OWNER);
-    applyIntent(ledger, path.join(repo, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(repo, "ROADMAP.md"), OWNER, "approvals");
     p.close();
     // The prompt names the bug report and says to pass --lane fix on the fix task.
     const prompt = (await orchid(repo, ["prompt"])).out;
@@ -161,7 +161,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     proposeTask(q.ledger, { task: "P1", title: "Plugin browser panel", goal: "v0.2" }, "orchestrator");
     askPieces(q.ledger);
     answerPiece(q.ledger, goalPieceId("v0.2"), "Accept");
-    applyPieces(q.ledger, paths, "approvals");
+    applyPieces(q.ledger, paths, OWNER, "approvals");
     expect(["X1", "D1", "P1"].map((id) => q.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
     q.close();
   });
@@ -177,7 +177,7 @@ describe("a bug report is fix-lane work wherever a task is made (#241)", () => {
     proposeTask(p.ledger, { task: "P1", title: "Plugin browser panel", goal: "v0.2" }, "orchestrator");
     askPieces(p.ledger);
     answerPiece(p.ledger, goalPieceId("v0.2"), "Accept");
-    applyPieces(p.ledger, paths, "approvals");
+    applyPieces(p.ledger, paths, OWNER, "approvals");
     expect(["X1", "D1", "P1"].map((id) => p.ledger.getTask(id)!.lane)).toEqual(["fix", "feature", "feature"]);
     p.close();
   });
