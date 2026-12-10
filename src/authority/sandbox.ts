@@ -12,7 +12,7 @@ import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
 import { lockfilesIn } from "../setup/lockfile.js";
 import { globStart, pathKey, streamless, tryReal, within } from "./real-path.js";
-import { globEscape, globUnescape } from "../shell/glob.js";
+import { braceWords, componentRegex, globEscape, globUnescape, hasGlob, toolPattern } from "../shell/glob.js";
 
 /**
  * The operating-system sandbox around every agent's shell commands (#80): Claude Code's own
@@ -268,8 +268,8 @@ export function credentialPath(file: string, extra: string[] = [], home = os.hom
 }
 
 /** credentialPath for many paths in one check (every word of a command), the credential paths resolved once. */
-export function credentialJudge(extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env, places: string[] = []): (file: string) => string | undefined {
-  return judgeAgainst([...credentialPaths(env, home, places), ...extra], home, allowed);
+export function credentialJudge(extra: string[] = [], home = os.homedir(), allowed: string[] = [], env: NodeJS.ProcessEnv = process.env, places: string[] = [], unresolved: "hit" | "pass" = "hit"): (file: string) => string | undefined {
+  return judgeAgainst([...credentialPaths(env, home, places), ...extra], home, allowed, unresolved);
 }
 
 /**
@@ -289,7 +289,36 @@ export function processSecretPath(file: string): string | undefined {
     const m = /^\/proc(?:\/+([^/]*))?/.exec(c);
     if (!m) continue;
     const first = m[1] ?? "";
-    if (!first || /^\d+$/.test(first) || first === "self" || first === "thread-self" || /[*?[\]{}]/.test(first)) return "another process's memory, command line or environment (/proc)";
+    if (!first || /^\d+$/.test(first) || first === "self" || first === "thread-self" || /[*?[\]{}]/.test(first)) return PROCESS_SECRET;
+  }
+  return undefined;
+}
+
+const PROCESS_SECRET = "another process's memory, command line or environment (/proc)";
+
+/**
+ * processSecretPath for a glob source (the Glob tool's pattern, src/shell/glob.ts), decided from the
+ * pattern alone, never from what it matches on disk (#447): each brace alternative, from `root` when
+ * it is relative (`{/proc/self,x}` holds an absolute one) and with `.` and `..` folded by name, whose first folder may be `proc` (`/proc`, `/pro?`, `/{proc,x}`)
+ * and whose next name is a process folder (digits, self, thread-self) or a glob that may stand for
+ * one. A pattern with too many alternatives is left to the caller's cap, which refuses it. Matching
+ * is componentRegex's, as wide as the expander's, so no pattern the expander would lead into a
+ * process folder passes here.
+ */
+export function processSecretPattern(source: string, root: string): string | undefined {
+  const alts = braceWords(source);
+  if (alts === undefined) return undefined;
+  const sep = process.platform === "win32" ? /[\\/]/ : /\//;
+  for (const alt of alts) {
+    const parts: string[] = [];
+    for (const c of (path.isAbsolute(globUnescape(alt)) ? alt : globEscape(root) + path.sep + alt).split(sep)) {
+      if (c === "" || c === ".") continue;
+      if (c === "..") parts.pop();
+      else parts.push(c);
+    }
+    const [top, next] = parts;
+    if (top === undefined || !(hasGlob(top) ? componentRegex(top).test("proc") : globUnescape(top) === "proc")) continue;
+    if (next === undefined ? !hasGlob(top) : hasGlob(next) || /^(\d+|self|thread-self)$/.test(globUnescape(next))) return PROCESS_SECRET;
   }
   return undefined;
 }
@@ -299,7 +328,13 @@ export const READ_TOOLS: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", 
 
 /**
  * Why a read tool's call reaches another process's memory or environment (processSecretPath), by
- * any path it names, Glob's pattern included; else undefined. Relative paths count from `base`.
+ * any path it names, Glob's pattern included; else undefined. Relative paths count from `base`, and
+ * Glob's pattern from its `path` when it names one (#353), as the tool reads it.
+ *
+ * Decided by names and the pattern only (#447), so the permission callback asks it before anything
+ * else reads the disk: before a glob is expanded (a host with more than MATCH_CAP processes answered
+ * with the glob cap) and before a path's links are followed (a live process of the user answered as a
+ * credential). Which rule refuses a call into /proc does not depend on what runs on the machine.
  */
 export function readToolProcessProblem(tool: string, input: Record<string, unknown>, base: string): string | undefined {
   if (!READ_TOOLS.has(tool)) return undefined;
@@ -307,6 +342,13 @@ export function readToolProcessProblem(tool: string, input: Record<string, unkno
     if (typeof named !== "string" || !named) continue;
     const proc = processSecretPath(path.isAbsolute(named) ? named : path.join(base, named));
     if (proc) return `Orchid denied this: ${named} is ${proc}, which no agent reads.`;
+  }
+  const pattern = tool === "Glob" && typeof input.pattern === "string" ? input.pattern : "";
+  if (pattern) {
+    const given = typeof input.path === "string" && input.path ? input.path : undefined;
+    const root = given === undefined ? base : path.isAbsolute(given) ? given : path.join(base, given);
+    const proc = processSecretPattern(toolPattern(pattern), root);
+    if (proc) return `Orchid denied this: ${pattern} is ${proc}, which no agent reads.`;
   }
   return undefined;
 }

@@ -165,7 +165,7 @@ describe("a first run in a repository with no commits (#489)", () => {
       expect(p.ledger.listTasks()).toEqual(before.tasks);
       expect(askIntent(p.ledger, "orchid-full", foundInRepo(repo)).asked).toEqual([]);
       // And the answer is applied as the running daemon's approvals pass applies it.
-      expect(applyIntent(p.ledger, path.join(repo, "ROADMAP.md"), "approvals").map((a) => a.kind)).toEqual(["purpose"]);
+      expect(applyIntent(p.ledger, path.join(repo, "ROADMAP.md"), OWNER, "approvals").map((a) => a.kind)).toEqual(["purpose"]);
       expect(getPurpose(p.ledger)).toMatchObject({ sentence: "Make widgets scriptable." });
       expect(getIntent(p.ledger, "purpose")).toMatchObject({ question: purpose.id });
     } finally {

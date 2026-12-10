@@ -118,7 +118,12 @@ same file really conflict, by merging them in memory with git (src/streams/confl
 nothing for real and changes no PR. The later PR of a conflicting pair waits on `conflict`, which
 holds only new work in the conflicting paths ([integration pressure](operations.md)). Each pair of
 heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
-and the rest of the pass still runs.
+and the rest of the pass still runs. A conflict only in generated files, the ones you declare in
+`generated` included, is not real: `orchid stream regenerate` rebuilds them. A file both PRs
+change that their own `.gitattributes` keep from a text merge (`binary`, `-merge`, a merge
+driver) counts as a conflict, since a real merge stops there. A pair is not merged while an
+attribute picks a merge driver your git config defines for a file the merge could merge
+([sandbox](sandbox.md#merges-orchid-makes-to-find-conflicts)).
 
 ## Generated files on a merge of main
 
@@ -136,6 +141,11 @@ among the conflicts. Those are left to the agent.
 CI's check that the built files match their sources verifies the result, and required checks
 still run on the final commit. Each use is a `merge.regenerated` event, so how often it happens
 is counted.
+
+Declare only files a command really builds. Orchid also leaves the declared paths out when it
+looks for [conflicts between its own PRs](#conflicts-between-orchids-own-prs): they never hold
+new work and never make a conflict real. Declaring sources (`src/**`, say) turns conflict
+detection off for them, and two PRs that collide there are found only when one is merged.
 
 ## The main-landing refusal
 
@@ -234,7 +244,11 @@ Orchid's own CI does this through [.github/ci-plan.json](../../.github/ci-plan.j
 when the change touches a folder or file where that platform's code lives (on either side of a
 rename) or a changed line names the platform, or when CI has nothing else queued. A diff that
 can't be read counts as touching every platform. A job that waits is left out of its run, so its
-check never reports and the merge waits for it.
+check never reports and the merge waits for it. The plan reads the PR's draft state and labels
+from the API when it runs, not from the event that started the run: a PR marked ready seconds
+after a push could otherwise keep the light plan, because the run that survives the branch's
+concurrency group can carry the push's older event. A PR the API can't give counts as a landing
+candidate, so every job runs. Your own CI should do the same if it reads the label.
 
 ## Turning it off
 

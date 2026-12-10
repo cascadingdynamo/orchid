@@ -197,6 +197,8 @@ export default class Database {
      */
     #raw;
     savepoints = 0;
+    /** Per open transaction level (the outer one, then each savepoint), what runs once it commits (afterCommit). */
+    committed = [];
     /** Prepared statements by SQL text, oldest first (#248: preparing dominated per-row lookups). */
     statements = new Map();
     /** `PRAGMA data_version`: it changes when another connection commits (waitForLock). */
@@ -389,6 +391,20 @@ export default class Database {
     get inTransaction() {
         return this.#raw.isTransaction;
     }
+    /**
+     * Run `fn` once what is being written now is committed: at once outside a transaction, else when
+     * the outermost transaction commits. A rollback (of the whole transaction, or of the savepoint
+     * `fn` was registered in) drops it. For what this process records in memory about its own writes
+     * (the owner writes noted for the daemon's watch, src/authority/applied.ts): a note for a write
+     * that was rolled back would let someone else's write to the same key pass as this process's.
+     */
+    afterCommit(fn) {
+        const level = this.#raw.isTransaction ? this.committed.at(-1) : undefined;
+        if (level)
+            level.push(fn);
+        else
+            fn();
+    }
     /** Run `PRAGMA <source>`. With `simple`, return the first column of the first row. */
     pragma(source, options = {}) {
         // One statement; outside a transaction it waits for the lock as a write does (user_version = N).
@@ -419,12 +435,17 @@ export default class Database {
             if (this.#raw.isTransaction) {
                 const name = `orchid_sp_${++this.savepoints}`;
                 this.#raw.exec(`SAVEPOINT ${name}`);
+                this.committed.push([]);
                 try {
                     const out = fn(...args);
                     this.#raw.exec(`RELEASE ${name}`);
+                    // Released into the enclosing level: it runs when that commits, or goes if that rolls back.
+                    const mine = this.committed.pop();
+                    this.committed.at(-1)?.push(...mine);
                     return out;
                 }
                 catch (err) {
+                    this.committed.pop();
                     // SQLite may already have rolled back the whole transaction (SQLITE_FULL, an
                     // interrupt); then the savepoint is gone. Keep the original error either way.
                     if (this.#raw.isTransaction) {
@@ -448,12 +469,15 @@ export default class Database {
             // connection committed since it began reading, SQLite cannot wait there: it answers "database
             // is locked" at once (#438). So a deferred transaction may only read: a write in it is refused
             // every time, not only under contention.
+            this.committed = [[]];
+            let after = [];
+            let out;
             try {
                 if (mode === "deferred")
                     this.#raw.exec("PRAGMA query_only = ON");
-                const out = fn(...args);
+                out = fn(...args);
                 this.#raw.exec("COMMIT");
-                return out;
+                after = this.committed[0] ?? [];
             }
             catch (err) {
                 if (this.#raw.isTransaction) {
@@ -467,10 +491,14 @@ export default class Database {
                 throw err;
             }
             finally {
+                this.committed = [];
                 writeTransactions--;
                 if (mode === "deferred")
                     this.#raw.exec("PRAGMA query_only = OFF");
             }
+            for (const fn of after)
+                fn();
+            return out;
         };
         return Object.assign(run("immediate"), {
             deferred: run("deferred"),

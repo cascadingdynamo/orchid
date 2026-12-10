@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type Database from "../db/sqlite.js";
 import { openLedgerDb } from "./open.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace, samePlaceOrInside, type ClaimHolder, type HolderConflict, type PlaceClaim, type PlaceRead } from "./stream-place.js";
@@ -5,7 +6,7 @@ import { hostname } from "node:os";
 import type { EventPayload } from "./gate-names.js";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation, type AskPlan, type QuestionInput, type QuestionKind } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS, type Actor } from "../authority/index.js";
-import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
+import { isOwnerEvent, isOwnerPiece, isOwnerSetting, noteOwnerWrite, PIECE_PREFIX } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
@@ -392,6 +393,8 @@ export interface OwnerState {
   /** Every task's and stream's status, so the watch can put back what a forged owner action moved. */
   tasks: { id: string; status: string }[];
   streams: { id: string; status: string }[];
+  /** Every plan piece's row: the watch judges the ones the owner settled (isOwnerPiece). */
+  pieces: { key: string; value: string }[];
 }
 
 /** The first string after every string that starts with `prefix`, for a key range (`>= prefix AND < end`). */
@@ -460,7 +463,17 @@ export class Ledger {
     const info = this.db
       .prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)")
       .run(this.ts(), actor, kind, JSON.stringify(payload));
-    if (isOwnerEvent(kind, actor)) noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`);
+    if (isOwnerEvent(kind, actor)) this.afterCommit(() => noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`));
+  }
+
+  /**
+   * Run `fn` once this write is committed (never for one rolled back), as the caller it was made for:
+   * the Discord interaction or agent call in effect now, not at the commit. The owner writes noted
+   * for the daemon's watch go through here, so a write rolled back leaves no note (#506 review L1).
+   */
+  private afterCommit(fn: () => void): void {
+    const asNow = AsyncLocalStorage.snapshot();
+    this.db.afterCommit(() => asNow(fn));
   }
 
   /**
@@ -469,8 +482,10 @@ export class Ledger {
    * interaction's id.
    */
   private ownerWrote(what: string): void {
-    const by = noteOwnerWrite(this.file, what);
-    if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+    this.afterCommit(() => {
+      const by = noteOwnerWrite(this.file, what);
+      if (by) this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+    });
   }
 
   /**
@@ -1267,9 +1282,11 @@ export class Ledger {
   }
 
   setSetting(key: string, value: string | undefined): void {
+    // A plan piece settled by the owner, or unsettled again, is the owner's decision (isOwnerPiece).
+    const piece = key.startsWith(PIECE_PREFIX) && (isOwnerPiece(value) || isOwnerPiece(this.getSetting(key)));
     if (value === undefined) this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
     else this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
-    if (isOwnerSetting(key)) this.ownerWrote(`setting:${key}`);
+    if (isOwnerSetting(key) || piece) this.ownerWrote(`setting:${key}`);
   }
 
   // ---- the owner watch (src/authority/watch.ts) ----------------------------
@@ -1284,7 +1301,7 @@ export class Ledger {
     const events = all.filter((e) => isOwnerEvent(e.kind, e.actor));
     const tasks = this.db.prepare("SELECT id, status FROM tasks").all() as unknown as { id: string; status: string }[];
     const streams = this.db.prepare("SELECT id, status FROM streams").all() as unknown as { id: string; status: string }[];
-    return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
+    return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams, pieces: this.settingsWithPrefix(PIECE_PREFIX) };
   }
 
   /** Put a task's status back as it was before a forged owner action. For the watch only. */

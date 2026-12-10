@@ -66,6 +66,7 @@ const ALLOWED: Record<string, string> = {
   "discord/discordjs.ts webhooks": `${HANDLE}: webhooks this process made`,
   "authority/watch.ts granted": OWN_STATE,
   "authority/watch.ts stuck": OWN_STATE,
+  "authority/watch.ts roadmapDue": OWN_STATE,
   "ledger/ledger.ts malformedPending": `${OWN_STATE}: malformed rows already reported once`,
   "ledger/ledger.ts malformedLogged": OWN_STATE,
   "supervisor/workers.ts running": OWN_STATE,

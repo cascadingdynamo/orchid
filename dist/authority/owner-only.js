@@ -83,3 +83,19 @@ export function requireOwner(who, action) {
         throw new Error(problem);
     actionLog.getStore()?.(action);
 }
+/** Why a caller that is not the owner applies no owner decision (#495). */
+export const OWNER_DECISIONS_REFUSED = "Only the owner's answers, applied by Orchid itself or in the owner's own terminal, set the purpose, the release goals and the plan.";
+/**
+ * Owner decisions (the purpose, release goals, the owner's answers about the intent and the plan
+ * pieces) are written only for a caller whose authority is the owner's, proven by that caller: the
+ * daemon's own approvals pass, which runs in the daemon's process and passes OWNER (each write is
+ * noted there for the watch, applied.ts), or the owner's own terminal with no supervisor running
+ * (actor() gives "owner"). The function that writes them never asserts it for whoever called it:
+ * `orchid plan apply` once did, so an agent's call set the purpose as the owner's (#495, class:
+ * owner authority asserted by the callee instead of proven by the caller). Throws for anyone else,
+ * before anything is read or written.
+ */
+export function requireOwnerDecision(caller) {
+    if (caller.kind !== "owner")
+        throw new Error(OWNER_DECISIONS_REFUSED);
+}

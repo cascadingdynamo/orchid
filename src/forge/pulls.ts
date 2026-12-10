@@ -318,6 +318,54 @@ export interface ChecksState {
    * That is runner capacity, not a result, so they are neither failed nor passed.
    */
   noRunner: string[];
+  /**
+   * The exact jobs to rerun for `noRunner`: the check's own latest job, or for a joined check
+   * (#527) the latest jobs of its parts no runner took, all from the run that decides the check.
+   * Rerunning a part starts the joined job again as its dependent; rerunning the joined job alone
+   * would not start its parts, and rerunning a superseded run's jobs could cancel the current run.
+   */
+  noRunnerJobs: CheckRun[];
+}
+
+/** A part of a joined check (#525): `<check> · part i of n`. */
+const partOf = (name: string, check: string): { i: number; n: number } | undefined => {
+  const prefix = `${check} · part `;
+  if (!name.startsWith(prefix)) return undefined;
+  const m = /^(\d+) of (\d+)$/.exec(name.slice(prefix.length));
+  return m ? { i: Number(m[1]), n: Number(m[2]) } : { i: 0, n: 0 };
+};
+
+/**
+ * The jobs of joined check `name`'s parts no runner took (#527), when that is all that kept it
+ * from passing: a job that joins the parts of a split platform fails when any part did not pass,
+ * so its own failure says nothing about why. `latest` is one result per check name, the latest
+ * (latestPerCheck, the one rule for which result is newest). The joined check's latest result
+ * decides, and only parts whose latest result is in that same CI run count (matched by the forge's
+ * run id, never by name alone): a superseded run on the same commit never explains away or rescues
+ * anything. The parts must be all there, as many as their names say; each part's latest result must
+ * have finished and either passed or never started (CheckRun.started === false). One part that
+ * really failed, or started and was cancelled, or a part missing, makes the check failed. Undefined then.
+ */
+function partsNoRunner(joined: CheckRun, latest: Iterable<CheckRun>, passing: (r: CheckRun) => boolean): CheckRun[] | undefined {
+  if (joined.runId === undefined) return undefined;
+  let count: number | undefined;
+  const seen = new Set<number>();
+  const stuck: CheckRun[] = [];
+  for (const r of latest) {
+    const p = partOf(r.name, joined.name);
+    if (!p) continue;
+    // A part name that does not parse, parts that disagree on how many there are, or a part whose
+    // latest result is in another run: not a split of this run that Orchid can read.
+    if (!p.n || p.i < 1 || p.i > p.n || (count !== undefined && count !== p.n) || r.runId !== joined.runId) return undefined;
+    count = p.n;
+    seen.add(p.i);
+    if (r.status !== "completed") return undefined;
+    if (passing(r)) continue;
+    if (!neverRan(r)) return undefined;
+    stuck.push(r);
+  }
+  if (count === undefined || seen.size !== count) return undefined;
+  return stuck.length ? stuck : undefined;
 }
 
 /** A run cancelled before any of its steps started, as the forge's step data says (never a guess). */
@@ -335,17 +383,27 @@ export const neverRan = (r: CheckRun) => r.status === "completed" && r.conclusio
 export function checksState(runs: CheckRun[], required?: string[]): ChecksState {
   const byName = new Map(latestPerCheck(runs).map((r) => [r.name, r]));
   const names = required?.length ? required : [...byName.keys()];
-  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [], noRunnerJobs: [] };
+  const passing = (r: CheckRun) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
   for (const name of names) {
     const r = byName.get(name);
     if (!r) s.missing.push(name);
     else if (r.status !== "completed") (WAITING.has(r.status) ? s.queued : s.pending).push(name);
     else if (r.conclusion === "skipped" && required?.length) s.skipped.push(name);
-    else if (PASSING.has(r.conclusion ?? "")) s.passed.push(name);
+    else if (passing(r)) s.passed.push(name);
     // A run that started and was then cancelled or timed out is a real result: only a latest run
     // that never started a step is capacity (#260).
-    else if (neverRan(r)) s.noRunner.push(name);
-    else s.failed.push(name);
+    else if (neverRan(r)) {
+      s.noRunner.push(name);
+      s.noRunnerJobs.push(r);
+    } else {
+      // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
+      const parts = partsNoRunner(r, byName.values(), passing);
+      if (parts) {
+        s.noRunner.push(name);
+        s.noRunnerJobs.push(...parts);
+      } else s.failed.push(name);
+    }
   }
   s.green = names.length > 0 && s.passed.length === names.length;
   return s;

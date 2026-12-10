@@ -223,6 +223,53 @@ export function protectedRejection(text) {
     return /protected branch|GH006|GH013|repository rule|must be made through a pull request|pre-receive hook declined|not allowed to push/i.test(text);
 }
 const PASSING = new Set(["success", "neutral", "skipped"]);
+/** A part of a joined check (#525): `<check> · part i of n`. */
+const partOf = (name, check) => {
+    const prefix = `${check} · part `;
+    if (!name.startsWith(prefix))
+        return undefined;
+    const m = /^(\d+) of (\d+)$/.exec(name.slice(prefix.length));
+    return m ? { i: Number(m[1]), n: Number(m[2]) } : { i: 0, n: 0 };
+};
+/**
+ * The jobs of joined check `name`'s parts no runner took (#527), when that is all that kept it
+ * from passing: a job that joins the parts of a split platform fails when any part did not pass,
+ * so its own failure says nothing about why. `latest` is one result per check name, the latest
+ * (latestPerCheck, the one rule for which result is newest). The joined check's latest result
+ * decides, and only parts whose latest result is in that same CI run count (matched by the forge's
+ * run id, never by name alone): a superseded run on the same commit never explains away or rescues
+ * anything. The parts must be all there, as many as their names say; each part's latest result must
+ * have finished and either passed or never started (CheckRun.started === false). One part that
+ * really failed, or started and was cancelled, or a part missing, makes the check failed. Undefined then.
+ */
+function partsNoRunner(joined, latest, passing) {
+    if (joined.runId === undefined)
+        return undefined;
+    let count;
+    const seen = new Set();
+    const stuck = [];
+    for (const r of latest) {
+        const p = partOf(r.name, joined.name);
+        if (!p)
+            continue;
+        // A part name that does not parse, parts that disagree on how many there are, or a part whose
+        // latest result is in another run: not a split of this run that Orchid can read.
+        if (!p.n || p.i < 1 || p.i > p.n || (count !== undefined && count !== p.n) || r.runId !== joined.runId)
+            return undefined;
+        count = p.n;
+        seen.add(p.i);
+        if (r.status !== "completed")
+            return undefined;
+        if (passing(r))
+            continue;
+        if (!neverRan(r))
+            return undefined;
+        stuck.push(r);
+    }
+    if (count === undefined || seen.size !== count)
+        return undefined;
+    return stuck.length ? stuck : undefined;
+}
 /** A run cancelled before any of its steps started, as the forge's step data says (never a guess). */
 export const neverRan = (r) => r.status === "completed" && r.conclusion === "cancelled" && r.started === false;
 /**
@@ -237,7 +284,8 @@ export const neverRan = (r) => r.status === "completed" && r.conclusion === "can
 export function checksState(runs, required) {
     const byName = new Map(latestPerCheck(runs).map((r) => [r.name, r]));
     const names = required?.length ? required : [...byName.keys()];
-    const s = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
+    const s = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [], noRunnerJobs: [] };
+    const passing = (r) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
     for (const name of names) {
         const r = byName.get(name);
         if (!r)
@@ -246,14 +294,24 @@ export function checksState(runs, required) {
             (WAITING.has(r.status) ? s.queued : s.pending).push(name);
         else if (r.conclusion === "skipped" && required?.length)
             s.skipped.push(name);
-        else if (PASSING.has(r.conclusion ?? ""))
+        else if (passing(r))
             s.passed.push(name);
         // A run that started and was then cancelled or timed out is a real result: only a latest run
         // that never started a step is capacity (#260).
-        else if (neverRan(r))
+        else if (neverRan(r)) {
             s.noRunner.push(name);
-        else
-            s.failed.push(name);
+            s.noRunnerJobs.push(r);
+        }
+        else {
+            // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
+            const parts = partsNoRunner(r, byName.values(), passing);
+            if (parts) {
+                s.noRunner.push(name);
+                s.noRunnerJobs.push(...parts);
+            }
+            else
+                s.failed.push(name);
+        }
     }
     s.green = names.length > 0 && s.passed.length === names.length;
     return s;
