@@ -176,6 +176,23 @@ describe("the base branch resolver (#497)", () => {
     expect(baseNotice(projectBase(repo))).toBeUndefined();
   });
 
+  it.each(["main", "s1"])("an existing project with no evidence of its main line keeps main with %s checked out: no problem, one notice (#497)", (on) => {
+    const repo = repoOn("main", { commit: true });
+    git(repo, "branch", "s1");
+    git(repo, "branch", "s2");
+    git(repo, "switch", "-q", on);
+    git(repo, "reflog", "expire", "--expire=now", "--all");
+    mkdirSync(path.join(repo, ".orchid"));
+    writeFileSync(path.join(repo, ".orchid", "orchid.db"), "");
+    const b = projectBase(repo);
+    expect(b).toMatchObject({ branch: "main", source: "kept-main" });
+    expect(baseBranchProblem(repo, b)).toBeUndefined();
+    expect(baseNotice(b)).toBe('Orchid keeps landing work on main, as it did before; git can\'t tell which branch is this repository\'s main line. To land work on another branch, set "merge": {"base": "<branch>"} in orchid.config.json.');
+    expect(keepBase(repo, b)).toBe(true);
+    expect(baseNotice(projectBase(repo))).toBeUndefined();
+    expect(baseOf(loadConfig(repo))).toBe("main");
+  });
+
   it("loadConfig writes nothing; the kept answer is written only when asked (daemon start, init), then read instead of git", () => {
     const repo = repoOn("master", { commit: true });
     mkdirSync(path.join(repo, ".orchid"));

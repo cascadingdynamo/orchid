@@ -39,7 +39,7 @@ branch would land work on a feature branch.
 
 **Upgrades don't move work.** Before this, a project with no `merge.base` or `release.branch`
 landed on main. A project that already has a ledger, where main exists and git's answer is
-another branch, keeps main and is told once how to switch (the answer is then kept, so it is said
+another branch or git can't tell (unsure), keeps main and is told once how to switch (the answer is then kept, so it is said
 once).
 
 **Releases.** Unchanged for now: an unset `release.branch` stays main where main exists
