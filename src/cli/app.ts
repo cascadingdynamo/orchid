@@ -2787,6 +2787,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           root: deps.orchidRoot ?? orchidRoot(),
           env: deps.env,
           log: deps.out,
+          // The daemon's projects, whose ledgers a rollback must not move below (#488); best effort, the child reports a bad projects file itself.
+          projects: await (async () => {
+            try {
+              if (!opts.projects) return [projectPaths(deps.cwd, deps.env).root];
+              const { loadProjects } = await import("../daemon.js");
+              return loadProjects(path.resolve(deps.cwd, opts.projects)).map((p) => p.root);
+            } catch {
+              return [];
+            }
+          })(),
         });
         return;
       }
