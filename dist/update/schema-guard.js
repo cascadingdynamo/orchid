@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import Database from "../db/sqlite.js";
+import { ledgerFileVersion } from "../ledger/open.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
 /**
  * A rollback never moves Orchid below a ledger (#488). Moving the install back to code whose ledger
@@ -104,16 +104,6 @@ export function countMigrations(source) {
         }
     }
     return undefined;
-}
-/** A ledger file's schema version (PRAGMA user_version), read without migrating or changing it. */
-export function ledgerFileVersion(file) {
-    const db = new Database(file, { busyTimeoutMs: 5000, readOnly: true });
-    try {
-        return db.pragma("user_version", { simple: true });
-    }
-    finally {
-        db.close();
-    }
 }
 /** The newest ledger backup in `root` taken at or after `since` (a migration the old version cannot read). */
 export function newestBackupSince(root, since) {
