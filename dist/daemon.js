@@ -318,7 +318,7 @@ export async function startDaemon(options) {
         // Without Discord the terminal is where questions reach the owner: what is open, once per start,
         // and each new one as it is asked (tellOwner). Discord's inbox does both when it runs (#495).
         if (!options.chat) {
-            const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open"), { running: !!supervisor, start: startCommand });
+            const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open").map((q) => project.ledger.withRevision(q)), { running: !!supervisor, start: startCommand });
             if (block)
                 tell(block);
             told.set(project, project.ledger.lastEventId());
@@ -813,7 +813,7 @@ export async function startDaemon(options) {
             for (const [id, updated] of seen) {
                 const q = r.project.ledger.getQuestion(id);
                 if (q?.status === "open")
-                    tell(questionBlock(r.entry.name, q, { running: !!r.supervisor, start: startCommand, updated }));
+                    tell(questionBlock(r.entry.name, r.project.ledger.withRevision(q), { running: !!r.supervisor, start: startCommand, updated }));
             }
             told.set(r.project, top);
         }

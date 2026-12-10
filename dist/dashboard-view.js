@@ -66,7 +66,7 @@ export function waitingRows(src, now) {
         const taskId = questionTaskId(q, (a) => ledger.getAgent(a)?.task_id);
         const task = taskId ? ledger.getTask(taskId) : undefined;
         const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
-        rows.push({ key: `q:${q.id}`, kind: "question", critical: task?.severity === "critical", title: oneLine(q.text), from, minutes: minutesSince(q.created_at, now), command: questionCommand(q) });
+        rows.push({ key: `q:${q.id}`, kind: "question", critical: task?.severity === "critical", title: oneLine(q.text), from, minutes: minutesSince(q.created_at, now), command: questionCommand(ledger.withRevision(q)) });
     }
     // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
     const landsItself = src.root !== undefined && prRequired(src.root, src.config).on;

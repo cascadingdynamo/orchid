@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 /**
  * How the owner answers a question from a terminal, written once for every terminal place that
  * shows one: the supervise window without Discord (src/daemon.ts), `orchid question list`, and the
@@ -15,8 +14,8 @@ import { createHash } from "node:crypto";
  *
  * And no agent-written text is ever printed inside a command the owner copies: no quoting is safe
  * in every shell the owner may use (POSIX '\'' is an escape in fish; PowerShell differs again). A
- * choice is answered by its number (`--choice 2 --of v1a2b3c`, mapped to the stored option by the
- * CLI, and refused if the choices changed since the command was printed: CHOICE_STAMP), a typed
+ * choice is answered by its number (`--choice 2 --of r812`, mapped to the stored option by the
+ * CLI, and refused if the question was asked again since the command was printed: choiceStamp), a typed
  * answer gets a placeholder, and an owner action's command is printed only when every word of it
  * is plain (letters, digits and . _ : / = -), which no shell acts on.
  */
@@ -68,14 +67,13 @@ const ANSWER = (id, a) => `orchid question answer ${id} ${a}`;
  */
 const PLAIN_WORD = /^(?:[A-Za-z][\w.:/=-]*|\d+|--?[A-Za-z][\w-]*)$/;
 /**
- * The stamp of a choice question's choices as they stand: printed with every `--choice` command
- * (`--of v1a2b3c`) and carried into a terminal confirm, so a number read before the question was
- * asked again with other or reordered choices is refused instead of recording a different option.
- * It starts with a letter, so every shell takes it as a word.
+ * The stamp printed with every `--choice` command (`--of r812`) and carried into a terminal confirm:
+ * the question's revision, the id of its last question.asked or question.updated event
+ * (Ledger.questionRevision). Any re-ask changes it, whatever the new choices are, so a number read
+ * before is refused instead of recording another option. No agent can choose it, unlike a hash of
+ * the choices it writes. It starts with a letter, so every shell takes it as a word.
  */
-export function choiceStamp(q) {
-    return `v${createHash("sha256").update(JSON.stringify([q.kind, q.multi, q.options])).digest("hex").slice(0, 8)}`;
-}
+export const choiceStamp = (revision) => `r${revision}`;
 /** Whether a word can go into a printed command unquoted, in every shell. */
 export const plainWord = (w) => PLAIN_WORD.test(w);
 /** An owner action's command, when every word of it is plain; otherwise none is printed. */
@@ -112,8 +110,8 @@ export function answerCommands(q) {
             // By number: the option's text is the asker's, and stays out of the command.
             // --choice is repeated for several (PowerShell would split "1,3" into two arguments).
             if (q.options.length <= MAX_LISTED && !q.multi)
-                return q.options.map((o, i) => mark(ANSWER(q.id, `--choice ${i + 1} --of ${choiceStamp(q)}`), o));
-            return [ANSWER(q.id, `${q.multi ? "--choice <n> --choice <n>" : "--choice <n>"} --of ${choiceStamp(q)}`)];
+                return q.options.map((o, i) => mark(ANSWER(q.id, `--choice ${i + 1} --of ${choiceStamp(q.revision)}`), o));
+            return [ANSWER(q.id, `${q.multi ? "--choice <n> --choice <n>" : "--choice <n>"} --of ${choiceStamp(q.revision)}`)];
         default:
             return [ANSWER(q.id, '"<your answer>"')];
     }
@@ -198,8 +196,8 @@ export function pickChoices(q, values, stamp) {
     if (q.kind !== "choose" && q.kind !== "poll")
         return { problem: `#${q.id} is not a choice (it takes ${q.kind === "confirm" ? "Approved or Rejected" : q.kind === "action" ? "Done or Declined" : "a typed answer"}).` };
     const now = q.options.map((o, i) => `${i + 1} ${oneLine(o)}`).join(", ");
-    if (stamp !== undefined && stamp !== choiceStamp(q))
-        return { problem: `#${q.id}'s choices changed since this command was printed; nothing was recorded. They are now: ${now}. Run orchid question list and answer again.` };
+    if (stamp !== undefined && stamp !== choiceStamp(q.revision))
+        return { problem: `#${q.id} was asked again since this command was printed; nothing was recorded. Its choices are now: ${now}. Run orchid question list and answer again.` };
     const nums = choiceNumbers(values);
     if (!nums || nums.some((n) => n < 1 || n > q.options.length))
         return { problem: `--choice is a number from 1 to ${q.options.length} for #${q.id} (${now}).` };

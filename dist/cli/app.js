@@ -1986,10 +1986,11 @@ export async function runCli(argv, deps) {
         .description("The open questions, each with the exact command that answers it. Read-only: agents may run it too; only the owner answers.")
         .option("--json", "print JSON")
         .action((opts) => {
-        const waiting = open().ledger.listQuestions("open");
+        const ledger = open().ledger;
+        const waiting = ledger.listQuestions("open");
         if (opts.json)
             return json(waiting);
-        deps.out(questionList(waiting, { running: sup.running && !sup.discord }));
+        deps.out(questionList(waiting.map((q) => ledger.withRevision(q)), { running: sup.running && !sup.discord }));
         // With Discord, the inbox is where an answer counts while agents run; a terminal answer asks there first.
         if (waiting.length && sup.running && sup.discord)
             deps.out("Orchid is running with Discord: answer in #inbox. A command typed here asks you to confirm it there.");
@@ -2039,7 +2040,8 @@ export async function runCli(argv, deps) {
         .action((id, typed, opts) => {
         const ledger = open().ledger;
         // A choice is answered by number, so an option's text (an agent's words) is never part of a command the owner runs (#495).
-        const answer = opts.choice.length ? choiceAnswer(ledger.getQuestion(parseIntStrict(id)), opts.choice, typed, opts.of) : typed;
+        const asked = ledger.getQuestion(parseIntStrict(id));
+        const answer = opts.choice.length ? choiceAnswer(asked && ledger.withRevision(asked), opts.choice, typed, opts.of) : typed;
         if (answer === undefined)
             throw new Error(`Give the answer, or --choice <n> for a choice: orchid question list shows both for #${id}.`);
         ledger.answerQuestion(parseIntStrict(id), answer, who());
