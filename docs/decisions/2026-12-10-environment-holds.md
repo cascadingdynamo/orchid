@@ -39,7 +39,8 @@ the ledger setting `env.holds`.
   When it runs (a command that succeeded, or failed with its own exit code; a refusal or other tool
   error is no verdict), the hold clears, the other held tasks come back ready and first (the
   orchestrator is told, as after a usage limit), in the same worktree and branch with their notes,
-  nothing charged, heal steps put off during the hold run, and one "Resolved" line is posted.
+  nothing charged, heal steps put off during the hold run (unless their task has moved on to
+  another agent since, such as the probe), and one "Resolved" line is posted.
   The pool claims the probe's slot only after every refusal, so a refused start never holds it.
   When the probe meets the same cause (its sandbox fails, or the pool finds no sandbox at all),
   the hold stays, with one reply to the owner's check ("Checked again: it still fails").
