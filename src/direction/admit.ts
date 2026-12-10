@@ -61,7 +61,7 @@ export function fileTask(ledger: Ledger, input: FileTaskInput): FiledTask {
   return ledger.transaction(() => {
     const t = input.task;
     if (ledger.getTask(t.id)) throw new Error(`Task ${t.id} already exists`);
-    const reserved = reservedIdReason(t.id);
+    const reserved = reservedIdReason(ledger, t.id);
     if (reserved) throw new Error(`Refused: ${reserved}.`);
     let status = t.status;
     let milestone = t.milestone;

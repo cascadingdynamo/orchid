@@ -68,7 +68,7 @@ function offerFor(ledger: Ledger, s: Stream): FinishOffer | undefined {
   // Approved: its first accepted task is done. Tasks Orchid made itself (a finish task, a finding,
   // a merge-main task) never authorise one.
   const tasks = ledger.streamTasks(s.id);
-  const authorisedBy = tasks.find((t) => t.status === "done" && !isGeneratedId(t.id))?.id;
+  const authorisedBy = tasks.find((t) => t.status === "done" && !isGeneratedId(ledger, t.id))?.id;
   if (!authorisedBy) return undefined;
   // Orchid's own PR, as the land pass last saw it (headWaits reads only the stream's saved PR).
   const pr = savedPr(ledger, s.id);

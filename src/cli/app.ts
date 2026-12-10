@@ -1032,7 +1032,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const before = open().ledger.getTask(id);
         // A task Orchid made itself (a finish task, a review finding, a merge-main task) keeps what it
         // says: an agent moves its status, never its title, section or dependencies (#428 review).
-        const reserved = reservedIdReason(id);
+        const reserved = reservedIdReason(open().ledger, id);
         const rewrites = [opts.title, opts.ref, opts.depends, opts.issue, opts.milestone].some((v) => v !== undefined);
         if (before && reserved && rewrites && who().kind !== "owner") throw new Error(`Refused: ${reserved.replace(/\. Choose another id$/, "")}; only its status moves.`);
         const frozen = before ? admittedLock(open().ledger, id) : undefined;
