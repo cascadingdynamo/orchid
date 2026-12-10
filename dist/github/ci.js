@@ -1,4 +1,9 @@
 import { execRunner } from "../forge/cli.js";
+/** The workflow run an Actions job's link names (`…/actions/runs/<run>/job/<job>`), or nothing. */
+const runOf = (url) => {
+    const m = url ? /\/actions\/runs\/(\d+)\/job\//.exec(url) : null;
+    return m ? { run: Number(m[1]) } : {};
+};
 /** GitHub run statuses that have not finished. */
 const GH_UNFINISHED = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 export class GhCiSource {
@@ -15,7 +20,7 @@ export class GhCiSource {
         for (let page = 1; page <= 5; page++) {
             const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
             const body = JSON.parse(stdout);
-            out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}) })));
+            out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...runOf(c.html_url), ...(c.head_sha ? { sha: c.head_sha } : {}) })));
             if (body.check_runs.length < 100)
                 break;
         }
