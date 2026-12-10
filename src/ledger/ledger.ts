@@ -125,6 +125,11 @@ export interface Question {
   recommend_taken: boolean | null;
   /** "owner" when the owner answered; null while open, and for answers from before it was recorded. */
   answered_by: string | null;
+  /**
+   * For an owner override (src/ledger/override.ts): the exact commit or points it is about, set by
+   * Orchid. Gates match it exactly, never the text, which quotes an agent's reason (#451).
+   */
+  override_key: string | null;
 }
 
 export type AskOutcome = "new" | "updated" | "same";
@@ -674,6 +679,11 @@ export class Ledger {
     const result = this.db.transaction(() => {
       const plan = planned();
       if (!plan) return undefined;
+      // An override's key never changes (#451): a card the owner saw for one commit must not come to
+      // mean another. askOwnerOverride cancels the old question and asks anew; anything else is refused.
+      if ((plan.do === "same" || (plan.do === "update" && !plan.finding)) && (this.getQuestion(plan.id)!.override_key ?? null) !== q.override_key) {
+        throw new Error(`Question #${plan.id} is about another key; an override question's key never changes. Cancel it and ask again.`);
+      }
       if (plan.do === "same") return { question: this.getQuestion(plan.id)!, outcome: "same" as const };
       const action = q.action ? JSON.stringify(q.action) : null;
       if (plan.do === "update") {
@@ -692,9 +702,9 @@ export class Ledger {
       }
       const info = this.db
         .prepare(
-          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why, override_key) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why);
+        .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, q.override_key);
       const question = this.getQuestion(Number(info.lastInsertRowid))!;
       this.event("question.asked", { question });
       return { question, outcome: "new" as const };
@@ -1510,6 +1520,7 @@ function parseQuestion(row: RawQuestion): Question {
     notes: JSON.parse(row.notes ?? "[]") as string[],
     recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
     answered_by: row.answered_by ?? null,
+    override_key: row.override_key ?? null,
   };
 }
 

@@ -349,6 +349,11 @@ export class Ledger {
             const plan = planned();
             if (!plan)
                 return undefined;
+            // An override's key never changes (#451): a card the owner saw for one commit must not come to
+            // mean another. askOwnerOverride cancels the old question and asks anew; anything else is refused.
+            if ((plan.do === "same" || (plan.do === "update" && !plan.finding)) && (this.getQuestion(plan.id).override_key ?? null) !== q.override_key) {
+                throw new Error(`Question #${plan.id} is about another key; an override question's key never changes. Cancel it and ask again.`);
+            }
             if (plan.do === "same")
                 return { question: this.getQuestion(plan.id), outcome: "same" };
             const action = q.action ? JSON.stringify(q.action) : null;
@@ -365,8 +370,8 @@ export class Ledger {
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
-                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why);
+                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why, override_key) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, q.override_key);
             const question = this.getQuestion(Number(info.lastInsertRowid));
             this.event("question.asked", { question });
             return { question, outcome: "new" };
@@ -1095,6 +1100,7 @@ function parseQuestion(row) {
         notes: JSON.parse(row.notes ?? "[]"),
         recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
         answered_by: row.answered_by ?? null,
+        override_key: row.override_key ?? null,
     };
 }
 /** The recommend_taken column for an answer: 1, 0, or null when the question had no recommendation. */

@@ -1436,7 +1436,7 @@ export async function runCli(argv, deps) {
     const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
     stream
         .command("open <name>")
-        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
+        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from the base branch's head on the forge, and opening is refused while the base branch here is past it.")
         .option("--lane <lane>", "fix or feature; with --task, the tasks' own lane (a different one is refused); else feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
@@ -2197,7 +2197,7 @@ export async function runCli(argv, deps) {
             deps.out(`Updated: ${report.updated.join(", ")}`);
         if (report.unchanged.length)
             deps.out(`Left as is: ${report.unchanged.join(", ")}`);
-        for (const n of report.notes)
+        for (const n of [...report.base, ...report.notes])
             deps.out(n);
         deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
         // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
@@ -2240,7 +2240,7 @@ export async function runCli(argv, deps) {
         .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
         .option("--task <id>", "the task (default: the task you work on); runs in its worktree from the main checkout")
         .option("--stream <id>", "run in this stream's worktree")
-        .option("--base <ref>", "compare with this ref (default: main or master)")
+        .option("--base <ref>", "compare with this ref (default: the base branch)")
         .option("--presets", "list the ready-made pattern rules")
         .option("--json", "print JSON")
         .action((opts) => {
@@ -2295,7 +2295,7 @@ export async function runCli(argv, deps) {
         }
         else {
             if (!result.base)
-                deps.err("No main or master branch to compare with; pass --base <ref>.");
+                deps.err(`No ${opts.base ?? baseOf(config)} branch to compare with; pass --base <ref>.`);
             if (result.findings.length) {
                 deps.out(formatFindings(result.findings));
                 const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);

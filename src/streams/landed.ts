@@ -1,5 +1,6 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { commitAt, isAncestor as gateIsAncestor, mergeBase } from "../git/gate-read.js";
+import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { clearLanding } from "./work-state.js";
 
@@ -84,8 +85,8 @@ export function taskCommits(ledger: Ledger, taskId: string): string[] {
 
 /** The remote that holds the default branch, and the default branch streams land on. */
 export const remoteOf = (config: { release?: { remote?: string } }) => config.release?.remote ?? "origin";
-/** The default branch streams land on and releases gate on: the one resolver for both. */
-export const baseOf = (config: { merge?: { base?: string }; release?: { branch?: string } }) => config.merge?.base ?? config.release?.branch ?? "main";
+/** The default branch streams land on: merge.base, else the base loadConfig resolved (src/git/base-branch.ts), else release.branch. */
+export const baseOf = (config: { merge?: { base?: string }; base?: string; release?: { branch?: string } }) => config.merge?.base ?? config.base ?? config.release?.branch ?? UNRESOLVED_BASE;
 
 /** The default branch's head in this checkout: the last fetched remote copy, else the local branch. */
 export function baseHead(root: string, config: Parameters<typeof baseOf>[0] & Parameters<typeof remoteOf>[0]): string | undefined {
