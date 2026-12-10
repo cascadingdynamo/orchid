@@ -10,6 +10,7 @@ import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStream
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
+import { checkConflicts } from "./conflicts.js";
 import { clearWait, recordWait } from "./pressure.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { cancelledByOrchid, clearStage, noRunnerWait, syncVerifyStages } from "./verify-stage.js";
@@ -316,6 +317,8 @@ export async function landReady(env) {
             ledger.logEvent("stream.land_waiting", { stream: s.id, pr: report.pr ?? null, why: report.lines }, "supervisor");
         out.push(report);
     }
+    // Which of Orchid's open PRs really conflict, once per pair of heads (conflicts.ts, #429).
+    checkConflicts(ledger, root);
     // Each of Orchid's PRs is marked ready to land or not, from the waits just recorded, and a head
     // sent back for fixes has its CI runs cancelled (verify-stage.ts, #339). Logged, not reported.
     await syncVerifyStages(env);
