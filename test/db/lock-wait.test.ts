@@ -68,6 +68,18 @@ describe("every write waits for another process's lock (#438)", () => {
     });
   }
 
+  it("counts SQLITE_BUSY_SNAPSHOT (517) as busy: it waits while the other writer keeps committing", () => {
+    const { file, db } = fresh();
+    try {
+      const other = contend(file, { match: /^BEGIN IMMEDIATE$/, times: 3, progress: true, errcode: 517 });
+      WRITES["transaction() (BEGIN IMMEDIATE)"]!.write(db);
+      expect(other.busy).toBe(3);
+      expect(mine(db)).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
   it("SQLite's own busy wait: a real holder that never commits gets 'database is locked', not an endless wait", async () => {
     const { file, db } = fresh();
     // Holds BEGIN IMMEDIATE until killed: the write returning at all shows it did not wait for it.
@@ -151,9 +163,12 @@ describe("a write's wait has limits (#438 review)", () => {
   it(`gives up after ${LOCK_WAIT_WINDOWS} busy timeouts in a row while another writer never lets the lock go`, () => {
     const { file, db } = fresh(50);
     try {
-      const other = contend(file, { match: /VALUES \('me'\)/, times: Number.POSITIVE_INFINITY, progress: true });
+      // One busy attempt more than the cap is staged, so the write would get the lock on the next
+      // try: it fails only because the wait stopped at the cap.
+      const other = contend(file, { match: /VALUES \('me'\)/, times: LOCK_WAIT_WINDOWS + 1, progress: true });
       expect(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run()).toThrow(new RegExp(`^database is locked: waited ${LOCK_WAIT_WINDOWS} busy timeouts \\(${LOCK_WAIT_WINDOWS * 50} ms\\)`));
       expect(other.busy).toBe(LOCK_WAIT_WINDOWS);
+      expect(mine(db)).toBe(0);
     } finally {
       db.close();
     }
@@ -162,16 +177,17 @@ describe("a write's wait has limits (#438 review)", () => {
   it("stops at a caller's deadline (waitingUntil), as withLease's wait needs", () => {
     const { file, db } = fresh();
     try {
-      // Each busy attempt takes 50 ms, so ten of them (the cap) take at least 500 ms: a 120 ms
-      // deadline ends the wait after at most four, however slow the machine.
-      const other = contend(file, { match: /^BEGIN IMMEDIATE$/, times: Number.POSITIVE_INFINITY, progress: true, delayMs: 50 });
+      // Each busy attempt takes 50 ms on the clock contend drives, so a 120 ms deadline has passed
+      // when the third one ends: the wait stops there, well short of the cap's ten.
+      const other = contend(file, { match: /^BEGIN IMMEDIATE$/, times: Number.POSITIVE_INFINITY, progress: true, advanceMs: 50 });
       const start = performance.now();
       expect(() => waitingUntil(start + 120, () => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())())).toThrow(/^database is locked$/);
-      expect(other.busy).toBeGreaterThanOrEqual(3);
-      expect(other.busy).toBeLessThan(LOCK_WAIT_WINDOWS);
+      expect(other.busy).toBe(3);
+      expect(performance.now() - start).toBeCloseTo(150, 6);
       expect(inWriteTransaction()).toBe(false);
       // The deadline ends with the call: the next wait has none.
       expect(() => db.transaction(() => db.prepare("INSERT INTO t (v) VALUES ('me')").run())()).toThrow(new RegExp(`waited ${LOCK_WAIT_WINDOWS} busy timeouts`));
+      expect(other.busy).toBe(3 + LOCK_WAIT_WINDOWS);
     } finally {
       db.close();
     }

@@ -47,6 +47,16 @@ describe("host-dependent patterns (#317 class 4)", () => {
     expect(raw.filter((h) => h.startsWith("test/"))).toEqual([]);
   });
 
+  it("undoes a test helper's work through onCleanup, never an afterEach of the helper's own", () => {
+    // Hooks run last registered first, so a helper module's own afterEach ran before or after
+    // test/helpers.ts's folder removal by which module the test file imported first: in
+    // lease.test.ts, test/db/contend.ts's other connection was still open when the folder went,
+    // and Windows would not delete the file (EBUSY, PR #443 run 48439734829). onCleanup runs it
+    // before the folders made before it are removed, whatever the import order.
+    const helpers = hits(/^\s*(afterEach|afterAll)\(/, ["test/helpers.ts", "test/setup-env.ts"]).filter((h) => h.startsWith("test/") && !/^test\/[^:]*\.test\.ts:/.test(h));
+    expect(helpers).toEqual([]);
+  });
+
   it("gives this worker a temp folder of its own, so another file's sweep of the temp folder never reaches this one's", () => {
     // A release test's stale tree was removed mid-creation by another worker's release sweep (PR #296 run 48206433743).
     const pool = process.env.VITEST_POOL_ID;

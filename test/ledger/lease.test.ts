@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { LOCK_WAIT_WINDOWS } from "../../src/db/sqlite.js";
 import { LEASE_WAIT, withLease } from "../../src/ledger/lease.js";
 import { contend as contendLock } from "../db/contend.js";
 import { NO_SUCH_PID, tempDir, testLedger } from "../helpers.js";
@@ -233,13 +232,14 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
     const file = path.join(tempDir(), "orchid.db");
     const ledger = testLedger(file);
     try {
-      // Another writer keeps committing and never lets the lock go; each busy attempt takes 100 ms.
-      // Without the lease's deadline, one try alone would wait LOCK_WAIT_WINDOWS of them.
+      // Another writer keeps committing and never lets the lock go; each busy attempt takes 100 ms
+      // on the clock contend drives. Without the lease's deadline, one try alone would wait
+      // LOCK_WAIT_WINDOWS of them; with it, the third ends at the 300 ms deadline and the wait stops.
       const other = contendLock(file, {
         match: /^BEGIN IMMEDIATE$/,
         times: Number.POSITIVE_INFINITY,
         progress: true,
-        delayMs: 100,
+        advanceMs: 100,
         commit: "INSERT INTO events (ts, actor, kind, payload) VALUES ('', 'test', 'test', '{}')",
       });
       let err: (Error & { code?: string }) | undefined;
@@ -249,8 +249,7 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
         err = e as Error & { code?: string };
       }
       expect(err?.code).toBe(LEASE_WAIT);
-      expect(other.busy).toBeGreaterThanOrEqual(3);
-      expect(other.busy).toBeLessThan(LOCK_WAIT_WINDOWS);
+      expect(other.busy).toBe(3);
     } finally {
       ledger.close();
     }

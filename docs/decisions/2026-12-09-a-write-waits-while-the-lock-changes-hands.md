@@ -72,12 +72,19 @@ code 5), and never after it.
   fail with SQLITE_BUSY, with or without another connection committing before each failure. Tests
   count attempts instead of trusting another process to commit within one busy timeout, which a
   loaded CI runner does not promise: the first version of the exec test failed on CI that way (its
-  helper process also crashed when it lost the lock between its own COMMIT and BEGIN).
+  helper process also crashed when it lost the lock between its own COMMIT and BEGIN). It drives
+  time the same way: a busy attempt that takes `advanceMs` moves `performance.now()` on by exactly
+  that much and sleeps not at all, so a deadline passes after a known number of attempts. With real
+  sleeps, a slow runner's commits ate into the deadline and fewer attempts fit (PR #443's CI). Its
+  connection is closed through `onCleanup`, before the test's folder is removed, whatever order the
+  test file imported its helpers in; `test/env/host-neutral.test.ts` refuses a helper module's own
+  `afterEach`.
 - `test/db/lock-wait.test.ts`: for each write path (transaction, `.exclusive`, `run`, `exec`,
   `pragma`), three busy attempts while another connection commits are waited through and the write
-  lands once; with no commit in between, the first busy attempt is reported. Endless busy attempts
-  with commits fail with the `LOCK_WAIT_WINDOWS` error after exactly that many; a `waitingUntil`
-  deadline ends the wait first and ends with its call. Two statements in one `exec`, with the lock
+  lands once; SQLITE_BUSY_SNAPSHOT (517) counts as busy too; with no commit in between, the first
+  busy attempt is reported. One busy attempt more than the cap, with commits, fails with the
+  `LOCK_WAIT_WINDOWS` error after exactly that many; a `waitingUntil` deadline ends the wait at the
+  first attempt that ends at or past it (the third of 50 ms for 120 ms) and ends with its call. Two statements in one `exec`, with the lock
   lost after the first commits, each run once. Every form of a write through `get`/`all` is refused
   (19 forms) and every form of a read passes (13 forms). A failing `query_only` switch leaks
   neither transaction nor count. One real second process that holds BEGIN IMMEDIATE until it is
