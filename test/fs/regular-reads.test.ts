@@ -8,7 +8,8 @@ import { openSections } from "../../src/direction/intent.js";
 import { SetupProblem } from "../../src/setup/setup-problem.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { readText, rewriteText } from "../../src/text/lines.js";
-import { tempRepo } from "../helpers.js";
+import { writeUpdateState } from "../../src/update/update.js";
+import { tempDir, tempRepo } from "../helpers.js";
 
 /**
  * #514 (#317): a file an agent or the owner can replace (the roadmap, orchid.config.json, plans,
@@ -162,6 +163,31 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       daemon.approvals();
       daemon.approvals();
       expect(lines.filter((l) => l.includes(`${CONFIG_FILE} loads again`))).toHaveLength(1);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("a requested update waits while a project's config can't be read, and says so once", async () => {
+    const root = tempRepo();
+    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const lines: string[] = [];
+    let restarted = 0;
+    const daemon = await startDaemon({ projects: [{ name: "app", root, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, env, onRestart: () => restarted++, log: (l) => lines.push(l) });
+    try {
+      writeUpdateState({ status: "requested", from: "a".repeat(40), to: "b".repeat(40), allowMigration: false, pluginOnly: false, requestedAt: "" }, env);
+      folder(path.join(root, CONFIG_FILE));
+      daemon.approvals();
+      await daemon.checkUpdate();
+      await daemon.checkUpdate();
+      daemon.approvals();
+      expect(restarted).toBe(0);
+      expect(lines.filter((l) => l.includes(`The Orchid update waits until ${CONFIG_FILE} loads again.`))).toHaveLength(1);
+      expect(lines.filter((l) => l.includes(`${CONFIG_FILE} is a folder`))).toHaveLength(1);
+      rmSync(path.join(root, CONFIG_FILE), { recursive: true });
+      writeFileSync(path.join(root, CONFIG_FILE), "{}\n");
+      await daemon.checkUpdate();
+      expect(restarted).toBe(1);
     } finally {
       await daemon.stop();
     }
