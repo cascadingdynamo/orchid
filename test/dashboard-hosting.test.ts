@@ -12,7 +12,7 @@ import { DEFAULT_SETTINGS, HOSTS_NEED_KEY, listenAddress, NO_KEY_REFUSAL, readDa
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { dashboardCheck } from "../src/setup/doctor.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { expectMode, tempDir, tempRepo } from "./helpers.js";
+import { expectMode, tempDir, tempRepo, testEnv } from "./helpers.js";
 
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -533,7 +533,7 @@ describe("orchid dashboard on, off, key", () => {
   async function cli(args: string[], env: NodeJS.ProcessEnv) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(["dashboard", ...args], { cwd: tempDir(), env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+    const code = await runCli(["dashboard", ...args], { cwd: tempDir(), env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
 

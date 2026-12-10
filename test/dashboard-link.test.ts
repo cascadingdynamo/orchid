@@ -7,7 +7,7 @@ import { startDashboard } from "../src/dashboard.js";
 import { runAsOwner, startDaemon, type Daemon } from "../src/daemon.js";
 import type { Supervision } from "../src/authority/index.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { expectMode, tempDir, tempRepo } from "./helpers.js";
+import { expectMode, tempDir, tempRepo, testEnv } from "./helpers.js";
 import { browserCommand, installLauncher, launcherEntry, openInBrowser } from "../src/dashboard-link.js";
 import { readdirSync, statSync } from "node:fs";
 import { OWNER_TERMINAL_COMMANDS } from "../src/daemon/agent-call.js";
@@ -24,7 +24,7 @@ afterEach(async () => {
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, sup?: Supervision) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), supervision: sup ? () => sup : () => ({ running: false }) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), supervision: sup ? () => sup : () => ({ running: false }) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -81,7 +81,7 @@ describe("orchid dashboard --open", () => {
   async function open(env: NodeJS.ProcessEnv, opened: string[], extra: { dashboardWaitMs?: number; home?: string } = {}, cwd = tempDir()) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(["dashboard", "--open"], { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), openUrl: (u) => opened.push(u), ...extra });
+    const code = await runCli(["dashboard", "--open"], { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), openUrl: (u) => opened.push(u), ...extra });
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
 

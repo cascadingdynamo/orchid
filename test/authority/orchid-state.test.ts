@@ -12,7 +12,7 @@ import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo, testLedger } from "../helpers.js";
+import { addWorktree, bashPath, FakeSessionProbe, git, tempDir, tempRepo, testLedger, testEnv } from "../helpers.js";
 
 // #117: the daemon's own state under .orchid/ (backup.git, run/, staging/, mirrors, the ledger,
 // the lock) is written by no agent through the Edit tools, not only through the shell.
@@ -208,7 +208,7 @@ describe("a path an agent names is stored as it was checked (#117 re-review)", (
   async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
   const AGENT = { ORCHID_ROLE: "orchestrator" };

@@ -6,7 +6,7 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { checkImage, IMAGE_MAX_BYTES } from "../../src/ledger/images.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, tempDir, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
 const OWNER = "owner-1";
@@ -15,7 +15,7 @@ const CHANNELS = { inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts",
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 

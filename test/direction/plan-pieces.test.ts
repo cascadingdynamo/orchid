@@ -9,7 +9,7 @@ import { servesOf } from "../../src/direction/record.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { writeFileSync } from "node:fs";
-import { git } from "../helpers.js";
+import { git, testEnv } from "../helpers.js";
 import { tempDir, tempRepo, testLedger, testProject } from "../helpers.js";
 
 const AGENT = { ORCHID_ROLE: "orchestrator" };
@@ -17,7 +17,7 @@ const AGENT = { ORCHID_ROLE: "orchestrator" };
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 

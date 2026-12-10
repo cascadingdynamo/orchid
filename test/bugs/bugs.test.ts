@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { healAfterFailure } from "../../src/streams/heal.js";
-import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo, testEnv, runPassed, runFailed } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: string) {
   const out: string[] = [];
@@ -15,7 +15,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH, ...env },
+    env: testEnv(env),
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,
@@ -87,8 +87,8 @@ describe("bugs by class", () => {
     await orchid(repo, ["stream", "open", "cli"]);
     await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
     await orchid(repo, ["task", "add", "T2", "CLI", "--stream", "cli", "--status", "running"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]));
+    await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]));
     let l = ledgerOf(repo);
     expect(listBugs(l)).toHaveLength(1);
     expect(l.getTask("BUG-1")).toBeUndefined();
@@ -97,7 +97,7 @@ describe("bugs by class", () => {
     const second = await orchid(repo, ["run", "test", "--task", "T2", "--", "sh fail.sh empty"]);
     expect(second.err).toContain("this failure (bug #1) has now shown up in T1, T2. BUG-1 in the inbox is for finding its root cause once.");
     // A different failure is a different bug.
-    await orchid(repo, ["run", "test", "--task", "T2", "--", "sh fail.sh other"]);
+    await runFailed(orchid(repo, ["run", "test", "--task", "T2", "--", "sh fail.sh other"]));
     l = ledgerOf(repo);
     expect(l.getTask("BUG-1")).toMatchObject({ status: "inbox", lane: "fix", title: expect.stringContaining("seen in T1, T2") });
     expect(bugHits(l, 1)).toHaveLength(3);
@@ -109,13 +109,13 @@ describe("bugs by class", () => {
     const repo = repoWithFailure({ enforcement: "block", gates: { selfcheck: "off" }, bugs: { rootCauseAt: 1 } });
     await orchid(repo, ["stream", "open", "parser"]);
     await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]));
     git(repo, "checkout", "-q", "-b", "fix/bug-1");
     writeFileSync(path.join(repo, "parser.test.js"), "require('node:assert').ok(true);\n");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "fix with a test");
     await orchid(repo, ["task", "update", "BUG-1", "--status", "verifying", "--force"]);
-    await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]));
     // main's tree is gone: the branch point is found, but the list of changed files is not.
     dropObject(repo, "main^{tree}");
     const refused = await orchid(repo, ["task", "done", "BUG-1"]);
@@ -127,21 +127,21 @@ describe("bugs by class", () => {
     const repo = repoWithFailure({ enforcement: "block", gates: { selfcheck: "off" }, bugs: { rootCauseAt: 1 } });
     await orchid(repo, ["stream", "open", "parser"]);
     await orchid(repo, ["task", "add", "T1", "Parser", "--stream", "parser", "--status", "running"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]);
+    await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh empty"]));
     // The fix lands on its own branch, with no test.
     git(repo, "checkout", "-q", "-b", "fix/bug-1");
     writeFileSync(path.join(repo, "parser.js"), "module.exports = () => 3;\n");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "fix");
     await orchid(repo, ["task", "update", "BUG-1", "--status", "verifying", "--force"]);
-    await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]));
     const refused = await orchid(repo, ["task", "done", "BUG-1"]);
     expect(refused.err).toMatch(/BUG-1 fixes bug #1 .* needs a regression test that reproduces it: no test file changed on this branch/);
 
     writeFileSync(path.join(repo, "parser.test.js"), "require('node:assert').equal(require('./parser')(), 3);\n");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "regression test");
-    await orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "BUG-1", "--", "true"]));
     const done = await orchid(repo, ["task", "done", "BUG-1"]);
     expect(done.out).toBe("BUG-1: built");
     expect(done.err).toContain('Bug #1 is marked fixed. Record what to remember so it does not come back: orchid bug lesson 1 "<one line>"');
@@ -201,11 +201,11 @@ describe("flaky tests", () => {
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "flaky");
     await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
+    await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]));
     const pass = await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
     expect(pass.err).toContain("both passed and failed on this commit: it is flaky");
     const third = await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]));
     expect(third.err).not.toMatch(/failed the same way/);
     const l = ledgerOf(repo);
     expect(l.getTask("T1")!.status).toBe("running");

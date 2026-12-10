@@ -11,7 +11,7 @@ import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, orchidSourceArgs, tempDir, tempRepo } from "../helpers.js";
+import { git, orchidSourceArgs, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 const SUP: Supervision = { running: true, pid: 100, token: null, discord: true, at: "", cgroup: "/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service" };
 
@@ -49,7 +49,7 @@ function rawWrite(repo: string, sql: string, ...args: (string | number | null)[]
 async function orchid(cwd: string, argv: string[], deps: Partial<Parameters<typeof runCli>[1]> = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH }, out: (t) => out.push(t), err: (t) => err.push(t), ...deps });
+  const code = await runCli(argv, { cwd, env: testEnv(), out: (t) => out.push(t), err: (t) => err.push(t), ...deps });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -123,7 +123,7 @@ describe("1: the review's repros", () => {
     writeFileSync(path.join(repo, "old.txt"), "x");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "old");
-    const worker = { PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" };
+    const worker = testEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "s1", ORCHID_SUPERVISED: "1" });
     const asked = await orchid(repo, ["archive", "request", "old.txt", "--reason", "Nothing imports this file any more"], { env: worker });
     expect(asked.err + asked.code).toBe("0");
     const { client, daemon, r, settle } = await daemonOn(repo);

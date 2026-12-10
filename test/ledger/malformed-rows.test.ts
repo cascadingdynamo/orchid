@@ -4,7 +4,7 @@ import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { contextTasks } from "../../src/ledger/context.js";
 import { Ledger, UNREADABLE_DEPENDENCY } from "../../src/ledger/ledger.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testEnv } from "../helpers.js";
 
 /** A hand-written bad row must not take down every view that lists tasks (#299). */
 describe("malformed JSON lists in a row (#299)", () => {
@@ -103,7 +103,7 @@ describe("malformed JSON lists in a row (#299)", () => {
     l.close();
     const err: string[] = [];
     const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-    await runCli(["task", "update", "T2", "--status", "running"], { cwd: repo, env: { PATH: process.env.PATH }, out: () => {}, err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
+    await runCli(["task", "update", "T2", "--status", "running"], { cwd: repo, env: testEnv(), out: () => {}, err: (t) => err.push(t), jobs, jobPollMs: 10, echoRuns: false });
     jobs.close();
     // The deps gate fires as for any unfinished dependency (its mode decides warn or refuse), naming the row.
     expect(err.join("\n")).toMatch(/\[deps\] T2's depends_on in the ledger can't be read/);
@@ -123,7 +123,7 @@ describe("malformed JSON lists in a row (#299)", () => {
     const status = async (env: NodeJS.ProcessEnv = {}) => {
       const out: string[] = [];
       const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-      await runCli(["status"], { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => out.push(t), jobs, jobPollMs: 10, echoRuns: false });
+      await runCli(["status"], { cwd: repo, env: testEnv(env), out: (t) => out.push(t), err: (t) => out.push(t), jobs, jobPollMs: 10, echoRuns: false });
       jobs.close();
       return out.join("\n");
     };

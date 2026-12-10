@@ -179,6 +179,11 @@ export function isolateEnv(env: NodeJS.ProcessEnv, sandbox: string): NodeJS.Proc
   env.APPDATA = path.join(state, "appdata");
   env.HOME = path.join(state, "home");
   env.USERPROFILE = env.HOME;
+  // npm and npx stay offline, with a cache of the suite's own, so a command a test spawns that would
+  // fetch a package fails at once, the same way on every host, rather than downloading it: on
+  // Windows `npx node -e 0` fetched the registry's `node` (103 MB) and failed when that did (#454).
+  env.npm_config_offline = "true";
+  env.npm_config_cache = path.join(state, "npm-cache");
   // A GIT_CONFIG_GLOBAL from the parent would hide the sandbox home's .gitconfig from git.
   delete env.GIT_CONFIG_GLOBAL;
   mkdirSync(env.HOME, { recursive: true });

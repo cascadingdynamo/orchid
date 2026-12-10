@@ -20,7 +20,7 @@ import {
   uncheckedPoints,
 } from "../../src/streams/verify.js";
 import type { CiSource } from "../../src/github/ci.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testEnv } from "../helpers.js";
 import { runCli } from "../../src/cli/app.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -136,7 +136,7 @@ describe("the verifier's commands", () => {
   async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false });
+    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false });
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
 

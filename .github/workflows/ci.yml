@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # unlabeled: Orchid takes its "not ready to land" label off when a PR's head becomes a landing
+    # candidate, and that head then gets every job. ready_for_review does the same for a draft.
+    types: [opened, synchronize, reopened, ready_for_review, unlabeled]
   workflow_dispatch:
 
 concurrency:
@@ -14,43 +17,75 @@ permissions:
   contents: read
 
 jobs:
+  # Which jobs run on this head (#339 P4, #260): scripts/ci-plan.ts reads .github/ci-plan.json, the
+  # project's say on what is costly and what makes it relevant. Cheap jobs run on every push; costly
+  # ones wait until the head is a landing candidate (not a draft, no "orchid: not ready to land"
+  # label), unless the change concerns their platform or CI has nothing else to do. A job that
+  # waits is left out of its matrix, so its check never reports on that head and the merge waits
+  # for it: no required check is ever passed by skipping. The final head of every PR, a push to
+  # main and a manual run get every job.
+  plan:
+    name: Which checks run on this head
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ steps.plan.outputs.test }}
+      parts: ${{ steps.plan.outputs.parts }}
+      probes: ${{ steps.plan.outputs.probes }}
+      readme: ${{ steps.plan.outputs.readme }}
+    steps:
+      # A pull request's merge commit: its first parent is the base, so the diff is the PR's change.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - name: The change's files and lines, and whether CI is otherwise idle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A diff git can't make leaves both files out, and the planner then treats every platform as relevant.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if git diff --name-status -z -M HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt" && git diff -U0 HEAD^1 HEAD > "$RUNNER_TEMP/diff.txt"; then
+              grep -E '^[+-]' "$RUNNER_TEMP/diff.txt" | grep -vE '^(\+\+\+|---) ' > "$RUNNER_TEMP/lines.txt" || true
+            else
+              rm -f "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/lines.txt"
+            fi
+          fi
+          # Idle: no other run of this repository queued or running (this one is running). Unknown is busy.
+          q=$(gh api "repos/${{ github.repository }}/actions/runs?status=queued&per_page=1" --jq .total_count 2>/dev/null || echo x)
+          r=$(gh api "repos/${{ github.repository }}/actions/runs?status=in_progress&per_page=1" --jq .total_count 2>/dev/null || echo x)
+          if [ "$q" = "0" ] && [ "$r" = "1" ]; then echo "CI_IDLE=true" >> "$GITHUB_ENV"; fi
+      - id: plan
+        name: Plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          CHANGED_FILES: ${{ runner.temp }}/changed.txt
+          CHANGED_LINES: ${{ runner.temp }}/lines.txt
+        run: node scripts/ci-plan.ts
+
   test:
     name: ${{ matrix.os }} · Node ${{ matrix.node }}${{ matrix.shards > 1 && format(' · part {0} of {1}', matrix.shard, matrix.shards) || '' }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     # Each job's budget. The last step fails a job that used more than 75% of it (#336), so drift is
     # caught on a green run instead of when a job is cancelled at the limit.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
+      # From .github/ci-plan.json, less the platforms that wait for a landing candidate. Windows runs
+      # the suite in two parts on two runners (#336): its test files add up to about 3,600 s, split
+      # by vitest --shard into about 1,600 s and 2,000 s. Linux takes 140-210 s, macOS 360-600 s;
+      # macOS runs only the oldest and newest supported Node.
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        node: ["22", "24", "26"]
-        # Windows runs the suite in two parts on two runners (#336). Measured on main (2026-12-09,
-        # five runs): one Windows job took 1053-1466 s of its 35 minutes; its test files add up to
-        # about 3,600 s, and merge.test.ts alone took 400-580 s (split by area since #362). Split by vitest --shard, the
-        # parts hold about 1,600 s and 2,000 s of files. Linux takes 140-210 s, macOS 360-600 s.
-        shard: [1, 2]
-        exclude:
-          - os: ubuntu-latest
-            shard: 2
-        include:
-          - os: ubuntu-latest
-            shards: 1
-            timeout: 20
-          - os: windows-latest
-            shards: 2
-            timeout: 30
-          # macOS runners are slower: the oldest and newest supported Node are enough.
-          - os: macos-latest
-            node: "22"
-            shard: 1
-            shards: 1
-            timeout: 20
-          - os: macos-latest
-            node: "26"
-            shard: 1
-            shards: 1
-            timeout: 20
+        include: ${{ fromJSON(needs.plan.outputs.test) }}
     steps:
       - name: Note when the job started
         shell: bash
@@ -130,12 +165,14 @@ jobs:
             exit 1
           fi
 
-  # The required checks name one job per Windows Node version; the suite runs there in parts
-  # (above). This is that one check: it passes only when every part of that version passed.
+  # The required checks name one job per split test run (Windows); the suite runs there in parts
+  # (above). This is that one check: it passes only when every part passed. When the platform waits
+  # for a landing candidate there are no parts, and this job is not started at all: its matrix
+  # has no entry, so no check of a required name reports on that head (#339).
   windows:
-    name: windows-latest · Node ${{ matrix.node }}
-    needs: test
-    if: always()
+    name: ${{ matrix.os }} · Node ${{ matrix.node }}
+    needs: [plan, test]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.parts != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -143,18 +180,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ["22", "24", "26"]
+        include: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
-      - name: Every part of the Windows Node ${{ matrix.node }} run passed
+      - name: Every part of the ${{ matrix.os }} Node ${{ matrix.node }} run passed
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIX: "windows-latest · Node ${{ matrix.node }} · part "
+          PREFIX: "${{ matrix.os }} · Node ${{ matrix.node }} · part "
         run: |
           gh api --paginate "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
             --jq '.jobs[] | select(.name | startswith(env.PREFIX)) | "\(.conclusion)\t\(.name)"' > parts.txt
           cat parts.txt
-          if [ "$(wc -l < parts.txt)" -lt 2 ]; then echo "::error::Expected 2 parts for Windows Node ${{ matrix.node }}, found $(wc -l < parts.txt)."; exit 1; fi
-          if grep -qv '^success' parts.txt; then echo "::error::A part of the Windows Node ${{ matrix.node }} run did not pass."; exit 1; fi
+          if [ "$(wc -l < parts.txt)" -lt ${{ matrix.shards }} ]; then echo "::error::Expected ${{ matrix.shards }} parts for ${{ matrix.os }} Node ${{ matrix.node }}, found $(wc -l < parts.txt)."; exit 1; fi
+          if grep -qv '^success' parts.txt; then echo "::error::A part of the ${{ matrix.os }} Node ${{ matrix.node }} run did not pass."; exit 1; fi
 
   # The guarantees of docs/guide/guarantees.md, probed under the real sandbox, row by row (#394):
   # bubblewrap on Linux, Seatbelt on macOS. Only the probe file runs here (the full suite runs in
@@ -162,12 +199,14 @@ jobs:
   # skips, where the sandbox can't start.
   probes:
     name: Guarantee probes · ${{ matrix.os }}
+    needs: plan
+    if: needs.plan.outputs.probes != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include: ${{ fromJSON(needs.plan.outputs.probes) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -198,13 +237,14 @@ jobs:
   # no npm ci, just `npm install -g github:<repo>#<sha>`, then `orchid --version` on PATH.
   readme-install:
     name: README install · ${{ matrix.os }} · Node ${{ matrix.node }}
+    needs: plan
+    if: needs.plan.outputs.readme != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        node: ["22", "26"]
+        include: ${{ fromJSON(needs.plan.outputs.readme) }}
     steps:
       - uses: actions/setup-node@v4
         with:

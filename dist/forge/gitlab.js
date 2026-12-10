@@ -1,6 +1,6 @@
 import { getIssue, isNotFound } from "../github/issues.js";
 import { execRunner, firstLine } from "./cli.js";
-import { OPEN_THREADS } from "./pulls.js";
+import { NOT_READY_LABEL, OPEN_THREADS } from "./pulls.js";
 /**
  * GitLab through `glab api` (REST v4). Issue numbers are a project's iids, milestone numbers
  * are GitLab's milestone ids, and merge requests stand in for pull requests. Sub-issues become
@@ -165,7 +165,38 @@ export class GlabCiSource {
             return { name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined };
         });
     }
+    /** The pipelines of exactly `sha`, on the branch or the merge request's own refs, that have not finished. */
+    async cancelRuns(o) {
+        const rows = ((await this.gl.api("GET", `${this.gl.project}/pipelines`, { sha: o.sha, per_page: "100" })) ?? []);
+        const refs = new Set([o.branch, ...["head", "merge", "train"].map((k) => `refs/merge-requests/${o.pr}/${k}`)]);
+        const done = [];
+        for (const r of rows.filter((x) => x.sha === o.sha && refs.has(x.ref) && GL_UNFINISHED.has(x.status))) {
+            try {
+                await this.gl.api("POST", `${this.gl.project}/pipelines/${r.id}/cancel`);
+                done.push({ id: r.id, name: r.name || `pipeline ${r.id}` });
+            }
+            catch {
+                // It finished meanwhile, or this login may not cancel: it runs on, which costs only time.
+            }
+        }
+        return done;
+    }
+    async rerunRuns(ids) {
+        const started = [];
+        for (const id of ids) {
+            try {
+                await this.gl.api("POST", `${this.gl.project}/pipelines/${id}/retry`);
+                started.push(id);
+            }
+            catch {
+                // Not retryable or not allowed: the caller logs which did not start, and never asks again.
+            }
+        }
+        return started;
+    }
 }
+/** GitLab pipeline statuses that have not finished. */
+const GL_UNFINISHED = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"]);
 const glMr = (r) => ({
     number: r.iid,
     url: r.web_url,
@@ -227,6 +258,18 @@ export class GlabPullRequests {
     }
     comments(number, limit) {
         return glNotes(this.gl, "merge_requests", number, limit);
+    }
+    /** A label change starts no pipeline on GitLab, so a PR that becomes ready gets a merge request pipeline. */
+    async setReadyToLand(number, ready) {
+        await this.gl.api("PUT", `${this.gl.project}/merge_requests/${number}`, ready ? { remove_labels: NOT_READY_LABEL } : { add_labels: NOT_READY_LABEL });
+        if (!ready)
+            return;
+        try {
+            await this.gl.api("POST", `${this.gl.project}/merge_requests/${number}/pipelines`);
+        }
+        catch {
+            // The project runs no merge request pipelines: its branch pipeline on the next push decides.
+        }
     }
     async branchHead(branch) {
         let r;

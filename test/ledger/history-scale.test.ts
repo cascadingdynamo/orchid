@@ -7,7 +7,7 @@ import { projectView } from "../../src/dashboard-view.js";
 import Database, { type Statement } from "../../src/db/sqlite.js";
 import { SELECTION_SQL } from "../../src/ledger/context.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { FakeSessionProbe, tempRepo, testProject } from "../helpers.js";
+import { FakeSessionProbe, tempRepo, testProject, testEnv } from "../helpers.js";
 import { buildHistory } from "../orchestrator/history-ledger.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 
@@ -85,7 +85,7 @@ async function rowsPerCommand(history: number): Promise<Record<string, number>> 
   const runs: [string, () => Promise<number> | number][] = [
     ...COMMANDS.map((argv): [string, () => Promise<number>] => {
       const err: string[] = [];
-      return [argv.join(" "), () => runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ORCHID_JOBS_DB: jobs }, out: () => {}, err: (t) => err.push(t) })];
+      return [argv.join(" "), () => runCli(argv, { cwd: repo, env: testEnv({ ORCHID_JOBS_DB: jobs }), out: () => {}, err: (t) => err.push(t) })];
     }),
     ["dashboard", () => dashboard(repo)],
   ];

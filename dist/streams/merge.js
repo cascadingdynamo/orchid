@@ -303,7 +303,8 @@ export async function ciWait(o, base, sha) {
     const state = checksState(await o.ci.checkRuns(sha), required);
     if (state.green)
         return undefined;
-    return { kind: state.failed.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
+    // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.
+    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
 }
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
