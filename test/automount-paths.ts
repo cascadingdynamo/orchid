@@ -17,6 +17,9 @@ import os from "node:os";
  * or two); past that, each lookup fails at once as missing, never reaching the automounter, and the
  * test fails afterwards naming the first path (test/setup-env.ts). Plan against a made-up root
  * outside them instead, such as FICTIONAL_HOME, or a real temp folder.
+ *
+ * Async fs (promises and callbacks) and child processes are not watched: async code yields, so the
+ * test's own timeout still fires.
  */
 
 /** A made-up home folder for tests that plan against paths nobody has: not automounted anywhere. */
@@ -61,6 +64,9 @@ export function guardLookup(name: string, original: Lookup, madeUp: (p: string) 
     seen.first ??= `${label}(${p})`;
     if (seen.count <= limit) return fn(...args);
     if (label === "existsSync") return false;
+    // A caller that asked for undefined on a missing path gets it; the counter fails the test.
+    const options = args[1];
+    if ((label === "statSync" || label === "lstatSync") && typeof options === "object" && options !== null && (options as { throwIfNoEntry?: boolean }).throwIfNoEntry === false) return undefined;
     throw Object.assign(new Error(`ENOENT: a test looked up more than ${limit} made-up paths under an automounted folder, ${p} the latest (test/automount-paths.ts)`), { code: "ENOENT", errno: -2, syscall: label, path: p });
   };
   const wrapped: Lookup = Object.assign(wrap(name, original), original);
@@ -71,7 +77,15 @@ export function guardLookup(name: string, original: Lookup, madeUp: (p: string) 
 /** The synchronous lookups the tripwire watches: everything src and the tests use to look at a path. */
 const LOOKUPS = ["statSync", "lstatSync", "existsSync", "accessSync", "realpathSync", "readlinkSync", "readdirSync", "opendirSync", "openSync", "readFileSync"] as const;
 
-const current: Lookups = { count: 0 };
+/**
+ * One counter and one set of wrappers per worker process, kept on globalThis: with `--no-isolate` this
+ * module loads again for each test file, and a second install would stack wrappers whose old counters
+ * never reset and would fake ENOENT in later files.
+ */
+const INSTALLED = Symbol.for("orchid.test.automountTripwire");
+const shared = globalThis as { [INSTALLED]?: Lookups };
+const current: Lookups = (shared[INSTALLED] ??= { count: 0 });
+const marked = fs as unknown as { [INSTALLED]?: true };
 
 /** The current test's made-up automounted lookups, and starts counting afresh. */
 export function takeAutomountLookups(): Lookups {
@@ -87,6 +101,7 @@ export function takeAutomountLookups(): Lookups {
  * /home/<name> is looked up once per worker: one automounter call, not one per lookup below it.
  */
 export function installAutomountTripwire(real: string[]): void {
+  if (marked[INSTALLED]) return;
   const lstat = fs.lstatSync;
   const known = new Map<string, boolean>();
   for (const r of real) {
@@ -103,6 +118,7 @@ export function installAutomountTripwire(real: string[]): void {
   };
   const table = fs as unknown as Record<string, Lookup>;
   for (const name of LOOKUPS) table[name] = guardLookup(name, table[name]!, (p) => automounted(p, there), current);
+  marked[INSTALLED] = true;
   // `import { lstatSync } from "node:fs"` sees the wrapped functions too.
   syncBuiltinESMExports();
 }

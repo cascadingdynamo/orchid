@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { automounted, FICTIONAL_HOME, guardLookup, LOOKUP_LIMIT, realFolders, takeAutomountLookups, type Lookups } from "../automount-paths.js";
 
 /**
@@ -42,7 +42,10 @@ describe("made-up paths under automounted folders (#482)", () => {
     expect(exists("/home/u/y")).toBe(false);
     expect(() => lstat.native!("/home/u/z")).toThrow(expect.objectContaining({ code: "ENOENT" }));
     expect(reached).toBe(4);
-    expect(seen).toEqual({ count: 6, first: "lstatSync(/home/u/0)" });
+    // Asked for undefined on a missing path, it gets undefined; the count still fails the test.
+    expect(lstat("/home/u/w", { throwIfNoEntry: false })).toBeUndefined();
+    expect(reached).toBe(4);
+    expect(seen).toEqual({ count: 7, first: "lstatSync(/home/u/0)" });
   });
 
   it("watches the real fs functions, named imports included", () => {
@@ -51,5 +54,19 @@ describe("made-up paths under automounted folders (#482)", () => {
     expect(lstatSync(`${FICTIONAL_HOME}/p`, { throwIfNoEntry: false })).toBeUndefined();
     // Only the /home/u lookup counts; taken here, so this test itself does not fail in setup-env.ts.
     expect(takeAutomountLookups()).toEqual({ count: 1, first: "lstatSync(/home/u/p/proj)" });
+  });
+
+  it("installs once per process, so a module loaded again (--no-isolate) stacks no wrappers", async () => {
+    const before = lstatSync;
+    vi.resetModules();
+    const again = await import("../automount-paths.js");
+    expect(again.takeAutomountLookups).not.toBe(takeAutomountLookups);
+    again.installAutomountTripwire([]);
+    const fs = await import("node:fs");
+    expect(fs.lstatSync).toBe(before);
+    // The reloaded module counts in the same counter the wrappers write.
+    fs.lstatSync("/home/u/q", { throwIfNoEntry: false });
+    expect(again.takeAutomountLookups()).toEqual({ count: 1, first: "lstatSync(/home/u/q)" });
+    expect(takeAutomountLookups()).toEqual({ count: 0 });
   });
 });
