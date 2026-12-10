@@ -156,6 +156,17 @@ When a PR waits on its checks, the reason names each one by state: `failed: …`
 that commit). Waiting for a runner or a report is a wait on CI capacity: it is shown, apart from
 review, and does not slow new streams by itself ([Finish before starting](operations.md#finish-before-starting)).
 
+A required job cancelled before any of its steps started (`no runner took: …`) is runner capacity,
+not a result; Orchid decides it from the job's own data on GitHub (no step ran and no runner was
+assigned), and a job that started and was then cancelled or timed out stays a failure. On a
+landing candidate, once no other required check has failed or is still running or queued, Orchid
+reruns exactly that job, once per commit and check, with no step from you; no other job runs
+again. If no runner takes it after
+that, the PR shows an infrastructure blocker: "no runner was available for <check> on <commit>",
+in `orchid status`, `orchid next`, the Discord board (`blocked: no CI runner`) and the PR's wait
+reasons, never as failed CI. Rerun it on the forge when runners are free, or push a new commit,
+which gets its own rerun.
+
 ```json
 "merge": { "requiredChecks": ["ubuntu-latest · Node 22", "ubuntu-latest · Node 24", "ubuntu-latest · Node 26"] }
 ```

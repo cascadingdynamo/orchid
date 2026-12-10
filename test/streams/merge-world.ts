@@ -34,26 +34,40 @@ export class FakeCi implements CiSource {
   /** What Orchid cancelled (#339 P5), and started again: run ids are 1000 + the order cancelled. */
   readonly cancelled: { sha: string; branch: string; pr: number }[] = [];
   readonly rerun: number[] = [];
-  /** The commit and check of each run id it cancelled, so a rerun queues that check again. */
-  private readonly ran = new Map<number, { sha: string; name: string }>();
   async cancelRuns(o: { sha: string; branch: string; pr: number }) {
     this.cancelled.push(o);
     const live = (this.runs.get(o.sha) ?? []).filter((r) => r.status !== "completed");
     const out = live.map((r, i) => ({ id: 1000 + this.cancelled.length * 10 + i, name: r.name }));
-    // As a forge does: the cancelled checks report "cancelled".
-    for (const r of live) Object.assign(r, { status: "completed", conclusion: "cancelled" });
-    for (const r of out) this.ran.set(r.id, { sha: o.sha, name: r.name });
+    // As GitHub does: the cancelled checks report "cancelled", each its own job in its run, and a queued one never started a step.
+    live.forEach((r, i) => {
+      Object.assign(r, { status: "completed", conclusion: "cancelled", id: out[i]!.id, ...(r.status === "in_progress" ? {} : { started: false }) });
+      this.runOfJob.set(out[i]!.id, out[i]!.id);
+    });
     return out;
   }
-  /** Run ids whose rerun the forge refuses. */
+  /** Run or job ids whose rerun the forge refuses. */
   readonly refuseRerun = new Set<number>();
+  /** The run each job (CheckRun.id) belongs to: a run-level rerun restarts every job of the run, as GitHub's does. */
+  readonly runOfJob = new Map<number, number>();
+  /** Jobs started again one by one (#260). */
+  readonly rerunJobIds: number[] = [];
+  /** Queue a new attempt of the check with job id `job`, where it is. */
+  private restartJob(job: number) {
+    for (const [sha, list] of this.runs) {
+      const r = list.find((x) => x.id === job);
+      if (r) this.runs.set(sha, [...list, { name: r.name, status: "queued", conclusion: null }]);
+    }
+  }
   async rerunRuns(ids: number[]) {
     this.rerun.push(...ids);
     const started = ids.filter((id) => !this.refuseRerun.has(id));
-    for (const id of started) {
-      const r = this.ran.get(id);
-      if (r) this.runs.set(r.sha, [...(this.runs.get(r.sha) ?? []), { name: r.name, status: "queued", conclusion: null }]);
-    }
+    for (const id of started) for (const [job, run] of this.runOfJob) if (run === id) this.restartJob(job);
+    return started;
+  }
+  async rerunJobs(ids: number[]) {
+    this.rerunJobIds.push(...ids);
+    const started = ids.filter((id) => !this.refuseRerun.has(id));
+    for (const id of started) this.restartJob(id);
     return started;
   }
 }
