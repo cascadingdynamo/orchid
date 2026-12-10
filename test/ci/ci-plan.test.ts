@@ -251,7 +251,7 @@ describe("the policy and the workflow agree", () => {
     // The test job has no condition: when planned, it runs.
     expect(job("test")).not.toMatch(/^ {4}if:/m);
     // The parts check is not started at all when it has no parts (no matrix entry, so no required name).
-    expect(job("windows")).toMatch(/^ {4}if: always\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.parts != '\[\]'$/m);
+    expect(job("parts")).toMatch(/^ {4}if: always\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.parts != '\[\]'$/m);
     // No step of either one is skipped by platform or event, beyond what the old workflow did on Linux.
     expect(workflow).toMatch(/types: \[opened, synchronize, reopened, ready_for_review, unlabeled\]/);
     expect(workflow).toContain("git diff --name-status -z -M HEAD^1 HEAD");

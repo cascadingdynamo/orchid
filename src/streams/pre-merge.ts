@@ -4,7 +4,8 @@ import type { DocArea } from "../docs/docs-config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
-import { findingEvidence, preMergeReview, requestPreMergeReview } from "./blind-review.js";
+import { findingEvidence, preMergeReview, requestPreMergeReview, reusePreMergeReview, type BlindReview } from "./blind-review.js";
+import { reviewReuse } from "./rereview.js";
 import { CLASS_SECTION, planClass } from "../ledger/spec.js";
 import { readText } from "../text/lines.js";
 import { codeSpan } from "../cli/hint.js";
@@ -155,8 +156,20 @@ function streamClass(ledger: Ledger, root: string, stream: string): string | und
 }
 
 /**
+ * The review of a head with none yet: the passed review of the head before it, when it still
+ * certainly covers this one (rereview.ts, #339 P6), else a fresh full review, logged with why the
+ * earlier one could not be reused.
+ */
+function reviewOfNewHead(ledger: Ledger, root: string, config: OrchidConfig, stream: string, known: BlindReview | undefined, pr: { headSha: string; baseSha: string; start?: string; areas: string[] }): BlindReview {
+  const d = reviewReuse(ledger, root, config, stream, known, pr, mapAt(root, pr.baseSha));
+  if (d?.reuse && known) return reusePreMergeReview(ledger, stream, known, { start: pr.start, head: pr.headSha, merge: d.merge, files: d.files, why: d.why });
+  return requestPreMergeReview(ledger, stream, { start: pr.start, head: pr.headSha, areas: pr.areas, fullBecause: d && !d.reuse ? d.why : undefined });
+}
+
+/**
  * Why the PR waits for its pre-merge review, or undefined when it touches no before-merge area or
- * a review of its head passed. A head with no review gets one asked for.
+ * a review of its head passed. A head with no review gets one asked for, unless the passed
+ * review of the head before still certainly covers it (rereview.ts, #339 P6).
  */
 export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig, stream: string, pr: { number: number; headSha: string; baseSha: string }): Wait | undefined {
   const touched = criticalAreasTouched(root, config, pr.headSha, pr.baseSha);
@@ -169,7 +182,7 @@ export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig,
   if (!touched.areas.length) return undefined;
   const list = touched.areas.join(", ");
   const known = preMergeReview(ledger, stream);
-  const r = known?.head === pr.headSha ? known : requestPreMergeReview(ledger, stream, { start: touched.from, head: pr.headSha, areas: touched.areas });
+  const r = known?.head === pr.headSha ? known : reviewOfNewHead(ledger, root, config, stream, known, { ...pr, start: touched.from, areas: touched.areas });
   const rounds = r.round ?? 1;
   // Told once, on the first round past the limit: the land pass reports a line only when it changes.
   const toldKey = `review.premerge.told:${stream}`;

@@ -78,7 +78,30 @@ export function readAuthStatus(claudePath = "claude") {
     const env = { ...process.env };
     for (const k of API_KEY_VARS)
         delete env[k];
-    return parseAuthStatus(execFileSync(programPath(claudePath), ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }));
+    try {
+        return parseAuthStatus(execFileSync(programPath(claudePath), ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }));
+    }
+    catch (err) {
+        return statusFromFailure(err);
+    }
+}
+/**
+ * `claude auth status` exits 1 when no one is logged in, with its answer ({"loggedIn": false})
+ * still on stdout (2.1.341): that is an answer, read as one, so `orchid supervise` says to log in
+ * instead of passing on "Command failed" (#489). A run that ended any other way (a timeout, a
+ * signal, the CLI missing) or printed no JSON stays the failure it was.
+ */
+function statusFromFailure(err) {
+    const e = err;
+    if (typeof e.status === "number" && !e.signal) {
+        try {
+            return parseAuthStatus(String(e.stdout ?? ""));
+        }
+        catch {
+            // Not its JSON answer: the failure below.
+        }
+    }
+    throw err;
 }
 /** readAuthStatus without blocking: the dashboard re-reads the login while it serves. */
 export function readAuthStatusAsync(claudePath = "claude") {
@@ -95,8 +118,16 @@ export function readAuthStatusAsync(claudePath = "claude") {
             return;
         }
         execFile(program, ["auth", "status"], { encoding: "utf8", env, timeout: 30_000 }, (err, stdout) => {
-            if (err)
-                reject(err);
+            if (err) {
+                // execFile's error carries the exit in `code` (a number) and no stdout: both are added for statusFromFailure.
+                const e = err;
+                try {
+                    resolve(statusFromFailure(typeof e.code === "number" && !e.killed ? { status: e.code, signal: e.signal ?? null, stdout } : err));
+                }
+                catch {
+                    reject(err);
+                }
+            }
             else {
                 try {
                     resolve(parseAuthStatus(stdout));

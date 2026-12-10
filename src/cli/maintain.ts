@@ -32,7 +32,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .description("Judge what this branch touched against the budgets and the baseline's bars, and record it for the done gate.")
     .option("--task <id>", "the task (default: the task you work on); runs in its worktree")
     .option("--stream <id>", "run in this stream's worktree")
-    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--base <ref>", "compare with this ref (default: the base branch)")
     .option("--write", "tighten improved bars and keep granted exceptions in the baseline file (commit it)")
     .option("--all", "judge everything, not just what the branch touched")
     .option("--json", "print JSON")
@@ -159,7 +159,7 @@ export function registerMaintenanceCommands(program: Command, ctx: Ctx): void {
     .description("Run the standard checks this project turned on (conventional-commits, docs-check, contract-kits). Wrap it as evidence: orchid run commit -- orchid standards.");
   standards
     .command("run", { isDefault: true })
-    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--base <ref>", "compare with this ref (default: the base branch)")
     .action((opts: { base?: string }) => {
       const p = ctx.open();
       const config = loadConfig(p.paths.root);

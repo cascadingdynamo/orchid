@@ -398,13 +398,13 @@ export function changedTests(cwd, base) {
     return { ok: true, out: listed.out.filter((f) => TEST_FILE.test(f) && existsSync(path.join(cwd, f))) };
 }
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
-export function acceptanceGate(ledger, task, planFile, cwd, extraTests = []) {
+export function acceptanceGate(ledger, task, planFile, cwd, base, extraTests = []) {
     if (!planFile || !existsSync(planFile))
         return undefined;
     const ids = acceptanceIds(readText(planFile));
     if (!ids.length)
         return undefined;
-    const changed = changedTests(cwd);
+    const changed = changedTests(cwd, base);
     if (!changed)
         return undefined;
     if (!changed.ok)

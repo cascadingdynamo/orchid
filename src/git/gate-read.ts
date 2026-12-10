@@ -430,6 +430,32 @@ export function symbolicTarget(root: string, ref: string): GateRead<string | und
   return ok(r.status === 1 ? undefined : r.out.split(GIT_OUTPUT)[0] || undefined);
 }
 
+/**
+ * A branch of `root` that has commits, local first, then a remote's (never a remote's HEAD), or
+ * undefined when the repository has none (a new one). For HEAD on a branch with no commits: a
+ * commit there would start an unrelated history when one exists (#489).
+ */
+export function branchWithCommits(root: string): GateRead<string | undefined> {
+  const r = run(root, ["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+  if (!r.ok) return fail(r, "git could not list this repository's branches");
+  return ok(r.out.split(GIT_OUTPUT).find((ref) => ref && !ref.endsWith("/HEAD")));
+}
+
+/**
+ * Whether git can commit in `root` as things are (#489): `git var` works out the author and the
+ * committer the way a commit does (config, the environment, then the machine's user and host
+ * name), so it fails exactly where a commit would. False only on git's own identity error; any
+ * other failure is not ok.
+ */
+export function canCommit(root: string): GateRead<boolean> {
+  for (const who of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
+    const r = run(root, ["var", who]);
+    if (!r.ok && r.kind === "no-identity") return ok(false);
+    if (!r.ok) return fail(r, "git could not tell who a commit here would be by");
+  }
+  return ok(true);
+}
+
 /** Whether the tracked files in `root` are as HEAD has them (untracked files aside). */
 export function trackedClean(root: string): GateRead<boolean> {
   const r = run(root, ["status", "--porcelain", "-z", "--untracked-files=no"]);
@@ -459,6 +485,15 @@ export function treeFiles(root: string, rev: string, rel: string): GateRead<stri
   const r = run(root, ["ls-tree", "-r", "-z", "--name-only", "--end-of-options", rev, "--", rel]);
   if (!r.ok) return fail(r, `git could not list ${rel} at ${short(rev)}`);
   return ok(r.out.split("\0").filter(Boolean));
+}
+
+/** The parents of the commit `rev`, first parent first: none for a root commit. */
+export function parentsOf(root: string, rev: string): GateRead<string[]> {
+  const r = run(root, ["rev-list", "--parents", "-n", "1", "--end-of-options", `${rev}^{commit}`, "--"]);
+  if (!r.ok) return fail(r, `git could not read the parents of ${short(rev)}`);
+  const ids = (r.out.split(GIT_OUTPUT)[0] ?? "").trim().split(" ");
+  if (!ids.every((id) => FULL_SHA.test(id))) return failed(`git could not read the parents of ${short(rev)}`, REFETCH);
+  return ok(ids.slice(1));
 }
 
 /** The remote-tracking branches whose history holds `sha`. */
@@ -551,4 +586,67 @@ export function blobAt(root: string, rev: string, file: string, side: "branch" |
   const text = run(root, ["cat-file", "blob", oid!]);
   if (!text.ok) return fail(text, `git could not show ${file} at ${short(rev)}`);
   return ok({ kind: "file", text: text.out });
+}
+
+/** git's empty tree in each object format: always known to git, never written. */
+const EMPTY_TREES: Record<string, string> = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
+
+/** The empty tree's id in this repository's object format (`rev-parse --show-object-format`). Not ok for a format Orchid doesn't know. */
+export function emptyTree(root: string): GateRead<string> {
+  const r = run(root, ["rev-parse", "--show-object-format"]);
+  if (!r.ok) return fail(r, "git could not say how this repository names its objects");
+  const format = r.out.trim();
+  const tree = EMPTY_TREES[format];
+  return tree ? ok(tree) : failed(`this repository names its objects with ${format}, which Orchid doesn't know`, "Orchid judges conflicts by the files PRs share here.");
+}
+
+/**
+ * The paths where merging `a` and `b` conflicts, by name, empty when they merge cleanly
+ * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
+ * or the checkout. Attributes come from the empty tree `empty` (emptyTree; `--attr-source`, git 2.40), so the
+ * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
+ * and core.attributesFile, the owner's, still apply. A configured merge driver is the caller's to
+ * refuse first (mergeDrivers). Not ok when git can't merge them (an unknown commit, a lock, a
+ * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
+ * with exit 129: the caller can't tell clean from conflicting then.
+ */
+export function mergeConflicts(root: string, a: string, b: string, empty: string): GateRead<string[]> {
+  // Exit 1 is the answer "they conflict"; anything else but 0 is a failure.
+  const r = run(root, [`--attr-source=${empty}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
+  if (!r.ok) return fail(r, `git could not merge ${short(a)} with ${short(b)}`);
+  // `<tree>\0` then, on a conflict, each conflicted path `\0`-ended.
+  const [tree = "", ...paths] = r.out.split("\0");
+  if (!FULL_SHA.test(tree) || (r.status === 1) !== paths.some(Boolean)) return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
+  return ok([...new Set(paths.filter(Boolean))]);
+}
+
+/**
+ * The merge drivers git config names (`merge.<driver>.driver`, from any config file git reads
+ * here): each is a program a merge would run. Empty when there are none (config's exit 1).
+ */
+export function mergeDrivers(root: string): GateRead<string[]> {
+  const r = run(root, ["config", "--get-regexp", String.raw`^merge\..*\.driver$`], [1]);
+  if (!r.ok) return fail(r, "git could not list the merge drivers its config names");
+  return ok(r.out.split(GIT_OUTPUT).filter(Boolean).map((l) => l.split(" ")[0]!));
+}
+
+/** The local branches (`refs/heads/...`, in full). */
+export function localBranches(root: string): GateRead<string[]> {
+  const r = run(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
+  if (!r.ok) return fail(r, "git could not list the local branches");
+  return ok(r.out.split(GIT_OUTPUT).filter(Boolean));
+}
+
+/**
+ * The oldest entry of `ref`'s reflog ("commit (initial): ...", "branch: Created from HEAD"), or
+ * undefined when it has none (an unborn branch, reflogs off or expired). The base branch resolver
+ * reads which branch the first commit was made on from it (src/git/base-branch.ts).
+ */
+export function firstReflogEntry(root: string, ref: string): GateRead<string | undefined> {
+  const r = run(root, ["log", "--walk-reflogs", "--format=%gs", "--end-of-options", ref, "--"]);
+  if (!r.ok) return fail(r, `git could not read the reflog of ${ref}`);
+  return ok(r.out.split(GIT_OUTPUT).filter(Boolean).at(-1));
 }

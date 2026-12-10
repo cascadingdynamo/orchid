@@ -5,7 +5,9 @@ import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "./config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase, type OrchidConfig } from "./config.js";
+import { baseBranchProblem, baseNotice, describeBase, keepBase, readKept } from "./git/base-branch.js";
+import { supervision } from "./authority/supervised.js";
 import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
@@ -54,6 +56,11 @@ export interface InitReport {
   updated: string[];
   unchanged: string[];
   notes: string[];
+  /**
+   * The branch Orchid lands work on, said before development starts (#497): "Orchid will land work
+   * on master (...)", then what to change when the config names a branch this repository lacks.
+   */
+  base: string[];
 }
 
 /** Claude Code's TypeScript language server plugin, from the official marketplace. */
@@ -145,7 +152,7 @@ function writeIfMissing(file: string, content: string, report: InitReport, root:
 /** Set up a repository for Orchid. Overwrites nothing: .gitignore and Claude settings are merged into, an existing config is kept. */
 export function initProject(options: InitOptions): InitReport {
   const { root } = options;
-  const report: InitReport = { created: [], updated: [], unchanged: [], notes: [] };
+  const report: InitReport = { created: [], updated: [], unchanged: [], notes: [], base: [] };
   const template: Template | undefined = (TEMPLATES as Record<string, Template>)[options.template ?? "default"];
   if (!template) throw new Error(`Unknown template "${options.template}". Choose one of: ${Object.keys(TEMPLATES).join(", ")}`);
   const command = options.command ?? DEFAULT_CONFIG.hookCommand;
@@ -224,5 +231,26 @@ export function initProject(options: InitOptions): InitReport {
   }
   writeSettings(root, settingsFile, settings, merged, report);
   if (localMerged !== local) writeSettings(root, localFile, local, localMerged, report);
+  report.base = baseReport(root);
   return report;
+}
+
+/**
+ * What init says about the base branch: where work lands and why, or the mismatch to fix, and what
+ * to set when Orchid can't tell. Nothing is written to the config: a sure answer is kept in
+ * Orchid's own state (.orchid/base-branch.json, src/git/base-kept.ts), so there is one mechanism,
+ * and no Orchid write to owner config for the authority watch to undo.
+ */
+function baseReport(root: string): string[] {
+  const b = projectBase(root);
+  const problem = baseBranchProblem(root, b);
+  if (problem) return [problem];
+  if (b.source === "none") return [];
+  // While a supervisor runs, the kept file is its watched state: an owner command writing it would
+  // be put back as a forgery. The daemon keeps the answer when it next starts.
+  const running = supervision(path.join(root, ".orchid")).running;
+  if (!running) keepBase(root, b);
+  const later = running && !readKept(root) ? ["Orchid is running here, so this takes effect when it restarts."] : [];
+  const notice = baseNotice(b);
+  return [describeBase(b), ...(notice ? [notice] : []), ...later];
 }

@@ -59,7 +59,10 @@ Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge int
      blind review of that exact commit passed it
      ([Review before merge](honesty.md#review-before-merge-for-critical-areas)); this holds when
      you run `stream merge` too. Each finding goes back to the stream as a fix task whose test
-     must name it, and from round three each fix is a class round;
+     must name it, and from round three each fix is a class round. A head that only merges main
+     cleanly, bringing user guides (`docs/guide/**.md`) and nothing else, none of them a doc of a
+     before-merge area or of an area the PR changes, keeps the passed review of the head before
+     it, recorded as reused with why; high-risk work never does;
    - Orchid can read what the branch changes. It lists the changed files by their exact names
      (a name with an accent, a quote or a tab is read as it is) and reads only the protected
      ones, so a submodule bump or a large file elsewhere never holds a PR. When git can't list
@@ -108,6 +111,15 @@ as the task's own work, with or without a stream.
 A spike stream never lands: Orchid does not push it, open its PR or merge it, and `orchid stream
 update --status merged` refuses it even with `--force` ([spikes](building-well.md#spikes)).
 
+### Conflicts between Orchid's own PRs
+
+At the end of each pass, the land pass checks whether any two of Orchid's open PRs that change the
+same file really conflict, by merging them in memory with git (src/streams/conflicts.ts). It merges
+nothing for real and changes no PR. The later PR of a conflicting pair waits on `conflict`, which
+holds only new work in the conflicting paths ([integration pressure](operations.md)). Each pair of
+heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
+and the rest of the pass still runs.
+
 ## Generated files on a merge of main
 
 A project may commit files it builds from others (Orchid commits dist/). Two branches that
@@ -144,7 +156,14 @@ the same gates.
 
 ## Required checks
 
-Landing and releases read the same branch: `merge.base`, else `release.branch`, else `main`.
+Streams land on the base branch: `merge.base`, else `release.branch`, else the branch Orchid
+found and kept in `.orchid/base-branch.json`: the remote's default branch (`origin/HEAD`), else a
+new repository's branch, its only branch, or the branch its first commit was made on. When git
+can't tell, Orchid lands nothing in that project: it lists the branches and asks you to set
+`merge.base`. A project that landed on main before keeps main and is told how to switch. While
+Orchid runs the base doesn't change, and the kept file is watched like your config. Orchid never
+renames branches. Releases are cut from `release.branch`, by default main where it exists, else
+the base branch.
 The checks that must pass come from the forge's branch protection on main when it can be read
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
 come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
@@ -219,4 +238,5 @@ candidate, so every job runs. Your own CI should do the same if it reads the lab
 
 `"merge": {"requirePr": false}` lets streams merge locally again, for a repository whose CI
 you don't want to wait on. With no remote, no forge or no CI files it is off by itself.
-`merge.base` names the branch streams land on when it isn't `release.branch` (default main).
+`merge.base` names the branch streams land on when it isn't `release.branch` (by default the
+base branch found as above).

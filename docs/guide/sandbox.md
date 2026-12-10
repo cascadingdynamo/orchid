@@ -142,7 +142,8 @@ The settings are built in `src/authority/sandbox.ts`:
   - When the project's path is too long for a socket there (about 80 bytes on macOS, 84 on
     Linux), the socket goes in `orchid-<uid>/<project hash>/` in the daemon's temp folder (or in
     /tmp), a 0700 folder Orchid makes and checks before each start.
-  - No agent can write those folders, and a session can read only its own socket in them.
+  - No agent can write those folders or `.orchid/run`, and every session, the orchestrator's
+    included, can read only its own socket in them.
   - On Linux, Claude Code cannot allow one Unix socket by path, so all Unix sockets are open.
   - The dangerous ones are hidden by read denies: the session bus, the Docker and Podman sockets,
     systemd, ssh-agent and X11. They stay hidden when the temp folder or an `extraWrite` holds
@@ -150,6 +151,16 @@ The settings are built in `src/authority/sandbox.ts`:
     because it is the temp folder or an `extraWrite` (`SSH_AUTH_SOCK=/tmp/agent.N`), the ssh-agent's
     socket and the session bus are hidden as files instead. Other sockets in such a folder (in
     `/run/user/<uid>` as an `extraWrite`) are reachable.
+  - Every other socket of yours in the shared temp and runtime folders (the temp folder, /tmp,
+    /var/tmp, /dev/shm, /run) is hidden too, with any folder that holds one: a tmux, GNU screen or
+    zellij server, kitty's or wezterm's remote control (#536). So is a socket your environment names
+    (`TMUX`, `KITTY_LISTEN_ON`) and what `TMUX_TMPDIR`, `SCREENDIR` or `ZELLIJ_SOCKET_DIR` point at.
+    The orchestrator's sandbox is checked again before each of its commands; a worker's when it
+    starts. tmux's, screen's and zellij's own folders are hidden always, there or not yet, so their
+    servers started later are hidden too; another program's socket in a new folder made after a
+    worker started is reachable to it until its next start (#545).
+    A socket elsewhere in your home folder is not looked for: keep control sockets in those folders,
+    or add their folder to `extraDenyRead`.
 
 ### Git under the sandbox
 
@@ -247,6 +258,22 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
   side of a hardened fetch from or push into a clone still reads that clone's config; it runs
   nothing from it, because no filter, diff driver, alias or URL rewrite is used there and gc, hooks
   and lazy fetch are off.
+#### Merges Orchid makes to find conflicts
+
+The land pass merges pairs of Orchid's own open PRs in memory (`git merge-tree --write-tree`, in
+your main repository, through the checked reader src/git/gate-read.ts and its timeout, #429) to tell a real conflict from two PRs that only touch the same file. It
+writes the merged objects, never a ref, the index or your checkout. A merge runs the merge driver
+an attribute picks (`merge.<driver>.driver`, a named key no override can reach), so:
+
+- While any config git reads there names a merge driver, Orchid merges no pair at all. Every pair
+  is judged by the files it shares, and the event log says so once
+  (`stream.conflicts_unchecked`). The same holds when git can't list the drivers.
+- Attributes come from the empty tree (`--attr-source`, the SHA-1 or SHA-256 one as the
+  repository names its objects), so a `.gitattributes` in your checkout
+  can't change a merge's answer. `$GIT_DIR/info/attributes` and `core.attributesFile`, which only
+  you write, still apply. `--attr-source` needs git 2.40; an older git refuses it, and every pair
+  is then judged by its shared files.
+
 #### Your global config, and agents' commands
 
 - The owner's global config is read as data with every file it includes, `includeIf` too, as git
