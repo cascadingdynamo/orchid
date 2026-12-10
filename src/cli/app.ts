@@ -2791,7 +2791,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
         writeKeeperPid(process.pid, deps.env);
         let child: import("node:child_process").ChildProcess | undefined;
-        const forward = (sig: NodeJS.Signals) => () => child?.kill(sig);
+        // A stop asked of the keeper reaches the child, and ends a wait before a restart with no new child (#489 review).
+        const stopping = new AbortController();
+        const forward = (sig: NodeJS.Signals) => () => {
+          stopping.abort();
+          if (child && child.exitCode === null && child.signalCode === null) child.kill(sig);
+        };
         process.on("SIGINT", forward("SIGINT"));
         process.on("SIGTERM", forward("SIGTERM"));
         hookExit = await runKeeper({
@@ -2804,6 +2809,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           root: deps.orchidRoot ?? orchidRoot(),
           env: deps.env,
           log: deps.out,
+          stop: stopping.signal,
         });
         return;
       }

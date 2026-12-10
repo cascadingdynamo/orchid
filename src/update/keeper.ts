@@ -25,8 +25,28 @@ export interface KeeperDeps {
   healthyMs?: number;
   /** Stop after this many restarts without an update (a crash loop). Default 5. */
   maxCrashRestarts?: number;
-  /** Wait this long before a restart (tests pass their own). */
-  wait?: (ms: number) => Promise<void>;
+  /** Wait this long before a restart, ending early when `stop` aborts (tests pass their own). */
+  wait?: (ms: number, stop?: AbortSignal) => Promise<void>;
+  /**
+   * Aborted when the keeper is asked to stop (SIGINT, SIGTERM): a child that then exits is not
+   * restarted, and a wait before a restart ends at once with no new child (#489 review:
+   * `systemctl stop` during a backoff waited for the give-up and spawned children meanwhile).
+   */
+  stop?: AbortSignal;
+}
+
+/** Wait `ms`, or less when `stop` aborts. */
+function sleep(ms: number, stop?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (stop?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      stop?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    stop?.addEventListener("abort", done, { once: true });
+  });
 }
 
 /**
@@ -62,8 +82,11 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
   const healthyMs = deps.healthyMs ?? 120_000;
   let crashes = 0;
   for (;;) {
+    if (deps.stop?.aborted) return 0;
     const started = now();
     const code = await deps.spawnChild();
+    // Asked to stop: the child was told too, and is never started again, whatever it exited with.
+    if (deps.stop?.aborted && code !== EXIT_CONFIG && code !== EXIT_START) return 0;
     const state = readUpdateState(deps.env);
     // A setup problem the owner must fix (src/setup/setup-problem.ts) stops the keeper, and is checked
     // first: the update did not cause it, so it is never rolled back for it.
@@ -104,7 +127,7 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
     }
     const delay = restartDelay(crashes);
     deps.log(code === CLOSED_PIPE_EXIT ? `Orchid exited with ${code}: its output pipe closed; restarting (${crashes}).` : `Orchid exited with ${code}; restarting (${crashes})${delay ? ` in ${delay / 1000} s` : ""}.`);
-    if (delay) await (deps.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))))(delay);
+    if (delay) await (deps.wait ?? sleep)(delay, deps.stop);
   }
 }
 

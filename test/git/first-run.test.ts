@@ -479,3 +479,80 @@ describe("which start failures Orchid retries (#489 review)", () => {
     }
   });
 });
+
+describe("#489 re-review: a logged-out CLI, and a stop during a restart wait", () => {
+  /** A `claude` that answers `auth status` as 2.1.341 does when logged out: its JSON on stdout, exit 1. */
+  function loggedOutClaude(stdout = JSON.stringify({ loggedIn: false, authMethod: "none", apiProvider: "firstParty" })): string {
+    const dir = tempDir();
+    const file = path.join(dir, "claude");
+    writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' '${stdout}'\nexit 1\n`, { mode: 0o755 });
+    return dir;
+  }
+
+  it.skipIf(process.platform === "win32")("reads the answer the CLI prints with exit 1, and keeps other failures failures", async () => {
+    const { readAuthStatus, readAuthStatusAsync } = await import("../../src/supervisor/auth.js");
+    const out = path.join(loggedOutClaude(), "claude");
+    expect(readAuthStatus(out)).toEqual({ loggedIn: false, authMethod: "none", apiProvider: "firstParty" });
+    expect(await readAuthStatusAsync(out)).toEqual({ loggedIn: false, authMethod: "none", apiProvider: "firstParty" });
+    const garbled = path.join(loggedOutClaude("not json"), "claude");
+    expect(() => readAuthStatus(garbled)).toThrow(/Command failed/);
+    await expect(readAuthStatusAsync(garbled)).rejects.toThrow();
+  });
+
+  it.skipIf(process.platform === "win32")("supervise with the CLI logged out stops with 70 and says to log in, never 'Command failed'", async () => {
+    const home = noIdentityHome();
+    const repo = freshRepo();
+    setIdentity(repo);
+    firstCommit(repo);
+    const { programPath } = await import("../../src/fs/program.js");
+    const { EXIT_START } = await import("../../src/setup/setup-problem.js");
+    vi.stubEnv("PATH", [loggedOutClaude(), path.dirname(process.execPath), path.dirname(programPath("git"))].join(path.delimiter));
+    const sup = await orchid(repo, home, "supervise", "--no-keeper", "--no-discord");
+    expect(sup.code).toBe(EXIT_START);
+    expect(sup.err).toContain("Claude Code is not logged in. Run `claude` once and log in with your Claude account.");
+    expect(sup.err).not.toMatch(/Command failed|discord/i);
+  });
+
+  it("a stop during the wait before a restart ends the keeper at once, with no new child", async () => {
+    const { runKeeper } = await import("../../src/update/keeper.js");
+    const stop = new AbortController();
+    let spawned = 0;
+    const started = Date.now();
+    const code = await runKeeper({
+      // Two crashes: the second restart waits 2 s; the stop comes 100 ms into it.
+      spawnChild: async () => {
+        spawned++;
+        if (spawned === 2) setTimeout(() => stop.abort(), 100);
+        return 1;
+      },
+      shell: realShell,
+      root: tempDir(),
+      env: testEnv({ XDG_STATE_HOME: tempDir() }),
+      log: () => {},
+      stop: stop.signal,
+    });
+    expect(code).toBe(0);
+    expect(spawned).toBe(2);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("a child that exits after the stop is not started again", async () => {
+    const { runKeeper } = await import("../../src/update/keeper.js");
+    const stop = new AbortController();
+    let spawned = 0;
+    const code = await runKeeper({
+      spawnChild: async () => {
+        spawned++;
+        stop.abort();
+        return 1;
+      },
+      shell: realShell,
+      root: tempDir(),
+      env: testEnv({ XDG_STATE_HOME: tempDir() }),
+      log: () => {},
+      stop: stop.signal,
+    });
+    expect(code).toBe(0);
+    expect(spawned).toBe(1);
+  });
+});
