@@ -54,6 +54,21 @@ export function agentOf(identity: SessionIdentity, ctx: { agentId?: string }): s
   return identity.role === "worker" ? identity.agent : (ctx.agentId ?? identity.role);
 }
 
+/** How an alert is shown beyond its text. */
+export interface AlertOptions {
+  /** Chat had it in an earlier run; the terminal still prints it. */
+  told?: boolean;
+  /** Call once chat has the post, so a later run counts it as told. */
+  delivered?: () => void;
+  /**
+   * A routine line's one-line terminal version; the full text goes to the daemon's log (#495).
+   * Chat shows the full text as before.
+   */
+  brief?: string;
+  /** The owner has to act: the terminal marks it as Orchid needing them (#495). */
+  owner?: boolean;
+}
+
 export interface SupervisorListener {
   /** The orchestrator said something. Every step's text: for logs, not for Discord. */
   text?(text: string): void;
@@ -63,7 +78,7 @@ export interface SupervisorListener {
    * Something needs attention (for #alerts). `told`: chat had it in an earlier run; the terminal still prints it.
    * `delivered`: call once chat has the post, so a later run counts it as told.
    */
-  alert?(text: string, o?: { told?: boolean; delivered?: () => void }): void;
+  alert?(text: string, o?: AlertOptions): void;
   /** The orchestrator was cleared and reloaded. */
   cleared?(info: { reason: ClearReason; from: string; to: string; checkpoint: "agent" | "auto" }): void;
   state?(state: SupervisorState): void;
@@ -306,7 +321,7 @@ export class Supervisor {
     const delivered = () => {
       if (this.haltTold === text) this.ledger.setSetting(HALT_KEY, text);
     };
-    if (!repeat && !this.answering) this.emit("alert", text, { told, delivered });
+    if (!repeat && !this.answering) this.emit("alert", text, { told, delivered, owner: true });
   }
 
   /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
@@ -625,7 +640,7 @@ export class Supervisor {
     if (isPaused(this.ledger)) {
       this.setState("paused");
       // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
-      this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+      this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.", { owner: true });
       return;
     }
     if (this.limit?.kind === "budget") {
@@ -819,11 +834,14 @@ export class Supervisor {
         if (r.allow) return allowed();
         return { allow: false, message: r.message };
       }
-      this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
+      this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
       const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
       if (!this.deniedKeys.has(key)) {
         this.deniedKeys.add(key);
-        this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`);
+        const program = tool === "Bash" ? String(input.command ?? "").trim().split(/\s+/)[0] : "";
+        // The terminal gets one line; the reason, in full, goes to the daemon's log and the ledger's permission.denied event.
+        const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${who}'s`} ${tool}${program ? ` (${program.slice(0, 40)})` : ""}${skill ? ` in the ${skill} skill` : ""}; the agent was told why.`;
+        this.emit("alert", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`, { brief });
       }
       return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
     };
@@ -1176,6 +1194,7 @@ export class Supervisor {
     this.emit(
       "alert",
       `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`,
+      { brief: `Context window ${k(1)}: the orchestrator uses ${k(usage.fraction)}, clears at ${k(threshold)}.` },
     );
   }
 

@@ -1,12 +1,13 @@
 import type { ConfirmInDiscord, Supervision } from "../authority/index.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { START_NO_DISCORD, stopToAnswer } from "../ledger/answer-how.js";
 
 /**
  * An owner-only command typed in a terminal while Orchid supervises the project does not act:
  * agents run as the owner's user, so the terminal cannot prove it is the owner. The CLI asks in
  * Discord instead, and the owner's Run there makes the daemon run the command as them
- * (docs/guide/authority.md). Without Discord nobody could confirm it, so it refuses and says how
- * to go on.
+ * (docs/guide/authority.md). Without Discord nobody could confirm it, so it refuses and says what
+ * works: stop Orchid, run it, start Orchid again.
  */
 
 export const TERMINAL_ASKER = "terminal:confirm";
@@ -21,12 +22,8 @@ export interface TerminalConfirm {
 export function confirmInDiscord(ledger: Ledger, argv: string[], why: ConfirmInDiscord, sup: Supervision, outside: boolean): TerminalConfirm {
   const shown = `orchid ${argv.join(" ")}`;
   if (!sup.running || !sup.discord) {
-    return {
-      code: 1,
-      text:
-        `Not applied: \`${shown}\` is for the owner (${why.message.split(". ")[0]}.), and Orchid is running agents here without Discord, so nobody can confirm it is you. ` +
-        "Stop Orchid and run it again (agents stop with it), or fix Discord (`orchid doctor`) and run it again to confirm it there.",
-    };
+    // The terminal is the owner's interface here: say exactly what works, and nothing about an interface they do not use (#495).
+    return { code: 1, text: `Not applied: \`${shown}\` is for the owner. ${stopToAnswer(START_NO_DISCORD, `\`${shown}\` again`)}` };
   }
   // Run is recommended only when the OS places the shell outside the daemon's process tree and
   // service (src/authority/os.ts); a terminal is no sign, since an agent can open one.

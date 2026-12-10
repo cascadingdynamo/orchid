@@ -1,4 +1,5 @@
 import { idleStatus, isPaused, type IdleStatus } from "./actors/index.js";
+import { shellArg } from "./ledger/answer-how.js";
 import { loadConfig, type OrchidConfig } from "./config.js";
 import type { RunningProject } from "./daemon.js";
 import type { JobQueue, JobRow } from "./jobs/queue.js";
@@ -180,8 +181,8 @@ export interface ViewSource {
 
 const oneLine = (s: string) => s.split(LINE_BREAK)[0]!.trim();
 const minutesSince = (iso: string, now: number) => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
-/** A command argument, quoted only when the shell needs it. */
-const arg = (s: string) => (/^[\w.:/@%+=-]+$/.test(s) ? s : `"${s.replace(/(["\\$`])/g, "\\$1")}"`);
+/** A command argument, quoted only when the shell needs it (one rule for every place that prints a command). */
+const arg = shellArg;
 
 function questionCommand(q: Question): string {
   if (q.kind === "action" && q.action?.length) return `orchid ${q.action.map(arg).join(" ")}`;

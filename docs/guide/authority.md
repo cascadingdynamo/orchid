@@ -62,7 +62,9 @@ there applies it, in the daemon's own process. The recommendation is Run only wh
 system places the shell outside Orchid's agents (above), and only if you typed it in the last two
 minutes; otherwise Decline. A terminal is no sign: an agent can open one. A shell the OS places
 inside an agent is refused outright. Without Discord nobody can
-confirm it, so the command refuses: stop Orchid and run it again, or fix Discord and run it again.
+confirm it, so the command refuses and prints what works: stop Orchid (Ctrl-C in its window; its
+agents stop with it), run the command again, then start Orchid again with
+`orchid supervise --no-discord` ([In the terminal](questions.md#in-the-terminal)).
 With no supervisor running there are no agents, and your terminal acts as before.
 
 ## Agents act through the daemon

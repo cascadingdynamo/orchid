@@ -60,6 +60,7 @@ import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYe
 import type { Ledger } from "./ledger/ledger.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
+import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD } from "./ledger/answer-how.js";
 
 export interface ProjectEntry {
   name: string;
@@ -139,6 +140,16 @@ export interface DaemonOptions {
   checkUpdates?: boolean;
   /** Fakes for the CLI that carries out agents' commands (tests: the job queue, pull requests). */
   agentCli?: Parameters<typeof agentCliHandler>[1];
+  /** Without Discord: how the owner starts this Orchid again, in the steps printed with each question. Default `orchid supervise --no-discord`. */
+  startCommand?: string;
+  /** Without Discord: how often to look for new questions to print in the terminal. Default 2 s; 0 turns the timer off (tests call tellOwner). */
+  questionMs?: number;
+  /**
+   * Without Discord: where the full text of a routine line goes when the terminal gets its one-line
+   * version (a refused command's reason, the context window's numbers), and where that is, for the
+   * line to name. `orchid supervise` appends it to supervise.log; without it the terminal gets the full text.
+   */
+  detail?: { write: (text: string) => void; where: string };
 }
 
 export interface RunningProject {
@@ -176,6 +187,8 @@ export interface Daemon {
   offerUpdates(now?: number): void;
   /** Check every supervised project for owner writes the daemon did not make (also every watchMs). */
   checkOwners(): void;
+  /** Without Discord: print each question asked since the last look, once, with how to answer it (also every questionMs). */
+  tellOwner(): void;
   stop(): Promise<void>;
 }
 
@@ -218,6 +231,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const checks: (() => void)[] = [];
   /** Resume advice for halts, on the surface the owner uses. */
   const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
+  const startCommand = options.startCommand ?? START_NO_DISCORD;
+  /** Without Discord: per project, the last ledger event whose question the terminal has shown. */
+  const told = new Map<Project, number>();
   for (const [i, entry] of options.projects.entries()) {
     const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
     // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
@@ -306,7 +322,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     }
     if (supervisor) {
-      supervisor.on({ alert: (t) => log(`[${entry.name}] ${options.chat ? t : plainTimestamps(t)}`), state: (s) => log(`[${entry.name}] state: ${s}`) });
+      supervisor.on({
+        alert: (t, o) => {
+          if (options.chat) return log(`[${entry.name}] ${t}`);
+          // The terminal is the owner's interface here: what needs them is marked, routine lines stay one line (#495).
+          // With a log for the full text, a routine line is one line here; without one, nothing is dropped.
+          const brief = o?.brief && options.detail ? `${o.brief} Full text: ${options.detail.where}` : undefined;
+          if (brief) options.detail!.write(`[${entry.name}] ${plainTimestamps(t)}`);
+          log(`${o?.owner ? `${NEEDS_YOU} ` : ""}[${entry.name}] ${brief ?? plainTimestamps(t)}`);
+        },
+        state: (s) => log(`[${entry.name}] state: ${s}`),
+      });
       // Without Discord the terminal is the only place to see the orchestrator talk.
       if (!options.chat) supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
       // Main's head from the forge, verified before the orchestrator's place is made from it (#89).
@@ -360,11 +386,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
     // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
-    if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
-    else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+    const needs = options.chat ? "" : `${NEEDS_YOU} `;
+    if (supervisor?.state === "halted") log(`${needs}[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+    else if (supervisor?.state === "paused") log(`${needs}[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
     else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
     // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
     if (fixesAllowed(project.ledger)) log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
+    // Without Discord the terminal is where questions reach the owner: what is open, once per start,
+    // and each new one as it is asked (tellOwner). Discord's inbox does both when it runs (#495).
+    if (!options.chat) {
+      const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open"), { running: !!supervisor, start: startCommand });
+      if (block) log(block);
+      told.set(project, project.ledger.lastEventId());
+    }
   }
 
   // Live updates: announce what the last update did, and restart for a requested one at a task boundary.
@@ -780,6 +814,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
 
+  const tellOwner = () => {
+    for (const r of running) {
+      const since = told.get(r.project);
+      if (since === undefined || !r.project.ledger.isOpen) continue;
+      // Up to the newest event now, so one another process writes meanwhile is seen next time, not skipped.
+      const top = r.project.ledger.lastEventId();
+      for (const e of r.project.ledger.eventsSince(since, "question.asked")) {
+        if (e.id > top) break;
+        const q = r.project.ledger.getQuestion(Number((e.payload.question as { id: number }).id));
+        if (q?.status === "open") log(questionBlock(r.entry.name, q, { running: !!r.supervisor, start: startCommand }));
+      }
+      told.set(r.project, top);
+    }
+  };
+  if (!options.chat && (options.questionMs ?? 2000) > 0) timers.push(everyTick("daemon terminal questions", tellOwner, options.questionMs ?? 2000, { live, onError: onError("daemon terminal questions") }));
+
   timers.push(everyTick("daemon schedules", () => {
     hoursTick();
     schedules();
@@ -805,6 +855,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     land,
     tidyBranches: tidy,
     checkOwners: () => checks.forEach((c) => c()),
+    tellOwner,
     async stop() {
       stopping = true;
       for (const t of timers) t.stop();

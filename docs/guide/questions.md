@@ -142,6 +142,36 @@ merges them itself, see [Landing streams on main](merging.md)), and 🔁 on "Blo
 ready; the post is edited to say so. Each week, with the bug report, Orchid creates a "weekly
 review" server event with the week's reports in it.
 
+## In the terminal
+
+Without Discord (`orchid supervise --no-discord`) the supervise window is where Orchid tells you
+what it needs. Each new question is printed once, in a block set apart by blank lines whose every
+line starts with `>>`: the question, the kind of answer (yes/no, a choice, a typed answer, a poll,
+or a command to run), the recommendation and why, and the exact command for each answer:
+
+```
+>> [linkcheck] Orchid needs you: question #4, yes/no
+>>   Ship the site?
+>>   Why: The checks pass.
+>>   Answer with one of:
+>>     orchid question answer 4 Approved   (recommended)
+>>     orchid question answer 4 Rejected
+>>   Orchid is running, so it cannot tell your command from an agent's. Stop Orchid (Ctrl-C in its window; its agents stop with it), run the command, then start it again: orchid supervise --no-discord
+```
+
+While Orchid runs agents, a command typed in a terminal cannot prove it is yours
+([Who may do what](authority.md#while-orchid-runs-agents)), so for now an answer waits until
+Orchid is stopped: stop it, answer, start it again. Questions, answers and tasks are in the
+ledger, so the restart loses none of them. Each start prints the questions still open, once, in one block.
+
+Other lines that need you (a halt, a pause from an earlier run) start with `>>` too. Routine lines
+stay one line each: a refused agent command and the context-window note print a short line that
+names Orchid's log (`supervise.log` in Orchid's folder), where the full text goes; the ledger keeps
+each refusal with its reason.
+
+`orchid question list` (or just `orchid question`) prints the open questions with the same
+commands, from any terminal. It only reads, so agents may run it too; only you answer.
+
 ## Links and tags
 
 Messages about a question, task, stream, PR or issue link to it: jump links to earlier Discord
