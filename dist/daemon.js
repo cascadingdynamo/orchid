@@ -27,7 +27,7 @@ import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.js";
-import { checkForUpdate, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState } from "./update/update.js";
+import { checkForUpdate, installIdentity, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState } from "./update/update.js";
 import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
@@ -548,7 +548,7 @@ export async function startDaemon(options) {
             const plan = planInstallUpdate(shell, root, tag);
             if (plan.upToDate)
                 return;
-            writeUpdateState({ kind: plan.kind, from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false }, env);
+            writeUpdateState({ kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false }, env);
             trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });
             alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
             void checkUpdate();

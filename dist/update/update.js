@@ -1,7 +1,7 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { failureOf } from "../git/process.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
@@ -82,6 +82,17 @@ export function orchidRoot() {
 /** Machine-wide Orchid state, next to the jobs queue. */
 export function orchidHome(env = process.env) {
     return path.dirname(defaultJobsDbPath(env));
+}
+/** An install's identity for update records: its real path, case-folded where the file system ignores case. */
+export function installIdentity(root) {
+    let real;
+    try {
+        real = realpathSync.native(root);
+    }
+    catch {
+        real = path.resolve(root);
+    }
+    return process.platform === "win32" || process.platform === "darwin" ? real.toLowerCase() : real;
 }
 export function updateStateFile(env = process.env) {
     return path.join(orchidHome(env), BESIDE_JOBS_DB.update);

@@ -6,7 +6,7 @@ import { projectPaths } from "../ledger/project.js";
 import { readClaudeVersion } from "../update/versions.js";
 import { currentUpdateRecord } from "../update/record.js";
 import { knownLedgers } from "../update/schema-guard.js";
-import { applyUpdate, describePlan, orchidRoot, defaultUpdateRef, planInstallUpdate, realShell, runningKeeper, writeUpdateState, } from "../update/update.js";
+import { applyUpdate, describePlan, orchidRoot, defaultUpdateRef, installIdentity, planInstallUpdate, realShell, runningKeeper, writeUpdateState, } from "../update/update.js";
 /**
  * Hooks this version needs that the project's .claude/settings lack (src/hooks/hook-set.ts), as a
  * plain note; undefined outside a project, for a plugin-only install, or with nothing missing.
@@ -45,7 +45,7 @@ export function registerUpdateCommand(program, deps, setExit) {
             // Read-only: a stale record is shown as stale, and dropped by the next Orchid start (#488).
             const r = currentUpdateRecord(shell, root, deps.env, { drop: false });
             const s = r.state;
-            deps.out(s ? `${s.status}: ${s.from.slice(0, 7)} → ${s.to.slice(0, 7)}${s.error ? ` (${s.error})` : ""}` : (r.stale ?? r.unverified ?? "No update in flight."));
+            deps.out(s ? `${s.status}: ${s.from.slice(0, 7)} → ${s.to.slice(0, 7)}${s.error ? ` (${s.error})` : ""}` : (r.stale ?? r.elsewhere ?? r.unverified ?? "No update in flight."));
             return;
         }
         let ref = opts.ref;
@@ -72,7 +72,7 @@ export function registerUpdateCommand(program, deps, setExit) {
             setExit(1);
             return;
         }
-        const base = { kind: plan.kind, from: plan.from, to: plan.to, allowMigration: Boolean(opts.allowMigration), pluginOnly: plan.pluginOnly, requestedAt: new Date().toISOString() };
+        const base = { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: Boolean(opts.allowMigration), pluginOnly: plan.pluginOnly, requestedAt: new Date().toISOString() };
         const keeper = (deps.keeper ?? (() => runningKeeper(deps.env)))();
         if (keeper && !plan.pluginOnly) {
             writeUpdateState({ ...base, status: "requested", announced: false }, deps.env);
