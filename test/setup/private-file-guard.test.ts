@@ -19,6 +19,7 @@ const SECRET_PATHS: Record<string, Record<string, unknown>> = {
   orchidUserDir: userPaths,
   orchidPrivateDirs: userPaths,
   runningUserDirRecord: userPaths,
+  runningRecordFiles: userPaths,
   runningUserDir: userPaths,
   ownerUserDir: userPaths,
   envFileDenies: userPaths,
