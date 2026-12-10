@@ -1,6 +1,6 @@
 import { modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { createHash } from "node:crypto";
-import { isProtectedPath, protectedChange, protectedUnder } from "../authority/index.js";
+import { isProtectedPath, ownerFiles, protectedChange, protectedUnder } from "../authority/index.js";
 import { blobAt, treeDiff, type Entry } from "../git/gate-read.js";
 import type { CiSource } from "../github/ci.js";
 import { actorRuns, trace } from "../actors/index.js";
@@ -101,13 +101,15 @@ export function protectedFilesChanged(root: string, config: OrchidConfig, headSh
   if (unknown) return { files: [], stat: "", digest: "", problem: unknown.why, fix: unknown.fix };
   const { from, names } = changed;
   if (!from) return { files: [], stat: "", digest: "" };
+  // The roadmap where the config puts it, as Orchid reads it (#343).
+  const owner = ownerFiles(config);
   // A change git can't show is never read as empty: that would digest nothing, and one yes would
   // then cover a different later change (#308). Only protected paths are read (#308): an
   // unprotected submodule bump or large file never holds the PR.
   const cantShow = (paths: string[]) => ({ files: [], stat: "", digest: "", problem: `git could not show what ${headSha.slice(0, 7)} changes in ${paths.join(", ")}`, fix: REFETCH });
   const files: { path: string; why: string }[] = [];
   for (const p of names) {
-    const under = protectedUnder(p);
+    const under = protectedUnder(p, owner);
     if (under) {
       // Only a link on the branch matters: one the branch takes away leaves the folder to the tree.
       const after = blobAt(root, headSha, p);
@@ -117,12 +119,12 @@ export function protectedFilesChanged(root: string, config: OrchidConfig, headSh
         continue;
       }
     }
-    if (!isProtectedPath(p)) continue;
+    if (!isProtectedPath(p, owner)) continue;
     const before = blobAt(root, from, p, "base");
     if (!before.ok) return { files: [], stat: "", digest: "", problem: before.why, fix: before.fix };
     const after = blobAt(root, headSha, p);
     if (!after.ok) return { files: [], stat: "", digest: "", problem: after.why, fix: after.fix };
-    const why = notRegular(p, before.out, after.out) ?? protectedChange(p, textOf(before.out), textOf(after.out));
+    const why = notRegular(p, before.out, after.out) ?? protectedChange(p, textOf(before.out), textOf(after.out), owner);
     if (why) files.push({ path: p, why });
   }
   if (!files.length) return { files: [], stat: "", digest: "" };

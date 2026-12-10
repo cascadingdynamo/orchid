@@ -60,6 +60,7 @@ import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYe
 import type { Ledger } from "./ledger/ledger.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
+import { roadmapPath } from "./authority/owner-files.js";
 
 export interface ProjectEntry {
   name: string;
@@ -670,7 +671,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           for (const p of applyProposals(ledger, root, now, by)) act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
           for (const m of applyMerges(ledger, root, cfg.docs, now, by)) act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
           // The owner's intent and the plan's pieces (#97): one answer applies to one piece.
-          for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), by, now)) act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+          for (const a of applyIntent(ledger, roadmapPath(root, cfg), by, now)) act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
           for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, by)) {
             // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
             if (o.outcome === "dropped" || o.outcome === "change-asked") continue;

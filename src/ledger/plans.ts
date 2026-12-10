@@ -4,6 +4,7 @@ import type { Task } from "./ledger.js";
 import { HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
@@ -146,7 +147,7 @@ export function draftPlan(orchidDir: string, root: string, roadmapFile: string, 
   if (existsSync(file)) return { path: file, created: false };
   let roadmap: string | undefined;
   try {
-    roadmap = readText(path.resolve(root, roadmapFile));
+    roadmap = readText(roadmapPath(root, { roadmap: roadmapFile }));
   } catch {
     roadmap = undefined;
   }
