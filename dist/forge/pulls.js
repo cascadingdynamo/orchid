@@ -224,31 +224,67 @@ export function protectedRejection(text) {
 const PASSING = new Set(["success", "neutral", "skipped"]);
 /** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
 const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
-/** The name a part of a joined check carries (#525): `<check> · part i of n`. */
-const partPrefix = (name) => `${name} · part `;
 /**
- * The parts of joined check `name` no runner took (#527), when that is all that kept it from
- * passing: a job that joins the parts of a split platform fails when any part did not pass, so
- * its own failure says nothing about why. Every part must have finished, each either passed or
- * never started (CheckRun.started === false); one part that really failed, or started and was
- * cancelled, makes the check failed. Parts come from the same workflow run as the joined job
- * where the forge says which run that is. Undefined when that does not hold.
+ * The newest attempt of one check within one run: the highest job id, since a rerun is a new job.
+ * Where the forge gives no ids every attempt is kept, as before.
+ */
+const latest = (list) => (list.every((r) => r.id !== undefined) ? [list.reduce((a, b) => (b.id > a.id ? b : a))] : list);
+/** A check's runs in its newest workflow run (the highest run id), or all of them where no run id is known. */
+function newestRun(list) {
+    const ids = list.map((r) => r.run).filter((n) => n !== undefined);
+    if (!ids.length)
+        return { runs: list };
+    const run = Math.max(...ids);
+    return { run, runs: list.filter((r) => r.run === run) };
+}
+/** A part of a joined check (#525): `<check> · part i of n`. */
+const partOf = (name, check) => {
+    const prefix = `${check} · part `;
+    if (!name.startsWith(prefix))
+        return undefined;
+    const m = /^(\d+) of (\d+)$/.exec(name.slice(prefix.length));
+    return m ? { i: Number(m[1]), n: Number(m[2]) } : { i: 0, n: 0 };
+};
+/**
+ * The jobs of joined check `name`'s parts no runner took (#527), when that is all that kept it
+ * from passing: a job that joins the parts of a split platform fails when any part did not pass,
+ * so its own failure says nothing about why. The newest workflow run of the check decides, and
+ * only the parts of that run count (matched by the forge's run id, never by name alone): a
+ * superseded run on the same commit never explains away or rescues anything. The parts must be
+ * all there, as many as their names say; each part's newest attempt must have finished and
+ * either passed or never started (CheckRun.started === false). One part that really failed, or
+ * started and was cancelled, or a part missing, makes the check failed. Undefined then.
  */
 function partsNoRunner(name, mine, runs, passing) {
-    const joinedRuns = new Set(mine.map((r) => r.run));
+    const { run } = newestRun(mine);
+    if (run === undefined)
+        return undefined;
     const parts = new Map();
-    for (const r of runs)
-        if (r.name.startsWith(partPrefix(name)) && (r.run === undefined || joinedRuns.has(r.run)))
-            parts.set(r.name, [...(parts.get(r.name) ?? []), r]);
-    const stuck = [];
-    for (const [part, list] of parts) {
-        if (list.some((r) => r.status !== "completed"))
-            return undefined;
-        if (list.some(passing))
+    let count;
+    const seen = new Set();
+    for (const r of runs) {
+        const p = partOf(r.name, name);
+        if (!p || r.run !== run)
             continue;
-        if (!list.every(neverRan))
+        // A part name that does not parse, or parts that disagree on how many there are: not a split Orchid can read.
+        if (!p.n || p.i < 1 || p.i > p.n || (count !== undefined && count !== p.n))
             return undefined;
-        stuck.push(part);
+        count = p.n;
+        seen.add(p.i);
+        parts.set(r.name, [...(parts.get(r.name) ?? []), r]);
+    }
+    if (count === undefined || seen.size !== count)
+        return undefined;
+    const stuck = [];
+    for (const list of parts.values()) {
+        const now = latest(list);
+        if (now.some((r) => r.status !== "completed"))
+            return undefined;
+        if (now.some(passing))
+            continue;
+        if (!now.every(neverRan))
+            return undefined;
+        stuck.push(...now);
     }
     return stuck.length ? stuck : undefined;
 }
@@ -282,7 +318,7 @@ export function checksState(runs, required) {
         // never started a step are capacity. One run that started makes the check failed.
         else if (mine.every(neverRan)) {
             s.noRunner.push(name);
-            s.noRunnerJobs.push(name);
+            s.noRunnerJobs.push(...latest(newestRun(mine).runs));
         }
         else {
             // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
