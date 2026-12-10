@@ -1,3 +1,4 @@
+import { BASE_ENV } from "../git/base-kept.js";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { agentGitEnv } from "../git/safe.js";
@@ -38,6 +39,9 @@ export function sessionEnv(input) {
         // The key that proves this session's processes (its hooks) are this session (src/authority/session-record.ts).
         [SESSION_KEY_VAR]: id.key,
         ORCHID_ROOT: input.root,
+        // The base branch the daemon resolved at its start (#497): the session's hooks land on it too,
+        // never resolve their own from refs an agent could move.
+        [BASE_ENV]: input.config.base,
         // The plugin copy this session loads; hooks from any other copy stand down.
         ...(input.pluginDir ? { ORCHID_PLUGIN_DIR: input.pluginDir } : {}),
         // A bare `orchid` works in the session even when it is not installed on PATH.

@@ -1,5 +1,6 @@
 import { orchestratorPlace } from "../src/git/admin.js";
-import { writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { heldBase } from "../src/git/base-branch.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
@@ -23,6 +24,18 @@ function channelsFor(...names: string[]) {
 }
 
 describe("daemon", () => {
+  it("a throw while resolving bases in a multi-project start lets go of every base already held (#497)", async () => {
+    const a = tempRepo();
+    const b = tempRepo();
+    // b's .orchid is a file, so making its state folder throws after a's base is held.
+    rmSync(path.join(b, ".orchid"), { recursive: true, force: true });
+    writeFileSync(path.join(b, ".orchid"), "");
+    await expect(startDaemon({ projects: [{ name: "app", root: a }, { name: "site", root: b }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow();
+    expect(existsSync(path.join(a, ".orchid", "base-branch.json"))).toBe(true);
+    expect(heldBase(a)).toBeUndefined();
+    expect(heldBase(b)).toBeUndefined();
+  });
+
   it("runs two projects on one Discord client, each in its own channels", async () => {
     const a = tempRepo();
     const b = tempRepo();

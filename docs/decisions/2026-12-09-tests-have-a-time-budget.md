@@ -1,5 +1,5 @@
 ---
-description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in two parts. On Windows CI the hard timeout adds up to 120 s of room for runner slowdowns (#412).
+description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in three parts. On Windows CI the hard timeout adds up to 120 s of room for runner slowdowns (#412).
 topic: test time budget timeouts flaky load ci windows shards
 areas: test, vitest.config.ts, .github/workflows
 status: active
@@ -39,7 +39,11 @@ one cancelled at the old 20-minute limit with every test passing.
 - **Windows runs in two parts.** Its test files add up to about 3,600 s on a 4-core runner, and
   merge.test.ts alone takes 400–580 s; `vitest --shard` splits them into about 1,600 s and 2,000 s.
   Each part has 30 minutes. The required checks keep their names: one job per Windows Node version
-  passes only when both of its parts passed. Linux (140–210 s of 20 minutes) stays whole.
+  passes only when every one of its parts passed. Linux (140–210 s of 20 minutes) stays whole.
+- **Windows runs in three parts (2026-12-10).** In two parts, part 1 ran 820–1,223 s of its 30
+  minutes on main (four runs, 2026-12-10), so a PR that adds tests could cross the 1,350 s guard
+  with every test passing: PR #513 took 1,403 s (run 48551043938). It is split once more rather
+  than given a longer timeout, as the guard says. The required check names are unchanged.
 - **macOS runs in two parts too (2026-12-10).** Whole, it grew to 918–1,045 s of its 20 minutes,
   past the 75% guard with every test passing (PR #519, run 48518000208). It is split like Windows,
   and the same joining job reports `macos-latest · Node N`. This doubles macOS runner jobs, which

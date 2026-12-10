@@ -1,5 +1,6 @@
 import { DEFAULT_IDENTITY, identityConfig } from "./identity/identity-config.js";
 import { DEFAULT_RELEASE, releaseConfig } from "./release/config.js";
+import { releaseDefault, resolveBaseBranch } from "./git/base-branch.js";
 import { docsConfig } from "./docs/docs-config.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -109,7 +110,7 @@ export function laneMinimum(lanes) {
 export function loadConfig(root) {
     const file = path.join(root, CONFIG_FILE);
     if (!existsSync(file))
-        return { ...DEFAULT_CONFIG };
+        return withBase(root, { ...DEFAULT_CONFIG }, {});
     let raw;
     try {
         raw = JSON.parse(readFileSync(file, "utf8"));
@@ -376,7 +377,32 @@ export function loadConfig(root) {
                 throw new Error(problem);
         }
     }
-    return config;
+    return withBase(root, config, raw);
+}
+/**
+ * The base branch (src/git/base-branch.ts) in the loaded config as `base`, which baseOf reads, so
+ * every caller lands on one answer, never a guessed name (#497). Releases keep their old default:
+ * an unset `release.branch` stays main where main exists (an explicit merge.base never moved
+ * releases), and takes the base only where there is no main.
+ */
+function withBase(root, config, raw) {
+    const base = resolveBaseBranch(root, raw);
+    const explicit = typeof raw.release?.branch === "string" && raw.release.branch;
+    const branch = explicit ? config.release.branch : releaseDefault(root, base);
+    return { ...config, base: base.branch, release: { ...config.release, branch } };
+}
+/** The project's base branch and where it came from: the owner's config, the remote's default branch, or the repository's own branch. */
+export function projectBase(root) {
+    const file = path.join(root, CONFIG_FILE);
+    let raw = {};
+    try {
+        if (existsSync(file))
+            raw = JSON.parse(readFileSync(file, "utf8")) ?? {};
+    }
+    catch {
+        // An unreadable config is loadConfig's to report; the base then comes from git.
+    }
+    return resolveBaseBranch(root, typeof raw === "object" && !Array.isArray(raw) ? raw : {});
 }
 /**
  * Every file, folder or glob in the config that Orchid reads or writes, by key. Globs are judged

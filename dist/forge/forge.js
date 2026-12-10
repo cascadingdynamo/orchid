@@ -137,7 +137,7 @@ export function forgeNamingProblem(root, config) {
         return used.error;
     // gh ignores the host (it follows its own login and GH_HOST); glab and tea are pointed at it.
     if (used.kind !== named.kind || (used.kind !== "github" && used.host !== named.host)) {
-        return `orchid.config.json does not name the forge (the remote URL says ${used.kind} at ${used.host}). Set "forge": {"kind": "${used.kind}", "host": "${used.host}"} in orchid.config.json, so main's real head is read from the forge you named`;
+        return `orchid.config.json does not name the forge (the remote URL says ${used.kind} at ${used.host}). Set "forge": {"kind": "${used.kind}", "host": "${used.host}"} in orchid.config.json, so the base branch's real head is read from the forge you named`;
     }
     return undefined;
 }

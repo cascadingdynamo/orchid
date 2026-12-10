@@ -137,7 +137,7 @@ export function commentGrowth(c: FileChange, maxRatio: number): CommentFinding |
 }
 
 /** Every comment finding on a branch. */
-export function commentFindings(cwd: string, maxRatio: number, base?: string): CommentFinding[] {
+export function commentFindings(cwd: string, maxRatio: number, base: string): CommentFinding[] {
   const changes = branchChanges(cwd, base);
   if (!changes) return [];
   if (!changes.ok) return [unreadableFinding("Orchid can't check this branch's comments", changes)];
