@@ -63,11 +63,16 @@ so nothing tied new starts to how much unmerged work was piling up.
   either head moves. A failed or timed-out read, or a git too old for the options (exit 129), is
   unknown: never read as clean or as a conflict, the pair keeps the overlap rule, and it is asked
   again after 2, 4, 8, then every 12 land passes. A pair is not merged while an attribute picks
-  a configured merge driver for a file that differs between its heads, read by git's check-attr
-  with the merge's own `--attr-source`, or while that can't be told (logged once). Amended
-  2026-12-09 (#473, #475): a driver in the owner's global config once stopped every merge in
-  every project, and declared `generated` paths still held work; both came from detection inputs
-  that differed from what the real merge uses, so detection now reads the merge's own sources. Bug classes ended: a false hold from files that merge cleanly, and
+  a configured merge driver for a file the merge could merge (every name merge-ort may use:
+  both names of a rename, the base's name, names moved by a folder rename), read by git's
+  check-attr with the merge's own `--attr-source`, or while that can't be told (logged once). A
+  file both PRs change that a head's own `.gitattributes` keeps from a text merge (`binary`,
+  `-merge`, a driver) is a conflict, never clean. Amended 2026-12-09 (#473, #475, #486 review): a
+  driver in the owner's global config once stopped every merge in every project, declared
+  `generated` paths still held work, renames hid a driver's path, and the heads' own binary
+  attributes were ignored; all came from detection inputs that differed from what the real merge
+  uses, so detection now reads the merge's own sources. Residual: renames are found as `git diff
+  -M` finds them, which can pair files differently from merge-ort. Bug classes ended: a false hold from files that merge cleanly, and
   a costly git read repeated per scheduling decision. Guards: only conflicts.ts calls the merge
   read, and only the land pass calls `checkConflicts`.
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.

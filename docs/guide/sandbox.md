@@ -255,13 +255,22 @@ writes the merged objects, never a ref, the index or your checkout. A merge runs
 an attribute picks (`merge.<driver>.driver`, a named key no override can reach), so:
 
 - A pair is not merged while a merge driver would run (#473): an attribute picks a driver your
-  config defines (any config git reads there, your global one too) for a file that differs
-  between the two PR heads, or `merge.default` names one for a file with no `merge` attribute.
-  git's own `check-attr` reads the attributes, with the same `--attr-source` as the merge. That
+  config defines (any config git reads there, your global one too) for a file the merge could
+  merge, or `merge.default` names one for a file with no `merge` attribute. Those are the files
+  either PR changes since the merge base, under every name merge-ort may merge them as: both
+  names of a rename (a rename on both sides merges under the base's name), and each moved into a
+  folder the other PR renamed. git's own `check-attr` reads the attributes, with the same
+  `--attr-source` as the merge. That
   pair is judged by the files it shares, and the event log says so once
   (`stream.conflicts_unchecked`). The same holds when git can't list the drivers or read the
   attributes, and for two heads with more than one merge base (git would merge the bases too, on
-  other files). A driver no attribute picks for the pair's files stops nothing.
+  other files). A driver no attribute picks for the pair's files stops nothing. Renames are found
+  as `git diff -M` finds them; a rename merge-ort pairs differently could still name a file
+  otherwise.
+- The empty tree's attributes leave out the PRs' own `.gitattributes`, which a real merge reads.
+  So each file both PRs change is also read with each head's attributes (`check-attr --source`),
+  and one they keep from a text merge (`binary`, `-merge`, a driver) counts as a conflict, never
+  clean. Nothing runs a driver to find out.
 - Attributes come from the empty tree (`--attr-source`, the SHA-1 or SHA-256 one as the
   repository names its objects), so a `.gitattributes` in your checkout
   can't change a merge's answer. `$GIT_DIR/info/attributes` and `core.attributesFile`, which only

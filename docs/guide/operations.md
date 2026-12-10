@@ -131,9 +131,11 @@ streams can worsen a backlog too.
   Pairs that share no other file never run git. Each pair of heads is merged once and the answer
   is kept, so `orchid next`, status and later passes don't run git. A merge git can't make (a
   lock, a timeout, a git older than 2.40) leaves the pair with the hold by shared files, and is
-  tried again after 2, 4, 8, then every 12 passes. A pair is not merged while your attributes pick
-  a merge driver your git config defines for a file the two PRs change; a driver no attribute picks
-  there stops nothing ([sandbox](sandbox.md#merges-orchid-makes-to-find-conflicts)).
+  tried again after 2, 4, 8, then every 12 passes. A file both PRs change that their own
+  `.gitattributes` keep from a text merge (`binary`, `-merge`) is a conflict. A pair is not merged
+  while your attributes pick a merge driver your git config defines for a file the merge could
+  merge; a driver no attribute picks there stops nothing
+  ([sandbox](sandbox.md#merges-orchid-makes-to-find-conflicts)).
 - **A floor for fix rounds.** When more PRs are stuck than this project normally has waiting at
   once, a slot is kept for each fix round they need (critical work is never held by it), and
   `orchid next` continues streams with an open PR before others. The norm is the project's own landing rate times its median time to
