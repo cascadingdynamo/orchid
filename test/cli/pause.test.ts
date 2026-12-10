@@ -8,7 +8,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { actorRuns } from "../../src/actors/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Account } from "../../src/streams/account.js";
-import { tempDir, tempRepo } from "../helpers.js";
+import { tempDir, tempRepo, testEnv } from "../helpers.js";
 
 const OWNER = "owner-1";
 
@@ -16,7 +16,7 @@ const OWNER = "owner-1";
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 const pausedIn = (repo: string) => {

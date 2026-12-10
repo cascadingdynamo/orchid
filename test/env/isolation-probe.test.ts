@@ -9,6 +9,7 @@ import { orchidEnvFile } from "../../src/setup/env.js";
 import { accountFromEnv, defaultAccountDbPath } from "../../src/streams/account.js";
 import { updateStateFile } from "../../src/update/update.js";
 import { canonical, isProtected, machineStateFolder, mainCheckout, PROTECTED_VAR, REAL_HOME_VAR, SANDBOX_VAR } from "../global-setup.js";
+import { testEnv } from "../helpers.js";
 
 /**
  * What every test file sees, whatever the parent process had set (bug #3). This file runs in the
@@ -41,7 +42,7 @@ describe("test environment isolation", () => {
     const state = machineStateFolder(sandbox, process.env);
     expect(state.startsWith(sandbox + path.sep), state).toBe(true);
     expect(os.homedir()).toBe(path.join(state, "home"));
-    for (const env of [{}, { PATH: process.env.PATH }]) {
+    for (const env of [{}, testEnv()]) {
       for (const file of [defaultAccountDbPath(env), defaultJobsDbPath(env), orchidEnvFile(env), updateStateFile(env)]) {
         expect(file.startsWith(sandbox + path.sep), file).toBe(true);
         expect(isProtected(file, guarded), file).toBe(false);
@@ -49,7 +50,7 @@ describe("test environment isolation", () => {
     }
     // `orchid run --queue` opens the machine-wide job queue at its default path.
     const out: string[] = [];
-    const code = await runCli(["run", "--queue", "--json"], { cwd: process.cwd(), env: { PATH: process.env.PATH }, out: (t) => out.push(t), err: (t) => out.push(t) });
+    const code = await runCli(["run", "--queue", "--json"], { cwd: process.cwd(), env: testEnv(), out: (t) => out.push(t), err: (t) => out.push(t) });
     expect(code, out.join("\n")).toBe(0);
     expect(existsSync(path.join(state, "home", ".local", "state", "orchid", "jobs.db"))).toBe(true);
   });

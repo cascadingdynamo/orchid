@@ -6,7 +6,7 @@ import { checkMove, checkPlan, HIGH_RISK_MEANS, PLAN_TEMPLATE } from "../../src/
 import { draftPlanText } from "../../src/ledger/plans.js";
 import { mkdirSync } from "node:fs";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { tempDir } from "../helpers.js";
+import { tempDir, testEnv } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { roadmapGaps, roadmapPhase, roadmapSection } from "../../src/ledger/plans.js";
 import { git, tempRepo } from "../helpers.js";
@@ -14,7 +14,7 @@ import { git, tempRepo } from "../helpers.js";
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 

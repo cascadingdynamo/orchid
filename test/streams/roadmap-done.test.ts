@@ -14,7 +14,7 @@ import { isCheckerFor, recordReproduction } from "../../src/streams/verify.js";
 import { spawnProblem } from "../../src/supervisor/spawn.js";
 import { nextWork } from "../../src/streams/next.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, tempDir, tempRepo, testProject } from "../helpers.js";
+import { git, tempDir, tempRepo, testProject, testEnv } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 const OWNER = "owner-1";
@@ -374,8 +374,8 @@ describe("Maintenance and working hours (#415)", () => {
 
 // Who may check, and record the check, in Maintenance (#433): only what Orchid set decides it.
 describe("Maintenance's checking agents are the ones Orchid registered (#415, #433)", () => {
-  const ORCH = { PATH: process.env.PATH, ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" };
-  const asWorker = (session: string) => ({ PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session });
+  const ORCH = testEnv({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" });
+  const asWorker = (session: string) => (testEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session }));
   async function hook(cwd: string, input: Record<string, unknown>, name = "pre-tool-use", payload: Record<string, unknown> = { tool_name: "Task", tool_input: input }) {
     const out: string[] = [];
     await runCli(["hook", name], { cwd, env: ORCH, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s-orch", ...payload }) });
@@ -451,7 +451,7 @@ describe("Maintenance's checking agents are the ones Orchid registered (#415, #4
     const t = await securityTask();
     for (const check of ["--reproduce", "--verify"]) {
       // A worker never registers a checker, of its own work or any other.
-      const byWorker = await orchid(t.repo, { PATH: process.env.PATH, ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, undefined, "agent", "register", "--role", "worker", check, "SEC-1");
+      const byWorker = await orchid(t.repo, testEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }), undefined, "agent", "register", "--role", "worker", check, "SEC-1");
       expect(byWorker.code).toBe(1);
       expect(byWorker.err).toMatch(/Only the owner or the orchestrator registers a checking agent/);
       // An agent does not pick a checker's session, another one's or its own.
@@ -461,7 +461,7 @@ describe("Maintenance's checking agents are the ones Orchid registered (#415, #4
         expect(picked.err).toMatch(/--session is for the owner/);
       }
       // The owner may.
-      const owner = await orchid(t.repo, { PATH: process.env.PATH }, undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--session", `sub-owner${check}`, "--json");
+      const owner = await orchid(t.repo, testEnv(), undefined, "agent", "register", "--role", "worker", check, "SEC-1", "--session", `sub-owner${check}`, "--json");
       expect(owner.code, owner.err).toBe(0);
       expect(JSON.parse(owner.out)).toMatchObject({ session_id: `sub-owner${check}`, task_id: "SEC-1", kind: "reviewer" });
       // The orchestrator's normal registration works.

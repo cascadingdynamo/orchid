@@ -9,7 +9,7 @@ import { withFinding } from "../../src/ledger/questions.js";
 import { questionButtons, questionText } from "../../src/discord/question-view.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
-import { addWorktree, git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
+import { addWorktree, git, tempDir, tempRepo, testLedger, testProject, testQueue, testEnv } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -26,7 +26,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = testQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH, ...env },
+    env: testEnv(env),
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,

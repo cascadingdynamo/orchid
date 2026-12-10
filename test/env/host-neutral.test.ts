@@ -47,6 +47,13 @@ describe("host-dependent patterns (#317 class 4)", () => {
     expect(raw.filter((h) => h.startsWith("test/"))).toEqual([]);
   });
 
+  it("hands Orchid a test's environment only through testEnv() in test/helpers.ts, so npm and npx stay offline (#454)", () => {
+    // On Windows `npx node -e 0` downloaded the registry's `node` (103 MB) through a PATH-only env,
+    // and a failed download showed up as `expected ''`. posix-shell saves and restores PATH, and
+    // isolation runs git, not Orchid.
+    expect(hits(/\bPATH: process\.env\.PATH\b/, ["test/helpers.ts", "test/shell/posix-shell.test.ts", "test/env/isolation.test.ts", "test/env/host-neutral.test.ts"])).toEqual([]);
+  });
+
   it("gives this worker a temp folder of its own, so another file's sweep of the temp folder never reaches this one's", () => {
     // A release test's stale tree was removed mid-creation by another worker's release sweep (PR #296 run 48206433743).
     const pool = process.env.VITEST_POOL_ID;

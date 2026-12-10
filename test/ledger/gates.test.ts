@@ -5,7 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { checkPlan } from "../../src/ledger/gates.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { dropObject, git, tempDir, tempRepo } from "../helpers.js";
+import { dropObject, git, tempDir, tempRepo, testEnv, runPassed, runFailed } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin?: unknown) {
@@ -14,7 +14,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
   const code = await runCli(argv, {
     cwd,
-    env: { PATH: process.env.PATH, ...env },
+    env: testEnv(env),
     out: (t) => out.push(t),
     err: (t) => err.push(t),
     jobs,
@@ -86,9 +86,9 @@ describe("task gates in block mode", () => {
     const early = await orchid(repo, ["task", "done", "T1"]);
     expect(early.code).toBe(1);
     expect(early.err).toMatch(/no passing run/);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "exit 1"]);
+    await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "exit 1"]));
     expect((await orchid(repo, ["task", "done", "T1"])).code).toBe(1);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
     // The worker's self-check comes last: likely failures, each with its test.
     const unchecked = await orchid(repo, ["task", "done", "T1"]);
     expect(unchecked.code).toBe(1);
@@ -125,7 +125,7 @@ describe("task gates in block mode", () => {
   it("does not accept a pass from an older commit", async () => {
     const repo = repoWith("block");
     await orchid(repo, ["task", "add", "T1", "x", "--status", "verifying"]);
-    await orchid(repo, ["run", "test", "--task", "T1", "--", "true"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
     writeFileSync(path.join(repo, "a.txt"), "new\n");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "more");

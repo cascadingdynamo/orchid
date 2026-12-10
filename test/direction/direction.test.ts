@@ -19,7 +19,7 @@ import { Project, projectPaths } from "../../src/ledger/project.js";
 import { buildBoard } from "../../src/streams/board.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { FakeSessionProbe, git, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, git, tempRepo, testEnv } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { afterRevertLanded, revertKey } from "../../src/streams/landed.js";
 import { testSupervisor } from "../test-supervisor.js";
@@ -30,7 +30,7 @@ const AGENT = { ORCHID_ROLE: "orchestrator" };
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -149,7 +149,7 @@ describe("every task names what it serves", () => {
     const before = newest()?.id ?? 0;
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(["ci", "sync", ...argv], { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), ci: source });
+    const code = await runCli(["ci", "sync", ...argv], { cwd: repo, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), ci: source });
     const last = newest();
     const run = last && last.id > before && last.kind === "ci" ? last : undefined;
     return { code, out: out.join("\n"), err: err.join("\n"), run };
