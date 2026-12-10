@@ -207,7 +207,7 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
         `  }\n` +
         `};\n` +
         `const exitCode = (e: { code?: string; message?: string }) =>\n` +
-        `  e.code === "EEXIST" ? 2 : e.code === LEASE_WAIT ? 3 : /database is locked|busy/i.test(e.message ?? "") ? 4 : /^E[A-Z]+$/.test(e.code ?? "") ? 5 : 1;\n` +
+        `  e.code === "EEXIST" ? 2 : e.code === LEASE_WAIT ? 3 : /database is (locked|busy)/i.test(e.message ?? "") ? 4 : /^E[A-Z]+$/.test(e.code ?? "") ? 5 : 1;\n` +
         `try {\n` +
         `  const ledger = new Ledger(dir + "/orchid.db");\n` +
         `  for (let i = 0; i < Number(rounds); i++) withLease(ledger, "backup", () => {\n` +
