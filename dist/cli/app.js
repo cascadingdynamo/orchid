@@ -2195,7 +2195,7 @@ export async function runCli(argv, deps) {
             deps.out(`Updated: ${report.updated.join(", ")}`);
         if (report.unchanged.length)
             deps.out(`Left as is: ${report.unchanged.join(", ")}`);
-        for (const n of report.notes)
+        for (const n of [...report.base, ...report.notes])
             deps.out(n);
         deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
     });
@@ -2234,7 +2234,7 @@ export async function runCli(argv, deps) {
         .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
         .option("--task <id>", "the task (default: the task you work on); runs in its worktree from the main checkout")
         .option("--stream <id>", "run in this stream's worktree")
-        .option("--base <ref>", "compare with this ref (default: main or master)")
+        .option("--base <ref>", "compare with this ref (default: the base branch)")
         .option("--presets", "list the ready-made pattern rules")
         .option("--json", "print JSON")
         .action((opts) => {
@@ -2289,7 +2289,7 @@ export async function runCli(argv, deps) {
         }
         else {
             if (!result.base)
-                deps.err("No main or master branch to compare with; pass --base <ref>.");
+                deps.err(`No ${opts.base ?? baseOf(config)} branch to compare with; pass --base <ref>.`);
             if (result.findings.length) {
                 deps.out(formatFindings(result.findings));
                 const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);

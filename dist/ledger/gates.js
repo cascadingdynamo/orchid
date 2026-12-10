@@ -283,11 +283,11 @@ export function checkMove(ctx, task, to, options = {}) {
                 // The evidence ran the project's test command, not just any command that passed.
                 add(evidenceCommandGate(ctx.ledger, config, task, state.commit, cwd));
                 // Acceptance criteria in the spec map to tests this branch changed.
-                add(acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd));
+                add(acceptanceGate(ctx.ledger, task, task.plan_path ?? planPath(ctx.orchidDir, task.id), cwd, baseOf(config)));
                 // Modularity and comment hygiene on what the branch adds.
                 add(reviewGates(ctx.ledger, config, task, cwd, state.commit));
                 // Docs: code their docs cover changed, and no doc did (warn by default).
-                const stale = touchedWithoutDocs(cwd, docAreas(cwd, config.docs));
+                const stale = touchedWithoutDocs(cwd, docAreas(cwd, config.docs), baseOf(config));
                 if (stale.length)
                     add({ ok: false, reason: stale.map((f) => f.message).join(" "), gate: "docs" });
                 // Visual identity: search notes for new assets and tokens, look tests and screenshots for UI work.

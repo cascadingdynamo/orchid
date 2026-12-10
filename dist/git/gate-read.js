@@ -590,3 +590,21 @@ export function mergeDrivers(root) {
         return fail(r, "git could not list the merge drivers its config names");
     return ok(r.out.split(GIT_OUTPUT).filter(Boolean).map((l) => l.split(" ")[0]));
 }
+/** The local branches (`refs/heads/...`, in full). */
+export function localBranches(root) {
+    const r = run(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
+    if (!r.ok)
+        return fail(r, "git could not list the local branches");
+    return ok(r.out.split(GIT_OUTPUT).filter(Boolean));
+}
+/**
+ * The oldest entry of `ref`'s reflog ("commit (initial): ...", "branch: Created from HEAD"), or
+ * undefined when it has none (an unborn branch, reflogs off or expired). The base branch resolver
+ * reads which branch the first commit was made on from it (src/git/base-branch.ts).
+ */
+export function firstReflogEntry(root, ref) {
+    const r = run(root, ["log", "--walk-reflogs", "--format=%gs", "--end-of-options", ref, "--"]);
+    if (!r.ok)
+        return fail(r, `git could not read the reflog of ${ref}`);
+    return ok(r.out.split(GIT_OUTPUT).filter(Boolean).at(-1));
+}

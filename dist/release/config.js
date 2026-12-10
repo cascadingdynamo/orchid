@@ -1,3 +1,4 @@
+import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import { BUMPS, schemeProblem } from "./version.js";
 const SEMVER_TYPES = { feat: "minor", fix: "patch", perf: "patch" };
 const BASE = {
@@ -19,7 +20,8 @@ const BASE = {
         sections: { breaking: "Breaking", feat: "Added", fix: "Fixed", perf: "Performance" },
         hashes: true,
     },
-    branch: "main",
+    // The base branch: loadConfig fills it from the one resolver when the owner names none (#497).
+    branch: UNRESOLVED_BASE,
     remote: "origin",
     push: true,
     publish: true,

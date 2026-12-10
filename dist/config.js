@@ -1,5 +1,6 @@
 import { DEFAULT_IDENTITY, identityConfig } from "./identity/identity-config.js";
 import { DEFAULT_RELEASE, releaseConfig } from "./release/config.js";
+import { resolveBaseBranch } from "./git/base-branch.js";
 import { docsConfig } from "./docs/docs-config.js";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -109,7 +110,7 @@ export function laneMinimum(lanes) {
 export function loadConfig(root) {
     const file = path.join(root, CONFIG_FILE);
     if (!existsSync(file))
-        return { ...DEFAULT_CONFIG };
+        return withBase(root, { ...DEFAULT_CONFIG }, {});
     let raw;
     try {
         raw = JSON.parse(readFileSync(file, "utf8"));
@@ -376,7 +377,30 @@ export function loadConfig(root) {
                 throw new Error(problem);
         }
     }
-    return config;
+    return withBase(root, config, raw);
+}
+/**
+ * The base branch, resolved once (src/git/base-branch.ts) and written into the loaded config as
+ * `release.branch` when the owner named neither it nor `merge.base`: baseOf and the release code
+ * then read one answer, never a guessed name (#497).
+ */
+function withBase(root, config, raw) {
+    if (typeof raw.release?.branch === "string" && raw.release.branch)
+        return config;
+    return { ...config, release: { ...config.release, branch: resolveBaseBranch(root, raw).branch } };
+}
+/** The project's base branch and where it came from: the owner's config, the remote's default branch, or the repository's own branch. */
+export function projectBase(root) {
+    const file = path.join(root, CONFIG_FILE);
+    let raw = {};
+    try {
+        if (existsSync(file))
+            raw = JSON.parse(readFileSync(file, "utf8")) ?? {};
+    }
+    catch {
+        // An unreadable config is loadConfig's to report; the base then comes from git.
+    }
+    return resolveBaseBranch(root, typeof raw === "object" && !Array.isArray(raw) ? raw : {});
 }
 /**
  * Every file, folder or glob in the config that Orchid reads or writes, by key. Globs are judged

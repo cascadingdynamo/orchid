@@ -7,6 +7,7 @@ import { OWNER_ACTION_EVENT } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { readText } from "../text/lines.js";
+import { projectBase } from "../config.js";
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
 const UNDO = {
     release: "A release may have been cut: see the newest tag (`git tag --sort=-creatordate | head -1`); undo with `git push --delete origin <tag>`, `git tag -d <tag>`, and delete the release on the forge.",
@@ -67,7 +68,7 @@ export class OwnerWatch {
     }
     constructor(ledger, root, 
     /** The base branch on its remote: when HEAD moves to a commit on it, its protected files are the new baseline. */
-    landedOn = { remote: "origin", base: "main" }) {
+    landedOn = { remote: "origin", base: projectBase(root).branch }) {
         this.ledger = ledger;
         this.root = root;
         this.landedOn = landedOn;

@@ -64,27 +64,32 @@ function gitRoot(cwd) {
 }
 /**
  * Make `dir` a git repository with a first commit of what is already there (respecting any
- * .gitignore). The branch is main. git's own identity settings are used, never changed: without a
- * user.name and user.email the commit is left for the user, with the commands to set them.
+ * .gitignore). The branch is the one git names (init.defaultBranch). git's own identity settings
+ * are used, never changed: without a user.name and user.email the commit is left for the user, with the commands to set them.
  */
 export function initRepository(shell, dir) {
     const git = (...args) => shellGit(shell, args, dir);
     const version = git("--version");
     if (!version.ok)
         return { message: "", error: version.kind === "missing" || version.kind === "error" ? `git is not installed. ${GIT_INSTALL}` : `${version.why}. ${version.fix}` };
-    const init = git("init", "-q", "-b", "main");
+    // git names the branch (init.defaultBranch, else its own default); Orchid lands work on whichever it is (#497).
+    const init = git("init", "-q");
     if (!init.ok)
         return { message: "", error: init.why };
+    const head = git("symbolic-ref", "--short", "HEAD");
+    if (!head.ok)
+        return { message: "", error: head.why };
+    const branch = head.out.trim();
     const added = git("add", "-A");
     if (!added.ok)
-        return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
+        return { message: "", error: `Made ${dir} a git repository (branch ${branch}), but ${added.why}` };
     const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
     if (!commit.ok) {
         return {
-            message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
+            message: `Made ${dir} a git repository (branch ${branch}). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
         };
     }
-    return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
+    return { message: `Made ${dir} a git repository (branch ${branch}) with a first commit of what was here.` };
 }
 export function registerSetupCommands(program, deps, setExit) {
     /**

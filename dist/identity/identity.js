@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import { baseOf } from "../streams/landed.js";
 import { addedLines, blobAt, changes, mergeBase } from "../git/gate-read.js";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -144,9 +145,9 @@ export function writePreview(orchidDir, root, catalog, query) {
 const justifyKey = (rel) => `reuse.justified:${rel}`;
 const TOKEN_FILE = /\.(css|scss|less|sass|pcss)$/i;
 /** What a branch adds to the project's identity, compared with where it left main. */
-export function identityFindings(ledger, config, cwd) {
+export function identityFindings(ledger, config, cwd, baseBranch) {
     const out = { newFiles: [], newTokens: [], ui: false };
-    const from = mergeBase(cwd, baseRefs());
+    const from = mergeBase(cwd, baseRefs(baseBranch));
     // A base git can't read is not "no main line" (#322): the gate fails closed on the problem.
     if (!from.ok)
         return { ...out, problem: from.why };
@@ -203,7 +204,7 @@ function screenshots(ledger, taskId) {
  * project's look tests for UI work, and before and after screenshots where they are required.
  */
 export function identityGate(ledger, config, task, cwd, commit, strict) {
-    const f = identityFindings(ledger, config, cwd);
+    const f = identityFindings(ledger, config, cwd, baseOf(config));
     const cmd = config.hookCommand;
     const problems = [];
     if (f.problem)

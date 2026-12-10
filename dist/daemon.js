@@ -10,7 +10,9 @@ import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { loadConfig } from "./config.js";
+import { loadConfig, projectBase } from "./config.js";
+import { baseBranchProblem, baseMoved, describeBase } from "./git/base-branch.js";
+import { SetupProblem } from "./setup/setup-problem.js";
 import { ControlBot, DEFAULT_CHANNELS } from "./discord/control.js";
 import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
@@ -114,6 +116,22 @@ export async function startDaemon(options) {
     const checks = [];
     /** Resume advice for halts, on the surface the owner uses. */
     const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
+    // The base branch, resolved once here before anything starts (#497): a config naming a branch the
+    // repository doesn't have stops Orchid with what to change, never a guess or a rename.
+    const baseProblems = options.projects.flatMap((entry) => {
+        if (entry.supervise === false)
+            return [];
+        const base = projectBase(entry.root);
+        const problem = baseBranchProblem(entry.root, base);
+        if (!problem) {
+            const moved = baseMoved(entry.root, base);
+            if (moved)
+                log(`[${entry.name}] ${moved}`);
+        }
+        return problem ? [multi ? `${entry.name}: ${problem}` : problem] : [];
+    });
+    if (baseProblems.length)
+        throw new SetupProblem(baseProblems.join("\n"));
     for (const [i, entry] of options.projects.entries()) {
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
@@ -121,6 +139,8 @@ export async function startDaemon(options) {
         if (forgotten)
             log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
         const config = loadConfig(project.paths.root);
+        if (entry.supervise !== false)
+            log(`[${entry.name}] ${describeBase(projectBase(project.paths.root))}`);
         // Agents' orchid commands come here, over a socket only the owner's user can reach; their
         // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have
         // sockets of their own, so every call on this one is the orchestrator session the supervisor
@@ -381,7 +401,7 @@ export async function startDaemon(options) {
                             setup: cfg.worktreeSetup,
                             compare: projectForge(root, cfg)?.compareUrl,
                             publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
-                            docs: () => blockingDocFindings(checkDocs(root, cfg.docs)).map((f) => ({ file: f.file, message: f.message })),
+                            docs: () => blockingDocFindings(checkDocs(root, cfg.docs, { base: baseOf(cfg) })).map((f) => ({ file: f.file, message: f.message })),
                             ...releaseGates(root, cfg, () => {
                                 const forge = options.forge?.(root) ?? requireForge(root, cfg);
                                 return { pulls: forge.pulls(), ci: forge.ci() };
