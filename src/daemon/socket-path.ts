@@ -151,13 +151,23 @@ export function prepareSocketFolder(socketPath: SocketPath, host: SocketHost = t
     return;
   }
   for (const d of [root, dir]) {
-    try {
-      mkdirSync(d, { mode: 0o700 });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    const st = lstatSync(d);
-    const why = st.isSymbolicLink() ? "is a link" : !st.isDirectory() ? "is not a folder" : host.uid !== undefined && st.uid !== host.uid ? "belongs to another user" : (st.mode & 0o077) !== 0 ? "is open to other users" : undefined;
+    const why = privateFolderProblem(d, host);
     if (why) throw new Error(`Orchid's socket folder ${d} ${why}, so the daemon will not listen there. Remove ${d} and start Orchid again.`);
   }
+}
+
+/**
+ * Make `dir` 0700 if it is missing (its parent must exist), then check it whatever made it: what is
+ * wrong with it, or undefined when it is a real folder, not a link, the owner's own and open to no
+ * one else. Never repaired: in a shared temp folder another user may have made it first. Shared by
+ * the per-user socket folders (above) and workers' temp folders (src/authority/worker-tmp.ts).
+ */
+export function privateFolderProblem(dir: string, host: SocketHost = thisHost()): string | undefined {
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  const st = lstatSync(dir);
+  return st.isSymbolicLink() ? "is a link" : !st.isDirectory() ? "is not a folder" : host.uid !== undefined && st.uid !== host.uid ? "belongs to another user" : (st.mode & 0o077) !== 0 ? "is open to other users" : undefined;
 }

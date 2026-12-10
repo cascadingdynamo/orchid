@@ -35,7 +35,7 @@ import { existsSync } from "node:fs";
 import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
+import { approve, backupTick, before, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 
@@ -940,6 +940,13 @@ export class Supervisor {
         this.activeSkills.delete("orchestrator");
         this.turnEnded(event);
         break;
+      case "sandbox_failed": {
+        // Told once per session (the adapter sends it once): none of the orchestrator's commands can run (#498).
+        const why = sandboxStartFailure("orchestrator", event.error, os.tmpdir());
+        this.ledger.logEvent("orchestrator.sandbox_failed", { session: this.sessionId ?? null, error: event.error }, "supervisor");
+        this.emit("alert", why);
+        break;
+      }
       case "exit":
         this.turnActive = false;
         this.current?.done({ ok: false });

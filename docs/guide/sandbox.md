@@ -27,10 +27,20 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 (`orchid agent start`), with its own sandbox and its own socket to the daemon:
 
 - A worker writes only its own place (its stream's clone, or the checking place Orchid made for
-  it) and its own cache folder, which is also its temp folder. Other workers' clones, the
+  it), its own cache folder and its own temp folder (its TMPDIR). Other workers' clones, the
   orchestrator's place, the main checkout and `.orchid` are read-only to it.
+- Its temp folder is in its cache folder while Claude Code's sandbox sockets fit there (a Unix
+  socket's path holds 107 bytes on Linux, 103 on macOS). In a deeper project it goes in
+  `orchid-tmp-<uid>/<project hash>/<agent>` in the daemon's temp folder (or in /tmp): a 0700
+  folder Orchid makes and checks, empty at each start and removed when the session ends. No
+  project has to move for its workers to run commands
+  ([#498](https://github.com/cascadingdynamo/orchid/issues/498)).
 - It cannot read other workers' caches and temp folders, or the run folder apart from its own
-  socket, so it reaches neither the shared socket nor another worker's.
+  socket, so it reaches neither the shared socket nor another worker's. The orchestrator writes
+  no worker's temp folder in `orchid-tmp-<uid>` and reads none.
+- If Claude Code's sandbox can't start for a session, its first command says so. Orchid then
+  records it once, ends a worker as failed with the cause and what to do, and tells you when it
+  is the orchestrator's.
 - Every `orchid` call on its socket acts as that worker, whatever the call says it is.
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.
