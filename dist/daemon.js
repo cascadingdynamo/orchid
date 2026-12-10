@@ -123,28 +123,38 @@ export async function startDaemon(options) {
     const onError = (label) => (err) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
     /** Per project, the config problem last said, so a config that stays broken is said once, not every pass (#514). */
     const configTold = new Map();
+    /** Projects whose broken config was said to hold something (a requested update), said once too. */
+    const holdTold = new Set();
     /**
-     * A project's config for one timer pass, read again each time so edits apply without a restart;
+     * A project's config for one pass, read again each time so edits apply without a restart;
      * undefined when it does not load (bad JSON, a folder, a named pipe an agent made), and the pass
-     * skips the project. Its problem is logged and sent to the owner once, until the config loads again.
+     * skips the project. Its problem is logged and sent to the owner once, until the config loads
+     * again, which is said once too. `hold` names what waits on it (a requested update): added to
+     * the problem's notice, or said once on its own when the problem was already said.
      */
-    const configOf = (r) => {
+    const configOf = (r, o = {}) => {
+        const say = (text) => {
+            log(`[${r.entry.name}] ${text}`);
+            void r.bot?.alert(text);
+        };
         try {
             const cfg = loadConfig(r.project.paths.root);
-            if (configTold.delete(r.entry.name)) {
-                const text = `${CONFIG_FILE} loads again: Orchid's timed jobs run for this project again.`;
-                log(`[${r.entry.name}] ${text}`);
-                void r.bot?.alert(text);
-            }
+            holdTold.delete(r.entry.name);
+            if (configTold.delete(r.entry.name))
+                say(`${CONFIG_FILE} loads again: Orchid's timed jobs run for this project again.`);
             return cfg;
         }
         catch (err) {
-            const text = `Orchid's timed jobs are skipping this project: ${err.message}`;
-            if (configTold.get(r.entry.name) !== text) {
-                configTold.set(r.entry.name, text);
-                log(`[${r.entry.name}] ${text}`);
-                void r.bot?.alert(text);
+            const problem = `Orchid's timed jobs are skipping this project: ${err.message}`;
+            const hold = o.hold && !holdTold.has(r.entry.name) ? o.hold : undefined;
+            if (hold)
+                holdTold.add(r.entry.name);
+            if (configTold.get(r.entry.name) !== problem) {
+                configTold.set(r.entry.name, problem);
+                say(hold ? `${problem} ${hold}` : problem);
             }
+            else if (hold)
+                say(hold);
             return undefined;
         }
     };
@@ -366,9 +376,12 @@ export async function startDaemon(options) {
         const state = readUpdateState(env);
         if (!state || restarting)
             return;
+        // A project whose config does not load holds the restart: its switches are not known. Only an
+        // update that is asked for is said to wait on it, never one that already ran.
+        const waitingUpdate = state.status === "requested" && !state.pluginOnly;
         // A project whose config does not load holds the restart: its switches are not known.
         if (running.some((r) => {
-            const cfg = configOf(r);
+            const cfg = configOf(r, waitingUpdate ? { hold: `The Orchid update waits until ${CONFIG_FILE} loads again.` } : {});
             return !cfg || !actorRuns(r.project.ledger, cfg, "updateRestart");
         }))
             return;
