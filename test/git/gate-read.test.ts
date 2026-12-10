@@ -28,7 +28,7 @@ describe("the gate-git reader (#322)", () => {
     const names = ["é/.claude/settings.json", 'a"b/.claude/settings.json', ".orchid/supervisoré/x.json", "t\tab", "new\nline", ":(exclude)z"];
     // Built with plumbing: Windows can't create quotes, tabs or newlines in a name (#317).
     const head = commitTree(repo, Object.fromEntries(names.map((n) => [n, "{}"])));
-    expect(treeNames(repo, head).filter((n) => n !== "README.md").sort()).toEqual([...names].sort());
+    expect(treeNames(repo, head).filter((n) => n !== "README.md" && n !== ".gitignore").sort()).toEqual([...names].sort());
     const r = changedFiles(repo, base, head);
     expect(r.ok).toBe(true);
     expect(r.ok && [...r.out].sort()).toEqual([...names].sort());

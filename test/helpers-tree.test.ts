@@ -42,7 +42,7 @@ describe("branch trees with exact names (#317)", () => {
     git(repo, "config", "core.ignorecase", "true");
     const base = commitTree(repo, { "ROADMAP.md": "# Roadmap\n", ".claude/settings.json": "{}" });
     const odd = ["roadmap.md", "Roadmap.md", ".Claude/Settings.json", ".claude/settings.json.", ".claude/settings.json ", 'a"b/x', "t\tab", "new\nline", ":(exclude)z"];
-    const head = commitTree(repo, { ...Object.fromEntries(odd.map((n) => [n, "x"])), link: { symlink: "ROADMAP.md" }, sub: { gitlink: base }, "README.md": null }, { ref: "refs/heads/b" });
+    const head = commitTree(repo, { ...Object.fromEntries(odd.map((n) => [n, "x"])), link: { symlink: "ROADMAP.md" }, sub: { gitlink: base }, "README.md": null, ".gitignore": null }, { ref: "refs/heads/b" });
     expect(treeNames(repo, head).sort()).toEqual([".claude/settings.json", "ROADMAP.md", ...odd, "link", "sub"].sort());
     const modes = git(repo, "ls-tree", head, "link", "sub");
     expect(modes).toMatch(/^120000 blob .*\tlink$/m);
@@ -50,7 +50,7 @@ describe("branch trees with exact names (#317)", () => {
     expect(git(repo, "rev-parse", "refs/heads/b")).toBe(head);
     expect(git(repo, "rev-parse", `${head}^`)).toBe(base);
     // Nothing was written to the work tree.
-    expect(readdirSync(repo).sort()).toEqual([".git", "README.md"]);
+    expect(readdirSync(repo).sort()).toEqual([".git", ".gitignore", "README.md"]);
   });
 });
 

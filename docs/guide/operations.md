@@ -179,7 +179,7 @@ machine. The agent, its edits and Orchid stay here; only commands move.
 `sandbox` is the default for every stream; `orchid sandbox set <stream> lab|off|default` changes
 one. Docker runs each command in a fresh `docker run --rm` with the worktree and repository
 mounted at the same paths. SSH copies the worktree to `path` with rsync before the command and
-copies results back after, never with `--delete`; git commands stay local. `orchid` commands
+copies results back after, never with `--delete` and never `.orchid/` either way; git commands stay local. `orchid` commands
 always run here, and `orchid run` runs its command in the sandbox and keeps the result as
 evidence. For an agent, that command (`docker run` or `ssh`) starts from the agent's own shell,
 like every command `orchid run` runs for an agent. `orchid sandbox show <name> <command>` prints the command Orchid would run.

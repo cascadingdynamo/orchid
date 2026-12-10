@@ -3,6 +3,7 @@ import { readRegularFile } from "../fs/regular-file.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { IGNORE_ORCHID, inOrchidDir } from "../git/own-state.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "../fs/stamp-cache.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { LEASE_WAIT, withLease } from "../ledger/lease.js";
@@ -95,11 +96,21 @@ const BACKUP_READS = new Set(["for-each-ref", "ls-files", "cat-file", "rev-parse
 /** Make backup.git (bare, Orchid's own config) when it is missing. Under its lease (it writes the config). */
 function ensureBackup(root: string): void {
   const dir = backupDir(root);
-  if (existsSync(path.join(dir, "HEAD"))) return;
-  mkdirSync(dir, { recursive: true });
-  execGit(["init", "-q", "--bare", dir], { cwd: root, stdio: "ignore" });
-  bgit(root, ["config", "core.hooksPath", "/dev/null"]);
-  bgit(root, ["config", "gc.auto", "0"]);
+  if (!existsSync(path.join(dir, "HEAD"))) {
+    mkdirSync(dir, { recursive: true });
+    execGit(["init", "-q", "--bare", dir], { cwd: root, stdio: "ignore" });
+    bgit(root, ["config", "core.hooksPath", "/dev/null"]);
+    bgit(root, ["config", "gc.auto", "0"]);
+  }
+  // Orchid's own folder is never work to keep, whatever the project's .gitignore says (#457): without
+  // the line, each pass stored backup.git's new objects and the live ledger, and the next pass found
+  // those as new. Every git here runs with backup.git as its git dir, so its info/exclude applies to
+  // every place snapshotted; written again when missing or changed (a backup.git from before #457).
+  const exclude = path.join(dir, "info", "exclude");
+  if (readIfExists(exclude) !== `${IGNORE_ORCHID}\n`) {
+    mkdirSync(path.dirname(exclude), { recursive: true });
+    writeFileSync(exclude, `${IGNORE_ORCHID}\n`);
+  }
 }
 
 /** The commit a worktree's HEAD names, read from files (never by running git in the worktree). */
@@ -332,8 +343,9 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
   const capture = (rebuilt: boolean): { tree: string; skipped: string[] } => {
     // Gitlinks are dropped from Orchid's own index first, read again on every snapshot (PR #283 round
     // 5): git compares none, an ignored one cannot make `add` fail on its exclusion, and a nested
-    // repository replaced by plain files is snapshotted again.
-    dropGitlinks(root, work);
+    // repository replaced by plain files is snapshotted again. So is anything in Orchid's own folder
+    // an index from before #457 holds: `add -A` would keep a tracked entry, ignored or not.
+    dropUnkept(root, work);
     const candidates = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--modified", "--exclude-standard", "--", ":(top)"], work)
       .split("\0")
       .filter(Boolean);
@@ -355,6 +367,8 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
     // index's cached trees and the cached answer below with it.
     const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
     if (rebuilt || candidates.length > nested.length) bgit(root, ["add", "-A", "--", ":(top)", ":(top,exclude,literal).git", ...[...skipped, ...nested].map((f) => `:(top,exclude,literal)${f}`)], work);
+    // A project .gitignore can re-include it (`!.orchid/`) past backup.git's info/exclude: taken out again.
+    if (candidates.some(inOrchidDir)) dropEntries(root, index);
     let tree: string;
     try {
       tree = indexTree(root, index, work);
@@ -452,25 +466,33 @@ function indexTree(root: string, index: string, work: Record<string, string>): s
 }
 
 /**
- * Take every gitlink out of a snapshot index (`work`'s GIT_INDEX_FILE). Read and written as data,
- * with no work tree: `ls-files --stage` and `update-index --index-info` compare nothing, so no git
- * starts in a nested repository.
+ * Take every gitlink, and every entry in Orchid's own folder, out of a snapshot index (`work`'s
+ * GIT_INDEX_FILE). Read and written as data, with no work tree: `ls-files --stage` and
+ * `update-index --index-info` compare nothing, so no git starts in a nested repository.
  */
-function dropGitlinks(root: string, work: { GIT_WORK_TREE: string; GIT_INDEX_FILE: string }): void {
+function dropUnkept(root: string, work: { GIT_WORK_TREE: string; GIT_INDEX_FILE: string }): void {
   const file = work.GIT_INDEX_FILE;
   if (!existsSync(file)) return;
   gitlinkFree.get(file, () => stampIndexFile(file), () => {
-    const index = { GIT_INDEX_FILE: file };
-    // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
-    const gitlinks = bgit(root, ["ls-files", "-z", "--stage"], index)
-      .split("\0")
-      .filter((e) => e.startsWith("160000 "));
-    if (gitlinks.length) {
-      const removals = gitlinks.map((e) => `0 ${"0".repeat(e.split(" ")[1]!.length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
-      bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
-    }
+    dropEntries(root, file);
     return true;
   });
+}
+
+/**
+ * Remove every gitlink and every entry in Orchid's own folder from an index file, uncached: the
+ * snapshot index (dropUnkept) and a restore's index, which may hold a snapshot from before #457.
+ */
+function dropEntries(root: string, file: string): void {
+  const index = { GIT_INDEX_FILE: file };
+  // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
+  const unkept = bgit(root, ["ls-files", "-z", "--stage"], index)
+    .split("\0")
+    .filter((e) => e.startsWith("160000 ") || inOrchidDir(e.slice(e.indexOf("\t") + 1)));
+  if (unkept.length) {
+    const removals = unkept.map((e) => `0 ${"0".repeat(e.split(" ")[1]!.length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
+    bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
+  }
 }
 
 function refExists(root: string, ref: string): boolean {
@@ -533,6 +555,8 @@ function restoreFilesLocked(root: string, commit: string, worktree: string): num
   const index = path.join(backupDir(root), "orchid-index", `restore-${process.pid}`);
   const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
   bgit(root, ["read-tree", commit], work);
+  // A snapshot from before #457 may hold .orchid/ (the ledger, backup.git's own files): never written back.
+  dropEntries(root, index);
   bgit(root, ["checkout-index", "-a", "-f"], work);
   return bgit(root, ["ls-files"], work).split(GIT_OUTPUT).filter(Boolean).length;
 }
@@ -691,7 +715,7 @@ export function currentTips(root: string): Record<string, string> {
  *   mtime, inode and git's own checksum at its end). `add -A` runs whenever ls-files sees a change
  *   and rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
  *   indexes themselves, when pruneBackups lets git delete objects.
- * - `gitlinkFree`: a snapshot index found to hold no gitlink (dropGitlinks), against the same stamp.
+ * - `gitlinkFree`: a snapshot index found to hold no gitlink and nothing of `.orchid/` (dropUnkept), against the same stamp.
  *   Only a write changes what an index holds, and every write changes the stamp; one that dropped
  *   gitlinks rewrote the index while it was read, so that answer is not kept and the next snapshot
  *   reads it again.
