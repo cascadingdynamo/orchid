@@ -119,10 +119,10 @@ describe("orchid dashboard --open", () => {
   });
 
   // #188: the shell may set XDG_CONFIG_HOME where the service does not; the link is in the running Orchid's folder.
-  it("uses the folder the running Orchid recorded, whatever this shell's XDG_CONFIG_HOME says", async () => {
+  it("uses the folder the running Orchid recorded when this shell sets XDG_CONFIG_HOME and the service does not", async () => {
     const home = tempDir();
-    const service = config();
-    recordRunningUserDir({ XDG_CONFIG_HOME: service }, "linux", home);
+    const service = path.join(home, ".config");
+    recordRunningUserDir({}, "linux", home);
     const { file } = await dashboard(tempRepo(), linkIn(service));
     const link = readFileSync(file, "utf8").trim();
     const opened: string[] = [];

@@ -38,9 +38,10 @@ export function writeHandoff(orchidDir, agent, summary, when) {
 }
 /**
  * The events that say an agent's session ended for a cause in the machine, not in its work: its
- * sandbox could not start (#498). Recorded with the agent, its session and its task.
+ * sandbox could not start (#498), or it was a re-check's probe that ended without a verdict on the
+ * machine (#500). Recorded with the agent, its session and its task.
  */
-export const ENVIRONMENT_END_EVENTS = ["worker.sandbox_failed"];
+export const ENVIRONMENT_END_EVENTS = ["worker.sandbox_failed", "worker.probe_unresolved"];
 /**
  * Whether `agent`'s last session ended for a cause in the machine (ENVIRONMENT_END_EVENTS). Such an end
  * is no failed attempt and gets no fresh agent: another one would meet the same cause (#498; #500

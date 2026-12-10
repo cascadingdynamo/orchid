@@ -11,6 +11,8 @@ import { agentIdProblem } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
+import { IMPLEMENTER_TYPE } from "./spawn.js";
+import { claimProbe, envHolds, envStartProblem, openEnvHold, probeFailed, probeUnresolved } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { removeWorkerTmp, workerTmpDir } from "../authority/worker-tmp.js";
 import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
@@ -131,6 +133,11 @@ export class WorkerPool {
             throw refuse(`${badId} Register the worker again under a plain id.`);
         if (this.running.has(agent.id))
             throw refuse(`${agent.id} already runs in a session of its own.`);
+        // A cause in the machine holds every start (#500): the same check spawnProblem makes, here too, so
+        // no start path (the CLI, the supervisor, a test, a future caller) gets round it.
+        const held = envStartProblem(ledger, agent.id, config.hookCommand);
+        if (held)
+            throw refuse(held);
         const pluginDir = this.o.pluginDir();
         const type = workerType(pluginDir, req.type);
         if (!type)
@@ -170,8 +177,13 @@ export class WorkerPool {
         }
         // A start refused from here on leaves no temp folder behind.
         const discard = (err) => (removeWorkerTmp(tmp), err);
-        if (plan.mode === "refused")
-            throw discard(refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place));
+        if (plan.mode === "refused") {
+            const reason = plan.reason ?? "the operating system sandbox is required and not available here.";
+            // A re-check's probe that finds no sandbox has met the cause again (#500): the same hold, its task held again.
+            if (envHolds(ledger).some((h) => h.checking))
+                probeFailed(ledger, "sandbox", reason, agent.id);
+            throw discard(refuse(reason, place));
+        }
         // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
         const claimed = kind === "bound-reviewer";
         if (claimed && !claimReviewerSession(ledger, agent.id, session))
@@ -186,6 +198,11 @@ export class WorkerPool {
             started: new Promise((resolve) => (started = resolve)),
             tmp,
         };
+        // A re-check's one probe (#500) is claimed here, after every refusal and with no wait before the
+        // reservation, so a refused start never holds the slot and two starts never both take it.
+        const probe = claimProbe(ledger, agent.id, config.hookCommand);
+        if (probe)
+            throw discard(refuse(probe, place));
         // Reserved before the first wait: a second start for this agent, another editor for its stream
         // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
         this.running.set(agent.id, r);
@@ -240,6 +257,9 @@ export class WorkerPool {
             // A stop is Orchid's own doing, said by the stop; anything else is this start failing.
             if (!(err instanceof WorkerStartStopped) && ledger.isOpen)
                 ledger.logEvent("worker.start_failed", { agent: agent.id, type: type.type, reason: err.message }, "supervisor");
+            // A probe that never started has no verdict: its task goes back under the hold (#500).
+            if (ledger.isOpen)
+                probeUnresolved(ledger, agent.id, `${agent.id} did not start`);
             throw err;
         }
         started();
@@ -376,6 +396,7 @@ export class WorkerPool {
                 const why = sandboxStartFailure("worker", event.error, r.tmp);
                 const task = this.o.project.ledger.getAgent(r.info.agent)?.task_id ?? undefined;
                 this.o.project.ledger.logEvent("worker.sandbox_failed", { agent: r.info.agent, session: r.info.session, ...(task ? { task } : {}), error: event.error, tmp: r.tmp }, "supervisor");
+                r.sandboxSaid = event.error;
                 this.finish(r, why, "sandbox");
                 break;
             }
@@ -394,14 +415,31 @@ export class WorkerPool {
         const row = project.ledger.getAgent(r.info.agent);
         if (!row)
             return;
-        const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed }, "supervisor");
+        // An implementer that ended "ok" without ever reporting is a failed attempt, not finished work (#500):
+        // its brief's last step is `agent update --status done` (or the task moved on through `task done`),
+        // and a session whose commands could not run never gets there. Only a cause Orchid recognised (cause)
+        // is spared the count; this is the fallback for the ones it does not.
+        const task0 = row.task_id ? project.ledger.getTask(row.task_id) : undefined;
+        const implementer = r.info.type === IMPLEMENTER_TYPE;
+        // Reporting blocked, or waiting on its own open question, is a report too.
+        const waiting = row.status === "blocked" || project.ledger.listQuestions("open").some((q) => q.agent_id === row.id);
+        if (!failed && implementer && !TERMINAL_AGENT_STATUSES.includes(row.status) && !waiting && task0?.status === "running") {
+            failed = `it ended without reporting: no \`${this.o.config.hookCommand} agent update ${row.id} --status done\`, so its work is not taken as finished`;
+        }
+        const ended = agentEnded(project, row, { summary: r.lastText || undefined, failed, implementer }, "supervisor");
         // Its task waits for the machine to be fixed, paused rather than handed to a fresh agent (#498, #500).
+        // The hold is opened first, in the same transaction, so whoever sees the task paused sees why (#500).
         const task = cause && ended.task_id ? project.ledger.getTask(ended.task_id) : undefined;
-        if (task?.status === "running") {
+        if (cause) {
             project.ledger.transaction(() => {
-                project.ledger.updateTask(task.id, { status: "paused" });
-                project.ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+                openEnvHold(project.ledger, cause, failed ?? "its sandbox did not start", task?.status === "running" || task?.status === "paused" ? task.id : undefined, r.sandboxSaid);
+                if (task?.status === "running") {
+                    project.ledger.updateTask(task.id, { status: "paused" });
+                    project.ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+                }
             });
+            // STATE.md shows the held task with its cause, not the snapshot agentEnded took before the hold.
+            project.snapshot();
         }
         project.ledger.logEvent("worker.ended", { agent: row.id, session: r.info.session, ok: !failed, ...(failed ? { error: failed } : {}) }, "supervisor");
         this.o.ended?.({ agent: ended, type: r.info.type, ok: !failed, ...(r.lastText ? { text: r.lastText } : {}), ...(failed ? { error: failed } : {}), ...(cause ? { cause } : {}) });
@@ -446,7 +484,9 @@ export function agentEnded(project, agent, outcome, actor) {
     const ended = ledger.getAgent(agent.id);
     writeHandoff(project.paths.dir, ended, summary, new Date().toISOString());
     const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
-    if (!outcome.failed && task?.status === "running")
+    // Only work the agent reported done goes to be checked: a session that merely ended has nothing to check (#500).
+    // For an implementer, whose brief ends with that report; other types keep the old rule (#500 review).
+    if (!outcome.failed && (!outcome.implementer || agent.status === "done") && task?.status === "running")
         ledger.updateTask(task.id, { status: "verifying" });
     project.snapshot();
     return ended;

@@ -27,6 +27,17 @@ export const osProcessProbe = {
         const now = this.startToken(pid);
         return now === undefined || now === startToken;
     },
+    commandLine(pid) {
+        if (process.platform !== "linux")
+            return undefined;
+        try {
+            const text = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+            return text ? text.replace(/\0$/, "").split("\0") : undefined;
+        }
+        catch {
+            return undefined;
+        }
+    },
     killGroup(pgid) {
         try {
             process.kill(process.platform === "win32" ? pgid : -pgid, "SIGTERM");

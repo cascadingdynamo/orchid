@@ -586,7 +586,7 @@ export async function runCli(argv, deps) {
         const config = loadConfig(p.paths.root);
         const row = p.ledger.getAgent(id);
         const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
-        const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent");
+        const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
         if (problem) {
             refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
             deps.err(`Refused: ${problem}`);
@@ -2073,6 +2073,8 @@ export async function runCli(argv, deps) {
     let supervising = false;
     /** The daemon `orchid supervise` started here: a failure after its start stops it, so its hold lets the process end (#515). */
     let startedDaemon;
+    /** Takes `orchid supervise`'s stop listeners away when the run ends, so none outlives it. */
+    let dropStopListeners;
     program
         .command("run [kind] [command...]")
         .description("Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. " +
@@ -2729,7 +2731,7 @@ export async function runCli(argv, deps) {
         .command("dashboard")
         .description("Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.")
         .option("--open", "open the dashboard in your browser, signed in (asks the running dashboard for a new one-time link if needed)")
-        .option("--link", "write a new one-time link to the dashboard's link file (~/.config/orchid/dashboard-link)")
+        .option("--link", "write a new one-time link to the dashboard's link file (dashboard-link in Orchid's private folder)")
         .option("--install-launcher", "add Orchid dashboard to your app menu (Linux)")
         .action(async (opts) => {
         if (opts.installLauncher) {
@@ -2904,6 +2906,27 @@ export async function runCli(argv, deps) {
         const { startDaemon, loadProjects } = await import("../daemon.js");
         // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
         const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
+        // One listener per signal, from before the record is written to the end of the run. A signal
+        // that arrives while Orchid is still starting is then never lost to a listener change (Node
+        // drops one not yet dispatched when the last listener goes). Until the run's stop is listening,
+        // a stop ends Orchid at once, as the signal always did, but takes its record away first, so
+        // the doctor finds no stale one (#495 review). A second of the same signal ends the process.
+        let stopRun;
+        const listeners = ["SIGINT", "SIGTERM"].map((sig) => {
+            const listener = () => {
+                process.off(sig, listener);
+                if (stopRun)
+                    return stopRun();
+                clearRunningUserDir(deps.home, deps.env);
+                process.kill(process.pid, sig);
+            };
+            process.on(sig, listener);
+            return [sig, listener];
+        });
+        dropStopListeners = () => {
+            for (const [sig, listener] of listeners)
+                process.off(sig, listener);
+        };
         recordRunningUserDir(deps.env, process.platform, deps.home);
         // One Claude login is shared by every project on the machine: pace and cap across them all.
         // Sessions inherit this, so `orchid stream open` in any project sees the same account.
@@ -3002,8 +3025,7 @@ export async function runCli(argv, deps) {
             await follower.check();
         }
         const restarting = await new Promise((resolve) => {
-            process.once("SIGINT", () => resolve(false));
-            process.once("SIGTERM", () => resolve(false));
+            stopRun = () => resolve(false);
             stop = () => resolve(false);
             restart = () => resolve(true);
         });
@@ -3015,8 +3037,6 @@ export async function runCli(argv, deps) {
             await (await import("../dashboard-host.js")).closeNow(server);
         await follower?.stop();
         await daemon.stop();
-        // A clean stop takes its record away, so no later command trusts a folder no Orchid uses (#303).
-        clearRunningUserDir(deps.home);
     });
     try {
         // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).
@@ -3037,7 +3057,7 @@ export async function runCli(argv, deps) {
         // good: a restart would only repeat it (src/setup/setup-problem.ts).
         // An unborn HEAD found later than the first-run check (a project's history reset under it) is the same setup problem.
         if (supervising && (err instanceof SetupProblem || err instanceof ConfigError || isUnborn(err))) {
-            (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+            (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
             deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
             return EXIT_CONFIG;
         }
@@ -3045,13 +3065,17 @@ export async function runCli(argv, deps) {
         // ends this process and its keeper with EXIT_START. Any other failure is a crash the keeper
         // restarts, waiting longer each time (#489).
         if (supervising && err instanceof StartProblem) {
-            (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+            (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
             deps.err(`Orchid could not start (exit ${EXIT_START}): fix the above, then start Orchid again.`);
             return EXIT_START;
         }
         return 1;
     }
     finally {
+        // Every stop of supervise (a clean one, a failed start, a signal) takes its record away while it is still its own, so no later command trusts a folder no Orchid uses (#303, #495).
+        dropStopListeners?.();
+        if (supervising)
+            (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
         project?.close();
         // A failure after the daemon started (a dashboard port in use, say) stops it too: its hold
         // would otherwise keep this process up with nothing running. A clean stop has let it go already.

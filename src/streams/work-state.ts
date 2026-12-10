@@ -1,5 +1,6 @@
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { taskChecklist, uncovered } from "./checklist.js";
+import { heldLabel, taskHold } from "./env-hold.js";
 
 /**
  * Built, landed, verified: the one place that decides how far a finished task's work has got.
@@ -100,8 +101,13 @@ export function isVerified(ledger: Ledger, task: Task): boolean {
   return uncovered(taskChecklist(ledger, task), v.points).length === 0;
 }
 
-/** The status to show for a task: its ledger status, with done shown as built, landed or verified. */
-export function statusLabel(ledger: Ledger, task: Task): string {
+/**
+ * The status to show for a task: its ledger status, with done shown as built, landed or verified, and
+ * a task a cause in the machine holds shown with that cause, since when, and what to do (#500).
+ */
+export function statusLabel(ledger: Ledger, task: Task, cmd?: string): string {
+  const hold = taskHold(ledger, task.id);
+  if (hold) return heldLabel(hold, cmd);
   return workState(ledger, task) ?? task.status;
 }
 

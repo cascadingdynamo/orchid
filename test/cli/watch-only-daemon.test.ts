@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { userDirCheck } from "../../src/setup/doctor.js";
 import { runningUserDirRecord } from "../../src/setup/user-paths.js";
 import { tempDir, tempRepo } from "../helpers.js";
 import { budget } from "../time-budget.js";
@@ -33,18 +34,18 @@ async function watchOnlySetup() {
     run.closed = new Promise<void>((resolve) => child.on("close", (code) => ((run.exit = code), resolve())));
     return run;
   };
-  return { home, start };
+  return { home, env, start };
 }
 
 // Windows has no SIGTERM to send a process; test/daemon/keep-alive.test.ts covers the hold there.
 describe.skipIf(process.platform === "win32")("orchid supervise with only watch-only projects", () => {
   it("stays up until stopped, then stops cleanly on SIGTERM", async () => {
-    const { home, start } = await watchOnlySetup();
+    const { home, env, start } = await watchOnlySetup();
     const run = start();
     const deadline = Date.now() + 20_000;
     while (Date.now() < deadline && run.exit === undefined && !run.out.includes("[watched] watching")) await new Promise((r) => setTimeout(r, 100));
     expect(run.out).toContain("[watched] watching");
-    const record = runningUserDirRecord(home);
+    const record = runningUserDirRecord(env, process.platform, home);
     expect(existsSync(record), run.out).toBe(true);
 
     await new Promise((r) => setTimeout(r, 3_000));
@@ -57,9 +58,26 @@ describe.skipIf(process.platform === "win32")("orchid supervise with only watch-
     expect(run.exit, run.out).toBe(0);
     expect(run.out).not.toContain("unsettled top-level await");
     expect(run.out).not.toMatch(/restarting/);
-    // The clean stop took its running record away.
+    // The clean stop took its running record away, so the doctor has no stale record to warn about.
     expect(existsSync(record), run.out).toBe(false);
+    expect(userDirCheck(env, process.platform, home)).toBeUndefined();
   }, budget(40_000, "starts the built orchid init and supervise as child processes and runs the daemon 3 s"));
+
+  it("stops cleanly on SIGINT (Ctrl+C) and leaves no running record for the doctor to warn about (#495)", async () => {
+    const { home, env, start } = await watchOnlySetup();
+    const run = start();
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && run.exit === undefined && !run.out.includes("[watched] watching")) await new Promise((r) => setTimeout(r, 100));
+    expect(run.out).toContain("[watched] watching");
+    const record = runningUserDirRecord(env, process.platform, home);
+    expect(existsSync(record), run.out).toBe(true);
+
+    run.child.kill("SIGINT");
+    await run.closed;
+    expect(run.exit, run.out).toBe(0);
+    expect(existsSync(record), run.out).toBe(false);
+    expect(userDirCheck(env, process.platform, home)).toBeUndefined();
+  }, budget(40_000, "starts the built orchid init and supervise as child processes and stops the daemon with SIGINT"));
 
   it("a failure after the daemon started stops it and exits 1, never held open (#515 review)", async () => {
     const { start } = await watchOnlySetup();
