@@ -41,11 +41,12 @@ tests come first where the code has none. A file counts as tested when a test im
 that re-exports it; a test named after the file is the fallback where imports can't be read. A roadmap section titled `Foundation: ...` becomes a foundation task.
 
 A shared foundation is code most of the project builds on. It gets a doc-map area with
-`"foundation": true` and `hits` that say what a change to it reaches; `orchid docs check` fails a
-foundation area without `hits`. Orchid's own are `src/ledger/ledger.ts`, `src/text/lines.ts` and
+`"foundation": true`. Orchid's own are `src/ledger/ledger.ts`, `src/text/lines.ts` and
 `src/config.ts`, the three modules that most of `src/` imports (measured by import fan-in). When a
 foundation task goes ready, or a task whose plan Files fall in a foundation area, each open stream
-whose plan Files or changed files reach that area gets one line in its notes naming the change.
+whose plan Files or changed files fall in that area's code gets one line in its notes naming the
+change. Only work on the foundation itself hears: streams that merely import it would be most of
+them. A note that can't be written is reported in one line and never stops the task's move.
 Sequencing beyond the note is `depends_on`, and integration pressure's overlap check. When a batch
 needs a new shared foundation, the orchestrator lands it as its own small PR first, and the
 batch depends on it. Batches also keep to one tier: high-risk work shares a stream only with

@@ -131,8 +131,8 @@ streams can worsen a backlog too.
   has not refreshed for 3 passes (landing off, or the pass failing) is ignored, and a closed PR's
   record is cleared.
 - **Review and verification are unchanged.** Nothing here skips or shortens a review or a check.
-- **Foundations and tiers.** A change to a shared foundation notes the open streams it reaches
-  when it goes ready, and an idle stream takes work by area only while it holds none, so a
+- **Foundations and tiers.** A change to a shared foundation notes the open streams that also
+  change it when it goes ready, and an idle stream takes work by area only while it holds none, so a
   low-risk task never joins a high-risk stream ([Foundations](building-well.md#foundations)).
 
 `orchid status`, `orchid next` and the Discord board say it in one sentence, for example:
