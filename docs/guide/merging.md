@@ -111,6 +111,15 @@ as the task's own work, with or without a stream.
 A spike stream never lands: Orchid does not push it, open its PR or merge it, and `orchid stream
 update --status merged` refuses it even with `--force` ([spikes](building-well.md#spikes)).
 
+### Conflicts between Orchid's own PRs
+
+At the end of each pass, the land pass checks whether any two of Orchid's open PRs that change the
+same file really conflict, by merging them in memory with git (src/streams/conflicts.ts). It merges
+nothing for real and changes no PR. The later PR of a conflicting pair waits on `conflict`, which
+holds only new work in the conflicting paths ([integration pressure](operations.md)). Each pair of
+heads is merged once. If the check itself fails, the event log says why (`stream.conflicts_failed`)
+and the rest of the pass still runs.
+
 ## Generated files on a merge of main
 
 A project may commit files it builds from others (Orchid commits dist/). Two branches that
