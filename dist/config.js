@@ -10,6 +10,7 @@ import { DEFAULT_BUGS } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
 import { DEFAULT_USAGE, MAX_HARD_LIMIT, USAGE_MODES } from "./streams/usage-config.js";
+import { modelsConfig } from "./models/config.js";
 import { backupsConfig, DEFAULT_BACKUPS } from "./backup/index.js";
 import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX } from "./authority/sandbox.js";
 import { healthConfig } from "./maintenance/health-config.js";
@@ -130,6 +131,9 @@ export function loadConfig(root) {
     }
     config.identity = identityConfig(raw.identity);
     config.release = releaseConfig(raw.release);
+    config.models = modelsConfig(raw.models, CONFIG_FILE, raw.model);
+    if (config.models === undefined)
+        delete config.models;
     config.agentSandbox = agentSandboxConfig(raw.agentSandbox, CONFIG_FILE);
     config.backups = backupsConfig(raw.backups, CONFIG_FILE);
     config.attribution = attributionConfig(raw.attribution, CONFIG_FILE);

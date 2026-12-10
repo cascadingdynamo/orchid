@@ -14,6 +14,7 @@ import { writeHandoff } from "../streams/heal.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { workerSandbox } from "./sandboxing.js";
 import { sessionStartOptions } from "./session-start.js";
+import { sessionModel } from "../models/session.js";
 /**
  * One Claude Code session per worker (#106). The orchestrator asks for a worker with
  * `orchid agent start`; the pool starts it in its own place with a sandbox that writes only that
@@ -213,6 +214,8 @@ export class WorkerPool {
                 claudeExecutable: this.o.claudeExecutable,
                 tools: type.tools,
                 hooks: this.o.hooks({ role: "worker", agent: agent.id, session }, plan),
+                // The worker's model for its role and work, raised to the floor for critical work and recorded with why (#256).
+                model: sessionModel(project, config, { session, agent: agent.id, workerType: type.type }),
             }));
         }
         catch (err) {
