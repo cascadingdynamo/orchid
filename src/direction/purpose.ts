@@ -123,7 +123,8 @@ export function writePurpose(roadmapFile: string, p: Purpose): void {
   rewriteText(roadmapFile, (before) => withPurposeSection(before, p), { missing: "# Roadmap\n" });
 }
 
-export type PurposeOutcome = { set: true; purpose: Purpose; message: string } | { set: false; question: number; message: string };
+/** `fileProblem`: the purpose is set in the ledger, but the roadmap file could not be written (an agent may have put a folder or a named pipe at its name). */
+export type PurposeOutcome = { set: true; purpose: Purpose; message: string; fileProblem?: string } | { set: false; question: number; message: string };
 
 /** Set the purpose: the owner's applies at once (ledger and ROADMAP.md); anyone else's asks the owner. */
 export function setPurpose(ledger: Ledger, roadmapFile: string, sentence: string, test: string | undefined, who: Who, why?: string): PurposeOutcome {
@@ -148,7 +149,15 @@ export function setPurpose(ledger: Ledger, roadmapFile: string, sentence: string
   const before = getPurpose(ledger);
   ledger.setSetting(KEY, JSON.stringify(purpose));
   ledger.logEvent("purpose.set", { sentence: purpose.sentence, test: purpose.test, before: before ?? null }, who.actor);
-  writePurpose(roadmapFile, purpose);
+  // The ledger is the record; the file follows it. A file that can't be written (a folder or a
+  // named pipe at its name) is reported, never thrown after the ledger write: a caller that retried
+  // would set the purpose again on every try (#506 review).
+  try {
+    writePurpose(roadmapFile, purpose);
+  } catch (err) {
+    const fileProblem = `${path.basename(roadmapFile)} could not be written: ${(err as Error).message}`;
+    return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${fileProblem}. Fix the file, then set the purpose again to write it there.` };
+  }
   return { set: true, purpose, message: `${before ? "Changed" : "Set"} the purpose; ${path.basename(roadmapFile)} has it at the top. Commit it.` };
 }
 

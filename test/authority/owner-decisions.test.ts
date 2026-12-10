@@ -202,7 +202,11 @@ describe("nothing an agent puts on the watch's path stops the watch (#506 review
         make(file);
         expect(() => daemon.checkOwners()).not.toThrow();
         expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);
-        expect(lines.filter((l) => l.includes("outside Orchid's own process"))).toHaveLength(1);
+        const said = lines.filter((l) => l.includes("outside Orchid's own process"));
+        expect(said).toHaveLength(1);
+        // A note about the file is no owner decision: only the purpose is named.
+        expect(said[0]).toContain("Your answer about the purpose was written outside Orchid's own process");
+        expect(idleState(ledger)!.by).toBe("Orchid, after your answer about the purpose was written outside Orchid's own process");
         expect(getPurpose(ledger)).toBeUndefined();
         expect(() => daemon.checkOwners()).not.toThrow();
         rawSetting(repo, "paused", "1");
@@ -241,6 +245,36 @@ describe("nothing an agent puts on the watch's path stops the watch (#506 review
         } catch {
           // Already replaced.
         }
+      }
+    });
+  }
+  for (const [what, make] of kinds.filter(([w]) => w !== "a file Orchid can't read")) {
+    it.skipIf(skip)(`the owner's purpose answer with ROADMAP.md as ${what}: set once across three passes, told once, and plan pieces still apply`, async () => {
+      const { repo } = await answeredRepo();
+      const p = testProject(repo);
+      proposeGoal(p.ledger, { name: "v1" }, "orchestrator");
+      askPieces(p.ledger);
+      p.ledger.answerQuestion(getPiece(p.ledger, goalPieceId("v1"))!.question!, "Accept", OWNER);
+      p.close();
+      const file = path.join(repo, "ROADMAP.md");
+      const { daemon, r, lines } = await daemonFor(repo);
+      try {
+        // Put there once Orchid runs, as an agent could (startup's own read of ROADMAP.md is #514's class).
+        rmSync(file);
+        make(file);
+        const ledger = r.project.ledger;
+        for (let i = 0; i < 3; i++) daemon.approvals();
+        expect(ledger.listEvents({ kind: "purpose.set" })).toHaveLength(1);
+        expect(getIntent(ledger, "purpose")).toMatchObject({ text: ANSWER });
+        expect(getGoal(ledger, "v1")).toBeDefined();
+        const told = lines.filter((l) => l.includes("ROADMAP.md could not be written"));
+        expect(told).toHaveLength(1);
+        expect(told[0]).toContain("Set the purpose from your answer");
+        expect(lines.filter((l) => l.includes("approvals failed"))).toEqual([]);
+        daemon.checkOwners();
+        expect(ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
+      } finally {
+        await daemon.stop();
       }
     });
   }

@@ -25,6 +25,14 @@ import { readText, rewriteText } from "../text/lines.js";
  */
 
 export type IntentKind = "purpose" | "release" | "out-of-scope";
+
+/** An answer applied; `fileProblem` when its section could not be written into the roadmap file. */
+export interface IntentApplied {
+  kind: IntentKind;
+  text: string;
+  question: number;
+  fileProblem?: string;
+}
 export const INTENT_KINDS: readonly IntentKind[] = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind: IntentKind) => `intent:${kind}`;
 
@@ -174,9 +182,9 @@ export { rulesNothingOut, withOutOfScope };
  * approvals pass or the owner's own terminal. `by` carries it out, as the archive's approvals do.
  * Returns what was applied.
  */
-export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, by: string, now = new Date()): { kind: IntentKind; text: string; question: number }[] {
+export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, by: string, now = new Date()): IntentApplied[] {
   requireOwnerDecision(caller);
-  const done: { kind: IntentKind; text: string; question: number }[] = [];
+  const done: IntentApplied[] = [];
   for (const kind of INTENT_KINDS) {
     if (getIntent(ledger, kind)) continue;
     const asked = latest(ledger, kind);
@@ -186,14 +194,24 @@ export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, 
     const text = q.answer.trim();
     // The caller's own authority, checked above: never asserted here for whoever called (#495).
     const who: Who = { owner: caller.kind === "owner", actor: by };
-    if (kind === "purpose") setPurpose(ledger, roadmapFile, text, undefined, who);
+    // The answer is applied in the ledger whatever happens to the file, and reported once
+    // (`fileProblem`), so the next pass does not apply it again (#506 review).
+    let fileProblem: string | undefined;
+    if (kind === "purpose") {
+      const r = setPurpose(ledger, roadmapFile, text, undefined, who);
+      if (r.set) fileProblem = r.fileProblem;
+    }
     if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-      rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+      try {
+        rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+      } catch (err) {
+        fileProblem = `${path.basename(roadmapFile)} could not be written: ${(err as Error).message}`;
+      }
     }
     const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
     ledger.setSetting(KEY(kind), JSON.stringify(answer));
     ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
-    done.push({ kind, text, question: q.id });
+    done.push({ kind, text, question: q.id, ...(fileProblem ? { fileProblem } : {}) });
   }
   return done;
 }

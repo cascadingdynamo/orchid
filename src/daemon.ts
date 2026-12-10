@@ -185,6 +185,13 @@ export interface Daemon {
  * several, each project defaults to prefixed names (#myapp-inbox and so on).
  */
 /** The trace line for an applied intent answer. */
+/** The same, when the roadmap file could not be written. */
+const INTENT_KEPT: Record<IntentKind, string> = {
+  purpose: "Set the purpose from your answer",
+  release: "Kept your answer about the next release for the plan",
+  "out-of-scope": "Kept your answer about what is out of scope",
+};
+
 const INTENT_DONE: Record<IntentKind, string> = {
   purpose: "Set the purpose from your answer; ROADMAP.md has it at the top",
   release: "Kept your answer about the next release for the plan",
@@ -672,7 +679,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
           // pass, in the daemon's own process, is where the owner's answers become owner decisions:
           // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
-          for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), OWNER, by, now)) act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+          for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), OWNER, by, now)) {
+            if (!a.fileProblem) {
+              act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+              continue;
+            }
+            // Applied in the ledger, once; the file is the owner's to fix (told once, not every minute).
+            const text = `${INTENT_KEPT[a.kind]} (#${a.question}), but ${a.fileProblem}. Put a plain file back at ${cfg.roadmap}; the next change to it writes the section again.`;
+            act(r, "approvals", text);
+            void r.bot?.alert(text);
+          }
           for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, OWNER, by)) {
             // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
             if (o.outcome === "dropped" || o.outcome === "change-asked") continue;
@@ -865,7 +881,9 @@ const OUTSIDE = "written outside Orchid's own process";
 
 /** What was changed, in the owner's words, each once: ["your answer about the purpose"]. */
 function plainNames(found: Forgery[]): string[] {
-  return [...new Set(found.map((f) => f.plain ?? "an owner decision"))];
+  // A note about a file the watch could not handle (no `plain`) is no decision of the owner's.
+  const names = [...new Set(found.flatMap((f) => (f.plain ? [f.plain] : [])))];
+  return names.length ? names : ["an owner decision"];
 }
 
 /** The subject of the sentence: "Your answer about the purpose was", "3 owner decisions were". */
