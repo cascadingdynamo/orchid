@@ -367,6 +367,8 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
     // index's cached trees and the cached answer below with it.
     const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
     if (rebuilt || candidates.length > nested.length) bgit(root, ["add", "-A", "--", ":(top)", ":(top,exclude,literal).git", ...[...skipped, ...nested].map((f) => `:(top,exclude,literal)${f}`)], work);
+    // A project .gitignore can re-include it (`!.orchid/`) past backup.git's info/exclude: taken out again.
+    if (candidates.some(inOrchidDir)) dropEntries(root, index);
     let tree: string;
     try {
       tree = indexTree(root, index, work);
@@ -472,17 +474,25 @@ function dropUnkept(root: string, work: { GIT_WORK_TREE: string; GIT_INDEX_FILE:
   const file = work.GIT_INDEX_FILE;
   if (!existsSync(file)) return;
   gitlinkFree.get(file, () => stampIndexFile(file), () => {
-    const index = { GIT_INDEX_FILE: file };
-    // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
-    const unkept = bgit(root, ["ls-files", "-z", "--stage"], index)
-      .split("\0")
-      .filter((e) => e.startsWith("160000 ") || inOrchidDir(e.slice(e.indexOf("\t") + 1)));
-    if (unkept.length) {
-      const removals = unkept.map((e) => `0 ${"0".repeat(e.split(" ")[1]!.length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
-      bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
-    }
+    dropEntries(root, file);
     return true;
   });
+}
+
+/**
+ * Remove every gitlink and every entry in Orchid's own folder from an index file, uncached: the
+ * snapshot index (dropUnkept) and a restore's index, which may hold a snapshot from before #457.
+ */
+function dropEntries(root: string, file: string): void {
+  const index = { GIT_INDEX_FILE: file };
+  // "160000 <id> <stage>\t<path>": removed by mode 0 with a null id of the same length.
+  const unkept = bgit(root, ["ls-files", "-z", "--stage"], index)
+    .split("\0")
+    .filter((e) => e.startsWith("160000 ") || inOrchidDir(e.slice(e.indexOf("\t") + 1)));
+  if (unkept.length) {
+    const removals = unkept.map((e) => `0 ${"0".repeat(e.split(" ")[1]!.length)}\t${e.slice(e.indexOf("\t") + 1)}\0`);
+    bgit(root, ["update-index", "-z", "--index-info"], index, removals.join(""));
+  }
 }
 
 function refExists(root: string, ref: string): boolean {
@@ -545,6 +555,8 @@ function restoreFilesLocked(root: string, commit: string, worktree: string): num
   const index = path.join(backupDir(root), "orchid-index", `restore-${process.pid}`);
   const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
   bgit(root, ["read-tree", commit], work);
+  // A snapshot from before #457 may hold .orchid/ (the ledger, backup.git's own files): never written back.
+  dropEntries(root, index);
   bgit(root, ["checkout-index", "-a", "-f"], work);
   return bgit(root, ["ls-files"], work).split(GIT_OUTPUT).filter(Boolean).length;
 }

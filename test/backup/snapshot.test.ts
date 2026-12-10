@@ -69,10 +69,13 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     expect(git(repo, ...bg, "count-objects", "-v")).toBe(objects);
   });
 
-  it("drops what an index from before #457 holds of Orchid's own folder", () => {
+  it("mends a backup.git and an index from before #457 that hold Orchid's own folder", () => {
     const repo = repoWithoutGitignore();
     const ledger = rootLedger(repo);
     backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:00Z") });
+    // backup.git as an older Orchid made it: git's template info/exclude, with no line for .orchid/.
+    const exclude = path.join(backupDir(repo), "info", "exclude");
+    writeFileSync(exclude, "# git ls-files --others --exclude-from=.git/info/exclude\n# Lines that start with '#' are comments.\n");
     // The index as an older Orchid left it: the ledger and a plan in it, as tracked entries.
     mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
     writeFileSync(path.join(repo, ".orchid", "plans", "t1.md"), "a plan\n");
@@ -82,6 +85,39 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(repo, "work.md"), "uncommitted work\n");
     const snap = backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:05Z") })!;
     expect(git(repo, "--git-dir", backupDir(repo), "ls-tree", "-r", "--name-only", snap.commit).split("\n").sort()).toEqual(["README.md", "work.md"]);
+    expect(readFileSync(exclude, "utf8")).toBe("/.orchid/\n");
+  });
+
+  it("leaves Orchid's own folder out even when the project's .gitignore re-includes it (#457)", () => {
+    const repo = repoWithoutGitignore();
+    writeFileSync(path.join(repo, ".gitignore"), "!.orchid/\n");
+    const snap = backupNow(rootLedger(repo), repo, repo, { now: new Date("2026-12-09T10:00:00Z") })!;
+    expect(git(repo, "--git-dir", backupDir(repo), "ls-tree", "-r", "--name-only", snap.commit).split("\n").sort()).toEqual([".gitignore", "README.md"]);
+  });
+
+  it("never writes Orchid's own folder back from a snapshot made before #457", () => {
+    const repo = repoWithoutGitignore();
+    const ledger = rootLedger(repo);
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    writeFileSync(path.join(repo, ".orchid", "plans", "x.md"), "the live plan\n");
+    backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:00Z") });
+    // A snapshot an older Orchid stored: the project's file, a stale ledger and a stale plan.
+    const old = path.join(tempDir(), "old");
+    mkdirSync(path.join(old, ".orchid", "plans"), { recursive: true });
+    writeFileSync(path.join(old, "README.md"), "old readme\n");
+    writeFileSync(path.join(old, ".orchid", "orchid.db"), "a torn ledger\n");
+    writeFileSync(path.join(old, ".orchid", "plans", "x.md"), "an old plan\n");
+    const bg = ["--git-dir", backupDir(repo)];
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(old, "..", "old-index") };
+    execFileSync("git", [...bg, "--work-tree", old, "add", "-f", "-A"], { env });
+    const tree = execFileSync("git", [...bg, "write-tree"], { env, encoding: "utf8" }).trim();
+    const commit = git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", ...bg, "commit-tree", tree, "-m", "before #457");
+    expect(git(repo, ...bg, "ls-tree", "-r", "--name-only", commit).split("\n")).toContain(".orchid/orchid.db");
+    const db = readFileSync(path.join(repo, ".orchid", "orchid.db"));
+    expect(restoreFiles(ledger, repo, commit, repo)).toBe(1);
+    expect(readFileSync(path.join(repo, "README.md"), "utf8")).toBe("old readme\n");
+    expect(readFileSync(path.join(repo, ".orchid", "orchid.db")).equals(db)).toBe(true);
+    expect(readFileSync(path.join(repo, ".orchid", "plans", "x.md"), "utf8")).toBe("the live plan\n");
   });
 
   it("skips a snapshot whose tree did not change, leaves ignored and oversized files out, and names them", () => {

@@ -6,7 +6,7 @@ import { runCli } from "../../src/cli/app.js";
 import { isEditable } from "../../src/hooks/handlers.js";
 import { mergeHooks } from "../../src/init.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { addWorktree, orchidSourceArgs, tempDir, tempRepo } from "../helpers.js";
+import { addWorktree, orchidSourceArgs, repoWithoutGitignore, tempDir, tempRepo } from "../helpers.js";
 
 async function orchid(cwd: string, argv: string[], options: { stdin?: unknown; env?: NodeJS.ProcessEnv } = {}) {
   const out: string[] = [];
@@ -30,7 +30,7 @@ function decision(out: string): string | undefined {
 
 describe("orchid init", () => {
   it("creates config, roadmap, .gitignore, hooks and the ledger, and is safe to run twice", async () => {
-    const repo = tempRepo();
+    const repo = repoWithoutGitignore();
     const first = await orchid(repo, ["init", "--template", "node"]);
     expect(first.code).toBe(0);
     expect(first.out).toContain("orchid.config.json");
