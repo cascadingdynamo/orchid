@@ -1,4 +1,5 @@
 import type { AddTaskInput, Ledger, Task } from "../ledger/ledger.js";
+import { reservedIdReason } from "../ledger/task-ids.js";
 import { setTaskKind, type TaskKind } from "../ledger/spec.js";
 import { kindMix } from "../streams/spike.js";
 import { rememberGit, type EvidenceContext } from "./evidence.js";
@@ -60,6 +61,8 @@ export function fileTask(ledger: Ledger, input: FileTaskInput): FiledTask {
   return ledger.transaction(() => {
     const t = input.task;
     if (ledger.getTask(t.id)) throw new Error(`Task ${t.id} already exists`);
+    const reserved = reservedIdReason(t.id);
+    if (reserved) throw new Error(`Refused: ${reserved}.`);
     let status = t.status;
     let milestone = t.milestone;
     let stream = t.stream_id;

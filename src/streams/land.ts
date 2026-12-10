@@ -80,8 +80,9 @@ export function ownerHold(ledger: Ledger, checks: ProjectChecks, stream: string,
   const q = consumeAnswer(ledger, saved.question);
   if (isYes(q)) return {};
   if (!q || q.status === "open") return { hold: `It has high-risk work and waits for the owner's yes (question #${saved.question}).`, question: saved.question, kind: "owner" };
-  // A no is the owner asking for changes: Orchid can act on it with a new push.
-  return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.`, kind: "changes" };
+  // A no is the owner asking for changes: a new push asks again, but what to change is the owner's
+  // call, so it is never finishing work Orchid starts by itself (#428 review).
+  return { hold: `The owner said no to merging it (question #${saved.question}). A new push asks again.`, kind: "changes-held" };
 }
 
 
@@ -195,7 +196,7 @@ export function protectedHold(ledger: Ledger, root: string, config: OrchidConfig
   const q = consumeAnswer(ledger, saved.question);
   if (isYes(q)) return {};
   if (!q || q.status === "open") return { hold: `It changes protected files (${list}) and waits for the owner's yes (question #${saved.question}).`, question: saved.question, kind: "owner" };
-  return { hold: `The owner said no to landing its changes to protected files (${list}) (question #${saved.question}). Take them out of the branch.`, kind: "changes" };
+  return { hold: `The owner said no to landing its changes to protected files (${list}) (question #${saved.question}). Take them out of the branch.`, kind: "changes-held" };
 }
 
 /** Mark the stream merged and do what follows: free waiters, fetch main, clean up its branch. */

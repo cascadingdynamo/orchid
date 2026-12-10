@@ -34,7 +34,7 @@ export { NOT_READY_LABEL };
 export type VerifyStage = "candidate" | "working";
 
 /** Wait kinds that mean the PR's head goes back for fixes: a new head will replace it. */
-const SENT_BACK = new Set<WaitKind>(["changes", "findings"]);
+const SENT_BACK = new Set<WaitKind>(["changes", "changes-held", "findings"]);
 
 export function verifyStage(ledger: Ledger, stream: Stream): { stage: VerifyStage; why: string; head?: string } {
   if (!awaitingMerge(ledger, stream)) {

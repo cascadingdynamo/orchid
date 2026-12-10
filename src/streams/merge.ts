@@ -408,8 +408,14 @@ export async function mergeStreamPr(env: MergeEnv & { ci: CiSource }, stream: st
   if (warned.length) hold("findings", `Review warnings with no fix or reason yet: ${warned.join(", ")}.`);
   const changes = pr.state === "open" ? await pulls.changesRequested(pr.number) : [];
   const reviewers = changes.filter((c) => c !== OPEN_THREADS);
-  if (reviewers.length) hold("changes", `Changes requested on PR #${pr.number} by ${reviewers.join(", ")}.`);
-  if (changes.includes(OPEN_THREADS)) hold("changes", `PR #${pr.number} has open review threads the project requires resolved.`);
+  // Every request holds the merge. Only one from a reviewer with write access is work Orchid may
+  // start by itself (a finish task, src/streams/finish.ts); anyone else's waits for the owner (#428 review).
+  const trusted = new Set(reviewers.length && pulls.trustedChangesRequested ? await pulls.trustedChangesRequested(pr.number) : []);
+  const inside = reviewers.filter((r) => trusted.has(r));
+  const outside = reviewers.filter((r) => !trusted.has(r));
+  if (inside.length) hold("changes", `Changes requested on PR #${pr.number} by ${inside.join(", ")}.`);
+  if (outside.length) hold("changes-held", `Changes requested on PR #${pr.number} by ${outside.join(", ")}, who can't write to the repository (or the forge can't tell): the owner decides whether they are work.`);
+  if (changes.includes(OPEN_THREADS)) hold("changes-held", `PR #${pr.number} has open review threads the project requires resolved.`);
   const links = prLinksVerdict(env, stream, pr);
   if (links.block) hold("setup", links.block);
   if (links.warn) out.warnings.push(links.warn);

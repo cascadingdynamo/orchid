@@ -60,6 +60,7 @@ import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree 
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { admitFinish } from "../streams/finish.js";
+import { reservedIdReason } from "../ledger/task-ids.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { checkLane, streamLane, taskLane } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
@@ -1029,6 +1030,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // (#286 D2), checked in the write's own transaction (#317).
       const t = open().ledger.transaction(() => {
         const before = open().ledger.getTask(id);
+        // A task Orchid made itself (a finish task, a review finding, a merge-main task) keeps what it
+        // says: an agent moves its status, never its title, section or dependencies (#428 review).
+        const reserved = reservedIdReason(id);
+        const rewrites = [opts.title, opts.ref, opts.depends, opts.issue, opts.milestone].some((v) => v !== undefined);
+        if (before && reserved && rewrites && who().kind !== "owner") throw new Error(`Refused: ${reserved.replace(/\. Choose another id$/, "")}; only its status moves.`);
         const frozen = before ? admittedLock(open().ledger, id) : undefined;
         const moves = before && ((opts.milestone !== undefined && opts.milestone !== before.milestone) || (opts.ref !== undefined && opts.ref !== before.roadmap_ref));
         if (frozen && moves) {
@@ -1895,7 +1901,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         case "finish": {
           // The one way finishing work is admitted (#428): only the stream `orchid next` just named,
           // and admitFinish works the offer out again from the ledger before it writes.
-          const t = admitFinish(p.ledger, config, next.stream.id);
+          const t = admitFinish(p.ledger, config, next.stream.id, who().id);
           refresh();
           deps.out(
             [

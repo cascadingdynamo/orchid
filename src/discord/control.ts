@@ -1,3 +1,4 @@
+import { FINISH_ROUNDS, finishRoundsLine } from "../streams/finish.js";
 import { apiLine } from "../streams/spend.js";
 import { declinedText, modelLabel } from "../models/label.js";
 import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
@@ -998,6 +999,9 @@ export class ControlBot {
             String(p.stream),
             `${declinedText(String(p.from), p.category === null || p.category === undefined ? null : String(p.category))}, so its turn ended.${declineHold(p)}`,
           );
+        break;
+      case FINISH_ROUNDS:
+        await this.streamLine(String(p.stream), finishRoundsLine(p));
         break;
       case "stream.pr_merged":
         await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)} into ${String(p.base ?? "main")}.`);

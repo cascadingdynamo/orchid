@@ -125,16 +125,20 @@ streams can worsen a backlog too.
   `orchid next` continues streams with an open PR before others. The norm is the project's own landing rate times its median time to
   land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
   a fixed count.
-- **A finish action for a stuck PR.** When one of Orchid's PRs has changes requested, open review
-  warnings or a recorded conflict with Orchid's own work, its stream's tasks are all done and no
-  fix round is under way, `orchid next` adds one fix task to that stream under integration
-  pressure and tells the orchestrator to continue it. The task inherits its authority from the
-  stream's approved work, and only for completing it: its title, stream, branch, PR and parent
-  task all come from the ledger, and nothing an agent passes in reaches it. It can't name new work,
-  open a stream or branch, or change the plan, and it is offered once per PR head. The admission is
-  logged as `stream.finish_admitted` with the authorising stream and task. No action is offered for
-  a stream that is not open, is a spike, has no accepted work done, or whose PR Orchid did not open,
-  nor for a PR with only CI or other waits. Work an agent files with `orchid task add` still goes to
+- **A finish action for a stuck PR.** Under integration pressure, `orchid next` may add one fix
+  task to a stream when all of these hold:
+  - one of Orchid's PRs has changes requested by a reviewer with write access, or open review
+    warnings;
+  - the PR is at its branch's head;
+  - its stream's tasks are all done, and the land pass has looked at the PR since they were;
+  - no critical task is waiting to open, and Orchid is not in Maintenance.
+
+  Then `orchid next` tells the orchestrator to continue that stream. The task covers only that PR's
+  open findings ([Work an agent may start without you](authority.md#work-an-agent-may-start-without-you)).
+  Orchid adds one per PR head and at most 3 per PR, and tells you once at the last round. Nothing is
+  offered for a stream that is not open, is a spike, or has no approved work done, nor for a PR
+  Orchid did not open. Nothing is offered either when the PR waits only on CI, on reviews from
+  outside, on open threads or on your no. Work an agent files with `orchid task add` still goes to
   the inbox (src/streams/finish.ts).
 - **Other projects on the account.** A backlogged project wants only work that does not worsen
   its backlog, and its place in the line falls with how far past its norm it is. The slots it leaves go to

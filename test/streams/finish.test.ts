@@ -1,14 +1,23 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { enterIdle, ROADMAP_DONE } from "../../src/actors/idle.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import type { CliRunner } from "../../src/forge/cli.js";
+import { GhPullRequests } from "../../src/forge/pulls.js";
+import { proposeTask } from "../../src/direction/plan-pieces.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { setTaskKind } from "../../src/ledger/spec.js";
-import { admitFinish, FINISH_ADMITTED, finishOffer, finishTitle } from "../../src/streams/finish.js";
+import { reservedIdReason } from "../../src/ledger/task-ids.js";
+import { admitFinish, FINISH_ADMITTED, FINISH_ROUNDS, finishOffer, finishTitle } from "../../src/streams/finish.js";
+import { OWNER } from "../../src/authority/index.js";
+import { landReady, ownerHold } from "../../src/streams/land.js";
 import { nextWork } from "../../src/streams/next.js";
-import { recordWait, type WaitKind } from "../../src/streams/pressure.js";
+import { ROUNDS_TO_TELL } from "../../src/streams/pre-merge.js";
+import { headWaits, recordWait, type WaitKind } from "../../src/streams/pressure.js";
 import { git, tempDir, tempRepo, testEnv, testLedger } from "../helpers.js";
+import { finish, landEnv, world } from "./merge-world.js";
 
 /**
  * The finish action (#428): a stuck PR of an approved stream, with no fix round under way, gets one
@@ -17,73 +26,79 @@ import { git, tempDir, tempRepo, testEnv, testLedger } from "../helpers.js";
  */
 
 const SRC = path.resolve(import.meta.dirname, "../../src");
+const ME = "orchestrator-1";
 
-/**
- * A ledger with maxStreams 2: with no landing history the norm is 1 PR waiting, so two stuck PRs
- * put integration pressure on.
- */
+/** A ledger on a clock that moves a second per write, so a record is newer than the work before it. */
 function project(dir = tempDir()) {
-  const ledger = testLedger(path.join(dir, ".orchid", "orchid.db"));
+  let clock = Date.now();
+  const tick = () => new Date((clock += 1000));
+  const ledger = testLedger(path.join(dir, ".orchid", "orchid.db"), { now: tick });
+  // maxStreams 2: with no landing history the norm is 1 PR waiting, so two stuck PRs are pressure.
   const config: OrchidConfig = { ...DEFAULT_CONFIG, maxStreams: 2, lanes: {} };
-  return { dir, ledger, config, ...helpers(ledger, { root: dir, config }) };
+  return { dir, ledger, config, ...helpers(ledger, { root: dir, config }, () => tick().getTime()) };
 }
 
-function helpers(ledger: Ledger, o: { root: string; config: OrchidConfig }) {
+function helpers(ledger: Ledger, o: { root: string; config: OrchidConfig }, now: () => number = () => Date.now() + 60_000) {
+  const record = (stream: string, pr: number, kinds: string[], head = `${stream}-head`) =>
+    recordWait(ledger, o, stream, { number: pr, headSha: head }, kinds.map((kind) => ({ kind: kind as WaitKind, text: kind })), now(), ["src/x.ts"]);
   return {
+    record,
     /** A finished stream with Orchid's PR `pr`, whose land pass saw `kinds` on its head. */
     finished(stream: string, pr: number, kinds: string[], extra: { taskStatus?: "done" | "dropped" } = {}) {
       ledger.addStream({ id: stream, lane: "feature", branch: `orchid/${stream}` });
       ledger.addTask({ id: `${stream}-t`, title: `Work of ${stream}`, status: extra.taskStatus ?? "done", lane: "feature", stream_id: stream });
       ledger.setSetting(`github.pr:${stream}`, JSON.stringify({ number: pr, url: `https://forge.test/pr/${pr}` }));
       ledger.logEvent("stream.pr_opened", { stream, pr });
-      recordWait(ledger, o, stream, { number: pr, headSha: `${stream}-head` }, kinds.map((kind) => ({ kind: kind as WaitKind, text: kind })), Date.now(), ["src/x.ts"]);
+      record(stream, pr, kinds);
     },
   };
 }
 
 const finishEvents = (ledger: Ledger) => ledger.eventsSince(0, FINISH_ADMITTED);
+const dir = (p: { dir: string }) => path.join(p.dir, ".orchid");
 
 describe("(a) a stuck PR gets one finish action", () => {
   it("offers one fix task for the oldest stuck PR, admits it into that stream under its approved work, and never twice", () => {
     const p = project();
     p.finished("a", 11, ["changes"]);
     p.finished("b", 12, ["findings", "ci-queued"]);
-    const next = nextWork(p.ledger, p.config, path.join(p.dir, ".orchid"), p.dir);
+    const next = nextWork(p.ledger, p.config, dir(p), p.dir);
     expect(next).toMatchObject({ action: "finish", pr: 11, kinds: ["changes"], authorisedBy: "a-t" });
     expect(next.action === "finish" && next.stream.id).toBe("a");
 
-    const t = admitFinish(p.ledger, p.config, "a");
-    expect(t).toMatchObject({ id: "a-finish-1", status: "ready", stream_id: "a", parent: "a-t", lane: "feature" });
-    expect(t.title).toBe("Finish PR #11 of a: address the changes requested and the open review threads. Only that PR's open findings; new work goes to the inbox");
-    // Recorded with its authority, so it can be audited.
-    expect(finishEvents(p.ledger).map((e) => e.payload)).toEqual([{ task: "a-finish-1", stream: "a", authorised_by: "a-t", pr: 11, head: "a-head", branch: "orchid/a", kinds: ["changes"] }]);
+    const t = admitFinish(p.ledger, p.config, "a", ME);
+    expect(t).toMatchObject({ id: "a-finish-a-head", status: "ready", stream_id: "a", parent: "a-t", lane: "feature" });
+    expect(t.title).toBe("Finish PR #11 of a: address the changes a reviewer with write access requested. Only that PR's open findings; new work goes to the inbox");
+    // Recorded with its authority and who asked, so it can be audited.
+    const [e] = finishEvents(p.ledger);
+    expect(e!.payload).toEqual({ task: "a-finish-a-head", stream: "a", authorised_by: "a-t", pr: 11, head: "a-head", branch: "orchid/a", kinds: ["changes"], round: 1 });
+    expect(e!.actor).toBe(ME);
 
     // The fix round is under way: `a` continues with it, and is never offered again.
-    const after = nextWork(p.ledger, p.config, path.join(p.dir, ".orchid"), p.dir);
-    expect(after).toMatchObject({ action: "continue", task: { id: "a-finish-1" } });
-    expect(() => admitFinish(p.ledger, p.config, "a")).toThrow(/no finish action now/);
-  });
-
-  it("offers it for a conflict with Orchid's own work recorded on the PR (#429's `conflict` kind)", () => {
-    const p = project();
-    p.finished("a", 11, ["conflict"]);
-    p.finished("b", 12, ["changes"]);
-    p.finished("c", 13, ["ci-failed"]);
-    expect(finishOffer(p.ledger, p.config)).toMatchObject({ pr: 11, kinds: ["conflict"] });
-    expect(finishTitle(finishOffer(p.ledger, p.config)!)).toContain("resolve its conflict with Orchid's own work");
+    expect(nextWork(p.ledger, p.config, dir(p), p.dir)).toMatchObject({ action: "continue", task: { id: "a-finish-a-head" } });
+    expect(() => admitFinish(p.ledger, p.config, "a", ME)).toThrow(/no finish action now/);
   });
 
   it("offers nothing without integration pressure", () => {
     const p = project();
     p.finished("a", 11, ["changes"]);
     expect(finishOffer(p.ledger, p.config)).toBeUndefined();
-    expect(nextWork(p.ledger, p.config, path.join(p.dir, ".orchid"), p.dir).action).toBe("wait");
+    expect(nextWork(p.ledger, p.config, dir(p), p.dir).action).toBe("wait");
   });
 });
 
 describe("(c) fail closed: no action for an unapproved or foreign stream, or with nothing to finish", () => {
   const cases: [string, (p: ReturnType<typeof project>) => void][] = [
     ["a stream with no accepted work done", (p) => p.finished("a", 11, ["changes"], { taskStatus: "dropped" })],
+    [
+      "a stream whose only done work is a task Orchid made (a finish task never authorises another)",
+      (p) => {
+        p.finished("a", 11, ["changes"], { taskStatus: "dropped" });
+        p.ledger.addTask({ id: "a-finish-old", title: "Earlier finish", status: "done", lane: "feature", stream_id: "a" });
+        p.ledger.addTask({ id: "a-sync-x", title: "Merge main", status: "done", lane: "feature", stream_id: "a" });
+        p.record("a", 11, ["changes"]);
+      },
+    ],
     [
       "a spike stream",
       (p) => {
@@ -112,39 +127,46 @@ describe("(c) fail closed: no action for an unapproved or foreign stream, or wit
         p.ledger.setSetting("github.pr:a", JSON.stringify({ number: 99, url: "" }));
       },
     ],
-    ["no open finding or recorded conflict", (p) => p.finished("a", 11, ["ci-failed", "stale-head"])],
+    ["no open finding (only CI waits)", (p) => p.finished("a", 11, ["ci-failed", "ci-queued"])],
+    ["changes only the owner turns into work (an outside review, open threads, the owner's no)", (p) => p.finished("a", 11, ["changes-held"])],
+    ["a conflict (left to #429, never merged in by an agent)", (p) => p.finished("a", 11, ["conflict"])],
   ];
   for (const [name, setup] of cases) {
     it(`offers nothing for ${name}, and admitFinish refuses it`, () => {
       const p = project();
       setup(p);
-      // The other stuck PR keeps pressure on; it has a CI failure only, so it is not finishable either.
+      // Two more stuck PRs keep pressure on; CI failures only, so neither is finishable.
       p.finished("other", 50, ["ci-failed"]);
       p.finished("third", 51, ["ci-failed"]);
       expect(finishOffer(p.ledger, p.config)).toBeUndefined();
-      expect(() => admitFinish(p.ledger, p.config, "a")).toThrow(/no finish action now/);
-      expect(p.ledger.getTask("a-finish-1")).toBeUndefined();
+      expect(() => admitFinish(p.ledger, p.config, "a", ME)).toThrow(/no finish action now/);
+      expect(p.ledger.listTasks().filter((t) => t.id.startsWith("a-finish-a-head"))).toEqual([]);
       expect(finishEvents(p.ledger)).toEqual([]);
     });
   }
 });
 
-describe("(d) no action while a fix round is already running", () => {
-  it("offers nothing for a stream with unfinished work in it, or for a head it already admitted one on", () => {
+describe("(d) no action while a fix round is running, or before the land pass has seen its result", () => {
+  it("waits for unfinished work, for a pass after the work finished, and for a PR at the branch's head", () => {
     const p = project();
     p.finished("a", 11, ["findings"]);
-    p.finished("b", 12, ["changes"]);
+    p.finished("b", 12, ["ci-failed"]);
     // A pre-merge review finding filed into `a` is its fix round.
     p.ledger.addTask({ id: "REV-a-1", title: "Finding", status: "ready", lane: "fix", stream_id: "a" });
-    expect(finishOffer(p.ledger, p.config)).toMatchObject({ stream: { id: "b" } });
+    expect(finishOffer(p.ledger, p.config)).toBeUndefined();
+    // Done after the land pass last looked: the pass has not judged the fix yet (M2).
     p.ledger.updateTask("REV-a-1", { status: "done" });
-    // Once it is done, `a` gets its round; after that one is done on the same head, `b` is next,
-    // and then neither is offered again until the land pass sees a new head.
-    admitFinish(p.ledger, p.config, "a");
-    p.ledger.updateTask("a-finish-1", { status: "done" });
-    expect(finishOffer(p.ledger, p.config)).toMatchObject({ stream: { id: "b" } });
-    admitFinish(p.ledger, p.config, "b");
-    p.ledger.updateTask("b-finish-1", { status: "done" });
+    expect(finishOffer(p.ledger, p.config)).toBeUndefined();
+    // The next pass sees the PR behind the branch: still nothing.
+    p.record("a", 11, ["findings", "stale-head"]);
+    expect(finishOffer(p.ledger, p.config)).toBeUndefined();
+    // Once the PR is at the branch's head and still has the finding, one round.
+    p.record("a", 11, ["findings"]);
+    expect(finishOffer(p.ledger, p.config)).toMatchObject({ stream: { id: "a" }, round: 1 });
+    admitFinish(p.ledger, p.config, "a", ME);
+    // Its round done, the same head is never offered again.
+    p.ledger.updateTask("a-finish-a-head", { status: "done" });
+    p.record("a", 11, ["findings"]);
     expect(finishOffer(p.ledger, p.config)).toBeUndefined();
   });
 });
@@ -155,12 +177,12 @@ describe("(e) the finish action's scope can't be widened", () => {
     p.finished("a", 11, ["changes"]);
     p.finished("b", 12, ["changes"]);
     // The offer is for `a`: `b` is refused, and nothing is written.
-    expect(() => admitFinish(p.ledger, p.config, "b")).toThrow(/no finish action now/);
-    expect(p.ledger.getTask("b-finish-1")).toBeUndefined();
+    expect(() => admitFinish(p.ledger, p.config, "b", ME)).toThrow(/no finish action now/);
+    expect(finishEvents(p.ledger)).toEqual([]);
     // Extra arguments, as an agent might try, change nothing.
     const widen = admitFinish as unknown as (...args: unknown[]) => ReturnType<typeof admitFinish>;
-    const t = widen(p.ledger, p.config, "a", { title: "Build the new exporter", branch: "orchid/new", stream: "new", plan: "x" }, "Build the new exporter");
-    expect(t.title).toBe(finishTitle({ stream: p.ledger.getStream("a")!, pr: 11, head: "a-head", kinds: ["changes"], authorisedBy: "a-t" }));
+    const t = widen(p.ledger, p.config, "a", ME, { title: "Build the new exporter", branch: "orchid/new", stream: "new", plan: "x" }, "Build the new exporter");
+    expect(t.title).toBe(finishTitle({ stream: p.ledger.getStream("a")!, pr: 11, head: "a-head", kinds: ["changes"], authorisedBy: "a-t", round: 1 }));
     expect(t).toMatchObject({ stream_id: "a", parent: "a-t", plan_path: null, depends_on: [] });
     expect(p.ledger.getStream("a")!.branch).toBe("orchid/a");
     expect(p.ledger.listStreams().map((s) => s.id).sort()).toEqual(["a", "b"]);
@@ -168,65 +190,190 @@ describe("(e) the finish action's scope can't be widened", () => {
   });
 });
 
-describe("(b) and the CLI: `orchid next` admits the finish task; an agent's task still goes to the inbox", () => {
+describe("H2: a review that never clears can't admit finish tasks without end", () => {
+  it(`admits at most ${ROUNDS_TO_TELL} rounds on one PR, and tells the owner once, at the last`, () => {
+    const p = project();
+    p.finished("a", 11, ["changes"]);
+    p.finished("b", 12, ["ci-failed"]);
+    for (let round = 1; round <= ROUNDS_TO_TELL; round++) {
+      const head = `a-head-${round}`;
+      p.record("a", 11, ["changes"], head);
+      expect(finishOffer(p.ledger, p.config)).toMatchObject({ round, head });
+      const t = admitFinish(p.ledger, p.config, "a", ME);
+      p.ledger.updateTask(t.id, { status: "done" });
+    }
+    p.record("a", 11, ["changes"], "a-head-4");
+    expect(finishOffer(p.ledger, p.config)).toBeUndefined();
+    expect(finishEvents(p.ledger)).toHaveLength(ROUNDS_TO_TELL);
+    const told = p.ledger.eventsSince(0, FINISH_ROUNDS);
+    expect(told.map((e) => e.payload)).toEqual([{ stream: "a", pr: 11, rounds: ROUNDS_TO_TELL, task: "a-finish-a-head-3" }]);
+  });
+
+  it("counts a change request as finishable only from a reviewer with write access (GitHub author_association)", async () => {
+    const rows = [
+      { user: { login: "owner" }, state: "CHANGES_REQUESTED", author_association: "OWNER" },
+      { user: { login: "teammate" }, state: "CHANGES_REQUESTED", author_association: "COLLABORATOR" },
+      { user: { login: "stranger" }, state: "CHANGES_REQUESTED", author_association: "NONE" },
+      { user: { login: "contributor" }, state: "CHANGES_REQUESTED", author_association: "CONTRIBUTOR" },
+      { user: null, state: "CHANGES_REQUESTED", author_association: "MEMBER" },
+    ];
+    const run: CliRunner = async () => JSON.stringify(rows);
+    const gh = new GhPullRequests("me/app", run);
+    // Every request still holds the merge; only write access makes it work.
+    expect((await gh.changesRequested(7)).sort()).toEqual(["contributor", "owner", "someone", "stranger", "teammate"]);
+    expect((await gh.trustedChangesRequested(7)).sort()).toEqual(["owner", "teammate"]);
+  });
+
+  it("the land pass records an outsider's request as changes-held, and a writer's as changes", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.pulls.outsiders.add("stranger");
+    w.pulls.reviews.set(100, ["stranger"]);
+    await landReady(env);
+    expect(headWaits(env.ledger, "parser")!.kinds).toContain("changes-held");
+    expect(headWaits(env.ledger, "parser")!.kinds).not.toContain("changes");
+    w.pulls.reviews.set(100, ["stranger", "alice"]);
+    await landReady(env);
+    expect(headWaits(env.ledger, "parser")!.kinds).toEqual(expect.arrayContaining(["changes", "changes-held"]));
+  });
+});
+
+describe("M1: the owner's no is the owner's to turn into work", () => {
+  it("records a no to merging high-risk work as changes-held, which no finish action takes", () => {
+    const p = project();
+    p.ledger.addTask({ id: "H1", title: "Rewrite the signer", risk: "high" });
+    const pr = { number: 11, url: "https://forge.test/pr/11", headSha: "abc", base: "main" };
+    const asked = ownerHold(p.ledger, DEFAULT_CONFIG, "a", pr, [p.ledger.getTask("H1")!]);
+    p.ledger.answerQuestion(asked.question!, "No", OWNER);
+    expect(ownerHold(p.ledger, DEFAULT_CONFIG, "a", pr, [p.ledger.getTask("H1")!])).toMatchObject({ kind: "changes-held" });
+  });
+});
+
+describe("L2: Maintenance and critical work come first, checked inside the admission too", () => {
+  it("offers nothing while a critical task waits to open, or in Maintenance", () => {
+    const p = project();
+    p.finished("a", 11, ["changes"]);
+    p.finished("b", 12, ["changes"]);
+    p.ledger.addTask({ id: "C1", title: "Main is red", status: "ready", lane: "fix", severity: "critical" });
+    expect(finishOffer(p.ledger, p.config)).toBeUndefined();
+    expect(() => admitFinish(p.ledger, p.config, "a", ME)).toThrow(/no finish action now/);
+    p.ledger.updateTask("C1", { status: "dropped" });
+    expect(finishOffer(p.ledger, p.config)).toBeDefined();
+    enterIdle(p.ledger, ROADMAP_DONE);
+    expect(finishOffer(p.ledger, p.config)).toBeUndefined();
+    expect(() => admitFinish(p.ledger, p.config, "a", ME)).toThrow(/no finish action now/);
+  });
+});
+
+describe("H1: ids Orchid makes are reserved, so nobody can block or pose as a generator", () => {
   async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
+    let code: number;
+    try {
+      code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
+    } catch (e) {
+      code = 1;
+      err.push((e as Error).message);
+    }
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
+  const AGENT = { ORCHID_ROLE: "orchestrator" };
 
-  it("prints the finish action once, and an agent filing work for the stuck stream files it in the inbox", async () => {
-    const repo = tempRepo();
-    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ maxStreams: 2, lanes: {} }));
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "config");
-    mkdirSync(path.join(repo, ".orchid"), { recursive: true });
-    const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
-    const h = helpers(ledger, { root: repo, config: { ...DEFAULT_CONFIG, maxStreams: 2, lanes: {} } });
+  function repo() {
+    const r = tempRepo();
+    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ maxStreams: 2, lanes: {} }));
+    git(r, "add", ".");
+    git(r, "commit", "-q", "-m", "config");
+    mkdirSync(path.join(r, ".orchid"), { recursive: true });
+    const ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
+    const h = helpers(ledger, { root: r, config: { ...DEFAULT_CONFIG, maxStreams: 2, lanes: {} } });
     h.finished("a", 11, ["changes"]);
     h.finished("b", 12, ["changes"]);
     ledger.close();
+    return r;
+  }
 
-    // An agent's own idea for the stream is not finishing work: it goes to the inbox, as before.
-    const AGENT = { ORCHID_ROLE: "orchestrator" };
-    await orchid(repo, ["task", "add", "X1", "Rewrite the exporter while fixing PR 11"], AGENT);
+  it("refuses a finish task's id from an agent, so `orchid next` still admits; an agent's own task goes to the inbox (b)", async () => {
+    const r = repo();
+    const taken = await orchid(r, ["task", "add", "a-finish-a-head", "x"], AGENT);
+    expect(taken.code).not.toBe(0);
+    expect(taken.err).toMatch(/form of a finish task's/);
+    // An agent's own idea for the stuck stream is not finishing work: it goes to the inbox, as before.
+    expect((await orchid(r, ["task", "add", "X1", "Rewrite the exporter while fixing PR 11"], AGENT)).code).toBe(0);
 
-    const next = await orchid(repo, ["next"]);
-    expect(next.out).toContain("Finish stream a: PR #11 is stuck and no fix round is under way, so Orchid added a-finish-1 to it under a-t, its approved work");
-    expect(next.out).toContain("--task a-finish-1");
-    const again = await orchid(repo, ["next"]);
-    expect(again.out).toMatch(/^Continue stream a with a-finish-1/m);
+    const next = await orchid(r, ["next"]);
+    expect(next.code).toBe(0);
+    expect(next.out).toContain("Finish stream a: PR #11 is stuck and no fix round is under way, so Orchid added a-finish-a-head to it under a-t, its approved work");
+    expect((await orchid(r, ["next"])).out).toMatch(/^Continue stream a with a-finish-a-head/m);
 
-    await orchid(repo, ["task", "add", "X2", "Also add CSV export", "--stream", "a"], AGENT);
-    const l = testLedger(path.join(repo, ".orchid", "orchid.db"));
+    await orchid(r, ["task", "add", "X2", "Also add CSV export", "--stream", "a"], AGENT);
+    // An agent can't rewrite what the finish task says; it can still move its status.
+    const rewrite = await orchid(r, ["task", "update", "a-finish-a-head", "--title", "Build the CSV exporter"], AGENT);
+    expect(rewrite.code).not.toBe(0);
+    expect(rewrite.err).toMatch(/only its status moves/);
+    const l = testLedger(path.join(r, ".orchid", "orchid.db"));
     try {
       expect(l.getTask("X1")!.status).toBe("inbox");
       expect(l.getTask("X2")!.status).toBe("inbox");
-      expect(l.listTasks().filter((t) => t.id.includes("-finish-")).map((t) => t.id)).toEqual(["a-finish-1"]);
+      expect(l.getTask("a-finish-a-head")!.title).toMatch(/^Finish PR #11 of a:/);
+      expect(l.listTasks().filter((t) => t.id.includes("-finish-")).map((t) => t.id)).toEqual(["a-finish-a-head"]);
     } finally {
       l.close();
     }
   });
+
+  it("refuses every generated form to the owner's task add and to a proposed task too", async () => {
+    const r = repo();
+    for (const id of ["PRE-a-1", "REV-a-1", "a-sync-b", "x-finish-1"]) {
+      const res = await orchid(r, ["task", "add", id, "Mine"]);
+      expect(res.code, id).not.toBe(0);
+      expect(res.err, id).toMatch(/which Orchid makes itself/);
+    }
+    const l = testLedger(path.join(r, ".orchid", "orchid.db"));
+    try {
+      expect(() => proposeTask(l, { task: "PRE-a-9", title: "Looks like a finding", goal: "G" }, "agent")).toThrow(/which Orchid makes itself/);
+    } finally {
+      l.close();
+    }
+    expect(reservedIdReason("parser-2")).toBeUndefined();
+  });
+
+  it("picks a free id inside the write even if one of its form exists already", () => {
+    const p = project();
+    p.finished("a", 11, ["changes"]);
+    p.finished("b", 12, ["changes"]);
+    // As from before ids were reserved.
+    p.ledger.addTask({ id: "a-finish-a-head", title: "Squatter", status: "inbox", lane: "feature" });
+    expect(admitFinish(p.ledger, p.config, "a", ME).id).toBe("a-finish-a-head-2");
+  });
 });
 
-describe("guard: admitFinish is the one admission path, reached only from `orchid next`", () => {
-  const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith(".ts") ? [path.join(dir, e.name)] : []));
+describe("guard: admitFinish is the one admission path, reached only from `orchid next`; reserved ids are checked where ids come in", () => {
+  const files = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(d, e.name)) : e.name.endsWith(".ts") ? [path.join(d, e.name)] : []));
   const using = (re: RegExp) =>
     files(SRC)
       .filter((f) => re.test(readFileSync(f, "utf8")))
       .map((f) => path.relative(SRC, f).split(path.sep).join("/"))
       .sort();
+  const text = (f: string) => readFileSync(path.join(SRC, f), "utf8");
 
   it("calls admitFinish only in `orchid next`'s finish case, with the stream that nextWork named", () => {
     expect(using(/\badmitFinish\(/)).toEqual(["cli/app.ts", "streams/finish.ts"]);
-    const app = readFileSync(path.join(SRC, "cli/app.ts"), "utf8");
-    expect([...app.matchAll(/\badmitFinish\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["p.ledger, config, next.stream.id"]);
-    expect(app).toMatch(/case "finish": \{[^}]*admitFinish\(p\.ledger, config, next\.stream\.id\)/);
+    expect([...text("cli/app.ts").matchAll(/\badmitFinish\((.*?)\);/g)].map((m) => m[1])).toEqual(["p.ledger, config, next.stream.id, who().id"]);
+    expect(text("cli/app.ts")).toMatch(/case "finish": \{[^}]*admitFinish\(p\.ledger, config, next\.stream\.id, who\(\)\.id\)/);
     // The admission event is written only by admitFinish, and the task only there.
-    expect(using(/FINISH_ADMITTED|"stream\.finish_admitted"/)).toEqual(["streams/finish.ts"]);
-    expect(using(/-finish-/)).toEqual(["streams/finish.ts"]);
-    // admitFinish takes the stream's id and nothing that could describe work.
-    expect(readFileSync(path.join(SRC, "streams/finish.ts"), "utf8")).toMatch(/export function admitFinish\(ledger: Ledger, config: OrchidConfig, stream: string\): Task \{/);
+    expect(using(/logEvent\(FINISH_ADMITTED|"stream\.finish_admitted"/)).toEqual(["streams/finish.ts"]);
+    expect(using(/-finish-/)).toEqual(["ledger/task-ids.ts", "streams/finish.ts"]);
+    // admitFinish takes the stream's id and who asked, nothing that could describe work.
+    expect(text("streams/finish.ts")).toMatch(/export function admitFinish\(ledger: Ledger, config: OrchidConfig, stream: string, actor: string\): Task \{/);
+  });
+
+  it("checks reserved ids wherever a task id comes from outside: filing, proposing and updating", () => {
+    expect(using(/\breservedIdReason\(/)).toEqual(["cli/app.ts", "direction/admit.ts", "direction/plan-pieces.ts", "ledger/task-ids.ts"]);
+    // Every addTask caller is known: new ones must say where their id comes from.
+    expect(using(/\.addTask\(/)).toEqual(["direction/admit.ts", "direction/plan-pieces.ts", "direction/record.ts", "github/issues.ts", "skills/manage.ts", "streams/blind-review.ts", "streams/finish.ts", "streams/merge.ts", "streams/revert.ts"]);
   });
 });
