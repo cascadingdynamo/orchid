@@ -152,9 +152,11 @@ describe.skipIf(process.platform === "win32")("orchid supervise under repeated S
       await s.until(() => s.out.text.includes("Stopping once the start finishes..."), 5_000);
       expect(s.out.text).toContain("Stopping once the start finishes...");
       await pause(PRESS_GAP_MS + 200);
+      // Still waiting on the start: an exit here means the start ended some other way (said below).
+      expect(s.exited(), `exited after one press: ${await Promise.race([s.exit.then((e) => JSON.stringify(e)), pause(0).then(() => "")])}\n${s.out.text}`).toBe(false);
       s.ctrlC();
       await s.until(() => s.out.text.includes(STILL_STOPPING), 5_000);
-      expect(s.out.text).toContain(STILL_STOPPING);
+      expect(s.out.text, `exited: ${s.exited()}`).toContain(STILL_STOPPING);
       expect(s.exited(), s.out.text).toBe(false);
       await pause(PRESS_GAP_MS + 200);
       s.ctrlC();
