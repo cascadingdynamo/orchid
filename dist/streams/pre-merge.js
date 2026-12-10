@@ -64,7 +64,7 @@ const MAP = "docs/doc-map.json";
  * The doc map's areas at `rev`: none only when git confirms `rev` has no map; a problem when the
  * map can't be read (any other git failure) or won't parse. It fails closed.
  */
-function mapAt(root, rev) {
+export function mapAt(root, rev) {
     const at = rev.slice(0, 10);
     const entry = blobAt(root, rev, MAP);
     if (!entry.ok)

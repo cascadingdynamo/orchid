@@ -68,6 +68,51 @@ describe("the stamp-validated cache (#317, caches that can return stale answers)
     expect(cache.get("k", () => stampPaths([f]), () => readFileSync(f, "utf8"))).toBe("two");
   });
 
+  it("keeps an answer whose inputs one read names only when all of them were stamped around it, and learns the ones it was not (#437)", () => {
+    const dir = tempDir();
+    const main = path.join(dir, "main");
+    const inc = path.join(dir, "inc");
+    writeFileSync(main, "inc");
+    writeFileSync(inc, "one");
+    clockAhead();
+    const cache = new StampCache<string>("test");
+    let runs = 0;
+    // A config file that names the file it includes: one read gives the answer and both inputs.
+    const read = (during?: () => void) =>
+      cache.getFound("k", [main], () => {
+        runs++;
+        const v = readFileSync(path.join(dir, readFileSync(main, "utf8")), "utf8");
+        during?.();
+        return { value: v, inputs: [main, inc] };
+      });
+    // The include was not stamped before the first read: read again with it stamped, then kept.
+    expect(read()).toBe("one");
+    expect(runs).toBe(2);
+    expect(read()).toBe("one");
+    expect(runs).toBe(2);
+    // The include changes: read once (it is known now), and kept again.
+    nextTick();
+    writeFileSync(inc, "two-two");
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(read()).toBe("two-two");
+    expect(read()).toBe("two-two");
+    expect(runs).toBe(3);
+    // Written while it was read: answered, never kept.
+    nextTick();
+    writeFileSync(inc, "three");
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(read(() => writeFileSync(inc, "four-four"))).toBe("three");
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(read()).toBe("four-four");
+    expect(runs).toBe(5);
+    // Inputs that cannot be told: nothing kept.
+    cache.forget();
+    const blind = () => cache.getFound("b", [main], () => (runs++, { value: "x", inputs: undefined }));
+    blind();
+    blind();
+    expect(runs).toBe(7);
+  });
+
   it("keeps nothing while the newest mtime or ctime is within two seconds of now (coarse timestamps)", () => {
     const f = path.join(tempDir(), "f");
     writeFileSync(f, "one");

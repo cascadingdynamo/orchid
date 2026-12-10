@@ -6,6 +6,7 @@ import { SESSION_KEY_VAR } from "../authority/actor.js";
 import { SECRET_VARS } from "../setup/env.js";
 import { sessionPath } from "../shell/command-name.js";
 import { API_KEY_VARS } from "./auth.js";
+import { subagentModelEnv } from "../models/subagent.js";
 export function sessionEnv(input) {
     const binDir = writeOrchidShim(input.orchidDir, input.config.hookCommand);
     const id = input.identity;
@@ -16,6 +17,9 @@ export function sessionEnv(input) {
         // Agents' own package caches (src/authority/sandbox.ts).
         ...input.planEnv,
         ...input.extra,
+        // While Orchid picks models per role, every subagent runs on its session's model: an agent
+        // definition's pinned model and an inherited subagent model don't count (#256). Nothing without `models`.
+        ...subagentModelEnv(input.config),
         // CDPATH would send a bare `cd src` to any folder it lists, where Orchid's checks cannot follow
         // (#226 rounds 9 and 10, src/shell/walk.ts Where.cdpath). POSIXLY_CORRECT makes GNU programs stop
         // reading options at the first operand, so `grep foo a.md -e ~/.netrc` reads ~/.netrc as a file

@@ -96,6 +96,25 @@ describe("the worker pool (#106)", () => {
     expect(after).not.toBe(0);
   });
 
+  it("starts a worker on its role's model and records why; unset keeps the model setting (#256)", async () => {
+    const models = { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: { reviewer: "small" as const }, floor: "strong" as const, criticalAreas: [], allowTop: false };
+    const t = setup({ models });
+    const info = await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    const s = t.runner.current!;
+    expect(s.options.model).toBe("sonnet");
+    expect(t.ledger.getSession(info.session)).toMatchObject({ model: "sonnet", model_reason: "role default (implementer: standard)", role: "implementer", agent_id: "wa", task_id: "T1" });
+    // Its subagents are held to its model too, through the one session environment.
+    expect(s.options.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe("1");
+    const r = await t.pool.start({ agent: "wb", type: "orchid:reviewer", prompt: "Review." });
+    expect(t.runner.current!.options.model).toBe("haiku");
+    expect(t.ledger.getSession(r.session)).toMatchObject({ role: "reviewer", model_reason: "owner override (reviewer: small)" });
+
+    const plain = setup({ model: "claude-opus-5" });
+    await plain.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    expect(plain.runner.current!.options.model).toBe("claude-opus-5");
+    expect(plain.runner.current!.options.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBeUndefined();
+  });
+
   it("gives a reviewer type only its tools", async () => {
     const t = setup();
     await t.pool.start({ agent: "wb", type: "orchid:reviewer", prompt: "Review." });
