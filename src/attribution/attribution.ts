@@ -1,7 +1,8 @@
 import { baseRefs } from "../git/refs.js";
 import { commits, mergeBase, type Checked } from "../git/gate-read.js";
 import { writeProtected } from "../authority/protected-write.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -62,7 +63,7 @@ const SETTINGS = (root: string) => path.join(root, ".claude", "settings.json");
 
 function readJson(file: string): Record<string, unknown> {
   if (!existsSync(file)) return {};
-  return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  return JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as Record<string, unknown>;
 }
 
 /** Write the project's .claude/settings.json `attribution` to match; true when the file changed. */

@@ -1,4 +1,5 @@
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
@@ -104,7 +105,7 @@ export function sandboxCheck(o: DoctorOptions, config: OrchidConfig | undefined)
   else out.push({ name: "Agent sandbox", level: "warn", detail: `${UNSANDBOXED_BADGE}: ${support.reason}, and agentSandbox.required is off, so agents run unsandboxed and every command past reading asks you`, fix: installHelp(support).join("\n    ") || undefined });
   // A user-level excludedCommands entry still takes commands out of the sandbox Orchid starts.
   try {
-    const user = JSON.parse(readFileSync(path.join(o.home ?? os.homedir(), ".claude", "settings.json"), "utf8")) as { sandbox?: { excludedCommands?: string[] } };
+    const user = JSON.parse(readRegularFile(path.join(o.home ?? os.homedir(), ".claude", "settings.json"), PROJECT_FILE_MAX)) as { sandbox?: { excludedCommands?: string[] } };
     const ex = user.sandbox?.excludedCommands ?? [];
     if (ex.length) out.push({ name: "Agent sandbox exclusions", level: "warn", detail: `~/.claude/settings.json runs ${ex.join(", ")} outside the sandbox, for Orchid's agents too`, fix: "Remove sandbox.excludedCommands from ~/.claude/settings.json." });
   } catch {
@@ -581,7 +582,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
     { name: "Project", run: () => project().line ?? { name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` } },
     withConfig("Usage pacing", usagePacingCheck),
     withConfig(".gitignore", () => {
-      const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
+      const ignore = existsSync(path.join(root, ".gitignore")) ? readRegularFile(path.join(root, ".gitignore"), PROJECT_FILE_MAX) : "";
       return ignoresOrchid(ignore) ? { name: ".gitignore", level: "ok", detail: ".orchid/ is ignored" } : { name: ".gitignore", level: "fail", detail: ".orchid/ (the ledger) is not ignored", fix: "orchid init" };
     }),
     withConfig("Hooks", () => hooksCheck(root, settings().includes(`"${ORCHID_PLUGIN}": true`))),
@@ -667,7 +668,7 @@ export function githubLoginCheck(o: DoctorOptions, config: OrchidConfig): Check[
 function worktreeSetupCheck(root: string, config: OrchidConfig): Check[] {
   if (config.worktreeSetup.length) return [{ name: "Worktree setup", level: "ok", detail: `new stream worktrees run ${config.worktreeSetup.join(", ")}` }];
   const lock = lockfileIn(root);
-  const raw = JSON.parse(readFileSync(path.join(root, CONFIG_FILE), "utf8")) as Record<string, unknown>;
+  const raw = JSON.parse(readRegularFile(path.join(root, CONFIG_FILE), PROJECT_FILE_MAX)) as Record<string, unknown>;
   if (!lock || "worktreeSetup" in raw) return [];
   return [{ name: "Worktree setup", level: "warn", detail: `${lock.file} is here but worktreeSetup is not set, so new stream worktrees start without packages`, fix: `Add "worktreeSetup": ["${lock.command}"] to ${CONFIG_FILE}.` }];
 }

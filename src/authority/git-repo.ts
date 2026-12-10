@@ -1,4 +1,5 @@
-import { accessSync, constants, lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readlinkSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { pathKey, tryReal } from "./real-path.js";
 import { adminOf } from "../git/scratch.js";
@@ -50,7 +51,7 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 export function gitfileTarget(file: string): string | undefined {
   const s = statSync(file);
   if (!s.isFile() || s.size > MAX_GITFILE) return undefined;
-  const buf = readFileSync(file);
+  const buf = readRegularBytes(file, PROJECT_FILE_MAX);
   if (buf.length < 9 || buf.subarray(0, 8).toString("latin1") !== "gitdir: ") return undefined;
   let len = buf.length;
   while (len > 0 && (buf[len - 1] === 0x0a || buf[len - 1] === 0x0d)) len--;
@@ -101,7 +102,7 @@ function validHead(head: string): boolean {
   }
   if (l.isSymbolicLink()) return readlinkSync(head).startsWith("refs/");
   if (!l.isFile()) return false;
-  const text = readFileSync(head).subarray(0, 255).toString("latin1");
+  const text = readRegularBytes(head, PROJECT_FILE_MAX).subarray(0, 255).toString("latin1");
   if (text.length < 4) return false;
   if (text.startsWith("ref:") && /^[ \t\n\r]*refs\//.test(text.slice(4))) return true;
   return /^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})/.test(text);
@@ -117,7 +118,7 @@ function commonDirOf(gitdir: string): string | undefined {
   }
   // git reads it whole, strips trailing newlines, and dies if it cannot read it: so does this (refused).
   let len = 0;
-  const buf = readFileSync(file);
+  const buf = readRegularBytes(file, PROJECT_FILE_MAX);
   len = buf.length;
   while (len > 0 && (buf[len - 1] === 0x0a || buf[len - 1] === 0x0d)) len--;
   let name = buf.subarray(0, len);
@@ -171,7 +172,7 @@ function gitFolderProblem(target: string, via: string | undefined, shown: string
     let recorded: string | undefined;
     try {
       const r = lstatSync(path.join(at, "gitdir"));
-      if (r.isFile() && r.size <= MAX_GITFILE) recorded = readFileSync(path.join(at, "gitdir"), "utf8").trim();
+      if (r.isFile() && r.size <= MAX_GITFILE) recorded = readRegularFile(path.join(at, "gitdir"), PROJECT_FILE_MAX).trim();
     } catch {
       recorded = undefined;
     }

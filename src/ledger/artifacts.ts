@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { readRegularBytes } from "../fs/regular-file.js";
 import path from "node:path";
 import { crc32, gzipSync } from "node:zlib";
 import { credentialPath } from "./agent-images.js";
@@ -752,10 +753,16 @@ export async function shareArtifact(ledger: Ledger, orchidDir: string, roots: st
   return full;
 }
 
-/** A gzip copy of `file` next to it, for an upload that is over the limit. */
+/** The most gzipCopy reads: an upload far over any chat limit still fits. */
+const UPLOAD_READ_MAX = 1 << 30;
+
+/**
+ * A gzip copy of `file` next to it, for an upload that is over the limit. The file is an agent's,
+ * so only a regular file is read (#514): a named pipe there must not block the daemon.
+ */
 export function gzipCopy(file: string): { file: string; bytes: number } {
   const out = `${file}.gz`;
-  const data = gzipSync(readFileSync(file), { level: 9 });
+  const data = gzipSync(readRegularBytes(file, UPLOAD_READ_MAX), { level: 9 });
   writeFileSync(out, data);
   return { file: out, bytes: data.length };
 }

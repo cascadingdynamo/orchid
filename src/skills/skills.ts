@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -138,7 +139,7 @@ function skillsIn(dir: string, source: SkillSource, plugin?: string): Skill[] {
 
 function readJson(file: string): Record<string, unknown> | undefined {
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    return JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as Record<string, unknown>;
   } catch {
     return undefined;
   }

@@ -1,4 +1,5 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { pathKey, tryReal } from "../authority/real-path.js";
 import { untrusted } from "../setup/empty-dir.js";
@@ -43,7 +44,7 @@ export function scratchDir(prefix: string, env: NodeJS.ProcessEnv = process.env)
 const readSmall = (p: string): string | undefined => {
   try {
     const s = lstatSync(p);
-    return s.isFile() && s.size < 4096 ? readFileSync(p, "utf8") : undefined;
+    return s.isFile() && s.size < 4096 ? readRegularFile(p, PROJECT_FILE_MAX) : undefined;
   } catch {
     return undefined;
   }

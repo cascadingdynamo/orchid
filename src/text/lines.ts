@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 
 /**
  * Line endings in users' projects (#165). Git for Windows checks files out with CRLF by default
@@ -78,9 +79,13 @@ export function withEol(lfText: string, eol: Eol): string {
   return eol === "\n" ? lfText : lfText.replace(/\n/g, eol);
 }
 
-/** A project's text file, with LF line endings whatever the checkout used. */
+/**
+ * A project's text file, with LF line endings whatever the checkout used. Only a regular file is
+ * read (readRegularFile, #514): an agent or the owner can put a named pipe or a folder at any
+ * project path, and either throws at once instead of blocking Orchid or reading nothing useful.
+ */
 export function readText(file: string): string {
-  return toLf(readFileSync(file, "utf8"));
+  return toLf(readRegularFile(file, PROJECT_FILE_MAX));
 }
 
 /**
@@ -89,7 +94,7 @@ export function readText(file: string): string {
  * from `missing` when given (and is written with LF), otherwise the read throws. Returns whether it wrote.
  */
 export function rewriteText(file: string, edit: (lfText: string) => string, o: { missing?: string } = {}): boolean {
-  const raw = o.missing !== undefined && !existsSync(file) ? o.missing : readFileSync(file, "utf8");
+  const raw = o.missing !== undefined && !existsSync(file) ? o.missing : readRegularFile(file, PROJECT_FILE_MAX);
   const eol = eolOf(raw);
   const before = lfFor(raw, eol);
   const after = edit(before);

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath, type Fold } from "./real-path.js";
@@ -467,14 +468,14 @@ function editProblemIn(req: EditRequest): string | undefined {
   if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
     if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. If your work needs a change, ask with `orchid question ask`.";
     // Every reading of the edit (readingsOf) must keep the owner's keys.
-    const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
+    const current = existsSync(abs) ? readRegularFile(abs, PROJECT_FILE_MAX) : "{}";
     const readings = readingsOf(req.tool, req.input, current);
     if (typeof readings === "string") return cannotTell[readings](rel);
     if (readings.some((r) => ownerKeys(r.after) === undefined || ownerKeys(r.after) !== ownerKeys(r.before))) return hit.why(rel);
     return undefined;
   }
   if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
-    const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
+    const current = existsSync(abs) ? readRegularFile(abs, PROJECT_FILE_MAX) : "";
     const readings = readingsOf(req.tool, req.input, current);
     if (typeof readings === "string") return cannotTell[readings](rel);
     if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before))) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";

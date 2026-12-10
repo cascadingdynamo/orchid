@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -94,7 +95,7 @@ export function settingsModelOverride(dirs: string[], env: NodeJS.ProcessEnv = p
   for (const file of settingsFiles(dirs, env, home, platform)) {
     let vars: unknown;
     try {
-      vars = (JSON.parse(readFileSync(file, "utf8")) as { env?: unknown })?.env;
+      vars = (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as { env?: unknown })?.env;
     } catch {
       continue;
     }
