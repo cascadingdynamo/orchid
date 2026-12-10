@@ -8,7 +8,7 @@ import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/att
 import type { OrchidConfig } from "../config.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, OPEN_THREADS, type PullRequestInfo, type PullRequests } from "../forge/pulls.js";
-import type { CheckRun, CiSource } from "../github/ci.js";
+import { latestRuns, type CheckRun, type CiSource } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
@@ -310,7 +310,7 @@ export async function ciNotGreen(o: { pulls: PullRequests; ci: CiSource; config:
 export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Config }, base: string, sha: string): Promise<CiWait | undefined> {
   const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
   if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
-  const runs = await o.ci.checkRuns(sha);
+  const runs = await latestRuns(o.ci, sha);
   const state = checksState(runs, required);
   if (state.green) return undefined;
   // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.

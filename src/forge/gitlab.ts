@@ -181,7 +181,10 @@ export class GlabIssueSource implements IssueSource {
   }
 }
 
-/** Commit statuses (pipeline jobs report here). Retried jobs keep only their newest status. */
+/**
+ * Commit statuses (pipeline jobs report here), every one, retries included, with the job's id and
+ * when it finished: latestPerCheck keeps the latest of each name (#446).
+ */
 export class GlabCiSource implements CiSource {
   private readonly gl: Glab;
   constructor(repo: string, host?: string, run: CliRunner = execRunner, bin = "glab") {
@@ -189,12 +192,10 @@ export class GlabCiSource implements CiSource {
   }
 
   async checkRuns(sha: string): Promise<CheckRun[]> {
-    const rows = (await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", all: "true" })) as { id: number; name: string; status: string; allow_failure?: boolean; target_url?: string | null }[];
-    const newest = new Map<string, (typeof rows)[number]>();
-    for (const r of rows) if ((newest.get(r.name)?.id ?? -1) < r.id) newest.set(r.name, r);
-    return [...newest.values()].map((r) => {
+    const rows = (await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", all: "true" })) as { id: number; name: string; status: string; allow_failure?: boolean; target_url?: string | null; finished_at?: string | null }[];
+    return rows.map((r) => {
       const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
-      return { name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined };
+      return { id: r.id, name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
     });
   }
 

@@ -149,7 +149,10 @@ The checks that must pass come from the forge's branch protection on main when i
 (GitHub's required status checks, Gitea and Forgejo's status check contexts). Otherwise they
 come from `merge.requiredChecks`. With neither, nothing is green: Orchid refuses and asks you to
 set `merge.requiredChecks`, because "every check that ran passed" can be true before slower
-workflows have even started. A check that failed and then passed on a rerun counts as passed.
+workflows have even started. Only the latest result of each check on the commit counts: a check
+that failed and then passed on a rerun counts as passed, and one that passed and then failed on a
+rerun counts as failed. The latest is the one that finished last (else the forge's newer id); a
+rerun still running or queued makes the check wait, whatever finished before it.
 
 When a PR waits on its checks, the reason names each one by state: `failed: …`, `still running:
 …`, `waiting for a CI runner: …` (queued, with no runner yet) and `not reported: …` (not started on
