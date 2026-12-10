@@ -34,6 +34,14 @@ applied, which it rolls back. Fix it, then start Orchid again. Every other failu
 later (a network blip at Discord's login, a ledger another Orchid held for a moment), is a crash:
 the keeper restarts it at once, then after 2, 4, 8 and 16 seconds, and stops after five in a row.
 
+## Stopping
+
+Ctrl+C (SIGINT) or SIGTERM stops Orchid once: it stops its agents, saves their work and the
+ledger, clears its lock, then exits. In a terminal one Ctrl+C reaches both the keeper and the
+daemon, and the keeper passes it on too; the daemon acts on the first and ignores the rest, as it
+does a second Ctrl+C while it stops, so the stop always finishes. A stop that hangs can be ended
+with `kill -9` on the daemon.
+
 ### Running Orchid as a service
 
 A service manager restarts on its own rules. For a systemd unit with `Restart=on-failure`, add
