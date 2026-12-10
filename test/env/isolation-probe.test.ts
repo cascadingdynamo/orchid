@@ -26,6 +26,11 @@ describe("test environment isolation", () => {
     expect(accountFromEnv()).toBeUndefined();
   });
 
+  it("keeps npm and npx offline, with a cache inside the suite's sandbox (#454)", () => {
+    expect(process.env.npm_config_offline).toBe("true");
+    expect(process.env.npm_config_cache!.startsWith(process.env[SANDBOX_VAR]! + path.sep)).toBe(true);
+  });
+
   it("resolves Orchid's machine-wide files inside the suite's sandbox", () => {
     const sandbox = process.env[SANDBOX_VAR]!;
     expect(sandbox).toBeTruthy();

@@ -375,7 +375,7 @@ describe("Maintenance and working hours (#415)", () => {
 // Who may check, and record the check, in Maintenance (#433): only what Orchid set decides it.
 describe("Maintenance's checking agents are the ones Orchid registered (#415, #433)", () => {
   const ORCH = testEnv({ ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch" });
-  const asWorker = (session: string) => (testEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session }));
+  const asWorker = (session: string) => testEnv({ ORCHID_ROLE: "worker", ORCHID_SESSION_ID: session });
   async function hook(cwd: string, input: Record<string, unknown>, name = "pre-tool-use", payload: Record<string, unknown> = { tool_name: "Task", tool_input: input }) {
     const out: string[] = [];
     await runCli(["hook", name], { cwd, env: ORCH, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s-orch", ...payload }) });

@@ -76,14 +76,13 @@ export function onCleanup(fn: () => void | Promise<void>): void {
 export const NO_SUCH_PID = 2 ** 30;
 
 /**
- * The environment a test hands Orchid (runCli's `env`, and so every command a run spawns): PATH,
- * then `env`. npm and npx are offline, with a cache in this worker's temp folder, so a command that
- * would fetch a package fails at once, the same way on every host, rather than downloading it.
- * On Windows `npx node -e 0` fetched the registry's `node` (103 MB) and failed when that did (#454).
- * test/env/host-neutral.test.ts refuses a PATH-only env built anywhere else.
+ * The environment a test hands Orchid (runCli's `env`, and so every command a run spawns): PATH and
+ * npm's offline settings from the suite's environment (isolateEnv in test/global-setup.ts), then
+ * `env`. test/env/host-neutral.test.ts refuses a PATH-only env built anywhere else (#454).
  */
 export function testEnv(env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { PATH: process.env.PATH, npm_config_offline: "true", npm_config_cache: path.join(tmpdir(), "npm-cache"), ...env };
+  const { PATH, npm_config_offline, npm_config_cache } = process.env;
+  return { PATH, npm_config_offline, npm_config_cache, ...env };
 }
 
 /** What an orchid call in a test returns: runCli's exit code, or a helper's `{ code, out, err }`. */
@@ -112,7 +111,7 @@ export async function runFailed<T extends CliOutcome>(run: Promise<T> | T, said:
 /** What a run printed, then the end of the log file it names (`Run #N, log <path>`). */
 function runReport(r: CliOutcome, said: readonly string[]): string {
   const printed = [...(typeof r === "number" ? [] : [r.out, r.err, r.text]), ...said].filter(Boolean).join("\n");
-  const logs = [...printed.matchAll(/Run #\d+, log (.+?\.log)\b/g)].map((m) => {
+  const logs = [...printed.matchAll(/Run #\d+, log (.+\.log)$/gm)].map((m) => {
     try {
       return `--- ${m[1]}\n${readFileSync(m[1]!, "utf8").slice(-4000)}`;
     } catch (e) {
