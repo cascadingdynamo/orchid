@@ -24,7 +24,8 @@ import path from "node:path";
  *
  * Agents must not reach these folders: a socket an agent could replace would let it answer as the
  * daemon to another agent. The sandbox denies writing them to every agent and reading them to every
- * session but its own socket (src/authority/sandbox.ts: writeDeniedPaths, sandboxPlan).
+ * session, the orchestrator's included, but its own socket: the folders it denies are socketFolders,
+ * made from the same list orchidSocketPath places from (src/authority/sandbox.ts: sandboxPlan).
  *
  * The guard (test/daemon/socket-path-guard.test.ts) holds every listen and connect in src to a
  * SocketPath, a type only this module makes.
@@ -88,6 +89,30 @@ export function socketRoots(host: SocketHost = thisHost()): string[] {
 }
 
 /**
+ * Where `root`'s Unix sockets may go, in the order orchidSocketPath tries them: each `dir` a socket
+ * goes in, and the `folder` a sandbox hides for it (the per-user folder whole, so other projects'
+ * sockets stay hidden too). orchidSocketPath places sockets only from this list and socketFolders
+ * denies only from it, so the two can't drift apart (#393).
+ */
+function socketPlaces(root: string, host: SocketHost): { dir: string; folder: string }[] {
+  // In the host's own path form: a Windows root joined the posix way (C:\...\proj/.orchid/run) is a
+  // path the sandbox's other rules never match. On Windows it holds no socket but is still hidden.
+  const run = (host.platform === "win32" ? path.win32 : path.posix).join(root, ".orchid", "run");
+  const project = hash(host.real(root));
+  return [{ dir: run, folder: run }, ...socketRoots(host).map((r) => ({ dir: path.posix.join(r, project), folder: r }))];
+}
+
+/**
+ * Every folder that may hold one of `root`'s sockets (Unix; on Windows `.orchid/run` alone, which
+ * holds none, the pipes being elsewhere): the project's `.orchid/run` and the per-user folders. Every
+ * session's sandbox denies reading them all and gives back only its own socket (sandboxPlan), the
+ * orchestrator's included, so no session reaches another's socket wherever orchidSocketPath put it.
+ */
+export function socketFolders(root: string, host: SocketHost = thisHost()): string[] {
+  return [...new Set(socketPlaces(root, host).map((p) => p.folder))];
+}
+
+/**
  * Where the daemon listens for `root`'s agents: the shared socket, or with `worker` that worker's
  * own (#106). Always within the host's limit, the same for the same project and worker, and
  * different for different ones.
@@ -102,8 +127,7 @@ export function orchidSocketPath(root: string, worker?: string, host: SocketHost
     candidates = worker === undefined ? [base] : [...(plain ? [`${base}-${worker}`] : []), `${base}+${hash(worker)}`];
   } else {
     const files = worker === undefined ? ["agent.sock"] : [...(plain ? [`w-${worker}.sock`] : []), `wh-${hash(worker)}.sock`];
-    const dirs = [path.posix.join(root, ".orchid", "run"), ...socketRoots(host).map((r) => path.posix.join(r, project))];
-    candidates = dirs.flatMap((d) => files.map((f) => path.posix.join(d, f)));
+    candidates = socketPlaces(root, host).flatMap((p) => files.map((f) => path.posix.join(p.dir, f)));
   }
   const fit = candidates.find((c) => socketFits(c, host.platform));
   // Unreachable while /tmp is short: its candidate is under 70 bytes.
@@ -151,13 +175,23 @@ export function prepareSocketFolder(socketPath: SocketPath, host: SocketHost = t
     return;
   }
   for (const d of [root, dir]) {
-    try {
-      mkdirSync(d, { mode: 0o700 });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    const st = lstatSync(d);
-    const why = st.isSymbolicLink() ? "is a link" : !st.isDirectory() ? "is not a folder" : host.uid !== undefined && st.uid !== host.uid ? "belongs to another user" : (st.mode & 0o077) !== 0 ? "is open to other users" : undefined;
+    const why = privateFolderProblem(d, host);
     if (why) throw new Error(`Orchid's socket folder ${d} ${why}, so the daemon will not listen there. Remove ${d} and start Orchid again.`);
   }
+}
+
+/**
+ * Make `dir` 0700 if it is missing (its parent must exist), then check it whatever made it: what is
+ * wrong with it, or undefined when it is a real folder, not a link, the owner's own and open to no
+ * one else. Never repaired: in a shared temp folder another user may have made it first. Shared by
+ * the per-user socket folders (above) and workers' temp folders (src/authority/worker-tmp.ts).
+ */
+export function privateFolderProblem(dir: string, host: SocketHost = thisHost()): string | undefined {
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  const st = lstatSync(dir);
+  return st.isSymbolicLink() ? "is a link" : !st.isDirectory() ? "is not a folder" : host.uid !== undefined && st.uid !== host.uid ? "belongs to another user" : (st.mode & 0o077) !== 0 ? "is open to other users" : undefined;
 }

@@ -46,10 +46,68 @@ export function withMarkedSection(roadmap, start, end, section, after) {
         return [...lines.slice(0, title + 1), "", section, ...lines.slice(title + 1)].join("\n");
     return `${section}\n\n${roadmap}`;
 }
+/**
+ * `roadmap` without the section between `start` and `end`, and without the blank line that set it
+ * apart: the text it was before withMarkedSection added it. Unchanged when it has no such section.
+ */
+export function withoutMarkedSection(roadmap, start, end) {
+    const at = roadmap.indexOf(start);
+    const stop = roadmap.indexOf(end);
+    if (at < 0 || stop < at)
+        return roadmap;
+    let from = at;
+    let to = stop + end.length;
+    if (roadmap.startsWith("\n\n", to))
+        to += 2;
+    else if (from >= 2 && roadmap.slice(from - 2, from) === "\n\n")
+        from -= 2;
+    return roadmap.slice(0, from) + roadmap.slice(to);
+}
+const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
+/** Whether an out-of-scope answer rules nothing out. */
+export const rulesNothingOut = (text) => NOTHING.test(text.trim());
+const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
+const OUT_END = "<!-- /orchid:out-of-scope -->";
+/** Whether `roadmap` has the out-of-scope section. */
+export const hasOutOfScopeSection = (roadmap) => roadmap.includes(OUT_START) && roadmap.includes(OUT_END);
+/** ROADMAP.md with the out-of-scope section, right after the purpose's. */
+export function withOutOfScope(roadmap, text) {
+    return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), END);
+}
+/** The owner settings that have a section in ROADMAP.md: the purpose, and the owner's answer about what is out of scope (intent.ts). */
+export const ROADMAP_SECTION_SETTINGS = ["purpose", "intent:out-of-scope"];
+/**
+ * `roadmap` (LF text) with the section of the owner setting `key` as the ledger's value `raw` says:
+ * the section for a value, none when there is no value (or an out-of-scope answer that rules
+ * nothing out). Other keys leave it as it is. The daemon's watch puts a forged purpose or
+ * out-of-scope answer back in the ledger, then ROADMAP.md with this (#495), so the file and the
+ * ledger never disagree.
+ */
+export function withOwnerSection(roadmap, key, raw) {
+    if (key === KEY)
+        return raw ? withPurposeSection(roadmap, JSON.parse(raw)) : withoutMarkedSection(roadmap, START, END);
+    if (key === "intent:out-of-scope") {
+        const text = raw ? JSON.parse(raw).text?.trim() : undefined;
+        return text && !rulesNothingOut(text) ? withOutOfScope(roadmap, text) : withoutMarkedSection(roadmap, OUT_START, OUT_END);
+    }
+    return roadmap;
+}
 /** Write the purpose into the roadmap file, making the file if there is none yet. */
 export function writePurpose(roadmapFile, p) {
     rewriteText(roadmapFile, (before) => withPurposeSection(before, p), { missing: "# Roadmap\n" });
 }
+/**
+ * Why a roadmap file could not be written, after its name: "isn't a plain file" (an agent may have
+ * put a folder or a named pipe there), or "couldn't be written (EACCES)". Never the absolute path.
+ */
+export function fileProblemOf(err) {
+    const e = err;
+    if (e?.code === "EISDIR" || e?.code === "ELOOP" || /not a regular file/.test(String(e?.message)))
+        return "isn't a plain file";
+    return `couldn't be written (${e?.code ?? "unknown error"})`;
+}
+/** Whether `roadmap` has the purpose's marked section. */
+export const hasPurposeSection = (roadmap) => roadmap.includes(START) && roadmap.includes(END);
 /** Set the purpose: the owner's applies at once (ledger and ROADMAP.md); anyone else's asks the owner. */
 export function setPurpose(ledger, roadmapFile, sentence, test, who, why) {
     const s = sentence.trim();
@@ -74,7 +132,17 @@ export function setPurpose(ledger, roadmapFile, sentence, test, who, why) {
     const before = getPurpose(ledger);
     ledger.setSetting(KEY, JSON.stringify(purpose));
     ledger.logEvent("purpose.set", { sentence: purpose.sentence, test: purpose.test, before: before ?? null }, who.actor);
-    writePurpose(roadmapFile, purpose);
+    // The ledger is the record; the file follows it. A file that can't be written (a folder or a
+    // named pipe at its name) is reported, never thrown after the ledger write: a caller that retried
+    // would set the purpose again on every try (#506 review).
+    try {
+        writePurpose(roadmapFile, purpose);
+    }
+    catch (err) {
+        const fileProblem = fileProblemOf(err);
+        const name = path.basename(roadmapFile);
+        return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${name} ${fileProblem}, so the purpose isn't in it. Make ${name} a plain file again, then run this again to write it there.` };
+    }
     return { set: true, purpose, message: `${before ? "Changed" : "Set"} the purpose; ${path.basename(roadmapFile)} has it at the top. Commit it.` };
 }
 // ---- finding a purpose an existing repo already states ----------------------------------------

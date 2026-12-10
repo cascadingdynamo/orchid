@@ -21,8 +21,10 @@ export function listGoals(ledger) {
     const rows = ledger.settingsWithPrefix(PREFIX);
     return rows.map((r) => JSON.parse(r.value));
 }
+/** The ledger setting a goal is kept under: `goal:<goalKey>`. */
+export const goalSetting = (name) => PREFIX + goalKey(name);
 export function getGoal(ledger, name) {
-    const raw = ledger.getSetting(PREFIX + goalKey(name));
+    const raw = ledger.getSetting(goalSetting(name));
     return raw ? JSON.parse(raw) : undefined;
 }
 /** The owner action an agent's proposal runs when the owner presses its button. */

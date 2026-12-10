@@ -40,6 +40,25 @@ export const globEscape = (text: string) => text.replace(SPECIAL, (c) => LIT + c
 /** A glob source as the text it names when read literally (the word as bash leaves it on no match). */
 export const globUnescape = (source: string) => source.replace(/\u0001([\s\S]?)/g, "$1");
 
+/**
+ * A Glob tool pattern as a glob source, read wider than the tool reads it (#226
+ * round 7): `\\x` (an escape there) may be any one character, an extglob's `@( ) !( ) +( )` any
+ * text, and `$` is text. `[...]`, `*`, `?` and braces are as in bash.
+ */
+export function toolPattern(pattern: string): string {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c === "\\" && process.platform !== "win32") {
+      out += "?";
+      i++;
+    } else if ("()|!+@".includes(c)) out += "*";
+    else if (c === "$" || c === LIT) out += LIT + c;
+    else out += c;
+  }
+  return out;
+}
+
 /** The index of the first unmarked character of `chars` in a glob source, or -1. */
 export function unmarked(source: string, chars: string, from = 0): number {
   for (let i = from; i < source.length; i++) {

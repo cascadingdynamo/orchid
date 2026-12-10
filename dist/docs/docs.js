@@ -79,7 +79,7 @@ export function docAreas(root, config) {
     return areas;
 }
 /**
- * The base a branch left from: the remote's main or master by default, then the local copy.
+ * The base a branch left from: the remote's copy of the base branch (baseOf), then the local one.
  * The remote comes first because a local main can lag behind it, and a base that lags pulls
  * other people's commits (and their trailers) into the branch, so the check here would differ from CI.
  */
@@ -457,7 +457,7 @@ export function markVerified(root, doc, today = new Date().toISOString().slice(0
     rewriteText(file, (text) => (VERIFIED.test(text) ? text.replace(VERIFIED, marker) : `${text.replace(/\n*$/, "\n")}\n${marker}\n`));
 }
 /** Every docs check that needs no generators: touched (against a base), stale, references, size. */
-export function checkDocs(root, config, ctx = {}) {
+export function checkDocs(root, config, ctx) {
     const areas = docAreas(root, config);
     return notesAsAdvice(root, config, [
         ...touchedWithoutDocs(root, areas, ctx.base),

@@ -434,7 +434,7 @@ export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planF
  * Test files the branch added or changed since it left main: undefined when there is no main to
  * compare with, not ok when git can't say (#307), never an empty list in its place.
  */
-export function changedTests(cwd: string, base?: string): Checked<string[]> | undefined {
+export function changedTests(cwd: string, base: string): Checked<string[]> | undefined {
   const from = mergeBase(cwd, baseRefs(base));
   if (!from.ok) return from;
   if (!from.out) return undefined;
@@ -444,11 +444,11 @@ export function changedTests(cwd: string, base?: string): Checked<string[]> | un
 }
 
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
-export function acceptanceGate(ledger: Ledger, task: Task, planFile: string | null | undefined, cwd: string, extraTests: string[] = []): GateResult {
+export function acceptanceGate(ledger: Ledger, task: Task, planFile: string | null | undefined, cwd: string, base: string, extraTests: string[] = []): GateResult {
   if (!planFile || !existsSync(planFile)) return undefined;
   const ids = acceptanceIds(readText(planFile));
   if (!ids.length) return undefined;
-  const changed = changedTests(cwd);
+  const changed = changedTests(cwd, base);
   if (!changed) return undefined;
   if (!changed.ok) return { ok: false, gate: "acceptance", reason: `${task.id}'s acceptance criteria can't be checked: ${changed.why}. ${changed.fix}` };
   const tests = changed.out;

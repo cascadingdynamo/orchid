@@ -13,6 +13,13 @@ export interface CheckRun {
   url?: string;
   /** The forge's id for the run, to read its annotations. */
   id?: number;
+  /**
+   * The CI run the check belongs to (a GitHub Actions workflow run, a GitLab pipeline), where the
+   * forge says. Reruns of a run keep its id. latestPerCheck ranks by it first: a superseded run's
+   * checks, even ones created later (GitHub creates a cancelled run's never-started jobs at cancel
+   * time), never outweigh a newer run's.
+   */
+  runId?: number;
   /** The commit the forge says the check ran on, where it reports one (GitHub's head_sha). */
   sha?: string;
   /**
@@ -21,6 +28,11 @@ export interface CheckRun {
    * Undefined when the forge did not say; that is never read as "no runner".
    */
   started?: boolean;
+  /**
+   * When the check finished (ISO 8601), where the forge says. Orders several results of one check
+   * name (#446) only where either has no id and they share no run (latestPerCheck).
+   */
+  completedAt?: string;
 }
 
 /** One failure a check reported: the file and test (annotations, such as vitest's GitHub reporter writes). */
@@ -62,6 +74,53 @@ export interface CiSource {
   rerunJobs?(ids: number[]): Promise<number[]>;
 }
 
+/**
+ * The latest result of each check name, one run per name in first-seen order (#446). Several
+ * results of one name are reruns or retries, and only the newest one says what the head's CI is:
+ * an older success never outweighs a newer failure, nor an older failure a newer pass. The one rule:
+ * the newest CI run first (CheckRun.runId, where both have one), then within a run the newest
+ * attempt, then the newest check run. A superseded run never decides, even for checks created after
+ * the newer run's (GitHub creates a cancelled run's never-started jobs at cancel time, with higher
+ * ids). Within a run, or where either has no run id: one not finished is newer than every finished
+ * one (a rerun in flight), the one in progress before one still queued; finished ones are ordered by
+ * the forge's id, which a rerun attempt always raises; only where either has no id, by completion
+ * time; else by the forge's order (the later one). Every verdict over a commit's checks
+ * reads through this, never some()/every() over the raw list (guard: test/github/latest-check.test.ts).
+ */
+export function latestPerCheck(runs: CheckRun[]): CheckRun[] {
+  const latest = new Map<string, CheckRun>();
+  for (const r of runs) {
+    const was = latest.get(r.name);
+    if (!was || newer(r, was)) latest.set(r.name, r);
+  }
+  return [...latest.values()];
+}
+
+/**
+ * The forge could not give every result on the commit (more than an adapter reads), so the latest
+ * result of a check can't be told. Never green: ciWait says why (#446).
+ */
+export class UnreadableChecks extends Error {}
+
+/** A commit's checks, the latest result of each name: the one way Orchid reads them (#446). */
+export async function latestRuns(ci: CiSource, sha: string): Promise<CheckRun[]> {
+  return latestPerCheck(await ci.checkRuns(sha));
+}
+
+/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
+export const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
+
+/** Whether `b` is a later result of its check than `a`, which came before it in the forge's list. */
+function newer(b: CheckRun, a: CheckRun): boolean {
+  if (a.runId !== undefined && b.runId !== undefined && a.runId !== b.runId) return b.runId > a.runId;
+  const live = (r: CheckRun) => (r.status === "completed" ? 0 : WAITING.has(r.status) ? 1 : 2);
+  if (live(a) !== live(b)) return live(b) > live(a);
+  if (a.id !== undefined && b.id !== undefined) return a.id === b.id || b.id > a.id;
+  const ta = Date.parse(a.completedAt ?? ""), tb = Date.parse(b.completedAt ?? "");
+  if (live(b) === 0 && !Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb > ta;
+  return true;
+}
+
 /** GitHub run statuses that have not finished. */
 const GH_UNFINISHED = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 
@@ -76,8 +135,14 @@ export class GhCiSource implements CiSource {
     const out: CheckRun[] = [];
     for (let page = 1; page <= 5; page++) {
       const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/commits/${sha}/check-runs`, "-f", "per_page=100", "-f", `page=${page}`]);
-      const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string; head_sha?: string }[] };
-      out.push(...body.check_runs.map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(c.head_sha ? { sha: c.head_sha } : {}) })));
+      const body = JSON.parse(stdout) as { check_runs: { id?: number; name: string; status: string; conclusion: string | null; html_url?: string; head_sha?: string; completed_at?: string | null }[] };
+      out.push(
+        ...body.check_runs.map((c) => {
+          // An Actions job's page is /actions/runs/<workflow run>/job/<job>; other apps' checks have no run.
+          const run = /\/actions\/runs\/(\d+)\/job\//.exec(c.html_url ?? "")?.[1];
+          return { id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url, ...(run ? { runId: Number(run) } : {}), ...(c.head_sha ? { sha: c.head_sha } : {}), ...(c.completed_at ? { completedAt: c.completed_at } : {}) };
+        }),
+      );
       if (body.check_runs.length < 100) break;
     }
     // A cancelled check: did any step start (#260)? An Actions check run's id is its job's id. A
@@ -142,7 +207,7 @@ export class GhCiSource implements CiSource {
 
   async failures(sha: string): Promise<CiFailure[]> {
     const out: CiFailure[] = [];
-    for (const run of (await this.checkRuns(sha)).filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? "") && r.id)) {
+    for (const run of latestPerCheck(await this.checkRuns(sha)).filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? "") && r.id)) {
       const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/check-runs/${run.id}/annotations`, "-f", "per_page=100"]);
       const rows = JSON.parse(stdout) as { path?: string; title?: string | null; message?: string | null; annotation_level?: string }[];
       for (const a of rows.filter((x) => x.annotation_level === "failure")) out.push({ path: a.path, title: a.title ?? undefined, message: a.message ?? undefined, url: run.url });
@@ -155,8 +220,9 @@ const PASSING = new Set(["success", "neutral", "skipped"]);
 
 export type CiVerdict = { state: "none" } | { state: "pending"; waiting: string[] } | { state: "passed"; names: string[] } | { state: "failed"; failed: CheckRun[] };
 
-export function ciVerdict(runs: CheckRun[]): CiVerdict {
-  if (!runs.length) return { state: "none" };
+export function ciVerdict(all: CheckRun[]): CiVerdict {
+  if (!all.length) return { state: "none" };
+  const runs = latestPerCheck(all);
   const failed = runs.filter((r) => r.status === "completed" && !PASSING.has(r.conclusion ?? ""));
   if (failed.length) return { state: "failed", failed };
   const waiting = runs.filter((r) => r.status !== "completed").map((r) => r.name);

@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { openLedgerDb } from "./open.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace } from "./stream-place.js";
 import { hostname } from "node:os";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
-import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
+import { isOwnerEvent, isOwnerPiece, isOwnerSetting, noteOwnerWrite, PIECE_PREFIX } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, TERMINAL_AGENT_STATUSES, migrate, } from "./schema.js";
@@ -148,7 +149,16 @@ export class Ledger {
             .prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)")
             .run(this.ts(), actor, kind, JSON.stringify(payload));
         if (isOwnerEvent(kind, actor))
-            noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`);
+            this.afterCommit(() => noteOwnerWrite(this.file, `event:${Number(info.lastInsertRowid)}`));
+    }
+    /**
+     * Run `fn` once this write is committed (never for one rolled back), as the caller it was made for:
+     * the Discord interaction or agent call in effect now, not at the commit. The owner writes noted
+     * for the daemon's watch go through here, so a write rolled back leaves no note (#506 review L1).
+     */
+    afterCommit(fn) {
+        const asNow = AsyncLocalStorage.snapshot();
+        this.db.afterCommit(() => asNow(fn));
     }
     /**
      * An owner-attributed write this process made: noted for the daemon's watch
@@ -156,9 +166,11 @@ export class Ledger {
      * interaction's id.
      */
     ownerWrote(what) {
-        const by = noteOwnerWrite(this.file, what);
-        if (by)
-            this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+        this.afterCommit(() => {
+            const by = noteOwnerWrite(this.file, what);
+            if (by)
+                this.event("authority.owner_applied", { what, interaction: by.id, via: by.via }, "supervisor");
+        });
     }
     /**
      * An owner decision made outside a question, such as an inbox card's Promote or Drop: recorded
@@ -349,6 +361,11 @@ export class Ledger {
             const plan = planned();
             if (!plan)
                 return undefined;
+            // An override's key never changes (#451): a card the owner saw for one commit must not come to
+            // mean another. askOwnerOverride cancels the old question and asks anew; anything else is refused.
+            if ((plan.do === "same" || (plan.do === "update" && !plan.finding)) && (this.getQuestion(plan.id).override_key ?? null) !== q.override_key) {
+                throw new Error(`Question #${plan.id} is about another key; an override question's key never changes. Cancel it and ask again.`);
+            }
             if (plan.do === "same")
                 return { question: this.getQuestion(plan.id), outcome: "same" };
             const action = q.action ? JSON.stringify(q.action) : null;
@@ -365,8 +382,8 @@ export class Ledger {
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
-                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why);
+                .prepare("INSERT INTO questions (agent_id, text, options, status, created_at, kind, default_answer, expires_at, multi, subject, action, unblocks, recommended, recommend_why, override_key) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .run(q.agent_id ?? null, q.text, JSON.stringify(q.options), this.ts(), q.kind, q.default_answer, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, q.override_key);
             const question = this.getQuestion(Number(info.lastInsertRowid));
             this.event("question.asked", { question });
             return { question, outcome: "new" };
@@ -867,11 +884,13 @@ export class Ledger {
         return this.db.prepare("SELECT key, value FROM kv WHERE key >= ? AND key < ? ORDER BY key").all(prefix, prefixEnd(prefix));
     }
     setSetting(key, value) {
+        // A plan piece settled by the owner, or unsettled again, is the owner's decision (isOwnerPiece).
+        const piece = key.startsWith(PIECE_PREFIX) && (isOwnerPiece(value) || isOwnerPiece(this.getSetting(key)));
         if (value === undefined)
             this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
         else
             this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
-        if (isOwnerSetting(key))
+        if (isOwnerSetting(key) || piece)
             this.ownerWrote(`setting:${key}`);
     }
     // ---- the owner watch (src/authority/watch.ts) ----------------------------
@@ -885,7 +904,7 @@ export class Ledger {
         const events = all.filter((e) => isOwnerEvent(e.kind, e.actor));
         const tasks = this.db.prepare("SELECT id, status FROM tasks").all();
         const streams = this.db.prepare("SELECT id, status FROM streams").all();
-        return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
+        return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams, pieces: this.settingsWithPrefix(PIECE_PREFIX) };
     }
     /** Put a task's status back as it was before a forged owner action. For the watch only. */
     restoreTaskStatus(id, status) {
@@ -1096,6 +1115,7 @@ function parseQuestion(row) {
         notes: JSON.parse(row.notes ?? "[]"),
         recommend_taken: row.recommend_taken === null || row.recommend_taken === undefined ? null : !!row.recommend_taken,
         answered_by: row.answered_by ?? null,
+        override_key: row.override_key ?? null,
     };
 }
 /** The recommend_taken column for an answer: 1, 0, or null when the question had no recommendation. */

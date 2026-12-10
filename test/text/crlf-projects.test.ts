@@ -100,7 +100,7 @@ describe("CRLF in a user's project (#165)", () => {
     const gens = { list: () => "- a\n- b" };
 
     it("checks the same findings", () => {
-      const run = (eol: Ending) => checkDocs(repoWith(files, eol), docsConfig(undefined), { generators: gens }).map((f) => `${f.file}:${f.line ?? ""}: ${f.message}`);
+      const run = (eol: Ending) => checkDocs(repoWith(files, eol), docsConfig(undefined), { base: "main", generators: gens }).map((f) => `${f.file}:${f.line ?? ""}: ${f.message}`);
       const want = run(lf);
       expect(want.join("\n")).toContain("gone.md");
       expect(want.join("\n")).toContain("nope");

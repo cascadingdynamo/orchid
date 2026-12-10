@@ -31,7 +31,9 @@ const ALLOWED: Record<string, string> = {
   // This process's own records.
   "authority/applied.ts notes": `${OWN_STATE}: the daemon's own writes, the proof an owner answer came from it`,
   "authority/applied.ts rounds": OWN_STATE,
+  "authority/worker-tmp-root.ts rootForTests": "a setting, not a cache: the test suite's own root for workers' temp folders, set once per test file (test/setup-env.ts), never read from disk",
   "authority/protected-write.ts notes": `${OWN_STATE}: the exact text the daemon itself wrote, so its own writes are not taken for forged ones`,
+  "git/base-kept.ts held": `${OWN_STATE}: the base branch this daemon resolved at its start and was told to hold until it stops (#497)`,
   "git/scratch.ts pins": `${OWN_STATE}: the admin folder Orchid found for a worktree it made itself, for that call`,
   "db/ticks.ts running": OWN_STATE,
   "cli/main.ts closed": OWN_STATE,
@@ -63,6 +65,7 @@ const ALLOWED: Record<string, string> = {
   "discord/discordjs.ts webhooks": `${HANDLE}: webhooks this process made`,
   "authority/watch.ts granted": OWN_STATE,
   "authority/watch.ts stuck": OWN_STATE,
+  "authority/watch.ts roadmapDue": OWN_STATE,
   "ledger/ledger.ts malformedPending": `${OWN_STATE}: malformed rows already reported once`,
   "ledger/ledger.ts malformedLogged": OWN_STATE,
   "supervisor/workers.ts running": OWN_STATE,

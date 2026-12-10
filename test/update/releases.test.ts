@@ -59,7 +59,7 @@ describe("updates follow releases", () => {
         return { code: 0, stdout: "", stderr: "" };
       },
     };
-    const r = applyUpdate(shell, plan);
+    const r = applyUpdate(shell, plan, () => []);
     expect(r).toMatchObject({ ok: false, rolledBack: true });
     expect(r.error).toMatch(/reports "0.1.9", not v0.2.0/);
     expect(calls.filter((c) => c.startsWith("npm"))).toEqual([
