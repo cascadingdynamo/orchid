@@ -9,7 +9,7 @@ import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { DocArea } from "../docs/docs-config.js";
 import { ownsPath } from "../streams/next.js";
-import { filesInPlan, templateComments } from "./plans.js";
+import { filesInPlan, filesSection, templateComments } from "./plans.js";
 import type { Ledger, Question, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
 import { LINE_BREAK, readText, toLf } from "../text/lines.js";
@@ -372,7 +372,9 @@ export function needsSpec(ledger: Ledger, config: Pick<OrchidConfig, "intake">, 
   if (kind === "feature" || kind === "foundation") return true;
   if (kind === "spike") return false;
   if ((risk ?? task.risk) === "high") return true;
-  return filesInPlan(planText).length >= config.intake.specFiles;
+  // The larger of the paths found and the Files lines, so Files written as prose still count.
+  const lines = (filesSection(planText) ?? "").split(LINE_BREAK).filter((l) => l.trim()).length;
+  return Math.max(filesInPlan(planText).length, lines) >= config.intake.specFiles;
 }
 
 export interface SpecCheck {
@@ -401,7 +403,8 @@ type GateResult = { ok: false; reason: string; gate: GateName } | undefined;
 export function specGate(ledger: Ledger, config: OrchidConfig, task: Task, planFile: string, planText: string, risk?: string, areas: DocArea[] = []): GateResult {
   const high = (risk ?? task.risk) === "high";
   const files = filesInPlan(planText);
-  const boundary = areas.filter((a) => a.review === "before-merge" && files.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
+  // Both ways, as blockedBy does: a broad Files path (`src/**`) reaches the area's code too.
+  const boundary = areas.filter((a) => a.review === "before-merge" && files.some((f) => ownsPath(a.code ?? [], f) || (a.code ?? []).some((c) => ownsPath([f], c)))).map((a) => a.name);
   const full = needsSpec(ledger, config, task, planText, risk);
   if (!full && !boundary.length) return undefined;
   const kind = taskKind(ledger, task.id);

@@ -87,15 +87,25 @@ function pathHints(section: string): string[] {
   return [...new Set([...section.matchAll(/`([\w./-]+\/[\w./-]*|[\w-]+\.[a-z]{1,5})`/g)].map((m) => m[1]!))].slice(0, 10);
 }
 
+/** A path in plan prose: one with a folder, or a file name whose last dot starts its extension (`vitest.config.ts`). */
+const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,5}\b/g;
+
+/** The text of a plan's `## Files` section, if it has one. */
+export const filesSection = (plan: string): string | undefined => /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(plan)?.[1];
+
 /**
- * The paths a plan's `## Files` section names, wherever they sit in a line: backticked, annotated
- * (`- src/a.ts (why)`), or several on one line. The one reader of a plan's Files (#317 class 5):
- * streams, the spec gate and a task's reach all read Files through it.
+ * The paths a plan's `## Files` section names, wherever they sit in a line: annotated
+ * (`- src/a.ts (why)`), several on one line, or backticked, which is taken whole as written
+ * when it reads as a file (`Makefile`, not `spawn`). The one reader of a plan's Files (#317 class 5): streams, the spec gate and a
+ * task's reach all read Files through it.
  */
 export function filesInPlan(plan: string): string[] {
-  const m = /^#{1,3}\s+files\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(plan);
-  if (!m) return [];
-  return [...new Set([...m[1]!.matchAll(/[\w.@-]+(?:\/[\w.@*-]*)+|[\w-]+\.[a-z]{1,5}\b/g)].map((x) => x[0].replace(/^\.\//, "")))];
+  const section = filesSection(plan);
+  if (section === undefined) return [];
+  // A backticked name counts whole when it reads as a file: a folder, a dot, or a capital (`Makefile`), not `spawn`.
+  const ticked = [...section.matchAll(/`([^`\s]+)`/g)].map((t) => t[1]!).filter((t) => /[/.]|^[A-Z]/.test(t));
+  const rest = section.replace(/`[^`\s]+`/g, " ");
+  return [...new Set([...ticked, ...[...rest.matchAll(PATH_TOKEN)].map((x) => x[0])].map((p) => p.replace(/^\.\//, "")))];
 }
 
 /** What a task touches: its stream's paths and the files its plan names. */
