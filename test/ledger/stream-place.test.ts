@@ -251,8 +251,17 @@ describe("the place rule judges both directions, at every entry point (#410)", (
     ["a place inside the other, through a link", j("link", "sub"), j("w"), true],
     ["a place holding the other, through a link", j("link"), j("w", "sub"), true],
     ["a place holding the other's link", j("w"), j("link", "sub"), true],
+    // `link/..` is the link target's parent (`<places>/deep`), as the OS walks it, not `<places>`.
+    ["a place spelled through link/.., holding the other", (p) => `${p}${path.sep}deeplink${path.sep}..${path.sep}x`, j("deep", "x", "sub"), true],
+    ["a place spelled through link/.., inside the other", (p) => `${p}${path.sep}deeplink${path.sep}..${path.sep}x${path.sep}sub`, j("deep", "x"), true],
+    ["a place spelled through link/.., not where the text says", (p) => `${p}${path.sep}deeplink${path.sep}..${path.sep}x`, j("x"), false],
   ];
-  const withLink = (places: string) => symlinkSync(path.join(places, "w"), path.join(places, "link"), "dir");
+  const withLink = (places: string) => {
+    symlinkSync(path.join(places, "w"), path.join(places, "link"), "dir");
+    // deeplink -> <places>/deep/inner, so deeplink/.. is <places>/deep.
+    mkdirSync(path.join(places, "deep", "inner"), { recursive: true });
+    symlinkSync(path.join(places, "deep", "inner"), path.join(places, "deeplink"), "dir");
+  };
 
   // On a disk that ignores letter case (Windows, macOS), W is w.
   const folds = (() => {
