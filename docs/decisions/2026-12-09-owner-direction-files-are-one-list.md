@@ -25,9 +25,10 @@ the protected-path rules hard-coded `ROADMAP.md` at the checkout's top. With
   would loosen what is protected today.
 - **`roadmap` is an owner key.** Moving it moves what is protected, so a branch changing it waits for
   the owner like the other owner keys.
-- **`roadmap` must be a path inside the project.** `loadConfig` refuses an absolute or escaping value
-  and normalizes the rest, so every reader and every checker see the same relative path.
-- **A link at a folder the configured roadmap is in** (`docs` for `docs/ROADMAP.md`) holds a branch,
+- **One reading of `roadmap`.** `loadConfig` normalizes it (`roadmapRel`) and every reader resolves
+  it with `roadmapPath`, so an absolute path inside the project is the same file as its relative
+  form, for the readers and the checkers alike.
+- **A link at a folder the configured roadmap is in** (docs for docs/ROADMAP.md) holds a branch,
   as a link at `.claude` does: what lands there is out of Orchid's sight.
 
 **Guard.** `test/authority/owner-direction.test.ts` asks every write checker (shell redirect, copy,
@@ -35,5 +36,8 @@ glob, absolute path, the Edit tools, the check after an edit, a branch landing) 
 configured roadmap, and fails when a source file joins `.roadmap` onto a folder without
 `roadmapPath`.
 
-**Not done here.** TODO.md is read as owner intent when there is no plan yet (`openSections`), and
+**Not done here.** The owner's own config may put the roadmap outside the project
+(test/daemon/confine.test.ts); such a file is in no checkout, so it is not on the list, and only
+the sandbox's write rules stand between it and an agent. Whether to refuse such a value or protect
+it by its absolute path is the owner's call. TODO.md is read as owner intent when there is no plan yet (`openSections`), and
 it is not protected. Whether agents may change it is the owner's call.

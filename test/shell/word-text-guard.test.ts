@@ -378,7 +378,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/bash.ts", "if (name === \"set\" && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (a ="],
   ] as const).map(([file, holds]) => ({ file, holds, why: "authority/bash.ts commandProblem refuses first a word bash may turn into an option of env, the variable builtins and the writers (optionMayHide, over every word of the write table's programs, find's -exec command too; readOnlyProblem runs its option-position checks before the write table), and judges each written word by every path it may be (writtenProblem)" })),
   ...([
-    ["authority/bash.ts", "const met = PROTECTED_NAMES.flatMap((n) => meetName(part, n) ?? []).map((name) => ({ name, dotglob: name.startsWith"],
+    ["authority/bash.ts", "const met = protectedNames(ownerDirection(scope.root)).flatMap((n) => meetName(part, n) ?? []).map((name) => ({ name, dotglob: name.startsWith"],
     ["authority/bash.ts", "const written = plain.startsWith(\".\") || plain.startsWith(`${LIT}.`);"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a protected name from paths.ts, and whether a glob writes its leading dot: the wording and order of the names meetName already matched, never whether a name is judged" })),
   ...([
@@ -410,6 +410,12 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/sandbox.ts", 'const expand = (word: string) => posix.resolve(word.startsWith("~") ? posix.join(home, word.slice(1)) : word);'],
     ["authority/sandbox.ts", "const under = (p: string, dir: string) => p === dir || p.startsWith(dir + posix.sep);"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a resolved path compared with a folder, or a path word in a command's output read after it ran (the hidden-read record), never a word judged before it runs" })),
+  // #343: the configured roadmap path from the owner's config, and the protected files under a folder.
+  ...([
+    ["authority/owner-files.ts", 'return rel.startsWith("./") ? rel.slice(2) : rel;'],
+    ["authority/owner-files.ts", 'const inside = rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel);'],
+    ["authority/paths.ts", 'return protectedTopFiles(owner).find((f) => pathKey(f, "any").startsWith(folder));'],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a path from the owner's config or the protected list, compared with a folder or normalized: never a command word" })),
   ...([
     ["authority/bash.ts", 'const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);'],
     ["authority/line-disk.ts", 'if (k === 0 && !alt.startsWith("/")) {'],

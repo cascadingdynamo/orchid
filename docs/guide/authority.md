@@ -150,10 +150,10 @@ One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: th
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
 Orchid's ledger and lock, the rest of the daemon's state under `.orchid/` (`.orchid/backup.git`,
 `.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the purpose section of the roadmap. The roadmap
-is wherever the config's `roadmap` key puts it (`docs/ROADMAP.md`, say), and ROADMAP.md at the
+is wherever the config's `roadmap` key puts it (docs/ROADMAP.md, say), and ROADMAP.md at the
 top is protected too: the files Orchid reads as your direction and the files it protects come from
-one list (`src/authority/owner-files.ts`, #343), so they can't name two different files. The
-`roadmap` key must be a path inside the project, and an agent can't change it.
+one list (`src/authority/owner-files.ts`, #343), so they can't name two different files. An
+agent can't change the `roadmap` key. A roadmap you put outside the project is not on that list.
 Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.orchid/plans/`,
 `.orchid/streams/`, `.orchid/skills/drafts/`, `.orchid/decisions/drafts/`; `AGENT_STATE` in the
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,

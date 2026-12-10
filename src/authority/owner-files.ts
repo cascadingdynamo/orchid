@@ -1,5 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { StampCache, stampEntries } from "../fs/stamp-cache.js";
 
 /**
  * The files Orchid reads as the owner's direction, as one list (#343, #317 class 5: one rule in
@@ -27,44 +28,37 @@ export interface OwnerFiles {
   roadmaps: readonly string[];
 }
 
-/** The config's `roadmap` value as a path relative to the checkout, with `/`: the default when it names none. */
+/**
+ * The config's `roadmap` value as one path: relative to the checkout with `/`, or, when the owner
+ * wrote an absolute path, that path normalized. The default when it names none.
+ */
 export function roadmapRel(value: unknown): string {
   if (typeof value !== "string" || value.trim() === "") return DEFAULT_ROADMAP;
+  if (path.isAbsolute(value)) return path.normalize(value);
   const rel = path.posix.normalize(value.split(path.sep).join("/"));
   return rel.startsWith("./") ? rel.slice(2) : rel;
 }
 
-/**
- * Why the config's `roadmap` value can't be the roadmap, or undefined: it must be a path inside
- * the checkout, relative to its top. An absolute or escaping path would be read from one place and
- * protected (by its path in a checkout) at none.
- */
-export function roadmapProblem(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.trim() === "") return "roadmap must name a file, such as ROADMAP.md or docs/ROADMAP.md";
-  const rel = roadmapRel(value);
-  if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value) || rel === "." || rel === ".." || rel.startsWith("../")) {
-    return `roadmap (${value}) must be a file inside the project, written relative to its top, such as docs/ROADMAP.md`;
-  }
-  return undefined;
-}
-
-/** THE path of the roadmap Orchid reads, for every reader: the config's `roadmap` under `root`. */
+/** THE path of the roadmap Orchid reads, for every reader: the config's `roadmap` from `root`. */
 export function roadmapPath(root: string, config: { roadmap?: unknown }): string {
-  return path.join(root, roadmapRel(config.roadmap));
+  return path.resolve(root, roadmapRel(config.roadmap));
 }
 
-/** The owner-direction files a config names (#343). */
-export function ownerFiles(config: { roadmap?: unknown } | undefined): OwnerFiles {
-  // A value loadConfig refuses is read by no one (Orchid stops on it): the default list.
-  const configured = roadmapProblem(config?.roadmap) ? DEFAULT_ROADMAP : roadmapRel(config?.roadmap);
-  return { roadmaps: [...new Set([configured, DEFAULT_ROADMAP])] };
+/**
+ * The owner-direction files a config names, for the checkout at `root` (#343). A roadmap the owner
+ * put outside the project (their own config may say anything, test/daemon/confine.test.ts) is no
+ * path in a checkout, so it is not on this list: see docs/decisions/2026-12-09-owner-direction-files-are-one-list.md.
+ */
+export function ownerFiles(config: { roadmap?: unknown } | undefined, root: string): OwnerFiles {
+  const rel = path.relative(root, roadmapPath(root, config ?? {})).split(path.sep).join("/");
+  const inside = rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel);
+  return { roadmaps: [...new Set([...(inside ? [rel] : []), DEFAULT_ROADMAP])] };
 }
 
 /** The default list: a project with no config, or one Orchid can't read. */
-export const DEFAULT_OWNER_FILES: OwnerFiles = ownerFiles(undefined);
+export const DEFAULT_OWNER_FILES: OwnerFiles = { roadmaps: [DEFAULT_ROADMAP] };
 
-const cache = new Map<string, { stamp: string; files: OwnerFiles }>();
+const lists = new StampCache<OwnerFiles>("owner-direction files");
 
 /**
  * The owner-direction files of the main checkout at `root`, from its config (only the owner
@@ -74,22 +68,18 @@ const cache = new Map<string, { stamp: string; files: OwnerFiles }>();
  */
 export function ownerDirection(root: string): OwnerFiles {
   const file = path.join(root, CONFIG_NAME);
-  let stamp: string;
-  try {
-    const s = statSync(file);
-    stamp = `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
-  } catch {
-    return DEFAULT_OWNER_FILES;
-  }
-  const known = cache.get(root);
-  if (known && known.stamp === stamp) return known.files;
-  let files = DEFAULT_OWNER_FILES;
-  try {
-    const raw = JSON.parse(readFileSync(file, "utf8").replace(/^﻿/, "")) as unknown;
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) files = ownerFiles(raw as { roadmap?: unknown });
-  } catch {
-    // Not JSON: the default list.
-  }
-  cache.set(root, { stamp, files });
-  return files;
+  return lists.get(root, () => stampEntries([file]), () => {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      return DEFAULT_OWNER_FILES;
+    }
+    try {
+      const raw = JSON.parse(text.replace(/^\uFEFF/, "")) as unknown;
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? ownerFiles(raw as { roadmap?: unknown }, root) : DEFAULT_OWNER_FILES;
+    } catch {
+      return DEFAULT_OWNER_FILES;
+    }
+  });
 }

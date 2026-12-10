@@ -102,7 +102,7 @@ export function protectedFilesChanged(root: string, config: OrchidConfig, headSh
   const { from, names } = changed;
   if (!from) return { files: [], stat: "", digest: "" };
   // The roadmap where the config puts it, as Orchid reads it (#343).
-  const owner = ownerFiles(config);
+  const owner = ownerFiles(config, root);
   // A change git can't show is never read as empty: that would digest nothing, and one yes would
   // then cover a different later change (#308). Only protected paths are read (#308): an
   // unprotected submodule bump or large file never holds the PR.

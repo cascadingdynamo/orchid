@@ -34,6 +34,10 @@ relative to the repository. When an agent's command reads a worktree's config, e
 inside the project and its worktrees, or the command is refused
 ([agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 
+The roadmap file `roadmap` names is protected from agents wherever it is, like ROADMAP.md at the
+top, and `roadmap` is one of your keys: an agent can't move it
+([files no agent edits](authority.md#files-no-agent-edits)).
+
 `discord.showAgentImages` (default `true`) posts the pictures agents open to check their work
 in their stream's thread, without a notification; `false` turns it off for the project. See
 [Pictures agents look at](discord.md#pictures-agents-look-at).

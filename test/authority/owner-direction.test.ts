@@ -5,7 +5,7 @@ import { editProblem, isProtectedPath, OWNER_CONFIG_KEYS, protectedChange, prote
 import { guardedFile, PURPOSE_END, PURPOSE_START } from "../../src/authority/paths.js";
 import { ownerDirection, ownerFiles, roadmapPath } from "../../src/authority/owner-files.js";
 import { DEFAULT_CONFIG, loadConfig } from "../../src/config.js";
-import { tempDir } from "../helpers.js";
+import { shq, tempDir } from "../helpers.js";
 
 /**
  * #343 (#317 class 5, one rule in several places): what Orchid reads as the owner's direction and
@@ -38,7 +38,7 @@ const CHECKERS: { name: string; refuses: (root: string, rel: string) => boolean 
   { name: "shell redirect", refuses: (root, rel) => shell(`echo x > ${rel}`, root).every(Boolean) },
   { name: "shell copy onto it", refuses: (root, rel) => shell(`cp a.ts ${rel}`, root).every(Boolean) },
   { name: "shell glob that may name it", refuses: (root, rel) => shell(`echo x > ${rel.split("/").map((s) => `${s[0]}*`).join("/")}`, root).every(Boolean) },
-  { name: "shell absolute path", refuses: (root, rel) => shell(`echo x > ${path.join(root, rel)}`, root).every(Boolean) },
+  { name: "shell absolute path", refuses: (root, rel) => shell(`echo x > ${shq(path.join(root, rel))}`, root).every(Boolean) },
   {
     name: "Edit of the purpose",
     refuses: (root, rel) =>
@@ -50,7 +50,7 @@ const CHECKERS: { name: string; refuses: (root: string, rel: string) => boolean 
   {
     name: "a branch landing",
     refuses: (root, rel) => {
-      const owner = ownerFiles(loadConfig(root));
+      const owner = ownerFiles(loadConfig(root), root);
       return isProtectedPath(rel, owner) && protectedChange(rel, ROADMAP("A"), ROADMAP("B"), owner) !== undefined;
     },
   },
@@ -94,19 +94,19 @@ describe("a configured roadmap is protected wherever Orchid reads it from (#343)
   });
 
   it("holds a link a branch puts at the configured roadmap's folder", () => {
-    const owner = ownerFiles({ roadmap: "docs/ROADMAP.md" });
+    const owner = ownerFiles({ roadmap: "docs/ROADMAP.md" }, "/p");
     expect(protectedUnder("docs", owner)).toBe("docs/ROADMAP.md");
     expect(protectedUnder("Docs", owner)).toBe("docs/ROADMAP.md");
-    expect(protectedUnder("docs", ownerFiles(DEFAULT_CONFIG))).toBeUndefined();
+    expect(protectedUnder("docs", ownerFiles(DEFAULT_CONFIG, "/p"))).toBeUndefined();
   });
 
-  it("refuses a roadmap outside the project, and reads every spelling as one path", () => {
-    for (const bad of ["/etc/ROADMAP.md", "../ROADMAP.md", "docs/../../x.md", "C:\\x\\ROADMAP.md", ""]) {
-      const root = tempDir();
-      writeFileSync(path.join(root, "orchid.config.json"), JSON.stringify({ roadmap: bad }));
-      expect(() => loadConfig(root), bad).toThrow(/roadmap/);
-      expect(ownerDirection(root).roadmaps).toEqual([DEFAULT_CONFIG.roadmap]);
-    }
+  it("reads every spelling of the roadmap as one path: relative, absolute inside the project", () => {
+    const abs = tempDir();
+    writeFileSync(path.join(abs, "orchid.config.json"), JSON.stringify({ roadmap: path.join(abs, "docs", "ROADMAP.md") }));
+    expect(ownerDirection(abs).roadmaps).toContain("docs/ROADMAP.md");
+    expect(roadmapPath(abs, loadConfig(abs))).toBe(path.join(abs, "docs", "ROADMAP.md"));
+    // A roadmap the owner put outside the project is in no checkout: only ROADMAP.md is listed (an open question, see the decision).
+    expect(ownerFiles({ roadmap: "../elsewhere/ROADMAP.md" }, abs).roadmaps).toEqual([DEFAULT_CONFIG.roadmap]);
     const root = tempDir();
     writeFileSync(path.join(root, "orchid.config.json"), JSON.stringify({ roadmap: "./docs//ROADMAP.md" }));
     expect(loadConfig(root).roadmap).toBe("docs/ROADMAP.md");

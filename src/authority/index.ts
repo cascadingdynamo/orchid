@@ -10,7 +10,7 @@ export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./re
 export { askerTag, ownerAnswered } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, isProtectedPath, protectedChange, protectedUnder, real, shellWriteProblem, tryReal, UnresolvablePath, type EditRequest } from "./paths.js";
 export { shellAuthorityProblem, unreadableLine, type ShellScope } from "./bash.js";
-export { DEFAULT_ROADMAP, ownerDirection, ownerFiles, roadmapPath, roadmapProblem, roadmapRel, type OwnerFiles } from "./owner-files.js";
+export { DEFAULT_ROADMAP, ownerDirection, ownerFiles, roadmapPath, roadmapRel, type OwnerFiles } from "./owner-files.js";
 export { checkAfterEdit, EDIT_RESTORED, KEEP_BEFORE_MAX, keepBeforeEdit } from "./after-edit.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock, type Supervision, type SupervisorLock } from "./supervised.js";
 export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";
