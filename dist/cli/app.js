@@ -1,4 +1,6 @@
 import { apiStatusLines } from "../streams/spend.js";
+import { modelsLine } from "../models/label.js";
+import { modelsInUse } from "../models/record.js";
 import { isGateName, GATE_NAMES } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, baseStart, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
@@ -63,6 +65,7 @@ import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
@@ -399,7 +402,7 @@ export async function runCli(argv, deps) {
         const p = open();
         const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
         if (opts.json) {
-            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, reconcile: result ?? null });
+            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
             return;
         }
         const badge = modeBadge(p.ledger);
@@ -415,7 +418,8 @@ export async function runCli(argv, deps) {
         }) : [];
         // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
         const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
-        const notes = [...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        const models = modelsLine(modelsInUse(p.ledger));
+        const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));
@@ -599,6 +603,15 @@ export async function runCli(argv, deps) {
         }
     });
     const task = program.command("task").description("Add and update tasks.");
+    /** The foundation note is advice: one that can't be written says so in one line and never fails the move (#452 review). */
+    const noteFoundation = (...args) => {
+        try {
+            noteFoundationChange(...args);
+        }
+        catch (err) {
+            deps.err(`Note: the foundation note for ${args[1].id} was not written: ${err.message}`);
+        }
+    };
     /** Move a task through its gate, in the project's enforcement mode. Returns false if refused. */
     const move = (id, to, opts = {}) => {
         const p = open();
@@ -712,6 +725,9 @@ export async function runCli(argv, deps) {
         // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
         if (to === "ready")
             fixDoneWhen(p.ledger, p.ledger.getTask(id), ["owner", "orchestrator"].includes(who().kind));
+        // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
+        if (to === "ready" && (task.status === "planned" || task.status === "inbox"))
+            noteFoundation(ctx, p.ledger.getTask(id));
         if (to === "done") {
             // A new done is new work on a branch: an older landing or verification no longer speaks for it.
             clearLanding(p.ledger, id);
@@ -937,8 +953,11 @@ export async function runCli(argv, deps) {
         if (status === "planned")
             draftFor(id);
         // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
-        if (status === "ready")
-            fixDoneWhen(open().ledger, { ...open().ledger.getTask(id), plan_path: planPath(open().paths.dir, id) }, true);
+        if (status === "ready") {
+            const added = { ...open().ledger.getTask(id), plan_path: planPath(open().paths.dir, id) };
+            fixDoneWhen(open().ledger, added, true);
+            noteFoundation({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
+        }
         refresh();
         deps.out(stream && !opts.stream ? `${id} (routed to stream ${stream})` : id);
     });

@@ -11,7 +11,7 @@ import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { LineDisk, STEADY } from "./line-disk.js";
-import { pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
+import { oneLook, pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
 import { localPathWords } from "./remote.js";
 import { programHardLinks, programWrites, WRITER_NAMES } from "./writes.js";
 /**
@@ -1033,6 +1033,10 @@ function becauseOfLine(problem, view, command, alone) {
  * grammar of git-line.ts; shell Orchid cannot read is judged by judgeBash, unless it may run git.
  */
 export function shellAuthorityProblem(command, scope) {
+    // One look at the disk for the whole decision (real-path.ts oneLook, #442).
+    return oneLook(() => shellDecision(command, scope));
+}
+function shellDecision(command, scope) {
     const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
     const parsed = parseShell(command);
     const git = mayRunGit(command, parsed, start);

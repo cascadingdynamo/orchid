@@ -10,7 +10,7 @@ export function sessionStartOptions(input) {
         env: sessionEnv({ ...input.env, config, planEnv: plan.env, pluginDir }),
         claudeExecutable: input.claudeExecutable,
         permissionMode: config.permissionMode,
-        model: config.model,
+        ...input.model,
         allowedTools: config.allowedTools,
         ...(input.tools ? { tools: input.tools } : {}),
         plugins: pluginDir ? [pluginDir] : undefined,

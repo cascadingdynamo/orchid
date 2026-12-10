@@ -152,7 +152,8 @@ Some areas are too costly to get wrong after the fact: permissions and authority
 (`src/authority`, `src/hooks`, `src/supervisor/permissions.ts`), ledger migrations
 (`src/ledger/schema.ts`, and `src/ledger/ledger.ts`, which runs them and backs the ledger up
 first), release machinery (`src/release`, `.github/workflows`), the supervisor and daemon
-(`src/supervisor`, `src/daemon.ts`, `src/daemon`), and the merging code that enforces this
+(`src/supervisor`, `src/daemon.ts`, `src/daemon`), the models per role and the floor for critical
+work (`src/models`, [Models per role](models.md)), and the merging code that enforces this
 review (`src/streams/pre-merge.ts`, `land.ts`, `merge.ts`, `blind-review.ts`, `src/forge`,
 `src/cli/honesty.ts`, `src/docs/docs-config.ts` and `src/authority/review-gate.ts`; these go beyond
 the issue's list, so the gate can't be weakened without a review). Their areas in

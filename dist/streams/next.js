@@ -254,6 +254,8 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
     }
     // 1b. An idle open stream takes a ready task in its own area (by the files its plan names)
     // before a new stream opens for it (round 3: M2 and M3 waited while the math stream sat idle).
+    // Only a stream that holds no work adopts here (the check below and takesNewWork), so tiers and
+    // #317 classes never mix by area: low-risk work doesn't join a high-risk stream (#339 P9).
     for (const stream of open) {
         const area = streamArea(ledger, stream);
         if (!area.length || activeEditor(ledger, stream.id) || !takesNewWork(ledger, stream))

@@ -95,6 +95,48 @@ describe("Supervisor", () => {
     expect(t.ledger.getSession(s.options.sessionId)!.end_reason).toBe("stop");
   });
 
+  it("starts the orchestrator on its role's model and records why (#256); unset keeps the model setting", async () => {
+    const plain = setup(() => {}, { model: "claude-opus-5" });
+    await plain.supervisor.start();
+    const p = plain.runner.current!;
+    expect(p.options.model).toBe("claude-opus-5");
+    expect(p.options.fallbackModel).toBeUndefined();
+    expect(plain.ledger.getSession(p.options.sessionId)).toMatchObject({ source: "startup", model: "claude-opus-5", model_reason: "the model setting", role: "orchestrator" });
+    await plain.supervisor.stop();
+
+    const t = setup(() => {}, { models: { tiers: { small: "haiku", standard: "sonnet", strong: "claude-opus-5-5", top: "fable" }, roles: {}, floor: "strong", criticalAreas: [], allowTop: false } });
+    await t.supervisor.start();
+    const s = t.runner.current!;
+    expect(s.options.model).toBe("claude-opus-5-5");
+    expect(t.ledger.getSession(s.options.sessionId)).toMatchObject({ source: "startup", model: "claude-opus-5-5", model_reason: "role default (orchestrator: strong)", role: "orchestrator" });
+    await t.supervisor.stop();
+  });
+
+  it("while models are set, holds the orchestrator's subagents to its model and clears an inherited subagent model (#256)", async () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = "haiku";
+    process.env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL = "haiku";
+    try {
+      const t = setup(() => {}, { models: { tiers: { small: "haiku", standard: "sonnet", strong: "opus", top: "fable" }, roles: {}, floor: "strong", criticalAreas: [], allowTop: false } });
+      await t.supervisor.start();
+      const env = t.runner.current!.options.env;
+      expect(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe("1");
+      expect(env.CLAUDE_CODE_DISABLE_EXPLORE_INHERIT_CAP).toBe("1");
+      expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
+      expect(env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL).toBeUndefined();
+      await t.supervisor.stop();
+
+      const plain = setup(() => {});
+      await plain.supervisor.start();
+      const before = plain.runner.current!.options.env;
+      expect(before.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBeUndefined();
+      expect(before.CLAUDE_CODE_SUBAGENT_MODEL).toBe("haiku");
+      await plain.supervisor.stop();
+    } finally {
+      delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
+      delete process.env.CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL;
+      }
+    });
+
   it("starts the orchestrator, and so its workers, without CDPATH (#226 round 9)", async () => {
     process.env.CDPATH = "/tmp";
     try {
