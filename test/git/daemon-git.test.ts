@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentPlaceOf, bringBack, execGit, makePlace, mirrorDir, spawnGit } from "../../src/git/daemon-git.js";
@@ -119,8 +119,13 @@ function plantedSubmodule() {
   writeFileSync(evil, `#!/bin/sh\necho ran >> ${bashPath(proof)}\ncat\n`, { mode: 0o755 });
   const cfg = path.join(place, ".git", "modules", "sm", "config");
   writeFileSync(cfg, readFileSync(cfg, "utf8") + `[filter "evil"]\n\tclean = ${bashPath(evil)}\n\tsmudge = ${bashPath(evil)}\n[diff "evil"]\n\ttextconv = ${bashPath(evil)}\n[diff]\n\texternal = ${bashPath(evil)}\n`);
-  // The same size, a new time: git has to read the file again, through its filter.
-  writeFileSync(path.join(place, "sm", "README.md"), "TEST\n");
+  // Only README.md's time changes, never its bytes (#465): with the size the index holds and a new
+  // mtime, git can tell nothing from the stat and must clean the file through the filter to compare.
+  // A rewrite is not the same size everywhere: Git for Windows' core.autocrlf=true checks "test\n" out
+  // as "test\r\n", so a 5-byte rewrite says "modified" by size alone and nothing is cleaned; the filter
+  // then ran only when another entry happened to be racily clean. 2001 is never the checkout's time.
+  const old = new Date("2001-01-01T00:00:00Z");
+  utimesSync(path.join(place, "sm", "README.md"), old, old);
   return { repo, place, proof };
 }
 
