@@ -27,7 +27,8 @@ import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.js";
-import { checkForUpdate, orchidRoot, planInstallUpdate, readUpdateState, realShell, shellGit, writeUpdateState } from "./update/update.js";
+import { checkForUpdate, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState } from "./update/update.js";
+import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
 import { accountFor } from "./streams/account.js";
@@ -297,9 +298,20 @@ export async function startDaemon(options) {
         }
         void Promise.all(running.map((r) => r.bot?.alert(text))).catch(() => undefined);
     };
+    let unverified;
     const checkUpdate = async () => {
-        const state = readUpdateState(env);
-        if (!state || restarting)
+        if (restarting)
+            return;
+        // Only a record that still describes this install is acted on or announced; a stale one is
+        // dropped, and only the process that drops it says so (#488).
+        const record = currentUpdateRecord(options.shell ?? realShell, options.orchidRoot ?? orchidRoot(), env, { drop: true });
+        if (record.dropped)
+            alertAll(record.dropped);
+        if (record.unverified !== unverified && record.unverified)
+            log(record.unverified);
+        unverified = record.unverified;
+        const state = record.state;
+        if (!state)
             return;
         if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart")))
             return;

@@ -9,6 +9,7 @@ import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
 import { outsideProjects } from "../setup/empty-dir.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { programPath } from "../fs/program.js";
+import { countMigrations, SCHEMA_SOURCE, schemaRefusal } from "./schema-guard.js";
 /**
  * Whether `cmd` names git, however it is spelled: by name or path (`/usr/bin/git`, `C:\\Git\\git.exe`),
  * in any case, with or without `.exe`. Every such run goes through the git runner (#382 review), so
@@ -169,8 +170,11 @@ function installAndSmoke(shell, root, expectSha, log) {
     if (!out.includes(expectSha.slice(0, 7)))
         throw new Error(`smoke test: the new build reports "${out}", not ${expectSha.slice(0, 7)}`);
 }
-/** Fast-forward to the plan's target, install and smoke test; on failure go back to where it was. */
-export function applyUpdate(shell, plan) {
+/**
+ * Fast-forward to the plan's target, install and smoke test; on failure go back to where it was,
+ * unless that would move below a ledger (`ledgers`, read only if it goes back: see rollback).
+ */
+export function applyUpdate(shell, plan, ledgers) {
     if (plan.kind === "npm")
         return applyNpmUpdate(shell, plan.root, plan.from, plan.to);
     const log = [];
@@ -184,9 +188,9 @@ export function applyUpdate(shell, plan) {
     catch (err) {
         const error = err.message;
         log.push(`failed: ${error}`);
-        const back = rollback(shell, plan.root, plan.from, plan.pluginOnly);
+        const back = rollback(shell, plan.root, plan.from, { skipBuild: plan.pluginOnly, ledgers });
         log.push(...back.log);
-        return { ok: false, error, rolledBack: back.ok, log };
+        return { ok: false, error: back.refused ? `${error}\n${back.refused}` : error, rolledBack: back.ok, log };
     }
 }
 /** A global npm install moves by reinstalling from the repository at the release tag, then checks the version it reports. */
@@ -217,12 +221,42 @@ function applyNpmUpdate(shell, root, from, to) {
         }
     }
 }
-/** Put the checkout back on `sha`, reinstall and smoke test it. */
-export function rollback(shell, root, sha, skipBuild = false) {
+/**
+ * The ledger schema the code at `sha` reads (its SCHEMA_VERSION), from its source and without
+ * running it: the length of the MIGRATIONS list in its src/ledger/schema.ts (#488).
+ */
+export function schemaVersionAt(shell, root, sha) {
+    const r = shellGit(shell, ["show", `${sha}:${SCHEMA_SOURCE}`], root, { what: "git show" });
+    if (!r.ok)
+        return { why: r.why };
+    const version = countMigrations(r.out);
+    return version === undefined ? { why: `${SCHEMA_SOURCE} at ${sha.slice(0, 7)} has no MIGRATIONS list Orchid can read` } : { version };
+}
+/**
+ * Why moving the checkout back to `sha` must not happen, or undefined when it may: a known ledger
+ * (`ledgers`, as the rollback would leave them) is at a schema `sha`'s code cannot open (#488).
+ */
+export function rollbackRefusal(shell, root, sha, ledgers) {
+    // Nothing to protect: no need to read the target's schema at all.
+    if (!ledgers.some((l) => l.unreadable || (l.version ?? 0) > 0))
+        return undefined;
+    const at = schemaVersionAt(shell, root, sha);
+    const head = shellGit(shell, ["rev-parse", "HEAD"], root);
+    return schemaRefusal({ root, sha, target: "version" in at ? at.version : undefined, why: "why" in at ? at.why : undefined, ledgers, stays: head.ok ? head.out.trim() : undefined });
+}
+/**
+ * Put the checkout back on `sha`, reinstall and smoke test it. The one way Orchid moves its install
+ * backwards, so it is where a move below a ledger is refused (`refused`): `ledgers` lists every known
+ * ledger as the rollback would leave it (src/update/schema-guard.ts), read only now.
+ */
+export function rollback(shell, root, sha, o) {
+    const refused = rollbackRefusal(shell, root, sha, o.ledgers());
+    if (refused)
+        return { ok: false, error: refused, refused, log: [`rollback refused: ${refused}`] };
     const log = [`rollback: git reset --keep ${sha.slice(0, 7)}`];
     try {
         must(shell, "git", ["reset", "--keep", sha], root, "git reset --keep");
-        if (!skipBuild)
+        if (!o.skipBuild)
             installAndSmoke(shell, root, sha, log);
         return { ok: true, log };
     }
