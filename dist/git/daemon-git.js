@@ -544,7 +544,7 @@ export function unbornOr(err, args, cwd, env) {
     if (!NO_COMMITS_SAID.test(said) && !(args.slice(at + 1).some((a) => HEAD_WORD.test(a)) && UNRESOLVED_SAID.test(said)))
         return err;
     const unborn = unbornAt(args.slice(0, at), cwd, env);
-    return unborn ? new UnbornHead(unborn.repo, unborn.branch) : err;
+    return unborn ? new UnbornHead(unborn.repo, unborn.branch, unborn.existing) : err;
 }
 /**
  * Whether git run with `global` (its options before the subcommand: -C, --git-dir, -c) works in a
@@ -569,7 +569,10 @@ function unbornAt(global, cwd, env) {
     if (top.status !== 0)
         return undefined;
     const gitDir = fromGit(top.stdout.trim());
-    return { repo: path.basename(gitDir) === ".git" ? path.dirname(gitDir) : gitDir, branch };
+    // A branch with commits elsewhere (a fetched origin/main): the fix is to switch to it, not to commit.
+    const others = read(["for-each-ref", "--count=20", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+    const existing = others.status === 0 ? others.stdout.split(GIT_OUTPUT).find((r) => r && !r.endsWith("/HEAD")) : undefined;
+    return { repo: path.basename(gitDir) === ".git" ? path.dirname(gitDir) : gitDir, branch, ...(existing ? { existing } : {}) };
 }
 /** A cheap fingerprint of what the clone's git state is now: HEAD, the index and the refs. */
 function fingerprint(gitdir) {

@@ -13,17 +13,33 @@ import path from "node:path";
  *
  * Words only, no git: src/git/process.ts reads them, so this module imports none of git's.
  */
-/** The command that makes the first commit of what is in the folder. */
-export const FIRST_COMMIT = "git add -A && git commit -m 'chore: initial commit'";
-/** What to run when git has no name and email: here only, or for every repository. */
-export const IDENTITY_FIX = `Set them here: git config user.name "Your Name" && git config user.email you@example.com (or add --global to both, for every repository on this machine).`;
+/**
+ * The commands that make the first commit of what is in the folder, one by one: each runs the same
+ * in bash, PowerShell (5.1 included) and cmd, which share no `&&` and no single quotes.
+ */
+export const FIRST_COMMIT_STEPS = ["git add -A", 'git commit -m "chore: initial commit"'];
+/** The same, said in a sentence. */
+export const FIRST_COMMIT = `${FIRST_COMMIT_STEPS[0]}, then ${FIRST_COMMIT_STEPS[1]}`;
+/** What to run when git has no name and email: here only, or for every repository (one command each, double quotes, as on Windows). */
+export const IDENTITY_FIX = `Set them here: git config user.name "Your Name", then git config user.email "you@example.com" (or add --global to both, for every repository on this machine).`;
 /** The project's name as the owner knows it: the folder the repository is in. */
 export function repoName(repo) {
     const base = path.basename(repo);
     return base === ".git" ? path.basename(path.dirname(repo)) : base.replace(/\.git$/, "") || repo;
 }
-/** The one sentence for a repository with no commits: what is wrong, why it matters, what to run. */
-export function unbornText(repo) {
+/** A branch's short name: refs/heads/main and refs/remotes/origin/main are both "main". */
+export function shortBranch(ref) {
+    return ref.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/[^/]+\//, "");
+}
+/**
+ * The one sentence for HEAD on a branch with no commits: what is wrong, why it matters, what to
+ * run. With no other branch it is a new repository, and the first commit is the fix. When other
+ * refs have commits (`existing`, such as a fetched origin/main), a commit here would start an
+ * unrelated history, so the fix is to switch to one of them.
+ */
+export function unbornText(repo, branch, existing) {
+    if (existing)
+        return `${repoName(repo)} is on ${shortBranch(branch ?? "HEAD")}, which has no commits, while the repository has other branches that do, and Orchid needs a branch with commits to start. Check out one of them: git switch ${shortBranch(existing)}`;
     return `${repoName(repo)} has no commits yet, and Orchid needs one to start. Run: ${FIRST_COMMIT}`;
 }
 /** The one sentence for no git identity in `repo`. */

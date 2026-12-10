@@ -1,6 +1,6 @@
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { firstRun, firstRunProblem } from "../git/first-run.js";
-import { FIRST_COMMIT, IDENTITY_FIX } from "../git/unborn.js";
+import { FIRST_COMMIT, IDENTITY_FIX, shortBranch } from "../git/unborn.js";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig } from "../config.js";
@@ -544,7 +544,11 @@ export function projectSteps(o) {
             const problem = firstRunProblem(root, state);
             if (!problem)
                 return undefined;
-            const [detail, fix] = state.unborn ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`] : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
+            const [detail, fix] = state.unborn && state.existing
+                ? [`this checkout's branch ${shortBranch(state.branch ?? "HEAD")} has no commits: Orchid needs one with commits to start`, `git switch ${shortBranch(state.existing)}`]
+                : state.unborn
+                    ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`]
+                    : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
             return { name: "Commits", level: "fail", blocking: false, detail, fix };
         }),
         withConfig("Usage pacing", usagePacingCheck),

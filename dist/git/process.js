@@ -3,7 +3,7 @@ import { inWriteTransaction } from "../ledger/open.js";
 import { programPath } from "../fs/program.js";
 import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 import { GIT_OUTPUT } from "../text/lines.js";
-import { FIRST_COMMIT, IDENTITY_FIX, NO_IDENTITY_SAID, unbornText } from "./unborn.js";
+import { FIRST_COMMIT, IDENTITY_FIX, NO_IDENTITY_SAID, shortBranch, unbornText } from "./unborn.js";
 /** The default budget of one git process. */
 export const GIT_BUDGET_MS = 5 * 60_000;
 /** The budget of a helper read Orchid makes before the git it was asked for: a config value, a remote's URL, a repository's top folder. */
@@ -83,10 +83,14 @@ export class GitRefusal extends Error {
 export class UnbornHead extends GitRefusal {
     repo;
     branch;
-    constructor(repo, branch) {
-        super(unbornText(repo), "unborn", `Run: ${FIRST_COMMIT}`);
+    existing;
+    constructor(repo, branch, 
+    /** A ref with commits, when the repository has one: the fix is to switch to it, not to commit. */
+    existing) {
+        super(unbornText(repo, branch, existing), "unborn", existing ? `Check out a branch with commits: git switch ${shortBranch(existing)}` : `Run: ${FIRST_COMMIT}`);
         this.repo = repo;
         this.branch = branch;
+        this.existing = existing;
         this.name = "UnbornHead";
     }
 }
