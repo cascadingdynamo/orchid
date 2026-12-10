@@ -19,6 +19,21 @@ export class GhCiSource {
             if (body.check_runs.length < 100)
                 break;
         }
+        // A cancelled check: did any step start (#260)? An Actions check run's id is its job's id. A
+        // check that is not an Actions job, or a read that fails, says nothing, so it stays a failure.
+        for (const c of out.filter((r) => r.status === "completed" && r.conclusion === "cancelled" && r.id)) {
+            try {
+                const job = JSON.parse(await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/actions/jobs/${c.id}`]));
+                if (typeof job.run_id === "number")
+                    c.runId = job.run_id;
+                // Any sign that a step ran counts as started: a wrong "started" only leaves a failure as it was.
+                if (Array.isArray(job.steps))
+                    c.started = job.steps.some((s) => !!s.started_at || s.status === "in_progress" || s.conclusion === "success" || s.conclusion === "failure");
+            }
+            catch {
+                // Not an Actions job, or not readable: no step data, so no claim about it.
+            }
+        }
         return out;
     }
     async cancelRuns(o) {
@@ -42,7 +57,8 @@ export class GhCiSource {
         const started = [];
         for (const id of ids) {
             try {
-                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+                // Only the cancelled and failed jobs: the jobs that passed on this commit stand.
+                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun-failed-jobs`]);
                 started.push(id);
             }
             catch {

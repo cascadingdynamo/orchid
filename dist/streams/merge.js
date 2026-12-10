@@ -299,12 +299,15 @@ export async function ciNotGreen(o, base, sha) {
 export async function ciWait(o, base, sha) {
     const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
     if (!required?.length)
-        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass` };
-    const state = checksState(await o.ci.checkRuns(sha), required);
+        return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [] };
+    const runs = await o.ci.checkRuns(sha);
+    const state = checksState(runs, required);
     if (state.green)
         return undefined;
     // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.
-    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
+    // A required check no runner took is a wait for a runner, never a failure (#260).
+    const noRunner = runs.filter((r) => state.noRunner.includes(r.name));
+    return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner };
 }
 /**
  * What `runRelease` needs where streams land through PRs (ADR #47): a CI gate on the forge for
@@ -395,8 +398,10 @@ export async function mergeStreamPr(env, stream, beforeMerge) {
         out.warnings.push(links.warn);
     if (pr.headSha) {
         const notGreen = await ciWait({ pulls, ci: env.ci, config }, pr.base, pr.headSha);
-        if (notGreen)
+        if (notGreen) {
             hold(notGreen.kind, `CI on ${pr.headSha.slice(0, 7)} is not green (${notGreen.text}).`);
+            out.ci = { wait: out.waits.at(-1), noRunner: notGreen.noRunner };
+        }
     }
     const held = out.problems.length ? undefined : beforeMerge?.({ ...pr, headSha: pr.headSha, baseSha: real.sha });
     if (held)
