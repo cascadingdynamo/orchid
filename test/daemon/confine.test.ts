@@ -9,7 +9,7 @@ import { agentCliHandler } from "../../src/daemon/agent-call.js";
 import { agentGitEnv, safeGitEnv, withoutAgentGitEnv, withoutSafeGitEnv } from "../../src/git/safe.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../../src/daemon/rpc.js";
 import { localExec } from "../../src/jobs/exec.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo, testLedger, testProject, testQueue } from "../helpers.js";
+import { addWorktree, bashPath, git, tempDir, tempRepo, testLedger, testProject, testQueue, testEnv } from "../helpers.js";
 import { execFileSync } from "node:child_process";
 
 const servers: AgentServer[] = [];
@@ -25,7 +25,7 @@ async function project() {
     const out: string[] = [];
     const code = await runThroughDaemon(argv, {
       cwd,
-      env: { PATH: process.env.PATH, ORCHID_DAEMON_SOCKET: server.path, ORCHID_ROLE: "orchestrator" },
+      env: testEnv({ ORCHID_DAEMON_SOCKET: server.path, ORCHID_ROLE: "orchestrator" }),
       out: (t) => out.push(t),
       err: (t) => out.push(t),
       stdin: async () => "",

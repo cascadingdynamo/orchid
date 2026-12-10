@@ -5,7 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 import { blockingDocFindings, docsConfig } from "../../src/docs/docs.js";
 import { areaReachLines, checkHits, touchedAreas } from "../../src/docs/hits.js";
 import { afterMerged } from "../../src/streams/merge.js";
-import { git, tempRepo, testLedger } from "../helpers.js";
+import { git, tempRepo, testLedger, testEnv } from "../helpers.js";
 
 function write(repo: string, file: string, text: string) {
   mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
@@ -19,7 +19,7 @@ const commit = (repo: string, msg = "chore: x") => {
 
 async function orchid(cwd: string, argv: string[]) {
   const out: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH }, out: (t) => out.push(t), err: (t) => out.push(t), echoRuns: false });
+  const code = await runCli(argv, { cwd, env: testEnv(), out: (t) => out.push(t), err: (t) => out.push(t), echoRuns: false });
   return { code, out: out.join("\n") };
 }
 

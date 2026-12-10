@@ -5,7 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 import { listGoals } from "../../src/direction/goals.js";
 import { getPiece, listPieces } from "../../src/direction/plan-pieces.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
-import { git, tempRepo, testProject } from "../helpers.js";
+import { git, tempRepo, testProject, testEnv } from "../helpers.js";
 
 /**
  * #97's Done when: adopt runs with fake answers and shows (1) no goal or task exists before the
@@ -18,7 +18,7 @@ const AGENT = { ORCHID_ROLE: "orchestrator" };
 async function orchid(cwd: string, argv: string[], gh: FakeIssueSource, env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), issues: gh, echoRuns: false });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), issues: gh, echoRuns: false });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 

@@ -10,7 +10,7 @@ import { agentSocketPath, workerSocketPath, callIdentity, DAEMON_DOWN, EXIT_DAEM
 import { localExec, withProjectExec, type ProjectExec } from "../../src/jobs/exec.js";
 import { measure, DEFAULT_HEALTH } from "../../src/maintenance/health.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, tempDir, tempRepo, testLedger, testQueue } from "../helpers.js";
+import { git, tempDir, tempRepo, testLedger, testQueue, testEnv } from "../helpers.js";
 
 const servers: AgentServer[] = [];
 afterEach(async () => {
@@ -41,7 +41,7 @@ async function project() {
     const err: string[] = [];
     const code = await runThroughDaemon(argv, {
       cwd: o.cwd ?? repo,
-      env: { PATH: process.env.PATH, ORCHID_DAEMON_SOCKET: server.path, ...env },
+      env: testEnv({ ORCHID_DAEMON_SOCKET: server.path, ...env }),
       out: (t) => out.push(t),
       err: (t) => err.push(t),
       stdin: async () => o.stdin ?? "",
@@ -276,7 +276,7 @@ describe("agents act through the daemon", () => {
     // Merging a stream is the orchestrator's (or the owner's), never a worker's.
     for (const env of [{}, { ORCHID_ROLE: "x" }, { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-1" }, { ORCHID_ACTOR: "owner (Discord)" }]) {
       const err: string[] = [];
-      const code = await runThroughDaemon(["stream", "merge", "nope"], { cwd: repo, env: { PATH: process.env.PATH, ORCHID_DAEMON_SOCKET: server.path, ...env }, out: () => {}, err: (t) => err.push(t) });
+      const code = await runThroughDaemon(["stream", "merge", "nope"], { cwd: repo, env: testEnv({ ORCHID_DAEMON_SOCKET: server.path, ...env }), out: () => {}, err: (t) => err.push(t) });
       expect(code, JSON.stringify(env)).not.toBe(0);
       expect(err.join("\n")).toMatch(/workers do not merge streams/);
     }

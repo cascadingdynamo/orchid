@@ -10,7 +10,7 @@ import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { isBugReport, laneFor } from "../../src/streams/lane.js";
 import { nextWork } from "../../src/streams/next.js";
-import { git, tempDir, tempRepo, testLedger, testProject } from "../helpers.js";
+import { git, tempDir, tempRepo, testLedger, testProject, testEnv } from "../helpers.js";
 
 /**
  * #241: a task whose intent or source is a bug report goes to the fix lane, in every place that
@@ -23,7 +23,7 @@ const BUG_INTENT = "SPEC.md is a bug report. Fix the bug it describes, with a te
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, gh = new FakeIssueSource()) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), issues: gh, echoRuns: false }).catch((e: Error) => {
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), issues: gh, echoRuns: false }).catch((e: Error) => {
     err.push(e.message);
     return 1;
   });

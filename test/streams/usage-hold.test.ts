@@ -17,7 +17,7 @@ import { usagePacingCheck } from "../../src/setup/doctor.js";
 import { DEFAULT_USAGE, readingBudget, usageBudget, type Budget, type UsageConfig } from "../../src/streams/usage.js";
 import { holdReason, modeBadge, modeText, slotsReason, usageLines } from "../../src/streams/usage-hold.js";
 import { spendFreely } from "../../src/streams/usage-free.js";
-import { git, tempRepo, testLedger, testProject } from "../helpers.js";
+import { git, tempRepo, testLedger, testProject, testEnv } from "../helpers.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -30,7 +30,7 @@ const OWNER_ID = "owner-1";
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
@@ -336,7 +336,7 @@ describe("review follow-ups (#232)", () => {
     for (const bad of [1, "0.9"]) {
       const repo = repoWith({ usage: { hardLimit: bad } });
       expect(() => loadConfig(repo)).toThrow("Set usage.hardLimit in orchid.config.json to 0.98 or lower, as a number without quotes (such as 0.9).");
-      const check = runDoctor({ root: repo, env: { PATH: process.env.PATH }, shell: realShell }).find((c) => c.name === "Config")!;
+      const check = runDoctor({ root: repo, env: testEnv(), shell: realShell }).find((c) => c.name === "Config")!;
       expect(check.detail).toMatch(/^orchid.config.json: usage.hardLimit must be a number above 0 and at most 0.98/);
       expect(check.fix).toBe("Set usage.hardLimit in orchid.config.json to 0.98 or lower, as a number without quotes (such as 0.9) (`orchid doctor` again to check).");
     }
