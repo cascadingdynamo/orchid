@@ -4,6 +4,7 @@ import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { agentSocketPath } from "../daemon/rpc.js";
 import { socketRoots } from "../daemon/socket-path.js";
+import { otherWorkerTmps, workerTmpRoots } from "./worker-tmp.js";
 import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
@@ -596,7 +597,12 @@ export function sandboxPlan(input) {
     // A worker's own place: the owner's local Claude Code files Orchid copied in (#265) stay its own,
     // while the project's tracked Claude Code files there are the worker's to change.
     const ownerFiles = session ? OWNER_SESSION_FILES.map((f) => path.join(session.place, f)) : [];
-    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach)];
+    // Workers' temp folders outside the agent cache (#498): the orchestrator writes none, a worker only its own.
+    // Only roots that are there (prepareWorkerTmpRoots makes them before any session starts): a deny of a
+    // missing path would leave bubblewrap's placeholder where a worker's start then makes the folder (#392).
+    const tmpRoots = workerTmpRoots().filter((r) => exists(r));
+    const tmpDenies = session ? otherWorkerTmps(session.tmp) : tmpRoots;
+    const denyWrite = [root, ...others, ...SESSION_FILES.map((f) => path.join(place, f)), ...ownerFiles, ...writeDeniedPaths(planEnv, home, reach), ...tmpDenies];
     // Other projects next to this one stay unread: the folder that holds them is denied, and what this
     // session must reach in it is given back (allowRead below). Only a folder of projects inside the
     // home directory (~/Projects): never home itself, a folder above it, /tmp or /.
@@ -630,13 +636,14 @@ export function sandboxPlan(input) {
     const run = [...(session ? [path.join(root, ".orchid", "run"), agentCacheDir(root)] : []), ...socketRoots()];
     const credentials = withTargets(credentialPaths(planEnv, home, reach));
     const ownerDenies = input.config.extraDenyRead.map(expand);
-    const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...socketFiles, ...run, ...ownerDenies];
+    // And every worker's temp folder in the per-user roots (other projects' too): a worker's own comes back as written inside.
+    const denyRead = [...credentials, ...private_, ...siblings, ...sockets, ...socketFiles, ...run, ...tmpRoots, ...ownerDenies];
     // What the session writes inside a folder denied above is given back to read too: on Linux bubblewrap
     // binds a write path back over the deny's empty folder anyway, but macOS's Seatbelt profile reads
     // only allowRead back (sandbox-runtime's generateReadRules), so without it a file written there
     // could not be read back. Credentials and the owner's extraDenyRead are never given back, even
     // for a folder also in extraWrite (on macOS an allowRead equal to the deny would win over it).
-    const areas = [...siblings, ...sockets, ...private_];
+    const areas = [...siblings, ...sockets, ...private_, ...tmpRoots];
     const writtenInside = allowWrite.filter((w) => areas.some((d) => holds(d, w) && !holds(w, d)) && ![...credentials, ...ownerDenies].some((d) => holds(d, w)));
     // Claude Code sources its shell snapshot from ~/.claude before each command.
     // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).

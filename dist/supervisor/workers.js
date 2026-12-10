@@ -12,7 +12,8 @@ import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from ".
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
-import { workerSandbox } from "./sandboxing.js";
+import { removeWorkerTmp, workerTmpDir } from "../authority/worker-tmp.js";
+import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
 import { sessionStartOptions } from "./session-start.js";
 import { sessionModel } from "../models/session.js";
 /**
@@ -158,7 +159,15 @@ export class WorkerPool {
         const session = randomUUID();
         const socket = workerSocketPath(root, agent.id);
         const cache = sessionCacheDir(root, agent.id);
-        const plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp: path.join(cache, "tmp") }, ledger, this.o.ownEnv);
+        // A temp folder Claude Code's sandbox can make its bridge sockets in, however deep the project is (#498).
+        const tmp = workerTmpDir(root, agent.id);
+        let plan;
+        try {
+            plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp }, ledger, this.o.ownEnv);
+        }
+        catch (err) {
+            throw refuse(err.message, place);
+        }
         if (plan.mode === "refused")
             throw refuse(plan.reason ?? "the operating system sandbox is required and not available here.", place);
         // A blind reviewer's session is frozen once, here, from the session Orchid made: never one an agent picked.
@@ -173,6 +182,7 @@ export class WorkerPool {
             before: agent,
             claimed,
             started: new Promise((resolve) => (started = resolve)),
+            tmp,
         };
         // Reserved before the first wait: a second start for this agent, another editor for its stream
         // (activeEditor counts running agents) and another agent for its place are all refused meanwhile.
@@ -247,6 +257,7 @@ export class WorkerPool {
         }
         finally {
             await r.server?.close();
+            this.dropTmp(r);
         }
     }
     /**
@@ -287,7 +298,18 @@ export class WorkerPool {
         }
         r.session?.close();
         await r.server?.close();
+        this.dropTmp(r);
         return true;
+    }
+    /**
+     * Remove an ended session's temp folder (#498), unless a later start of the same agent holds the pool
+     * now: that start made the same folder fresh for its own session.
+     */
+    dropTmp(r) {
+        const now = this.running.get(r.info.agent);
+        if (now && now !== r)
+            return;
+        removeWorkerTmp(r.tmp);
     }
     /** Forget a closing session's record (src/authority/session-record.ts): its key names no one any more. */
     forget(r) {
@@ -343,6 +365,16 @@ export class WorkerPool {
             case "exit":
                 this.finish(r, event.error ?? "its session ended before its turn did");
                 break;
+            case "sandbox_failed": {
+                // No command of the session can run: told once, with the real cause, and the worker ends as
+                // failed instead of going on to report itself blocked (#498).
+                if (r.closing)
+                    break;
+                const why = sandboxStartFailure("worker", event.error, r.tmp);
+                this.o.project.ledger.logEvent("worker.sandbox_failed", { agent: r.info.agent, session: r.info.session, error: event.error, tmp: r.tmp }, "supervisor");
+                this.finish(r, why);
+                break;
+            }
         }
     }
     finish(r, failed) {
@@ -353,6 +385,7 @@ export class WorkerPool {
         this.running.delete(r.info.agent);
         r.session?.close();
         void r.server?.close();
+        this.dropTmp(r);
         const { project } = this.o;
         const row = project.ledger.getAgent(r.info.agent);
         if (!row)

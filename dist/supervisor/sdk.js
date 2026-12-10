@@ -159,6 +159,30 @@ function bashOutput(response) {
         return [r.stdout, r.stderr].filter((x) => typeof x === "string").join("\n");
     return JSON.stringify(response ?? "");
 }
+/** What Claude Code answers a tool call with when its sandbox is required and could not start. */
+const SANDBOX_FAILED = /Sandbox is required but failed to initialize: *([^\n]*)/;
+/**
+ * Claude Code's own reason, when this message is a tool result saying the sandbox could not start
+ * (#498): every sandboxed command of the session then fails the same way, so the first one is enough.
+ * A subagent's result counts too: it runs in the same sandbox.
+ */
+export function sandboxFailureOf(message) {
+    if (message.type !== "user")
+        return undefined;
+    const content = message.message.content;
+    if (!Array.isArray(content))
+        return undefined;
+    for (const block of content) {
+        if (block?.type !== "tool_result" || block.is_error !== true)
+            continue;
+        const text = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? block.content.map((b) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("\n") : "";
+        const m = SANDBOX_FAILED.exec(text);
+        // Its advice to restart and its refusal to run unsandboxed are Claude Code's, not the cause.
+        if (m)
+            return (m[1] ?? "").replace(/\s*Restart to retry\..*$/, "").trim() || "no reason given";
+    }
+    return undefined;
+}
 class SdkSession {
     input = new AsyncQueue();
     output = new AsyncQueue();
@@ -166,6 +190,8 @@ class SdkSession {
     onModel;
     closing = false;
     rateLimited = false;
+    /** The sandbox's start failure was told: once per session (#498). */
+    sandboxFailed = false;
     constructor(options) {
         const opts = sdkOptions(options);
         this.onModel = options.onModel;
@@ -232,6 +258,14 @@ class SdkSession {
                     .trim();
                 if (text)
                     this.output.push({ type: "text", text });
+                break;
+            }
+            case "user": {
+                const error = this.sandboxFailed ? undefined : sandboxFailureOf(message);
+                if (error) {
+                    this.sandboxFailed = true;
+                    this.output.push({ type: "sandbox_failed", error });
+                }
                 break;
             }
             case "result":

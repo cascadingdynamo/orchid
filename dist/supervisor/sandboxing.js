@@ -4,6 +4,7 @@ import { prepareSecretsFile } from "../setup/env.js";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
 import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable } from "../authority/sandbox.js";
+import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
@@ -39,6 +40,8 @@ export function planSandbox(root, config, support, ledger, env = process.env, se
 }
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root, config, support, ledger, env = process.env) {
+    // Before any session's plan, so every plan hides workers' temp folders (#498).
+    prepareWorkerTmpRoots();
     const plan = planSandbox(root, config, support, ledger, env);
     if (plan.mode !== "sandboxed")
         return plan;
@@ -54,9 +57,12 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
 /**
  * One worker session's sandbox (#106): it writes only its own place, cache and temp folder, and of
  * the daemon's sockets reaches only its own. The folders it writes are made first (bubblewrap
- * ignores a missing allowWrite path).
+ * ignores a missing allowWrite path). Its temp folder starts empty in a per-user root (#498); a
+ * folder there that fails its check throws, with what to do.
  */
 export function workerSandbox(root, config, support, session, ledger, env = process.env) {
+    prepareWorkerTmpRoots();
+    prepareWorkerTmp(session.tmp);
     // Through planSandbox like every other plan, so the secrets file is there before each worker's sandbox too.
     const plan = planSandbox(root, config, support, ledger, env, session);
     if (plan.mode !== "refused")
@@ -65,6 +71,24 @@ export function workerSandbox(root, config, support, session, ledger, env = proc
     if (plan.mode === "restricted")
         mkdirSync(session.tmp, { recursive: true });
     return hideOtherCaches(plan, root, session.cache);
+}
+/**
+ * What to tell when Claude Code's sandbox could not start for a session (#498): the cause, as far as
+ * Orchid can tell it, and what to do. `tmp` is the session's TMPDIR, where the sandbox makes its
+ * network bridge sockets (src/authority/worker-tmp.ts).
+ */
+export function sandboxStartFailure(who, error, tmp, platform = process.platform) {
+    const long = tmp !== undefined && !tmpFits(tmp, platform);
+    const bridge = /bridge/i.test(error);
+    const cause = long
+        ? `its temp folder ${tmp} leaves no room for the sandbox's sockets (${tmpLimit(platform)} bytes at most here)`
+        : bridge
+            ? `Claude Code could not start the sandbox's network bridge (socat) in ${tmp ?? "its temp folder"}`
+            : "Claude Code could not start its sandbox";
+    const again = who === "worker" ? "start the worker again" : "restart Orchid";
+    const fix = long ? "Orchid chooses that folder, so this is a bug: report this message." : `Run \`orchid doctor\` to check the sandbox's programs (bubblewrap and socat on Linux), then ${again}.`;
+    const subject = who === "worker" ? "its sandbox" : "The orchestrator's sandbox";
+    return `${subject} did not start, so none of its commands could run: ${cause} (Claude Code said: ${error}). ${fix}`;
 }
 /**
  * Other workers' caches and temp folders stay unread: the agents' cache folder is hidden and only the
