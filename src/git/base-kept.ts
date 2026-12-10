@@ -60,10 +60,16 @@ export function holdBase(root: string, branch: string): void {
   held.set(path.resolve(root), branch);
 }
 
-/** The base the daemon resolved at start: held in its own process, or passed to a session's processes (BASE_ENV). */
-export function heldBase(root: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const here = held.get(path.resolve(root));
-  if (here) return here;
+/** The base the daemon resolved at start, held in its own process. */
+export function heldBase(root: string): string | undefined {
+  return held.get(path.resolve(root));
+}
+
+/**
+ * The base the daemon passed to a session's processes (BASE_ENV, with ORCHID_ROOT naming the
+ * project). Read only after the kept file: anything can set an env var for its own process.
+ */
+export function passedBase(root: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const passed = env[BASE_ENV];
   if (passed && !passed.startsWith("-") && env.ORCHID_ROOT && path.resolve(env.ORCHID_ROOT) === path.resolve(root)) return passed;
   return undefined;

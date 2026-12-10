@@ -14,11 +14,14 @@ watch, the bug and identity gates, `baseRefs()` trying main then master).
 **Decision.** One resolver, `resolveBaseBranch` in src/git/base-branch.ts, in this order:
 
 1. The owner's config: `merge.base`, else `release.branch`.
-2. While a supervisor runs: the base the daemon resolved at its start. It is held in the daemon's
-   process and passed to its sessions as `ORCHID_BASE`, so hooks never resolve their own from
-   refs an agent could move. Nothing resolves it again until Orchid restarts.
-3. The kept answer, `.orchid/base-branch.json`, Orchid's own state. Only the daemon at start and
-   owner commands (init, setup) write it, never `loadConfig` or a hook. While the daemon runs,
+2. In the daemon's process: the base it resolved at its start. Nothing resolves it again until
+   Orchid restarts.
+3. The kept answer, `.orchid/base-branch.json`, Orchid's own state, else the base the daemon
+   passed to its sessions as `ORCHID_BASE`, so hooks never resolve their own from refs an agent
+   could move. The kept file comes first because any process can set an env var for itself.
+   Only the daemon at start and owner commands (init, setup) write the file, never `loadConfig`
+   or a hook, and init and setup don't write it while a supervisor runs (the watch would put it
+   back as a forgery); they say it takes effect when Orchid restarts. While the daemon runs,
    its authority watch keeps it as owner-trust state: changed or removed, it is put back and the
    owner is alerted once. An agent moving origin/HEAD to its stream and deleting the file moves
    nothing (#89).
@@ -27,9 +30,12 @@ watch, the bug and identity gates, `baseRefs()` trying main then master).
    the branch the first commit was made on, as the reflog says ("commit (initial)").
 
 **When git can't tell.** A clone with no origin/HEAD, expired reflogs, an orphan branch with a
-first commit of its own (gh-pages) or reflogs turned off give no evidence. Then Orchid is unsure:
-it lands on main while main exists, else on HEAD's branch, keeps nothing, and asks the owner at
-init and at each daemon start to name the branch as `merge.base`.
+first commit of its own (gh-pages) or reflogs turned off give no evidence. Then Orchid is unsure,
+and that is a setup problem: it lands nothing and keeps nothing. A single-project daemon stops
+before development; a multi-project daemon skips that project. The message (also printed by
+init) lists the local branches, main, master, trunk and develop first when present and the
+checked-out one marked, proposes none of them, and says to set `merge.base`. Guessing HEAD's
+branch would land work on a feature branch.
 
 **Upgrades don't move work.** Before this, a project with no `merge.base` or `release.branch`
 landed on main. A project that already has a ledger, where main exists and git's answer is

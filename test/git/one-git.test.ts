@@ -122,6 +122,8 @@ describe("one way to run git", () => {
     // branch could stand in for the base. Exempt: Orchid's own install (update.ts), and the shell
     // policy, which reads the words of agents' commands rather than running git.
     const exempt = new Set(["git/refs.ts", "update/update.ts", "cli/update.ts", "authority/bash.ts", "streams/landing.ts"]);
+    // Names, not refs given to git: the usual main-line names the resolver lists first when it asks (#497).
+    const names = new Set(["git/base-branch.ts:const USUAL"]);
     const short = /["'](origin\/(main|master))["']|\[\s*["']main["'],\s*["']master["']|(?<!refs\/remotes\/)`\$\{remote(Of\([a-z]+\))?\}\/\$\{base(Of\([a-z]+\))?\}`/;
     const offenders = files(SRC)
       .filter((f) => !exempt.has(rel(f)))
@@ -129,6 +131,7 @@ describe("one way to run git", () => {
         readFileSync(f, "utf8")
           .split("\n")
           .map((line, i) => ({ line, at: `${rel(f)}:${i + 1}` }))
+          .filter(({ line }) => !names.has(`${rel(f)}:${line.split(" =")[0]}`))
           .filter(({ line }) => !/^\s*(\/\/|\*)/.test(line) && short.test(line) && !/(message|Error|`[^`]*\b(not|on|Fetched|could|of|into)\b)/.test(line)),
       );
     expect(offenders.map((o) => `${o.at}: ${o.line.trim()}`)).toEqual([]);

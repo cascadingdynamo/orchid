@@ -4,6 +4,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { BASE_ENV, BASE_PIN, baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, readKept, releaseHeldBase, resolveBaseBranch } from "../../src/git/base-branch.js";
 import { OwnerWatch } from "../../src/authority/watch.js";
+import { clearSupervisorLock, writeSupervisorLock } from "../../src/authority/supervised.js";
+import { idleState } from "../../src/actors/idle.js";
 import { loadConfig, projectBase } from "../../src/config.js";
 import { baseOf } from "../../src/streams/landed.js";
 import { initProject } from "../../src/init.js";
@@ -42,6 +44,41 @@ function remoteWithHead(repo: string, branch: string): void {
 }
 
 const writeConfig = (repo: string, config: object) => writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
+
+/** The ways the reflog gives no evidence of the main line, each with master and feat/x (checked out). */
+const NO_EVIDENCE: Record<string, () => string> = {
+  "expired reflogs": () => {
+    const repo = repoOn("master", { commit: true });
+    git(repo, "switch", "-q", "-c", "feat/x");
+    git(repo, "reflog", "expire", "--expire=now", "--all");
+    return repo;
+  },
+  "an orphan branch with a first commit of its own (gh-pages)": () => {
+    const repo = repoOn("master", { commit: true });
+    git(repo, "switch", "-q", "--orphan", "gh-pages");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "pages");
+    git(repo, "switch", "-q", "-c", "feat/x", "master");
+    return repo;
+  },
+  "a clone with no origin/HEAD": () => {
+    const from = repoOn("master", { commit: true });
+    const repo = path.join(tempDir(), "clone");
+    execFileSync("git", [...PINNED, "clone", "-q", from, repo]);
+    git(repo, "remote", "set-head", "origin", "-d");
+    git(repo, "switch", "-q", "-c", "feat/x");
+    return repo;
+  },
+  "reflogs turned off": () => {
+    const repo = path.join(tempDir(), "repo");
+    execFileSync("git", [...PINNED, "-c", "init.defaultBranch=master", "-c", "core.logAllRefUpdates=false", "init", "-q", repo]);
+    git(repo, "config", "core.logAllRefUpdates", "false");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    git(repo, "switch", "-q", "-c", "feat/x");
+    return repo;
+  },
+};
 
 describe("the base branch resolver (#497)", () => {
   const cases = ["main", "master", "trunk"].flatMap((branch) => [true, false].map((commit) => ({ branch, commit })));
@@ -99,35 +136,29 @@ describe("the base branch resolver (#497)", () => {
     expect(resolveBaseBranch(repo)).toMatchObject({ branch, source: "first-commit" });
   });
 
-  it("with no evidence of the main line it is unsure: main while it exists, else HEAD's branch, and it asks", () => {
-    const repo = repoOn("master", { commit: true });
+  it("with no evidence of the main line it is unsure: a problem listing the branches, the usual names first, never kept", () => {
+    const repo = repoOn("trunk", { commit: true });
+    git(repo, "branch", "zeta");
     git(repo, "switch", "-q", "-c", "feat/x");
     git(repo, "reflog", "expire", "--expire=now", "--all");
     const b = resolveBaseBranch(repo);
-    expect(b).toMatchObject({ branch: "feat/x", source: "unsure" });
-    expect(baseNotice(b)).toBe(`Orchid can't tell which of this repository's 2 branches is its main line (HEAD is on feat/x), so it lands work on feat/x for now. Name it in orchid.config.json, such as "merge": {"base": "feat/x"}.`);
-    git(repo, "branch", "main", "master");
-    expect(resolveBaseBranch(repo)).toMatchObject({ branch: "main", source: "unsure" });
-    // Never kept.
+    expect(b).toMatchObject({ source: "unsure", on: "feat/x", candidates: ["trunk", "feat/x", "zeta"] });
+    const problem = baseBranchProblem(repo, b);
+    expect(problem).toBe(`Orchid can't tell which branch is this repository's main line, so it won't land work here yet. Its branches: trunk, feat/x (checked out), zeta. Name the one work lands on in orchid.config.json as "merge": {"base": "<branch>"}, then start Orchid again.`);
+    expect(problem).not.toMatch(/"base": "feat/);
+    expect(baseNotice(b)).toBeUndefined();
     mkdirSync(path.join(repo, ".orchid"));
-    expect(keepBase(repo, resolveBaseBranch(repo))).toBe(false);
+    expect(keepBase(repo, b)).toBe(false);
     expect(existsSync(path.join(repo, BASE_PIN))).toBe(false);
   });
 
-  it("an orphan branch with a first commit of its own (gh-pages) leaves it unsure", () => {
-    const repo = repoOn("master", { commit: true });
-    git(repo, "switch", "-q", "--orphan", "gh-pages");
-    git(repo, "commit", "-q", "--allow-empty", "-m", "pages");
-    expect(resolveBaseBranch(repo)).toMatchObject({ source: "unsure", on: "gh-pages" });
-  });
-
-  it("a clone with no origin/HEAD and a feature branch checked out is unsure", () => {
-    const from = repoOn("trunk", { commit: true });
-    const repo = path.join(tempDir(), "clone");
-    execFileSync("git", [...PINNED, "clone", "-q", from, repo]);
-    git(repo, "remote", "set-head", "origin", "-d");
-    git(repo, "switch", "-q", "-c", "feat/x");
-    expect(resolveBaseBranch(repo)).toMatchObject({ source: "unsure", branch: "feat/x" });
+  it.each(Object.keys(NO_EVIDENCE))("%s: unsure, a problem naming master first and feat/x as checked out, with no feature-branch suggestion", (name) => {
+    const repo = NO_EVIDENCE[name]!();
+    const b = resolveBaseBranch(repo);
+    expect(b.source).toBe("unsure");
+    const problem = baseBranchProblem(repo, b);
+    expect(problem).toMatch(/^Orchid can't tell which branch is this repository's main line, so it won't land work here yet\. Its branches: master, feat\/x \(checked out\)/);
+    expect(problem).not.toMatch(/"base": "feat/);
   });
 
   it("an existing project that landed on main keeps main after the upgrade, and is told once how to switch", () => {
@@ -267,13 +298,39 @@ describe("orchid init and the base branch (#497)", () => {
     expect(JSON.parse(readFileSync(path.join(other, "orchid.config.json"), "utf8"))).toEqual({ merge: { base: "main" } });
   });
 
-  it("asks when it can't tell, and keeps nothing", () => {
-    const repo = repoOn("master", { commit: true });
-    git(repo, "switch", "-q", "-c", "feat/x");
-    git(repo, "reflog", "expire", "--expire=now", "--all");
+  it("asks when it can't tell, with the same problem the daemon stops on, and keeps nothing", () => {
+    const repo = NO_EVIDENCE["expired reflogs"]!();
     const report = initProject({ root: repo, plugin: false, lsp: false });
-    expect(report.base).toEqual(["Orchid will land work on feat/x (for now).", expect.stringMatching(/^Orchid can't tell which of this repository's 2 branches is its main line/)]);
+    expect(report.base).toEqual([baseBranchProblem(repo, projectBase(repo))]);
+    expect(report.base[0]).toMatch(/Its branches: master, feat\/x \(checked out\)/);
     expect(readKept(repo)).toBeUndefined();
+  });
+
+  it("while a supervisor runs, init keeps nothing (no forgery alert, no Idle), and the next start keeps the answer", () => {
+    const repo = repoOn("master", { commit: true });
+    initProject({ root: repo, plugin: false, lsp: false });
+    rmSync(path.join(repo, BASE_PIN));
+    const p = testProject(repo);
+    try {
+      writeSupervisorLock(p.paths.dir, { discord: false });
+      const watch = new OwnerWatch(p.ledger, repo, { remote: "origin", base: "master" });
+      watch.start();
+      try {
+        const report = initProject({ root: repo, plugin: false, lsp: false });
+        expect(report.base).toEqual(["Orchid will land work on master (this repository's only branch).", "Orchid is running here, so this takes effect when it restarts."]);
+        expect(readKept(repo)).toBeUndefined();
+        expect(watch.check()).toEqual([]);
+        expect(idleState(p.ledger)).toBeUndefined();
+      } finally {
+        watch.stop();
+        clearSupervisorLock(p.paths.dir);
+      }
+      // The next start (as the daemon does at start) keeps it.
+      expect(keepBase(repo, projectBase(repo))).toBe(true);
+      expect(readKept(repo)).toEqual({ branch: "master", source: "only-branch" });
+    } finally {
+      p.close();
+    }
   });
 });
 
@@ -283,7 +340,7 @@ describe("orchid init and the base branch (#497)", () => {
  */
 describe("source guard: the base branch is never a literal (#497)", () => {
   const ALLOWED: Record<string, { count: number; why: string }> = {
-    "src/git/base-branch.ts": { count: 1, why: "the resolver's own last resort (UNRESOLVED_BASE)" },
+    "src/git/base-branch.ts": { count: 3, why: "the resolver's own last resort (UNRESOLVED_BASE), and the usual main-line names it lists first when it asks" },
     "src/ledger/state.ts": { count: 1, why: "the main checkout's name in the worktree list" },
     "src/cli/undo.ts": { count: 1, why: '"main" names the main checkout as a worktree' },
     "src/dashboard-page.ts": { count: 1, why: "the HTML <main> element" },

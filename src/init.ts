@@ -6,7 +6,8 @@ import { PR_TEMPLATE } from "./github/roadmap.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase, type OrchidConfig } from "./config.js";
-import { baseBranchProblem, baseNotice, describeBase, keepBase } from "./git/base-branch.js";
+import { baseBranchProblem, baseNotice, describeBase, keepBase, readKept } from "./git/base-branch.js";
+import { supervision } from "./authority/supervised.js";
 import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
@@ -245,7 +246,11 @@ function baseReport(root: string): string[] {
   const problem = baseBranchProblem(root, b);
   if (problem) return [problem];
   if (b.source === "none") return [];
-  keepBase(root, b);
+  // While a supervisor runs, the kept file is its watched state: an owner command writing it would
+  // be put back as a forgery. The daemon keeps the answer when it next starts.
+  const running = supervision(path.join(root, ".orchid")).running;
+  if (!running) keepBase(root, b);
+  const later = running && !readKept(root) ? ["Orchid is running here, so this takes effect when it restarts."] : [];
   const notice = baseNotice(b);
-  return [describeBase(b), ...(notice ? [notice] : [])];
+  return [describeBase(b), ...(notice ? [notice] : []), ...later];
 }
