@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { StampCache, stampEntries } from "../fs/stamp-cache.js";
+import { trustedConfig } from "./trusted-config.js";
 
 /**
  * The files Orchid reads as the owner's direction, as one list (#343, #317 class 5: one rule in
@@ -67,6 +68,10 @@ const lists = new StampCache<OwnerFiles>("owner-direction files");
  * the default list, as Orchid's own readers would then read ROADMAP.md.
  */
 export function ownerDirection(root: string): OwnerFiles {
+  // While a watch over this checkout runs here, `roadmap` is the owner-approved one, never a
+  // config rewritten between its looks (src/authority/trusted-config.ts).
+  const trusted = trustedConfig(root);
+  if (trusted) return ownerFiles(trusted.config, root);
   const file = path.join(root, CONFIG_NAME);
   return lists.get(root, () => stampEntries([file]), () => {
     let text: string;

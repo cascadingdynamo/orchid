@@ -746,6 +746,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const approvals = (now = new Date()) => {
       for (const r of running) {
         try {
+          // The owner keys (the roadmap these writes go to among them) are the watch's baseline
+          // while it runs, never a config forged between its looks (src/authority/trusted-config.ts).
           const cfg = loadConfig(r.project.paths.root);
           const root = r.project.paths.root;
           const ledger = r.project.ledger;

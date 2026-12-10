@@ -97,6 +97,20 @@ export function setConfigValue(raw: Record<string, unknown>, key: string, value:
   if (value === undefined) delete at[last];
   else at[last] = value;
 }
+
+/**
+ * `config` with every owner key as `owner` has it (unset where `owner` has none): the one way the
+ * watch puts a forged config back and the in-process readers take the owner-approved keys
+ * (src/authority/trusted-config.ts). The rest of `config` is kept; neither argument is changed.
+ */
+export function withOwnerKeys(config: Record<string, unknown> | undefined, owner: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out = { ...(config ?? {}) };
+  for (const k of OWNER_CONFIG_KEYS) {
+    const was = configValue(owner, k);
+    setConfigValue(out, k, was === null ? undefined : was);
+  }
+  return out;
+}
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
 

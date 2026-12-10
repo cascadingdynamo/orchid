@@ -6,7 +6,8 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
-import { AGENT_STATE } from "./authority/paths.js";
+import { AGENT_STATE, withOwnerKeys } from "./authority/paths.js";
+import { trustedConfig } from "./authority/trusted-config.js";
 import { DEFAULT_ROADMAP, roadmapRel } from "./authority/owner-files.js";
 import { DEFAULT_BUGS, type BugsConfig } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE, type ReuseConfig } from "./reuse/reuse-config.js";
@@ -411,14 +412,37 @@ export function laneMinimum(lanes: OrchidConfig["lanes"]): number {
   return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
 }
 
+/**
+ * The config file's raw JSON while a watch over `root` runs in this process: what is on disk with
+ * every owner key as the owner approved it (src/authority/trusted-config.ts, #343 review), so a
+ * config a program rewrote between the watch's looks never steers what Orchid protects, restores
+ * or writes. A file that is missing or can't be read gives the baseline whole. Undefined when no
+ * watch runs here: the file on disk is then the config.
+ */
+function ownerApproved(root: string, file: string): Record<string, unknown> | undefined {
+  const trusted = trustedConfig(root);
+  if (!trusted) return undefined;
+  let disk: Record<string, unknown> | undefined;
+  try {
+    const raw = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as unknown) : {};
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) disk = raw as Record<string, unknown>;
+  } catch {
+    // Unreadable (it may be forged): the owner's baseline stands for all of it.
+  }
+  return withOwnerKeys(disk ?? trusted.config, trusted.config);
+}
+
 export function loadConfig(root: string): OrchidConfig {
   const file = path.join(root, CONFIG_FILE);
-  if (!existsSync(file)) return withBase(root, { ...DEFAULT_CONFIG }, {});
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
-  } catch (err) {
-    throw new Error(`${CONFIG_FILE} is not valid JSON: ${(err as Error).message}`);
+  const approved = ownerApproved(root, file);
+  if (approved ? Object.keys(approved).length === 0 && !existsSync(file) : !existsSync(file)) return withBase(root, { ...DEFAULT_CONFIG }, {});
+  let raw: unknown = approved;
+  if (!approved) {
+    try {
+      raw = JSON.parse(readFileSync(file, "utf8"));
+    } catch (err) {
+      throw new Error(`${CONFIG_FILE} is not valid JSON: ${(err as Error).message}`);
+    }
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${CONFIG_FILE} must hold a JSON object`);
   const config = { ...DEFAULT_CONFIG, ...(raw as Partial<OrchidConfig>) };
@@ -660,9 +684,9 @@ function withBase(root: string, config: OrchidConfig, raw: ConfiguredBase): Orch
 /** The project's base branch and where it came from: the owner's config, the remote's default branch, or the repository's own branch. */
 export function projectBase(root: string): BaseBranch {
   const file = path.join(root, CONFIG_FILE);
-  let raw: ConfiguredBase = {};
+  let raw: ConfiguredBase = (ownerApproved(root, file) as ConfiguredBase | undefined) ?? {};
   try {
-    if (existsSync(file)) raw = (JSON.parse(readFileSync(file, "utf8")) as ConfiguredBase | null) ?? {};
+    if (!trustedConfig(root) && existsSync(file)) raw = (JSON.parse(readFileSync(file, "utf8")) as ConfiguredBase | null) ?? {};
   } catch {
     // An unreadable config is loadConfig's to report; the base then comes from git.
   }
