@@ -173,14 +173,25 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-/** A real git repository with one commit, inside a temp dir. Returns the repo root. */
+/**
+ * A real git repository with one commit, inside a temp dir. Returns the repo root. Its .gitignore
+ * holds `.orchid/`, as `orchid init` writes it: tests run against a project's real shape (#457).
+ */
 export function tempRepo(): string {
-  const parent = tempDir();
-  const repo = path.join(parent, "repo");
+  return initRepo({ ".gitignore": ".orchid/\n" });
+}
+
+/** A repository whose .gitignore does not keep `.orchid/` out (it has none), as a project may be (#457). */
+export function repoWithoutGitignore(): string {
+  return initRepo({});
+}
+
+function initRepo(extra: Record<string, string>): string {
+  const repo = path.join(tempDir(), "repo");
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   git(repo, "config", "user.email", "test@example.com");
   git(repo, "config", "user.name", "Test");
-  writeFileSync(path.join(repo, "README.md"), "test\n");
+  for (const [name, text] of Object.entries({ "README.md": "test\n", ...extra })) writeFileSync(path.join(repo, name), text);
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
   return repo;

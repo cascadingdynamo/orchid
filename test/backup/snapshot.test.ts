@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { knownIdentityOf } from "../same-file.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo, writeGitFile, rootLedger } from "../helpers.js";
+import { addWorktree, bashPath, git, repoWithoutGitignore, tempDir, tempRepo, writeGitFile, rootLedger } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -46,6 +46,42 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     rmSync(wt, { recursive: true, force: true });
     restoreFiles(rootLedger(repo), repo, latestSnapshot(repo, "w3")!.commit, wt);
     expect(readFileSync(path.join(wt, "keep.md"), "utf8")).toBe("keep\n");
+  });
+
+  it("never stores Orchid's own folder, even when the project's .gitignore does not name it, and settles (#457)", () => {
+    // The main checkout, as restricted mode snapshots it: backup.git and the live ledger sit inside it.
+    const repo = repoWithoutGitignore();
+    const ledger = rootLedger(repo);
+    writeFileSync(path.join(repo, "work.md"), "uncommitted work\n");
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    writeFileSync(path.join(repo, ".orchid", "plans", "t1.md"), "a plan\n");
+    const bg = ["--git-dir", backupDir(repo)];
+    const first = backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:00Z") })!;
+    expect(first.stored).toBe(true);
+    const files = git(repo, ...bg, "ls-tree", "-r", "--name-only", first.commit).split("\n");
+    expect(files.sort()).toEqual(["README.md", "work.md"]);
+    // The first pass wrote objects, an index and ledger pages under .orchid/: none of them is new work.
+    expect(existsSync(path.join(repo, ".orchid", "orchid.db"))).toBe(true);
+    const objects = git(repo, ...bg, "count-objects", "-v");
+    const second = backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:05Z") })!;
+    expect(second.stored).toBe(false);
+    expect(second.tree).toBe(first.tree);
+    expect(git(repo, ...bg, "count-objects", "-v")).toBe(objects);
+  });
+
+  it("drops what an index from before #457 holds of Orchid's own folder", () => {
+    const repo = repoWithoutGitignore();
+    const ledger = rootLedger(repo);
+    backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:00Z") });
+    // The index as an older Orchid left it: the ledger and a plan in it, as tracked entries.
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    writeFileSync(path.join(repo, ".orchid", "plans", "t1.md"), "a plan\n");
+    const index = path.join(backupDir(repo), "orchid-index", worktreeKey(repo));
+    execFileSync("git", ["--git-dir", backupDir(repo), "--work-tree", repo, "add", "-f", "--", ".orchid/plans/t1.md", ".orchid/orchid.db"], { env: { ...process.env, GIT_INDEX_FILE: index } });
+    forgetGitCaches();
+    writeFileSync(path.join(repo, "work.md"), "uncommitted work\n");
+    const snap = backupNow(ledger, repo, repo, { now: new Date("2026-12-09T10:00:05Z") })!;
+    expect(git(repo, "--git-dir", backupDir(repo), "ls-tree", "-r", "--name-only", snap.commit).split("\n").sort()).toEqual(["README.md", "work.md"]);
   });
 
   it("skips a snapshot whose tree did not change, leaves ignored and oversized files out, and names them", () => {
@@ -143,7 +179,10 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
       { path: "new.md", status: "A" },
     ]);
     const orphan = git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "--git-dir", path.join(repo, ".orchid", "backup.git"), "commit-tree", snap.tree, "-m", "no parent");
-    expect(snapshotChanges(repo, orphan)).toEqual([{ path: "new.md", status: "A" }]);
+    expect(snapshotChanges(repo, orphan).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: ".gitignore", status: "A" },
+      { path: "new.md", status: "A" },
+    ]);
   });
 
   it("counts a change of line ends alone as no change, and a binary file's or a mode's as one (#320)", () => {
@@ -378,7 +417,7 @@ exec "${realGit}" "$@"
     expect(failureCategory(new Error("Orchid's snapshot of x came out empty, but 1 file is there; it was not stored."))).toBe("gate-refusal");
     // Nothing there to keep (only what is left out on purpose): not a refusal.
     const bare = addWorktree(repo, "w17");
-    expect(() => refuseEmptySnapshot(repo, bare, { GIT_WORK_TREE: bare, GIT_INDEX_FILE: lost }, ["README.md"], [])).not.toThrow();
+    expect(() => refuseEmptySnapshot(repo, bare, { GIT_WORK_TREE: bare, GIT_INDEX_FILE: lost }, [".gitignore", "README.md"], [])).not.toThrow();
   });
 
   it("makes the index again after repeated write-tree failures that are not a missing object, and says so", () => {

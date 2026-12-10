@@ -74,10 +74,6 @@ afterEach(() => {
 
 function setup(config: Partial<OrchidConfig> = {}, supported = true) {
   const repo = tempRepo();
-  // As `orchid init` leaves it: the ledger's writes are not work to snapshot.
-  writeFileSync(path.join(repo, ".gitignore"), ".orchid/\n");
-  git(repo, "add", ".gitignore");
-  git(repo, "commit", "-qm", "ignore .orchid");
   const project = testProject(repo);
   const runner = new FakeSessionRunner();
   runner.support = supported ? { supported: true, missing: [] } : { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };

@@ -1,4 +1,5 @@
 import type { Ledger } from "../ledger/ledger.js";
+import { ORCHID_DIR } from "../git/own-state.js";
 
 /**
  * Sandboxed streams (from Hermes Agent's terminal backends): a stream's shell commands run in a
@@ -76,7 +77,7 @@ export function wrapCommand(s: SandboxConfig, command: string, where: { cwd: str
   const remote = rel ? `${s.path}/${rel}` : s.path;
   const run = `ssh ${quote(s.host)} ${quote(`mkdir -p ${quote(s.path)} && cd ${quote(remote)} && ${command}`)}`;
   if (s.sync === false) return run;
-  const excludes = [".orchid", ...(s.exclude ?? [])].map((e) => `--exclude ${quote(e)}`).join(" ");
+  const excludes = [ORCHID_DIR, ...(s.exclude ?? [])].map((e) => `--exclude ${quote(e)}`).join(" ");
   const up = `rsync -az ${excludes} ${quote(`${where.worktree}/`)} ${quote(`${s.host}:${s.path}/`)}`;
   const down = `rsync -az --update ${excludes} --exclude .git ${quote(`${s.host}:${s.path}/`)} ${quote(`${where.worktree}/`)}`;
   // The command's exit code is the result, whatever the copy back does.
