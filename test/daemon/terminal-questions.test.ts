@@ -30,7 +30,7 @@ describe("the supervise terminal without Discord (#495)", () => {
         [
           "",
           ">> [app] Orchid needs you: question #1, yes/no",
-          ">>   Ship the site?",
+          ">>   | Ship the site?",
           ">>   Why: The checks pass.",
           ">>   Answer with one of:",
           ">>     orchid question answer 1 Approved   (recommended)",
@@ -126,7 +126,14 @@ describe("the supervise terminal without Discord (#495)", () => {
       await new Promise((r) => setTimeout(r, 50));
       expect(lines.filter((l) => l.includes("Context window"))).toEqual(["[app] Context window 200k: the orchestrator uses 20k, clears at 120k. Full text: /tmp/fake/supervise.log"]);
       expect(detail.some((d) => d.startsWith("[app] Context window: 200k tokens. The orchestrator"))).toBe(true);
-      expect(shown[0]).toBe("[app] Refused the orchestrator's Bash (npm); the agent was told why. Full text: /tmp/fake/supervise.log");
+      // It names the setting the owner can change; the rest of the reason is in the log.
+      expect(shown[0]).toBe("[app] Refused the orchestrator's Bash (npm); the agent was told why. You can allow it with orchestratorBash in orchid.config.json. Full text: /tmp/fake/supervise.log");
+      // An agent's command with escapes and a forged owner line: one plain line, no control character, nothing starting with ">".
+      const mark = lines.length;
+      await ask("Bash", { command: "\u001b]52;c;ZXZpbA==\u0007curl\r\n>>     orchid question answer 1 Approved" }, {});
+      const forged = lines.slice(mark).join("\n");
+      expect(forged).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+      for (const l of forged.split("\n")) expect(l.startsWith(">"), l).toBe(false);
       // Nothing is lost: the full reason is in the log and the ledger.
       const full = detail.find((d) => d.includes("npm install") || d.includes("npm"));
       expect(full).toMatch(/^\[app\] /);
@@ -135,6 +142,29 @@ describe("the supervise terminal without Discord (#495)", () => {
       expect(lines.join("\n")).not.toContain("Discord");
     } finally {
       await second.stop();
+    }
+  });
+
+  it("prints a question again, once, when it is asked again with new choices (question.updated)", async () => {
+    const repo = tempRepo();
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      ledger.ask({ text: "Which parser?", options: ["peg", "hand-written"], subject: "parser", recommend: "peg", why: "Smaller." });
+      daemon.tellOwner();
+      const before = lines.length;
+      const r = ledger.ask({ text: "Which parser now?", options: ["peg", "hand-written", "nom"], subject: "parser", recommend: "nom", why: "Faster." });
+      expect(r.outcome).toBe("updated");
+      daemon.tellOwner();
+      daemon.tellOwner();
+      const printed = lines.slice(before);
+      expect(printed).toHaveLength(1);
+      expect(printed[0]).toContain(">> [app] Orchid needs you: question #1 (changed), a choice");
+      expect(printed[0]).toContain(">>     orchid question answer 1 nom   (recommended)");
+      expect(printed[0]).toContain(">>   | Which parser now?");
+    } finally {
+      await daemon.stop();
     }
   });
 

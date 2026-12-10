@@ -317,7 +317,8 @@ export const SQLITE_SIDE_FILES = ["-wal", "-shm", "-journal"] as const;
  * the update in flight, the keeper's pid and the last update check. They name versions, project
  * roots and a pid.
  */
-export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json" } as const;
+// supervise.log (and its rotated copy) holds the full text of what the terminal shortens, which can name paths and commands (#495).
+export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json", superviseLog: "supervise.log", superviseLogRotated: "supervise.log.1" } as const;
 
 /**
  * The machine-state files, for the deny side: the account database and the job queue wherever

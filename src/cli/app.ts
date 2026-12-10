@@ -73,7 +73,7 @@ import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
-import { questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
+import { oneLine, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -2859,7 +2859,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Without Discord, routine lines are one line in the terminal and in full in Orchid's log (#495).
       const { orchidHome } = await import("../update/update.js");
       const { appendLog } = await import("./pipes.js");
-      const logFile = path.join(orchidHome(deps.env), "supervise.log");
+      const { BESIDE_JOBS_DB } = await import("../setup/user-paths.js");
+      const logFile = path.join(orchidHome(deps.env), BESIDE_JOBS_DB.superviseLog);
       const daemon = await startDaemon({
         projects,
         runner: new SdkSessionRunner(),
@@ -2925,6 +2926,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       clearRunningUserDir(deps.home);
     });
 
+  // `list` is question's default, so a mistyped subcommand would land there and read "too many
+  // arguments for 'list'": name the mistake and the commands instead.
+  const sub = argv[0] === "question" ? argv[1] : undefined;
+  if (sub && !sub.startsWith("-") && sub !== "help" && !question.commands.some((c) => c.name() === sub)) {
+    deps.err(`orchid: orchid question has no command "${oneLine(sub).slice(0, 40)}". Its commands: ${question.commands.map((c) => c.name()).join(", ")} (orchid question answer <id> <answer>).`);
+    return 1;
+  }
   try {
     // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).
     await withOwnerActionLog((action) => open().ledger.logEvent(OWNER_ACTION_EVENT, { action, argv }, ownerLabel("owner")), () => program.parseAsync(argv, { from: "user" }));

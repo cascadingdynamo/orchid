@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { Supervision } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { tempRepo, testEnv } from "../helpers.js";
+import { execFileSync } from "node:child_process";
+import { tempDir, tempRepo, testEnv } from "../helpers.js";
 
 /**
  * The class (#495): owner-facing output written for one interface (Discord) only. The terminal
@@ -37,21 +38,21 @@ describe("orchid question list (#495)", () => {
     expect(list.out).toBe(
       [
         "#1, yes/no:",
-        "  Ship the site?",
+        "  | Ship the site?",
         "  Why: The checks pass.",
         "  Answer with one of:",
         "    orchid question answer 1 Approved   (recommended)",
         "    orchid question answer 1 Rejected",
         "",
         "#2, a choice:",
-        "  Which parser?",
+        "  | Which parser?",
         "  Why: Smaller.",
         "  Answer with one of:",
         "    orchid question answer 2 peg   (recommended)",
         "    orchid question answer 2 hand-written",
         "",
         "#3, a typed answer:",
-        "  What is it for?",
+        "  | What is it for?",
         "  Answer with:",
         '    orchid question answer 3 "<your answer>"',
       ].join("\n"),
@@ -90,7 +91,27 @@ describe("orchid question list (#495)", () => {
   });
 });
 
+describe("a mistyped question command (#495 review)", () => {
+  it("names the mistake and the commands, not \"too many arguments for 'list'\"", async () => {
+    const r = await orchid(tempRepo(), ["question", "anwser", "1", "foo"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toBe('orchid: orchid question has no command "anwser". Its commands: list, ask, answer (orchid question answer <id> <answer>).');
+  });
+});
+
 describe("orchid init asks what the project is for (#495, #97)", () => {
+  it("asks them in a repository with no commit yet", async () => {
+    const dir = tempDir();
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    const r = await orchid(dir, ["init"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/Asked you 3 questions \(#1, #2, #3\)/);
+    expect(r.out).toContain('  #2 (a typed answer): orchid question answer 2 "<your answer>"');
+    const l = ledgerOf(dir);
+    expect(l.listQuestions("open")).toHaveLength(3);
+    l.close();
+  });
+
   it("asks the three intent questions on a fresh repo, with the command for each, and not again", async () => {
     const repo = tempRepo();
     const r = await orchid(repo, ["init"]);

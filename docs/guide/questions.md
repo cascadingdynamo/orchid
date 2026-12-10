@@ -151,7 +151,7 @@ or a command to run), the recommendation and why, and the exact command for each
 
 ```
 >> [linkcheck] Orchid needs you: question #4, yes/no
->>   Ship the site?
+>>   | Ship the site?
 >>   Why: The checks pass.
 >>   Answer with one of:
 >>     orchid question answer 4 Approved   (recommended)
@@ -167,7 +167,15 @@ ledger, so the restart loses none of them. Each start prints the questions still
 Other lines that need you (a halt, a pause from an earlier run) start with `>>` too. Routine lines
 stay one line each: a refused agent command and the context-window note print a short line that
 names Orchid's log (`supervise.log` in Orchid's folder), where the full text goes; the ledger keeps
-each refusal with its reason.
+each refusal with its reason. A refusal's line names the setting in `orchid.config.json` that
+would allow it, when there is one. No other line in the window starts with `>>`.
+
+The asker's words are quoted line by line with `| `, and the recommendation and its reason stay
+on their label's line, so nothing an agent writes can look like one of Orchid's own lines; every
+command argument is single-quoted, so the shell expands nothing in it. A question with a control
+character (an escape sequence, a carriage return, a zero-width or direction mark) is refused when
+it is asked; the question's text may break lines with plain newlines only. A question asked again
+with new text or choices is printed again, marked "(changed)".
 
 `orchid question list` (or just `orchid question`) prints the open questions with the same
 commands, from any terminal. It only reads, so agents may run it too; only you answer.
