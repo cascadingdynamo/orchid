@@ -9,14 +9,16 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { prRequired } from "../streams/merge.js";
 import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
-import { awaitedIntents, getIntent, intentTag, openSections } from "../direction/intent.js";
-import { ownerAnswered } from "../authority/index.js";
+import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
+import { ownerAnswered, supervision } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
 import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Agent, Ledger } from "../ledger/ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { bashPrograms } from "../supervisor/permissions.js";
+import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -68,11 +70,88 @@ function startWorker(cmd: string, workers: "sessions" | "subagents"): string[] {
   ];
 }
 
+export interface PromptOptions {
+  workers?: "sessions" | "subagents";
+  /**
+   * Which interface the owner uses (#495): Discord, or the terminal that runs `orchid supervise
+   * --no-discord`. Required, so no caller builds a prompt that guesses.
+   */
+  discord: boolean;
+}
+
+/**
+ * Whether the owner uses Discord, for a prompt built outside the supervisor (the SessionStart hook,
+ * `orchid prompt`): only a running supervisor with its bot posts to Discord; otherwise the owner reads
+ * a terminal. The supervisor itself knows (its terminal option) and passes it.
+ */
+export function ownerOnDiscord(orchidDir: string): boolean {
+  const s = supervision(orchidDir);
+  return s.running && s.discord;
+}
+
+/** How the owner reads and answers questions, by the interface they use (#495). */
+function ownerLines(cmd: string, discord: boolean): string[] {
+  const kinds = [
+    "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), poll with",
+    "  --options and --expires <hours> for something that can wait (no votes means nothing is picked), or action with",
+  ];
+  const recommend = [
+    "  Always recommend: --recommend <the answer you would pick> (an option, approve|reject, run|decline) --why \"<one line>\";",
+    "  required for every kind but text. The owner usually takes it; it is shown first and never picked for them.",
+  ];
+  if (discord) {
+    return [
+      `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`,
+      ...kinds,
+      "  --run \"<orchid command>\" for an owner-only command (--force, promote, release): the owner presses a button",
+      "  and Orchid runs it as them. Never ask the owner to type a command; they are remote. One question per decision: give",
+      "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.",
+      ...recommend,
+      "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.",
+      `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
+      "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",
+    ];
+  }
+  // Under --no-discord an owner-only command from another shell is refused while agents run (src/cli/owner-confirm.ts):
+  // nobody can confirm it is the owner. Stopping Orchid is the one path that works today.
+  return [
+    `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`:`,
+    ...kinds,
+    "  --run \"<orchid command>\" for an owner-only command (--force, promote, release). One question per decision: give",
+    "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.",
+    ...recommend,
+    "- The owner works in the terminal that runs Orchid: your replies show there, and Orchid prints each question there with",
+    `  the exact command that answers it (\`${cmd} question answer <n> "<answer>"\`). Say what you need in one plain line with the`,
+    "  question's number; never tell the owner to accept, approve or resume something without the command that does it.",
+    "  While Orchid runs agents it refuses owner-only commands typed in a terminal (it can't tell the owner from an agent), so",
+    `  the owner stops Orchid (Ctrl+C), runs the command, and starts it again with \`${cmd} supervise --no-discord\`; say so`,
+    "  when you ask. Do not wait idle; carry on with other work.",
+    "- To show the human a picture (a worker's UI screenshot, say), give its file path in your reply. Tell workers to give you theirs.",
+  ];
+}
+
+/**
+ * What Bash runs, from the lists the judge uses (bashPrograms, READ_ONLY_NAMES), so the prompt
+ * never states a capability by hand (#495: a batched `node --version` cost a whole line).
+ */
+function bashLines(cmd: string, config: OrchidConfig): string[] {
+  return [
+    `- Bash runs only ${bashPrograms(config, "orchestrator").join(", ")} (orchestratorBash in orchid.config.json) and the read-only`,
+    `  ${READ_ONLY_NAMES.join(", ")} (with safe arguments; find without -exec), joined with \`&&\` or \`;\` and piped into read-only`,
+    "  programs. Orchid refuses a whole line for one word, and then none of it runs: run a command on its own when it might be refused.",
+    `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${cmd} run <kind> --task <id> -- <command>\`).`,
+    "  No `$VAR`, `$( )`, subshells or loops. Put text that holds backticks or `$` in single quotes",
+    "  (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
+    "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
+    "  matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it. Tell workers too.",
+  ];
+}
+
 /**
  * The fresh orchestrator's prompt. The supervisor and the SessionStart hook both
  * build it from the ledger; the old orchestrator never writes it.
  */
-export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, options: { workers?: "sessions" | "subagents" } = {}): string {
+export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, options: PromptOptions): string {
   const { snapshot } = project.snapshot({ reconcile: true });
   const checkpoint = project.ledger.latestCheckpoint();
   const root = project.paths.root;
@@ -151,7 +230,9 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  request or task is your call. A bigger one, or one that needs the owner's feedback, asks first: one choose question",
     "  with options Run it, Make it smaller and Skip, recommending Make it smaller. A spike never lands: no PR, no merge;",
     `  it ends with a finding (\`${cmd} task done <id> --finding "..."\`) in the stream notes, and its stream closes by itself.`,
-    `  Its worker shows the owner what it made with \`${cmd} share <file> --note "<what to evaluate>"\` in the spike's thread.`,
+    options.discord
+      ? `  Its worker shows the owner what it made with \`${cmd} share <file> --note "<what to evaluate>"\` in the spike's thread.`
+      : "  Its worker tells you the file it made and what to evaluate; pass the file's path and the note on to the owner.",
     "  The outcome is implement, explore further, or don't build: nothing follows automatically, and a direction the owner",
     "  approves becomes a normal task through the normal workflow.",
     `- Read docs by section, not whole: \`${cmd} docs find <topic>\` returns only the matching part.`,
@@ -166,24 +247,10 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  relaxing a required check) or when the other reading would change the design. Settle routine, reversible choices",
     "  inside approved scope yourself and record why (the plan, a stream note or an ADR). An answered decision is not asked",
     "  again unless something changed; then the new question says what changed.",
-    `- Questions for the human go through \`${cmd} question ask "..." --type <kind>\`, and nothing else reaches Discord:`,
-    "  confirm (yes or no), choose with --options a,b,... (2 to 25), text (a typed answer, such as an edited plan), poll with",
-    "  --options and --expires <hours> for something that can wait (no votes means nothing is picked), or action with",
-    "  --run \"<orchid command>\" for an owner-only command (--force, promote, release): the owner presses a button",
-    "  and Orchid runs it as them. Never ask the owner to type a command; they are remote. One question per decision: give",
-    "  --about <key> (e.g. landing:web) and --unblocks \"<what>\"; asking again with the same key, or restating #<n>, updates it.",
-    "  Always recommend: --recommend <the answer you would pick> (an option, approve|reject, run|decline) --why \"<one line>\";",
-    "  required for every kind but text. The owner usually takes it; it is shown first and never picked for them.",
-    "  Orchid decides how each looks; do not describe buttons or reactions. Do not wait idle; carry on with other work.",
-    `- To show the human a picture (a worker's UI screenshot, say), use \`${cmd} image <file> --caption "..."\` (add --question <id>`,
-    "  to put it beside a question). Tell workers they can too. Discord shows only what Orchid posts; your own text does not reach it.",
+    ...ownerLines(cmd, options.discord),
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
     `- \`${cmd} status\` shows the current state at any time.`,
-    "- Bash runs the allowed programs and read-only ones (grep, rg, sed -n, head, tail, wc, ls, find without -exec, diff, jq,",
-    "  sort, uniq), joined with `&&` or `;` and piped into read-only programs. No `$VAR`, `$( )`, subshells or loops. Put text",
-    "  that holds backticks or `$` in single quotes (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
-    "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
-    "  matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it. Tell workers too.",
+    ...bashLines(cmd, config),
     `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`,
     `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
@@ -274,6 +341,14 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   return parts.join("\n") + "\n";
 }
 
+/** The two commands that draft the first plan (#97), one place for the prompt and the notice when answers are applied (#495). */
+export function draftCommands(cmd: string): string[] {
+  return [
+    `- \`${cmd} plan propose-goal "<name>" --text "<what it is for>" --serves-purpose "<line>" --why "<why accept it>"\``,
+    `- \`${cmd} plan propose-task <id> "<title>" --goal "<name>" --why "<why>"\``,
+  ];
+}
+
 const BUG_REPORT_LINES = [
   "- The owner's answer is a bug report. Draft the fix first, and pass `--lane fix` on the task that fixes it: the fix lane starts even when",
   "  usage pacing opens only the fix lane. Pass it only on the fix: any other task the answer asks for stays in the feature lane. Put nothing before the fix:",
@@ -298,12 +373,17 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
   // Open, or answered and not applied yet: both are still coming (#211).
   const awaited = awaitedIntents(ledger);
   const lines = ["## The first plan", ""];
-  lines.push(`- Purpose: ${purpose ? purpose.sentence : "not set yet"}.`);
-  lines.push(`- The owner's answer about the next release: ${release ? release.text : "not given yet"}.`);
+  // Answered and not applied yet (#495): say so, never "not given", so the orchestrator neither asks again nor applies it itself.
+  const pending = (kind: IntentKind) => {
+    const q = awaited.find((x) => x.agent_id === intentTag(kind) && ownerAnswered(x));
+    return q ? `answered (question #${q.id}), Orchid applies it shortly` : undefined;
+  };
+  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}.`);
+  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}.`);
   if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
   else {
-    const given = awaited.find((q) => q.agent_id === intentTag("out-of-scope") && ownerAnswered(q));
-    if (given) lines.push(`- Out of scope: the owner has answered (question #${given.id}); Orchid applies it within a minute, and it shows here then.`);
+    const given = pending("out-of-scope");
+    if (given) lines.push(`- Out of scope: ${given}, and it shows here then.`);
   }
   // A bug-fix request is the owner's first work (#241): it goes to the fix lane, and nothing of Orchid's own comes before it.
   // The reminder keeps to the first plan, like the guard: once a task piece is accepted, only a first-plan piece still open brings it back.
@@ -314,10 +394,13 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
   }
   if (!release && awaited.some((q) => q.agent_id === intentTag("release"))) {
     const answered = awaited.filter(ownerAnswered);
+    // The drafting commands are shown while waiting too (#495), so nobody rediscovers them from --help.
     lines.push(
       "",
       `Wait for the owner's answers (questions ${awaited.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.` +
-        (answered.length ? ` The owner has answered ${answered.map((q) => `#${q.id}`).join(", ")}: Orchid applies the answers within a minute, and they show here then.` : ""),
+        (answered.length ? ` The owner has answered ${answered.map((q) => `#${q.id}`).join(", ")}: Orchid applies the answers shortly, tells you, and they show here then.` : "") +
+        " Never apply an answer yourself. Once they show, draft with:",
+      ...draftCommands(cmd),
     );
     return lines;
   }
@@ -341,9 +424,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
   }
   lines.push(
     "",
-    `Draft the plan as pieces from ${release ? "these answers" : "the owner's words and ROADMAP.md"}: each release goal first, with`,
-    `\`${cmd} plan propose-goal "<name>" --text "<what it is for>" --serves-purpose "<line>" --why "<why accept it>"\`, then the tasks under each`,
-    `with \`${cmd} plan propose-task <id> "<title>" --goal "<name>" --why "<why>"\`. Keep each piece small and plain. Orchid asks the owner`,
+    `Draft the plan as pieces from ${release ? "these answers" : "the owner's words and ROADMAP.md"}: each release goal first, then the tasks under each:`,
+    ...draftCommands(cmd),
+    "Keep each piece small and plain. Orchid asks the owner",
     "about each goal (Accept, Change or Drop), listing the tasks drafted under it, and applies their answer: an accepted goal becomes a",
     "release goal and its listed tasks planned tasks, so draft a goal's tasks right after it. A task drafted later is asked on its own.",
     " Never act on an answer to a piece question yourself, and never add the plan with task add.",

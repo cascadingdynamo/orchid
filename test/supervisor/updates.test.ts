@@ -234,8 +234,9 @@ describe("skills in supervised sessions", () => {
     s.useSkill("style", "w1");
     const refused = await can("Bash", { command: "python3 x.py" }, { agentId: "w1" });
     expect(refused.allow).toBe(false);
-    // The refusal names the skill, but does not suggest skillBash for a skill that runs no code.
-    expect(!refused.allow && refused.message).toMatch(/style skill/);
+    // A skill that runs no code is not named, and skillBash is not suggested: skillBash does not apply to it (#495).
+    expect(!refused.allow && refused.message).not.toMatch(/style skill/);
+    expect(!refused.allow && refused.message).toMatch(/^Orchid refused `python3`, so none of this line ran/);
     expect(!refused.allow && refused.message).not.toContain("skillBash");
     s.useSkill("notes", "w2");
     expect((await can("Bash", { command: "python3 x.py" }, { agentId: "w2" })).allow).toBe(true);

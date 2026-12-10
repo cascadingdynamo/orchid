@@ -41,7 +41,7 @@ import { EXIT_CONFIG, SetupProblem } from "../setup/setup-problem.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
-import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, ownerOnDiscord } from "../orchestrator/prompt.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import { defaultJobsDbPath, JobQueue, type ProcessProbe } from "../jobs/queue.js";
 import type { ChatClient } from "../discord/chat.js";
@@ -2049,7 +2049,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Print the prompt a fresh orchestrator would get.")
     .action(() => {
       const p = open();
-      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root)));
+      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir) }));
     });
 
   let hookExit = 0;

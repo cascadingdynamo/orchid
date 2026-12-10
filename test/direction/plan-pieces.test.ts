@@ -372,7 +372,7 @@ describe("the plan, piece by piece (#97)", () => {
     const text = firstPlanSection(ledger, "orchid", 1).join("\n");
     expect(text).not.toMatch(/none is coming/);
     expect(text).toMatch(/Wait for the owner's answers \(questions #\d+, #\d+, #\d+\) before drafting/);
-    expect(text).toMatch(/Orchid applies the answers within a minute/);
+    expect(text).toMatch(/Orchid applies the answers shortly/);
     // Once applied, the prompt drafts from it.
     applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
     const applied = firstPlanSection(ledger, "orchid", 1).join("\n");
@@ -486,7 +486,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect(firstPlanSection(ledger, "orchid", 0).join("\n")).not.toMatch(/Out of scope/);
     ledger.answerQuestion(oos.id, "No plugin store", OWNER);
     const lines = firstPlanSection(ledger, "orchid", 0).filter((l) => /Out of scope/.test(l));
-    expect(lines).toEqual([`- Out of scope: the owner has answered (question #${oos.id}); Orchid applies it within a minute, and it shows here then.`]);
+    expect(lines).toEqual([`- Out of scope: answered (question #${oos.id}), Orchid applies it shortly, and it shows here then.`]);
     applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
     expect(firstPlanSection(ledger, "orchid", 0).filter((l) => /Out of scope/.test(l))).toEqual(["- Out of scope (plan no work for it): No plugin store."]);
   });
@@ -535,7 +535,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect((await orchid(repo, ["plan", "apply"])).out).toBe("Applied your answer about the next release (#2).");
     prompt = (await orchid(repo, ["prompt"])).out;
     expect(prompt).toContain("- The owner's answer about the next release: A parser first.");
-    expect(prompt).toContain('Draft the plan as pieces from these answers: each release goal first, with\n`orchid plan propose-goal "<name>"');
+    expect(prompt).toContain('Draft the plan as pieces from these answers: each release goal first, then the tasks under each:\n- `orchid plan propose-goal "<name>"');
     expect(prompt).toContain("Never act on an answer to a piece question yourself, and never add the plan with task add.");
 
     // Once the owner accepted a goal and no piece is open, the section goes and roadmap gaps are listed as before.
