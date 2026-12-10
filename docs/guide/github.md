@@ -160,5 +160,8 @@ What a host lacks is turned off, and `orchid github doctor` says so:
   on a PR whose head went back for fixes; GitHub and GitLab also cancel that head's runs, and
   Gitea and Forgejo, which have no API for it, let them finish
   ([Costly checks wait for a landing candidate](merging.md#costly-checks-wait-for-a-landing-candidate)).
+  On GitHub, a cancelled required job whose steps never started is runner capacity: Orchid reruns
+  its failed and cancelled jobs once per commit (`rerun-failed-jobs`), then reports an
+  infrastructure blocker. Other hosts give no step data, so a cancelled job there stays a failure.
 - **Releases.** Published on each host, with its own compare link. GitLab has no prerelease
   flag, so a prerelease says so in its name.
