@@ -14,6 +14,104 @@ export class UnresolvablePath extends Error {
 }
 
 const MAX_LINKS = 40;
+
+/**
+ * THE one look at the disk for one decision (#442). A decision (the permission callback's
+ * decidePermission, the hook's shellAuthorityProblem) asks real(), spellings() and linkText() about
+ * the same folders many times over: every protected place, every word, every spelling walks the
+ * project's folders and the home folder component by component again. On Linux one callback decision
+ * made about 1,300 of these file-system reads for about 95 distinct ones; on Windows each read is
+ * slow, and one decision took 12–21 s on CI.
+ *
+ * So within one decision each path is read from the disk at most once: what it is (lstat: a link, a
+ * folder, something else, or not there and why), a link's text (readlink) and its name as the OS
+ * stores it (realpathSync.native). The answers live only while the decision runs and are dropped
+ * when it returns, so the next decision reads the disk afresh: a link or file changed between two
+ * decisions is always seen (test/authority/one-look.test.ts). Nothing is kept across decisions and no
+ * timestamp is trusted (unlike StampCache, #369). Within a decision nothing Orchid does changes the
+ * disk; another process may, and a decision was never atomic with respect to it (the OS sandbox is
+ * the control there): the one look gives the decision one consistent view instead of several.
+ *
+ * A call outside any decision reads the disk every time, as before.
+ */
+interface Look {
+  kind: Map<string, Kind>;
+  text: Map<string, string | Error>;
+  native: Map<string, string | Error>;
+  /** Other answers read from the disk or git within the decision (lookOnce), by key. */
+  answers: Map<string, unknown>;
+}
+/** What lstat says of a path: its type, or the error code (`ENOENT`, `ENOTDIR`, ...) it threw. */
+type Kind = { type: "link" | "dir" | "other" } | { error: string | undefined };
+let look: Look | undefined;
+
+/**
+ * Run one decision with one look at the disk (see Look). Nested calls share the outer look; the look
+ * is dropped when the outermost call returns or throws.
+ */
+export function oneLook<T>(decide: () => T): T {
+  if (look) return decide();
+  look = { kind: new Map(), text: new Map(), native: new Map(), answers: new Map() };
+  try {
+    return decide();
+  } finally {
+    look = undefined;
+  }
+}
+
+/**
+ * `compute()` once per decision for `key` (one look, see Look): for an answer a decision asks many
+ * times that reads the disk or git, such as the places of a project (places.ts projectPlaces). Outside
+ * a decision it is computed every time. An answer `compute` throws is not kept.
+ */
+export function lookOnce<T>(key: string, compute: () => T): T {
+  if (!look) return compute();
+  if (look.answers.has(key)) return look.answers.get(key) as T;
+  const value = compute();
+  look.answers.set(key, value);
+  return value;
+}
+
+/** lstat of `p`, once per decision. */
+function kindOf(p: string): Kind {
+  const known = look?.kind.get(p);
+  if (known) return known;
+  let k: Kind;
+  try {
+    const st = lstatSync(p);
+    k = { type: st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "other" };
+  } catch (e) {
+    k = { error: (e as NodeJS.ErrnoException).code };
+  }
+  look?.kind.set(p, k);
+  return k;
+}
+
+/** readlink of `p`, once per decision; throws as readlinkSync does. */
+function readLink(p: string): string {
+  return once(look?.text, p, () => readlinkSync(p));
+}
+
+/** realpathSync.native of `p`, once per decision; throws as it does. */
+function nativeReal(p: string): string {
+  return once(look?.native, p, () => realpathSync.native(p));
+}
+
+function once(memo: Map<string, string | Error> | undefined, p: string, read: () => string): string {
+  const known = memo?.get(p);
+  if (known !== undefined) {
+    if (known instanceof Error) throw known;
+    return known;
+  }
+  try {
+    const v = read();
+    memo?.set(p, v);
+    return v;
+  } catch (e) {
+    memo?.set(p, e instanceof Error ? e : new Error(String(e)));
+    throw e;
+  }
+}
 const SEP = process.platform === "win32" ? /[\\/]/ : /\//;
 const parts = (p: string) => p.split(SEP).filter((s) => s !== "" && s !== ".");
 
@@ -163,7 +261,7 @@ function longForm(p: string): string {
   const rest: string[] = [];
   for (;;) {
     try {
-      head = realpathSync.native(head);
+      head = nativeReal(head);
       break;
     } catch {
       const up = path.dirname(head);
@@ -184,7 +282,7 @@ function longForm(p: string): string {
 function driveRoot(root: string, p: string): string {
   if (process.platform !== "win32") return root;
   try {
-    return realpathSync.native(root);
+    return nativeReal(root);
   } catch {
     throw new UnresolvablePath(p, "is on a drive that does not exist, which a command could map (subst) to any folder");
   }
@@ -248,8 +346,10 @@ export function processPath(p: string, use: "write" | "read"): boolean {
  * line-disk.ts relocated). Here so that every look at where a link leads stays in this file.
  */
 export function linkText(p: string): string | undefined {
+  const k = kindOf(p);
+  if (!("type" in k) || k.type !== "link") return undefined;
   try {
-    return lstatSync(p).isSymbolicLink() ? readlinkSync(p) : undefined;
+    return readLink(p);
   } catch {
     return undefined;
   }
@@ -269,15 +369,13 @@ export function linksUnder(root: string, cap: number): string[] | undefined {
   while (stack.length) {
     const p = stack.pop()!;
     if (++seen > cap) return undefined;
-    let st;
-    try {
-      st = lstatSync(p);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+    const k = kindOf(p);
+    if (!("type" in k)) {
+      if (k.error === "ENOENT" || k.error === "ENOTDIR") continue;
       return undefined;
     }
-    if (st.isSymbolicLink()) links.push(p);
-    else if (st.isDirectory()) {
+    if (k.type === "link") links.push(p);
+    else if (k.type === "dir") {
       try {
         for (const name of readdirSync(p)) stack.push(path.join(p, name));
       } catch {
@@ -315,13 +413,14 @@ function walk(p: string, seen?: (spelling: string) => void): string {
     }
     const next = path.join(done, part);
     let target: string | undefined;
-    let exists = false;
-    try {
-      const st = lstatSync(next);
-      exists = true;
-      if (st.isSymbolicLink()) target = readlinkSync(next);
-    } catch {
-      target = undefined;
+    const k = kindOf(next);
+    const exists = "type" in k;
+    if (exists && k.type === "link") {
+      try {
+        target = readLink(next);
+      } catch {
+        target = undefined;
+      }
     }
     if (target === undefined) {
       done = exists ? onDiskCase(done, next) : next;
@@ -352,7 +451,7 @@ function walk(p: string, seen?: (spelling: string) => void): string {
  */
 function onDiskCase(done: string, next: string): string {
   try {
-    return path.join(done, path.basename(realpathSync.native(next)));
+    return path.join(done, path.basename(nativeReal(next)));
   } catch {
     return next;
   }

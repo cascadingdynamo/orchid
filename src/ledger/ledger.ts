@@ -85,6 +85,9 @@ export interface Task {
   milestone: string | null;
   /** Queue order: lower was queued earlier. */
   seq: number;
+  /** The model its implementer last started on, and why (#256); null before one did. */
+  model?: string | null;
+  model_reason?: string | null;
 }
 
 export interface Question {
@@ -215,6 +218,14 @@ export interface SessionRow {
   source: string | null;
   /** The session's estimated API spend so far (#142), whatever the billing; null before its first turn. */
   cost_usd: number | null;
+  /** The model it runs on (#256): asked for at its start, then as Claude Code reported it; null when unknown. */
+  model?: string | null;
+  /** Why that model, in one line ("role default (implementer: standard)"). */
+  model_reason?: string | null;
+  /** orchestrator, or the worker role; with the agent and task it worked for. */
+  role?: string | null;
+  agent_id?: string | null;
+  task_id?: string | null;
 }
 
 export interface RegisterAgentInput {
@@ -868,6 +879,11 @@ export class Ledger {
     })();
   }
 
+  /** A row for the session, made now if it has none (a worker's, whose start startSession does not record). */
+  ensureSession(id: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
+  }
+
   /** The session's estimated spend so far, in USD (src/streams/spend.ts). */
   setSessionCost(id: string, usd: number): void {
     if (!this.getSession(id)) this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
@@ -906,9 +922,9 @@ export class Ledger {
     return this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as SessionRow | undefined;
   }
 
-  /** Sessions with no end recorded, newest first. */
+  /** The orchestrator's open sessions. A worker's session row (role set, #256) is its pool's to end, not a /clear's or a restart's. */
   openSessions(): SessionRow[] {
-    return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC").all() as SessionRow[];
+    return this.db.prepare("SELECT * FROM sessions WHERE ended_at IS NULL AND (role IS NULL OR role = 'orchestrator') ORDER BY started_at DESC").all() as SessionRow[];
   }
 
   // ---- streams ------------------------------------------------------------

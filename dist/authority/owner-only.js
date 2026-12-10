@@ -44,8 +44,8 @@ export const OWNER_ONLY = {
     "agent.identity": "Only the owner or the orchestrator changes an agent's session or worktree; a worker reports its status and summary only.",
     /** Recording a blind review (`orchid review finding` and `done`) as the owner, not as its registered reviewer (src/streams/blind-review.ts). */
     "review.record": "Only a registered reviewer or the owner records a blind review.",
-    /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, merge.requirePr and merge.requiredChecks, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling, apiBudget). */
-    config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks, release.remote/branch, maxStreams, lanes, usage, allowApiBilling or apiBudget in orchid.config.json is for the owner. If your work needs it, ask with `orchid question ask`.",
+    /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, merge.requirePr and merge.requiredChecks, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling, apiBudget), and the models sessions run on (model, models). */
+    config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks, release.remote/branch, maxStreams, lanes, usage, allowApiBilling, apiBudget, model or models in orchid.config.json is for the owner. If your work needs it, ask with `orchid question ask`.",
 };
 /**
  * An owner-only command from a terminal while a supervisor runs: it does not act, the CLI asks the
