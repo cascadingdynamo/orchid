@@ -40,12 +40,21 @@ export function orchidPrivateDirs(env = process.env, home = os.homedir()) {
     return [...new Set(dirs)];
 }
 /**
- * Where `orchid supervise` records the private folder it uses: in the default ~/.config/orchid,
- * which every deny list holds whatever its environment says (orchidPrivateDirs). The owner's shell
- * may set XDG_CONFIG_HOME where the service does not, or the other way round (#188).
+ * Where `orchid supervise` records the private folder it uses: running-dir in that folder itself
+ * (orchidUserDir), so an Orchid with its own XDG_CONFIG_HOME (or %APPDATA%) keeps its record
+ * there and never touches another Orchid's (#495). Each Orchid's sandbox denies its own folder
+ * (orchidPrivateDirs), and every deny list holds the default ~/.config/orchid.
  */
-export function runningUserDirRecord(home = os.homedir()) {
-    return path.join(home, ".config", "orchid", "running-dir");
+export function runningUserDirRecord(env = process.env, platform = process.platform, home = os.homedir()) {
+    return path.join(orchidUserDir(env, platform, home), "running-dir");
+}
+/**
+ * The records the owner's commands look at, in order: this environment's own, then the default
+ * folder's (XDG_CONFIG_HOME left out). The second is for #188: a shell that sets XDG_CONFIG_HOME
+ * (in a shell profile, say) while the service does not still finds the running Orchid.
+ */
+export function runningRecordFiles(env = process.env, platform = process.platform, home = os.homedir()) {
+    return [...new Set([runningUserDirRecord(env, platform, home), runningUserDirRecord({ ...env, XDG_CONFIG_HOME: undefined }, platform, home)])];
 }
 /**
  * Why `p`, as `st` describes it, is not yours alone, or undefined when it is: not a symlink, of the
@@ -99,10 +108,18 @@ function pause(ms) {
  * dashboard commands at a folder it reads, so it is used only when the record and the folder it
  * names are yours alone (notYoursAlone), the folder is absolute and named orchid, and the Orchid
  * that wrote it still runs. Every agent is also kept from writing there (writeDeniedPaths in
- * src/authority/sandbox.ts).
+ * src/authority/sandbox.ts). The first record there, in runningRecordFiles' order, is the one judged.
  */
-export function readRunningRecord(home = os.homedir(), o = {}) {
-    const file = runningUserDirRecord(home);
+export function readRunningRecord(env = process.env, platform = process.platform, home = os.homedir(), o = {}) {
+    for (const file of runningRecordFiles(env, platform, home)) {
+        const r = readRunningRecordFile(file, o);
+        if (r.state !== "none")
+            return r;
+    }
+    return { state: "none" };
+}
+/** One record file, judged as readRunningRecord says. Also what `orchid supervise` asks before it writes its own (src/setup/env.ts). */
+export function readRunningRecordFile(file, o = {}) {
     const uid = o.uid ?? process.getuid?.();
     let rec;
     // Written in place (writePrivateFile): a read while Orchid writes it may catch it empty or half
@@ -110,11 +127,11 @@ export function readRunningRecord(home = os.homedir(), o = {}) {
     for (let tries = 0;; tries++) {
         const read = readRecordFile(file, uid);
         if (read.state === "none" || read.state === "untrusted")
-            return read;
+            return read.state === "none" ? read : { ...read, file };
         // Being rewritten as it was read: read again, as for a record that does not parse.
         if (read.state === "changing") {
             if (tries >= 3)
-                return { state: "untrusted", reason: `${file} was being rewritten each time Orchid read it` };
+                return { state: "untrusted", file, reason: `${file} was being rewritten each time Orchid read it` };
             pause(20);
             continue;
         }
@@ -124,31 +141,31 @@ export function readRunningRecord(home = os.homedir(), o = {}) {
         }
         catch {
             if (tries >= 3)
-                return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+                return { state: "untrusted", file, reason: `${file} is not a record Orchid wrote` };
             pause(20);
         }
     }
     if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null))
-        return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+        return { state: "untrusted", file, reason: `${file} is not a record Orchid wrote` };
     const dir = rec.dir;
     if (!path.isAbsolute(dir) || path.basename(dir) !== "orchid")
-        return { state: "untrusted", reason: `${dir} is not an absolute path to a folder named orchid` };
+        return { state: "untrusted", file, reason: `${dir} is not an absolute path to a folder named orchid` };
     let st;
     try {
         st = lstatSync(dir);
     }
     catch {
-        return { state: "untrusted", reason: `${dir} is not there` };
+        return { state: "untrusted", file, reason: `${dir} is not there` };
     }
     const badDir = notYoursAlone(dir, st, "folder", uid);
     if (badDir)
-        return { state: "untrusted", reason: badDir };
+        return { state: "untrusted", file, reason: badDir };
     const record = { dir, pid: rec.pid, token: rec.token ?? null };
-    return { state: (o.probe ?? osProcessProbe).alive(rec.pid, rec.token) ? "ok" : "stale", ...record };
+    return { state: (o.probe ?? osProcessProbe).alive(rec.pid, rec.token) ? "ok" : "stale", file, ...record };
 }
 /** The private folder the running Orchid recorded, when the record is to be trusted (readRunningRecord). */
-export function runningUserDir(home = os.homedir(), o = {}) {
-    const r = readRunningRecord(home, o);
+export function runningUserDir(env = process.env, platform = process.platform, home = os.homedir(), o = {}) {
+    const r = readRunningRecord(env, platform, home, o);
     return r.state === "ok" ? r.dir : undefined;
 }
 /**
@@ -157,7 +174,7 @@ export function runningUserDir(home = os.homedir(), o = {}) {
  * sandbox denies, else this environment's. Written by recordRunningUserDir (src/setup/env.ts).
  */
 export function ownerUserDir(env = process.env, platform = process.platform, home = os.homedir()) {
-    return runningUserDir(home) ?? orchidUserDir(env, platform, home);
+    return runningUserDir(env, platform, home) ?? orchidUserDir(env, platform, home);
 }
 /** The secrets file: ORCHID_ENV_FILE when it is an absolute path (a relative one is ignored, as XDG folders are), normalised as the deny side resolves it; else .env in Orchid's folder. */
 export function orchidEnvFile(env = process.env, platform = process.platform, home = os.homedir()) {
