@@ -5,7 +5,7 @@ import { PR_TEMPLATE } from "./github/roadmap.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase } from "./config.js";
-import { baseBranchProblem, describeBase } from "./git/base-branch.js";
+import { baseBranchProblem, baseNotice, describeBase, keepBase } from "./git/base-branch.js";
 import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES } from "./templates.js";
 import { ORCHID_PLUGIN } from "./plugin/plugin.js";
@@ -181,14 +181,19 @@ export function initProject(options) {
     return report;
 }
 /**
- * What init says about the base branch: where work lands and why, or the mismatch to fix. Nothing
- * is written to the config: the branch is resolved when Orchid runs (src/git/base-branch.ts), so
- * there is one mechanism, and no Orchid write to owner config for the authority watch to undo.
+ * What init says about the base branch: where work lands and why, or the mismatch to fix, and what
+ * to set when Orchid can't tell. Nothing is written to the config: a sure answer is kept in
+ * Orchid's own state (.orchid/base-branch.json, src/git/base-kept.ts), so there is one mechanism,
+ * and no Orchid write to owner config for the authority watch to undo.
  */
 function baseReport(root) {
     const b = projectBase(root);
     const problem = baseBranchProblem(root, b);
     if (problem)
         return [problem];
-    return b.source === "none" ? [] : [describeBase(b)];
+    if (b.source === "none")
+        return [];
+    keepBase(root, b);
+    const notice = baseNotice(b);
+    return [describeBase(b), ...(notice ? [notice] : [])];
 }

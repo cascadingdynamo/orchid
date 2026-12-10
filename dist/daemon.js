@@ -7,11 +7,11 @@ import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { loadConfig, projectBase } from "./config.js";
-import { baseBranchProblem, baseMoved, describeBase } from "./git/base-branch.js";
+import { baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, releaseHeldBase } from "./git/base-branch.js";
 import { SetupProblem } from "./setup/setup-problem.js";
 import { ControlBot, DEFAULT_CHANNELS } from "./discord/control.js";
 import { DiscordProjects } from "./discord/projects.js";
@@ -118,21 +118,32 @@ export async function startDaemon(options) {
     const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
     // The base branch, resolved once here before anything starts (#497): a config naming a branch the
     // repository doesn't have stops Orchid with what to change, never a guess or a rename.
-    const baseProblems = options.projects.flatMap((entry) => {
+    // The answer is kept (.orchid/base-branch.json) and held for this process and its sessions: nothing
+    // resolves it again until Orchid restarts. In a multi-project daemon a project with a problem is
+    // left out with its message; the others start.
+    const skipped = new Set();
+    for (const entry of options.projects) {
         if (entry.supervise === false)
-            return [];
+            continue;
         const base = projectBase(entry.root);
         const problem = baseBranchProblem(entry.root, base);
-        if (!problem) {
-            const moved = baseMoved(entry.root, base);
-            if (moved)
-                log(`[${entry.name}] ${moved}`);
+        if (problem && !multi)
+            throw new SetupProblem(problem);
+        if (problem) {
+            log(`[${entry.name}] Not started: ${problem}`);
+            skipped.add(entry.root);
+            continue;
         }
-        return problem ? [multi ? `${entry.name}: ${problem}` : problem] : [];
-    });
-    if (baseProblems.length)
-        throw new SetupProblem(baseProblems.join("\n"));
+        for (const line of [baseMoved(entry.root, base), baseNotice(base)])
+            if (line)
+                log(`[${entry.name}] ${line}`);
+        mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
+        keepBase(entry.root, base);
+        holdBase(entry.root, base.branch);
+    }
     for (const [i, entry] of options.projects.entries()) {
+        if (skipped.has(entry.root))
+            continue;
         const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
         // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
         const forgotten = forgetAllSessions(project.ledger);
@@ -808,6 +819,7 @@ export async function startDaemon(options) {
                 await r.agents?.close();
                 if (r.supervisor)
                     clearSupervisorLock(r.project.paths.dir);
+                releaseHeldBase(r.entry.root);
                 r.project.close();
             }
             if (multi)

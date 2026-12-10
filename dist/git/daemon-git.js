@@ -9,6 +9,7 @@ import { gitCredentialEnv } from "../forge/cli.js";
 import { real, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
+import { heldBase, readKept } from "./base-kept.js";
 import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
 import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget } from "./process.js";
 const AREAS = [
@@ -590,10 +591,14 @@ export function syncMirror(p, force = false) {
     const fromClone = (args) => agentRepoGit(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", ...args], { cwd: p.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     fromClone(["--prune", gitdir, "+refs/heads/*:refs/heads/*"]);
     plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--prune", "--no-write-fetch-head", path.join(p.root, ".git"), "+refs/remotes/*:refs/remotes/*", "+refs/tags/*:refs/tags/*"], p.root);
-    // The main line's local branches come from the main repository too: an agent's own `main` in its
-    // clone does not stand in for the project's.
+    // The main line's local branches come from the main repository too: an agent's own copy of the
+    // base branch in its clone does not stand in for the project's. The base is the one the daemon
+    // resolved at its start, else the kept one (#497), never a guessed main or master.
     const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
-    const lines = plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", ...(mainHead ? [mainHead] : [])], p.root);
+    const base = heldBase(p.root) ?? readKept(p.root)?.branch;
+    const wanted = [...(base ? [`refs/heads/${base}`] : []), ...(mainHead ? [mainHead] : [])];
+    // for-each-ref with no pattern lists every ref: nothing named, nothing to fetch.
+    const lines = wanted.length ? plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", ...wanted], p.root) : "";
     const mainLine = [...new Set(lines.split(GIT_OUTPUT).filter(Boolean))];
     if (mainLine.length)
         plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);

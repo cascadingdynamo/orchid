@@ -1,66 +1,38 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { commitAt, currentBranch, firstReflogEntry, localBranches, symbolicTarget } from "./gate-read.js";
+import { heldBase, readKept, writeKept } from "./base-kept.js";
+import { joinStamps, resolveGitDirs, stampRefs, StampCache } from "../fs/stamp-cache.js";
+export { BASE_ENV, BASE_PIN, heldBase, holdBase, keptText, readKept, releaseHeldBase } from "./base-kept.js";
 /**
- * The base branch: the one branch streams land on and releases are cut from (#497). It is
- * resolved here, once, and every caller reads the answer (baseOf in src/streams/landed.ts, from
- * the config loadConfig resolved) instead of assuming a name. In order:
+ * The base branch: the one branch streams land on (#497). It is resolved here and every caller
+ * reads the answer (baseOf in src/streams/landed.ts, from the config loadConfig resolved) instead
+ * of assuming a name. In order:
  *
- * 1. The owner's config: `merge.base`, else `release.branch` (one names the other's default, as
- *    landing and releases gate on the same branch).
- * 2. The forge's default branch, as the remote's HEAD records it (`refs/remotes/<remote>/HEAD`,
- *    which `git clone` and `git remote set-head` write). Read locally: no network.
- * 3. The repository's own branch: the one its first commit was made on, as git's reflog records
- *    it ("commit (initial)"), else the one HEAD is on, an unborn HEAD's too (a fresh `git init`
- *    names its branch before any commit). git picked that name (init.defaultBranch, else git's own
- *    default), so a `master` repository lands on master and a `trunk` one on trunk, and a main
- *    checkout switched to a feature branch still lands on the branch it started on.
+ * 1. The owner's config: `merge.base`, else `release.branch`.
+ * 2. While a supervisor runs: the base the daemon resolved at its start (held in its process,
+ *    passed to its sessions' hooks), never resolved again until it restarts.
+ * 3. The kept answer, `.orchid/base-branch.json` (src/git/base-kept.ts).
+ * 4. Read from git, in order: the forge's default branch as the remote's HEAD records it
+ *    (`refs/remotes/<remote>/HEAD`, read locally: no network); a new repository's branch (an
+ *    unborn HEAD); the only local branch; the branch the first commit was made on, as the reflog
+ *    says ("commit (initial)"). Without such evidence the answer is unsure: main if it exists,
+ *    else the branch HEAD is on, never kept, and the owner is asked to name it.
+ *    A project that ran on main before (a ledger, main exists) keeps main and is told once how
+ *    to change it: an upgrade never moves where work lands.
  *
- * Orchid never renames a branch or rewrites history to match: a config naming a branch the
- * repository doesn't have is reported (baseBranchProblem) for the owner to change.
+ * Orchid never renames a branch or rewrites history: a config naming a branch the repository
+ * doesn't have is reported (baseBranchProblem) for the owner to change.
  */
 /**
- * The name used only when nothing above answers: not a git repository, or a detached HEAD with no
- * config and no remote HEAD. Nothing lands then anyway; baseBranchProblem says what to do.
+ * The name used only when nothing above answers (not a git repository, a detached HEAD with no
+ * evidence), and the old default a project that ran before #497 keeps. Nothing lands on a branch
+ * that doesn't exist: baseBranchProblem says what to do.
  */
 export const UNRESOLVED_BASE = "main";
 const named = (v) => (typeof v === "string" && v ? v : undefined);
-/**
- * Where the answer of steps 2 and 3 is kept once read: Orchid's own state (.orchid/, which agents
- * can't write), never the owner's config. Every process after the first reads it, so the daemon,
- * its hooks and the CLI land on one branch, and a remote HEAD or checkout that moves later (or an
- * agent pointing origin/HEAD at its stream, #89) does not move it. The daemon checks it at start.
- */
-export const BASE_PIN = path.join(".orchid", "base-branch.json");
-/** The kept answer, or undefined when none is kept or it can't be read. */
-export function pinnedBase(root) {
-    try {
-        const kept = JSON.parse(readFileSync(path.join(root, BASE_PIN), "utf8"));
-        if (typeof kept.branch === "string" && kept.branch && !kept.branch.startsWith("-") && (kept.source === "remote" || kept.source === "head"))
-            return { branch: kept.branch, source: kept.source };
-    }
-    catch {
-        // None kept yet, or unreadable: read git again.
-    }
-    return undefined;
-}
-/** Keep `found` for later processes, where Orchid's state folder already exists (a project, not any folder). */
-function pin(root, found) {
-    const dir = path.join(root, ".orchid");
-    if (!existsSync(dir))
-        return;
-    try {
-        const file = path.join(root, BASE_PIN);
-        const tmp = `${file}.${process.pid}.tmp`;
-        writeFileSync(tmp, JSON.stringify(found) + "\n");
-        renameSync(tmp, file);
-    }
-    catch {
-        // A process that can't write Orchid's state (an agent's sandbox) reads git again next time.
-    }
-}
-/** The base branch for the repository at `root` (its main checkout), with where the answer came from. */
-export function resolveBaseBranch(root, configured = {}) {
+/** The base branch for the repository at `root` (its main checkout), with where the answer came from. Writes nothing. */
+export function resolveBaseBranch(root, configured = {}, env = process.env) {
     const remote = named(configured.release?.remote) ?? "origin";
     const mergeBase = named(configured.merge?.base);
     if (mergeBase)
@@ -68,62 +40,114 @@ export function resolveBaseBranch(root, configured = {}) {
     const releaseBranch = named(configured.release?.branch);
     if (releaseBranch)
         return { branch: releaseBranch, source: "release.branch", remote };
-    const kept = pinnedBase(root);
+    const held = heldBase(root, env);
+    if (held)
+        return { branch: held, source: "daemon", remote };
+    const kept = readKept(root);
     if (kept)
         return { ...kept, remote };
-    const read = readBaseFromGit(root, remote);
-    if (!read)
-        return { branch: UNRESOLVED_BASE, source: "none", remote };
-    pin(root, read);
-    return { ...read, remote };
+    return readBaseFromGit(root, remote);
 }
-/** Steps 2 and 3, read from git now: the daemon compares this with the kept answer at start. */
+/**
+ * Keep the answer git gave, where it is sure (not unsure, not from config): the daemon at start
+ * and owner commands. Returns whether it was kept now.
+ */
+export function keepBase(root, b) {
+    if (!isKeepable(b.source))
+        return false;
+    try {
+        return writeKept(root, { branch: b.branch, source: b.source });
+    }
+    catch {
+        return false;
+    }
+}
+const isKeepable = (s) => s === "remote" || s === "first-commit" || s === "unborn" || s === "only-branch" || s === "kept-main";
+// Reads of git kept while no ref, reflog or HEAD file changed (src/fs/stamp-cache.ts): a CLI or hook
+// process with no kept answer reads the reflogs once, not on every loadConfig.
+const reads = new StampCache("base branch reads");
+/** Step 4, read from git now. */
 export function readBaseFromGit(root, remote) {
+    const ranBefore = existsSync(path.join(root, ".orchid", "orchid.db"));
+    const dirs = resolveGitDirs(root);
+    return reads.get(`${root}\0${remote}\0${ranBefore}`, () => joinStamps(stampRefs(dirs, ["refs/heads", "refs/remotes", "logs"])), () => {
+        const found = fromGit(root, remote);
+        // An upgrade never moves where an existing project's work lands: it landed on main before.
+        if (ranBefore && found.branch !== UNRESOLVED_BASE && found.source !== "none" && branchExists(root, UNRESOLVED_BASE))
+            return { branch: UNRESOLVED_BASE, source: "kept-main", remote, git: found.branch };
+        return found;
+    });
+}
+function fromGit(root, remote) {
     const prefix = `refs/remotes/${remote}/`;
     const remoteHead = symbolicTarget(root, `${prefix}HEAD`);
     if (remoteHead.ok && remoteHead.out?.startsWith(prefix) && remoteHead.out.length > prefix.length)
-        return { branch: remoteHead.out.slice(prefix.length), source: "remote" };
+        return { branch: remoteHead.out.slice(prefix.length), source: "remote", remote };
     const head = currentBranch(root);
     const on = head.ok && head.out?.startsWith("refs/heads/") ? head.out : undefined;
-    // The branch git made the first commit on, while its reflog still says so: a main checkout that
-    // was switched to a feature branch still lands on the branch the repository started on.
-    const first = on && startedOn(root, on) ? on : initialBranch(root);
-    const branch = first ?? on;
-    return branch ? { branch: branch.slice("refs/heads/".length), source: "head" } : undefined;
+    const short = (ref) => ref.slice("refs/heads/".length);
+    const listed = localBranches(root);
+    // Branches git can't list are no evidence: unsure, never "no branches".
+    if (!listed.ok)
+        return on ? { branch: short(on), source: "unsure", remote, on: short(on) } : { branch: UNRESOLVED_BASE, source: "none", remote };
+    const branches = listed.out;
+    if (on && !branches.includes(on))
+        return { branch: short(on), source: "unborn", remote };
+    if (on && branches.length === 1)
+        return { branch: short(on), source: "only-branch", remote };
+    const first = branches.length <= 64 ? branches.filter((r) => startedOn(root, r)) : [];
+    if (first.length === 1)
+        return { branch: short(first[0]), source: "first-commit", remote };
+    if (!on)
+        return { branch: UNRESOLVED_BASE, source: "none", remote };
+    // No evidence which branch is the main line: main while it exists, else HEAD's; asked, never kept.
+    const branch = branchExists(root, UNRESOLVED_BASE) ? UNRESOLVED_BASE : short(on);
+    return { branch, source: "unsure", remote, on: short(on), branches: branches.length };
 }
-const INITIAL = /^commit \(initial\)/;
-/** Whether `ref`'s reflog starts with the repository's first commit. A branch with no reflog (unborn) is HEAD's own. */
+/** Whether `ref`'s reflog starts with the repository's first commit. */
 function startedOn(root, ref) {
     const first = firstReflogEntry(root, ref);
-    return first.ok && (first.out === undefined || INITIAL.test(first.out));
+    return first.ok && first.out !== undefined && /^commit \(initial\)/.test(first.out);
 }
-/** The one local branch whose reflog starts with the first commit, or undefined (none, several, or too many branches to look at). */
-function initialBranch(root) {
-    const listed = localBranches(root);
-    if (!listed.ok || listed.out.length > 64)
-        return undefined;
-    const found = listed.out.filter((r) => {
-        const first = firstReflogEntry(root, r);
-        return first.ok && first.out !== undefined && INITIAL.test(first.out);
-    });
-    return found.length === 1 ? found[0] : undefined;
+function branchExists(root, name) {
+    const at = commitAt(root, `refs/heads/${name}`);
+    return at.ok && !!at.out;
 }
-/** How the answer reads to the owner: "Orchid will land work on master (the branch this repository is on)." */
+/** How the answer reads to the owner: "Orchid will land work on master (the branch this new repository is on)." */
 export function describeBase(b) {
     const why = {
         "merge.base": "merge.base in orchid.config.json",
         "release.branch": "release.branch in orchid.config.json",
+        daemon: "as Orchid found it at start",
         remote: `the default branch of ${b.remote}`,
-        head: "this repository's own branch",
+        "first-commit": "the branch this repository's first commit was made on",
+        unborn: "the branch this new repository is on",
+        "only-branch": "this repository's only branch",
+        "kept-main": "where it landed before",
+        unsure: "for now",
         none: "no branch found",
     };
     return `Orchid will land work on ${b.branch} (${why[b.source]}).`;
 }
 /**
+ * What the owner should know about the base, once, at init and daemon start: for "kept-main",
+ * that git names another branch and how to switch; for "unsure", that Orchid can't tell and what
+ * to set. Undefined otherwise.
+ */
+export function baseNotice(b) {
+    if (b.source === "kept-main" && b.git) {
+        return `Orchid keeps landing work on main, as it did before; git names ${b.git} as this repository's main line. To land work on ${b.git}, set "merge": {"base": "${b.git}"} in orchid.config.json.`;
+    }
+    if (b.source === "unsure") {
+        return `Orchid can't tell which of this repository's ${b.branches ?? "local"} branches is its main line (HEAD is on ${b.on}), so it lands work on ${b.branch} for now. Name it in orchid.config.json, such as "merge": {"base": "${b.branch}"}.`;
+    }
+    return undefined;
+}
+/**
  * Why work can't land on the base branch as resolved, in one plain sentence that says what to
- * change, or undefined when it can. A configured branch the repository doesn't have, locally or
- * as the remote's copy, is a mismatch (an unborn HEAD on that branch is fine: the first commit
- * makes it). Not a git repository: undefined, other checks say so.
+ * change, or undefined when it can. A branch the repository doesn't have, locally or as the
+ * remote's copy, is a mismatch (an unborn HEAD on that branch is fine: the first commit makes it).
+ * Not a git repository: undefined, other checks say so.
  */
 export function baseBranchProblem(root, b) {
     const head = currentBranch(root);
@@ -143,21 +167,39 @@ export function baseBranchProblem(root, b) {
     }
     const where = b.source === "merge.base" || b.source === "release.branch" ? `${b.source} in orchid.config.json names ${b.branch}` : `${describeBase(b).slice(0, -1)}`;
     const fix = b.source === "release.branch" ? `set "release": {"branch": "${on}"}` : `set "merge": {"base": "${on}"}`;
+    const fetch = `If ${b.branch} is on ${b.remote}, fetch it first (git fetch ${b.remote}).`;
     return on
-        ? `${where}, but this repository has no branch ${b.branch}; it is on ${on}. To land work on ${on}, ${fix} in orchid.config.json, then start Orchid again. Orchid never renames branches.`
-        : `${where}, but this repository has no branch ${b.branch}. Create it or name an existing branch in orchid.config.json ("merge": {"base": "<name>"}), then start Orchid again.`;
+        ? `${where}, but this repository has no branch ${b.branch}; it is on ${on}. ${fetch} To land work on ${on}, ${fix} in orchid.config.json, then start Orchid again. Orchid never renames branches.`
+        : `${where}, but this repository has no branch ${b.branch}. ${fetch} Or name an existing branch in orchid.config.json ("merge": {"base": "<name>"}), then start Orchid again.`;
 }
 /**
- * When the kept base (BASE_PIN) is no longer what git says now (the remote's default branch
- * changed, say), one sentence that Orchid keeps the kept one and how to change it; else undefined.
- * Orchid never follows such a change on its own: a moved origin/HEAD is also how a ref could be
- * pointed at unmerged work (#89).
+ * When the kept base is no longer what git says now (the remote's default branch changed, say),
+ * one sentence that Orchid keeps the kept one and how to change it; else undefined. Orchid never
+ * follows such a change on its own: a moved origin/HEAD is also how a ref could be pointed at
+ * unmerged work (#89).
  */
 export function baseMoved(root, b) {
-    if (b.source !== "remote" && b.source !== "head")
+    if (!isKeepable(b.source) || b.source === "kept-main")
         return undefined;
-    const now = readBaseFromGit(root, b.remote);
-    if (!now || now.branch === b.branch)
+    const now = fromGit(root, b.remote);
+    if (now.source === "none" || now.source === "unsure" || now.branch === b.branch)
         return undefined;
-    return `${describeBase({ ...now, remote: b.remote }).replace("Orchid will land work on", "git now names")} Orchid keeps landing work on ${b.branch}, the branch it found first. To land work on ${now.branch}, set "merge": {"base": "${now.branch}"} in orchid.config.json.`;
+    return `${describeBase(now).replace("Orchid will land work on", "git now names")} Orchid keeps landing work on ${b.branch}, the branch it found first. To land work on ${now.branch}, set "merge": {"base": "${now.branch}"} in orchid.config.json.`;
 }
+/**
+ * The release branch when the owner names none: main where it exists, locally or as the remote's
+ * copy, as before #497 (an explicit merge.base never moved releases); else the base.
+ */
+export function releaseDefault(root, b) {
+    const dirs = resolveGitDirs(root);
+    const hasMain = mains.get(`${root}\0${b.remote}`, () => stampRefs(dirs, ["refs/heads", "refs/remotes"]), () => {
+        if (branchExists(root, UNRESOLVED_BASE))
+            return true;
+        const remoteMain = commitAt(root, `refs/remotes/${b.remote}/${UNRESOLVED_BASE}`);
+        return remoteMain.ok && !!remoteMain.out;
+    });
+    return hasMain ? UNRESOLVED_BASE : b.branch;
+}
+// Whether main exists, kept while no ref file changed: loadConfig asks on every call.
+const mains = new StampCache("main branch exists");
+export const keptOf = (b) => (isKeepable(b.source) ? { branch: b.branch, source: b.source } : undefined);

@@ -8,6 +8,7 @@ import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { readText } from "../text/lines.js";
 import { projectBase } from "../config.js";
+import { BASE_PIN } from "../git/base-kept.js";
 /** What a forged owner action did that Orchid cannot put back, and how to undo it. */
 const UNDO = {
     release: "A release may have been cut: see the newest tag (`git tag --sort=-creatordate | head -1`); undo with `git push --delete origin <tag>`, `git tag -d <tag>`, and delete the release on the forge.",
@@ -151,6 +152,14 @@ export class OwnerWatch {
         }
         return out;
     }
+    readKeptBase() {
+        try {
+            return readFileSync(path.join(this.root, BASE_PIN), "utf8");
+        }
+        catch {
+            return undefined;
+        }
+    }
     stop() {
         if (this.base)
             watching(this.ledger.file, false);
@@ -175,6 +184,7 @@ export class OwnerWatch {
             tasks: new Map(state.tasks.map((t) => [t.id, t.status])),
             streams: new Map(state.streams.map((t) => [t.id, t.status])),
             claude: this.readClaude(),
+            kept: this.readKeptBase(),
         };
     }
     /** Put back the statuses a forged owner action moved: the tasks and streams it names, and tasks it created out of the inbox. */
@@ -319,6 +329,15 @@ export class OwnerWatch {
                 next.claude.delete(name);
             else
                 next.claude.set(name, was);
+        }
+        // The kept base branch: only the daemon writes it, at start, so any change while it runs is not
+        // the daemon's (an agent deleting it and moving origin/HEAD would move the base, #497, #89).
+        if (next.kept !== base.kept) {
+            const file = path.join(this.root, BASE_PIN);
+            const put = base.kept === undefined ? this.removeStray(file, found, at) : this.putBack(file, base.kept, found, at);
+            if (put)
+                found.push({ what: `${BASE_PIN.split(path.sep).join("/")} (the base branch Orchid lands work on) ${base.kept === undefined ? "created" : next.kept === undefined ? "deleted" : "changed"}`, at });
+            next.kept = base.kept;
         }
         // Orchid never writes the config's owner keys while it runs, so any change there is not the daemon's.
         const config = next.config;
