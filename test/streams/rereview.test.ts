@@ -32,11 +32,13 @@ function repoWithReviewedPr() {
     areas: [
       { name: "authority", code: ["src/authority/**"], docs: ["docs/a.md"], review: "before-merge" },
       { name: "held-docs", code: ["docs/guide/held/**"], docs: ["docs/a.md"], review: "before-merge" },
-      { name: "app", code: ["src/**"], docs: ["README.md"] },
+      { name: "landing", code: ["src/land/**"], docs: ["docs/guide/landing.md"], review: "before-merge" },
+      { name: "app", code: ["src/a.ts"], docs: ["docs/guide/app.md"] },
+      { name: "other", code: ["src/other.ts"], docs: ["docs/guide/use.md"] },
     ],
   };
   write(repo, "docs/doc-map.json", JSON.stringify(map));
-  for (const f of ["README.md", "ROADMAP.md", "CHANGELOG.md", "CLAUDE.md", ".orchid-rules/worker.md", "docs/principles.md", "docs/decisions/d.md", "docs/guide/use.md", "docs/guide/held/x.md"]) write(repo, f, `# ${f}\n`);
+  for (const f of ["README.md", "ROADMAP.md", "CHANGELOG.md", "CLAUDE.md", ".orchid-rules/worker.md", "docs/principles.md", "docs/decisions/d.md", "docs/guide/use.md", "docs/guide/held/x.md", "docs/guide/landing.md", "docs/guide/app.md"]) write(repo, f, `# ${f}\n`);
   write(repo, "docs/guide/pr.md", "# pr\n\none\n\ntwo\n\nthree\n");
   write(repo, "src/a.ts", "export const a = 1;\n");
   write(repo, "src/other.ts", "export const other = 1;\n");
@@ -103,6 +105,8 @@ const ROWS: Row[] = [
   ["(d) the stream has high-risk work", guideEdit, /high-risk or strict work \(T1\)/, { setup: (w) => w.ledger.updateTask("T1", { risk: "high" }) }],
   ["(d) a task is strict for one gate", guideEdit, /high-risk or strict work \(T1\)/, { setup: (w) => setTaskMode(w.ledger, loadConfig(w.repo), "T1", "regression", "strict", "owner") }],
   ["(d) a task is strict for every gate", guideEdit, /high-risk or strict work \(T1\)/, { setup: (w) => setTaskMode(w.ledger, loadConfig(w.repo), "T1", "all", "strict", "owner") }],
+  ["(d) main changes the guide of a before-merge area", (r) => write(r, "docs/guide/landing.md", "# landing, now promising more\n"), /main's changes touch before-merge areas \(landing\)/],
+  ["(d) main changes the guide of the PR's own area", (r) => write(r, "docs/guide/app.md", "# app, now promising more\n"), /main changed the docs of the PR's own areas \(app\)/],
   ["(d) main's changes touch a before-merge area", (r) => write(r, "docs/guide/held/x.md", "# held 2\n"), /main's changes touch before-merge areas \(held-docs\)/],
   // (e) The review reused must be a reviewer's full review that passed on the exact parent.
   ["(e) the passed review is of another head than the merge's first parent", guideEdit, /is not one merge on top of the reviewed/, { prior: (w) => ({ ...w.prior, head: w.prior.start }) }],

@@ -23,7 +23,9 @@ import { ownsPath } from "./next.js";
  *
  * (e) the last review passed on the new head's first parent, was a full review (a reuse is never
  *     reused) and was a reviewer's, not the owner's own (their yes covers that commit only);
- * (d) no task in the stream is high-risk or strict, and the base's changes touch no before-merge area;
+ * (d) no task in the stream is high-risk or strict, and the base's changes touch no before-merge
+ *     area, its code or its docs, and no doc of an area the PR's files are in (a guide can add a
+ *     promise about code the review never judged against it);
  * (a) the head is a merge whose second parent is on the forge's base, and its tree is exactly the
  *     clean merge: with (b), no file changed on both sides, so nothing could conflict, and every
  *     file is the branch's or the base's version (no resolution, no edit hidden in the merge);
@@ -118,8 +120,11 @@ export function reviewReuse(ledger: Ledger, root: string, config: OrchidConfig, 
   if (extra.length) return no(`the merge is not a clean merge: it changes ${list([...new Set(extra)])} beyond what either side has`);
   // (d) The base's changes touch no before-merge area.
   if (map.problem) return unsure(map.problem);
-  const critical = map.areas.filter((a) => a.review === "before-merge" && mainFiles.some((f) => ownsPath(a.code ?? [], f))).map((a) => a.name);
+  const critical = map.areas.filter((a) => a.review === "before-merge" && mainFiles.some((f) => ownsPath([...(a.code ?? []), ...(a.docs ?? [])], f))).map((a) => a.name);
   if (critical.length) return no(`${base}'s changes touch before-merge areas (${critical.join(", ")})`);
+  // (d) A guide may state a promise the PR's code was never reviewed against: the PR's own areas' docs.
+  const own = map.areas.filter((a) => prFiles.some((f) => ownsPath(a.code ?? [], f)) && mainFiles.some((f) => ownsPath(a.docs ?? [], f))).map((a) => a.name);
+  if (own.length) return no(`${base} changed the docs of the PR's own areas (${own.join(", ")}), which may promise something of its code`);
   // (c) The base changed only documentation no Orchid code decides on.
   const code = mainFiles.filter((f) => !isReadOnlyDoc(f));
   if (code.length) return no(`${base} changed ${list(code)}, which is not documentation Orchid decides nothing on (${READ_ONLY_DOCS_RULE})`);

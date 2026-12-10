@@ -192,7 +192,9 @@ go unheld (#340).
   base into the head a full review passed keeps that review when every file the base changed is
   a user guide (`docs/guide/**.md`, a regular file), and all of these hold. The merge is the clean
   merge (no file changed on both sides, and nothing else changed in the merge commit). The base
-  changed none of the PR's files and no before-merge area. No task in the stream is high-risk or
+  changed none of the PR's files, nothing in a before-merge area (its code or its docs), and no
+  doc of an area the PR's files are in, since a guide can add a promise about code the review
+  never judged against it. No task in the stream is high-risk or
   strict. The kept review was a reviewer's full review, not your own record (your yes covers one
   commit) and not itself a kept one. Any other file on the base side means a full review: code,
   decision records, `docs/principles.md`, the doc map, README, ROADMAP, CHANGELOG, CLAUDE.md and

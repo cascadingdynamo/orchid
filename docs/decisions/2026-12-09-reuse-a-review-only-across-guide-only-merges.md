@@ -11,8 +11,9 @@ implementation, its assumptions and its behaviour are all unchanged, and where e
 is complicated or uncertain, a full review runs. High-risk work keeps a full review of every head.
 
 **Decided.** A new head keeps the passed full review of its first parent only when the head is one
-clean merge of the forge's base, the base changed none of the PR's files and no before-merge
-area, no task is high-risk or strict, the review was a reviewer's (not the owner's own), and every
+clean merge of the forge's base, the base changed none of the PR's files, nothing of a
+before-merge area (code or docs) and no doc of an area the PR's files are in (a guide can add a
+promise about the PR's code that its review never judged), no task is high-risk or strict, the review was a reviewer's (not the owner's own), and every
 file the base changed is a regular file under `docs/guide/` ending in `.md`. The list and the
 reason for each file left out live in one place, `READ_ONLY_DOCS` in src/streams/rereview.ts. A
 reuse is recorded on the head and logged with why, and it is not a new round.
