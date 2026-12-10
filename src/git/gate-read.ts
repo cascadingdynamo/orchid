@@ -573,20 +573,44 @@ export function emptyTree(root: string): GateRead<string> {
  * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
  * or the checkout. Attributes come from the empty tree `empty` (emptyTree; `--attr-source`, git 2.40), so the
  * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
- * and core.attributesFile, the owner's, still apply. A merge driver those attributes pick is the
- * caller's to refuse first, and a path a head's own attributes keep from a text merge the caller's
- * to count as a conflict (mergeDrivers, mergeInputs). Not ok when git can't merge them (an unknown commit, a lock, a
+ * and core.attributesFile, the owner's, still apply. Every driver config defines is switched off
+ * for this merge (noDrivers): a path one would merge conflicts, and the program never runs. The
+ * caller refuses a pair whose drivers it can see first (mergeInputs), and counts a path a head's
+ * own attributes keep from a text merge as a conflict. Not ok when git can't merge them (an unknown commit, a lock, a
  * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
  * with exit 129: the caller can't tell clean from conflicting then.
  */
 export function mergeConflicts(root: string, a: string, b: string, empty: string): GateRead<string[]> {
+  // Read right before the merge, by the merge itself: no caller can merge without the overrides.
+  const drivers = mergeDrivers(root);
+  if (!drivers.ok) return pass(drivers);
+  const off = noDrivers(drivers.out);
+  if (!off.ok) return pass(off);
   // Exit 1 is the answer "they conflict"; anything else but 0 is a failure.
-  const r = run(root, [`--attr-source=${empty}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
+  const r = run(root, [...off.out, `--attr-source=${empty}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
   if (!r.ok) return fail(r, `git could not merge ${short(a)} with ${short(b)}`);
   // `<tree>\0` then, on a conflict, each conflicted path `\0`-ended.
   const [tree = "", ...paths] = r.out.split("\0");
   if (!FULL_SHA.test(tree) || (r.status === 1) !== paths.some(Boolean)) return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
   return ok([...new Set(paths.filter(Boolean))]);
+}
+
+/** What every configured merge driver runs in a merge Orchid makes: a shell builtin that exits 1 and touches nothing. */
+export const NO_DRIVER = "exit 1";
+
+/**
+ * `-c merge.<name>.driver=exit 1` for every driver config defines (mergeDrivers: every scope, the
+ * name as written), so a merge Orchid makes to find conflicts never runs the owner's program,
+ * whatever name merge-ort merges a file under (#486 review): a file a driver would have merged
+ * comes out conflicted, never clean. Command-line config wins over every file. A driver
+ * `merge.default` or `merge.<name>.recursive` names is one of these by name; one config doesn't
+ * define falls back to a built-in merge. Git for Windows runs drivers through its bundled sh too.
+ * Not ok for a name `-c` can't carry (`=` or a line break in it): the caller can't merge safely.
+ */
+function noDrivers(config: MergeConfig): GateRead<string[]> {
+  const bad = config.drivers.find((d) => /[=\n\r\0]/.test(d));
+  if (bad !== undefined) return failed(`git config defines a merge driver named ${JSON.stringify(bad)}, which Orchid can't switch off for its own merges`, "Orchid judges these PRs by the files they share.");
+  return ok(config.drivers.flatMap((d) => ["-c", `merge.${d}.driver=${NO_DRIVER}`]));
 }
 
 /** The merge drivers git config defines, by name, and `merge.default`, the one a path with no `merge` attribute uses. */

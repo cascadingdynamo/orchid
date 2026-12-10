@@ -38,6 +38,7 @@ function world(repo = tempRepo(), extra: Record<string, string> = {}) {
   let fail = false;
   let pickFails = false;
   let treeFails = false;
+  let inputsMiss = false;
   const reads = {
     merge: ((root, a, b, empty) => {
       calls.push([a, b]);
@@ -50,6 +51,7 @@ function world(repo = tempRepo(), extra: Record<string, string> = {}) {
     }) as typeof mergeDrivers,
     inputs: ((root, a, b, empty, config) => {
       pickReads++;
+      if (inputsMiss) return mergeInputs(root, a, a, empty, config);
       return pickFails ? mergeInputs(root, "no-such-commit", b, empty, config) : mergeInputs(root, a, b, empty, config);
     }) as typeof mergeInputs,
   };
@@ -71,6 +73,10 @@ function world(repo = tempRepo(), extra: Record<string, string> = {}) {
     /** Each read of the drivers a merge would run fails as gate-read does. */
     pickFailing: (on: boolean) => {
       pickFails = on;
+    },
+    /** The pre-check sees no path at all, as if it missed every name merge-ort merges under. */
+    inputsMissing: (on: boolean) => {
+      inputsMiss = on;
     },
     /** The empty tree can't be read. */
     treeFailing: (on: boolean) => {
@@ -435,6 +441,20 @@ describe("real conflicts between Orchid's own PRs (#429)", () => {
     expect(pairs(w).drivers).toBeUndefined();
   });
 
+  it("(f) #486 guard: a driver the pre-check misses still never runs: every configured driver is switched off in Orchid's merge, and its path conflicts", () => {
+    const w = world();
+    const d = ownerDriver(w);
+    d.attributes("src/a.ts merge=npm\n");
+    // Lines apart: a text merge would be clean, so only the switched-off driver can make it conflict.
+    w.pr("a", 10, w.head({ "src/a.ts": edit(0, "ONE") }), ["src/a.ts"]);
+    w.pr("b", 11, w.head({ "src/a.ts": edit(7, "EIGHT") }), ["src/a.ts"]);
+    w.inputsMissing(true);
+    w.pass();
+    expect(w.calls).toHaveLength(1);
+    expect(d.ran()).toBe(false);
+    expect(stuck(w).stuck.map((s) => [s.stream, s.state, s.files])).toEqual([["b", "conflict", ["src/a.ts"]]]);
+  });
+
   it("#475 guard: a conflict only in the owner's declared generated paths is not real, and those files never hold work", () => {
     const w = world();
     w.config.generated = [{ paths: ["build/**"], command: "npm run build" }];
@@ -556,5 +576,10 @@ describe("real conflicts between Orchid's own PRs (#429)", () => {
     const rel = (f: string) => path.relative(src, f).split(path.sep).join("/");
     expect(files(src).filter((f) => /\bmergeConflicts\b/.test(readFileSync(f, "utf8"))).map(rel).sort()).toEqual(["git/gate-read.ts", "streams/conflicts.ts"]);
     expect(files(src).filter((f) => /\bcheckConflicts\(/.test(readFileSync(f, "utf8"))).map(rel).sort()).toEqual(["streams/conflicts.ts", "streams/land.ts"]);
+    // #486 review: one merge-tree run in src, and it carries the driver overrides.
+    expect(files(src).filter((f) => readFileSync(f, "utf8").includes('"merge-tree"')).map(rel)).toEqual(["git/gate-read.ts"]);
+    const runs = readFileSync(path.join(src, "git", "gate-read.ts"), "utf8").split("\n").filter((l) => l.includes('"merge-tree"'));
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatch(/run\(root, \[\.\.\.off\.out, /);
   });
 });
