@@ -1965,6 +1965,8 @@ export class ControlBot {
                     return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
                 if (next.action === "open")
                     return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
+                if (next.action === "finish")
+                    return reply(`Finish stream **${next.stream.id}**: PR #${next.pr} is stuck and gets one fix task when the orchestrator next asks.`);
                 if (next.action === "plan")
                     return reply(`Plan ${next.task.id}: ${next.task.title}, then mark it ready.`);
                 if (next.action === "roadmap")
