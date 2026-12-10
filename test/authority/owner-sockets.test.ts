@@ -17,9 +17,11 @@ const ownerSocketDenies = (scan: OwnerSocketScan) => {
   return allDenies(scan).filter((p) => !fixed.includes(p));
 };
 
-const describeUnix = process.platform === "win32" ? describe.skip : describe;
+/** The scan runs only on Linux (sandboxPlan: `linux ? ownerSocketDenies(…)`); macOS confines sockets with
+ * Seatbelt's allowUnixSockets, and its /tmp is a link to /private/tmp, so these real-folder cases are Linux's. */
+const describeLinux = process.platform === "linux" ? describe : describe.skip;
 
-describeUnix("ownerSocketDenies (#536)", () => {
+describeLinux("ownerSocketDenies (#536)", () => {
   const servers: Server[] = [];
   afterEach(() => {
     for (const s of servers.splice(0)) s.close();
