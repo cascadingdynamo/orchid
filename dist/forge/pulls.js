@@ -292,8 +292,10 @@ function partsNoRunner(name, mine, runs, passing) {
 export const neverRan = (r) => r.status === "completed" && r.conclusion === "cancelled" && r.started === false;
 /**
  * Whether a commit's checks allow it into main. With a required list, each named check must
- * have passed (a rerun that passed counts) and others are ignored; without one, every check
- * that ran must pass, and at least one must have run. A required check that only skipped has not
+ * have passed and others are ignored; without one, every check that ran must pass, and at least
+ * one must have run. Where the forge gives run and job ids, a check is its newest run's newest
+ * job (a rerun that passed counts, and so does one that failed); without them, any run of it
+ * that passed counts. A required check that only skipped has not
  * passed (#339): CI that holds costly checks for a landing candidate must leave them out, never
  * skip them, and a skip is never evidence that the check ran on the commit that lands.
  */
@@ -305,7 +307,11 @@ export function checksState(runs, required) {
     const s = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [], noRunnerJobs: [] };
     const passing = (r) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
     for (const name of names) {
-        const mine = byName.get(name);
+        // Latest wins where the forge says which run and job is newest: the newest run's newest job
+        // decides, as GitHub's merge box does, so an older pass never hides a newer failure (review of
+        // #530). Without ids (GitLab, Gitea) every run is kept and any one that passed counts.
+        const all = byName.get(name);
+        const mine = all?.length ? latest(newestRun(all).runs) : all;
         if (!mine?.length)
             s.missing.push(name);
         else if (mine.some((r) => r.status !== "completed"))
@@ -318,7 +324,7 @@ export function checksState(runs, required) {
         // never started a step are capacity. One run that started makes the check failed.
         else if (mine.every(neverRan)) {
             s.noRunner.push(name);
-            s.noRunnerJobs.push(...latest(newestRun(mine).runs));
+            s.noRunnerJobs.push(...mine);
         }
         else {
             // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
