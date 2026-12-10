@@ -312,7 +312,8 @@ export async function ciWait(o: { pulls: PullRequests; ci: CiSource; config: Con
   if (!required?.length) return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass` };
   const state = checksState(await o.ci.checkRuns(sha), required);
   if (state.green) return undefined;
-  return { kind: state.failed.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
+  // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.
+  return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state) };
 }
 
 /**

@@ -1,4 +1,6 @@
 import { execRunner } from "../forge/cli.js";
+/** GitHub run statuses that have not finished. */
+const GH_UNFINISHED = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 export class GhCiSource {
     repo;
     gh;
@@ -18,6 +20,36 @@ export class GhCiSource {
                 break;
         }
         return out;
+    }
+    async cancelRuns(o) {
+        const stdout = await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/actions/runs`, "-f", `head_sha=${o.sha}`, "-f", "per_page=100"]);
+        const body = JSON.parse(stdout);
+        const repo = this.repo.toLowerCase();
+        const live = (body.workflow_runs ?? []).filter((r) => r.head_sha === o.sha && r.head_branch === o.branch && r.head_repository?.full_name?.toLowerCase() === repo && GH_UNFINISHED.has(r.status));
+        const done = [];
+        for (const r of live) {
+            try {
+                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${r.id}/cancel`]);
+                done.push({ id: r.id, name: r.name ?? `run ${r.id}` });
+            }
+            catch {
+                // It finished meanwhile (409), or this login may not cancel: it runs on, which costs only time.
+            }
+        }
+        return done;
+    }
+    async rerunRuns(ids) {
+        const started = [];
+        for (const id of ids) {
+            try {
+                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
+                started.push(id);
+            }
+            catch {
+                // Too old to rerun, or not allowed: the caller logs which did not start, and never asks again.
+            }
+        }
+        return started;
     }
     async failures(sha) {
         const out = [];
