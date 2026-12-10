@@ -35,6 +35,8 @@ export const WAIT_KINDS = [
   "ci-running", // required checks are running
   "review-pending", // the blind review before merge has not reported
   "owner", // the owner's yes
+  // Another of Orchid's open PRs really conflicts with it (git merge-tree, conflicts.ts, #429).
+  "conflict",
   // Orchid sorts these out on its own next pass (no PR yet, links, the base can't be read).
   "setup",
 ] as const;
@@ -97,7 +99,8 @@ export function recordWait(ledger: Ledger, o: { root: string; config: OrchidConf
   const old = readWait(ledger, stream, false);
   const head = pr.headSha ?? "";
   const same = old && old.pr === pr.number && old.head === head;
-  const kinds = [...new Set(waits.map((w) => w.kind))];
+  // A conflict found on this head stays until the end-of-pass check (conflicts.ts) says otherwise.
+  const kinds = [...new Set([...waits.map((w) => w.kind), ...(same && old.kinds.includes("conflict") ? (["conflict"] as const) : [])])];
   const at = new Date(now).toISOString();
   const actionable = kinds.some(isActionable);
   const external = !actionable && kinds.some((k) => EXTERNAL.has(k));
@@ -205,8 +208,8 @@ export interface PrWait {
   stream: string;
   pr?: number;
   kinds: WaitKind[];
-  /** fixing: a fix round is under way; actionable: Orchid can act on it now; prolonged: a wait on others past the norm; external: a wait on others. */
-  state: "fixing" | "actionable" | "prolonged" | "external";
+  /** fixing: a fix round is under way; actionable: Orchid can act on it now; conflict: it really conflicts with another of Orchid's PRs; prolonged: a wait on others past the norm; external: a wait on others. */
+  state: "fixing" | "actionable" | "conflict" | "prolonged" | "external";
   since?: string;
   files: string[];
   /** No runner was available for one of its required checks (#260). */
@@ -245,6 +248,7 @@ export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "
     }
     if (!known || !awaitingMerge(ledger, s)) continue;
     if (known.kinds.some(isActionable)) stuck.push({ ...base, state: "actionable", since: known.actionableSince });
+    else if (known.kinds.includes("conflict")) stuck.push({ ...base, state: "conflict" });
     else if (known.externalSince) {
       const waited = now - Date.parse(known.externalSince);
       const prolonged = history.p90Ms !== undefined && waited > history.p90Ms;
@@ -289,7 +293,7 @@ export function pressureLines(p: Pressure): string[] {
   if (p.on) {
     out.push(`Finishing first: ${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck, and this project usually has about ${usual(p.history.baseline)} waiting, so new work in their files waits${p.finishingNeeded ? ` and ${plural(p.finishingNeeded, "slot is", "slots are")} kept to fix them` : ""}. Other work still starts.`);
   } else if (n) {
-    out.push(`${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes or a long wait, so new work in ${n === 1 ? "its files waits until it lands" : "their files waits until they land"}; other work still starts.`);
+    out.push(`${plural(n, "of Orchid's PRs is", "of Orchid's PRs are")} stuck on fixes, a conflict or a long wait, so new work in ${n === 1 ? "its files waits until it lands" : "their files waits until they land"}; other work still starts.`);
   }
   const ci = p.external.filter((w) => w.kinds.includes("ci-queued")).length;
   if (p.external.length) {
@@ -314,9 +318,29 @@ export function waitLabel(ledger: Ledger, stream: Stream): string {
   if (kinds.includes("changes") || kinds.includes("findings")) return "waiting on review fixes";
   if (kinds.includes("ci-failed")) return "CI failed";
   if (kinds.includes("ci-queued") && rec?.blocker) return "blocked: no CI runner";
+  if (kinds.includes("conflict")) return "conflicts with another of Orchid's PRs";
   if (kinds.includes("review-pending")) return "waiting on review";
   if (kinds.includes("owner")) return "waiting for the owner";
   if (kinds.includes("ci-queued")) return "waiting on CI capacity";
   if (kinds.includes("ci-running")) return "CI running";
   return "waiting to merge";
+}
+
+/** Orchid's open PRs with a fresh record: the head the land pass saw and the files it changes (conflicts.ts). */
+export function recordedHeads(ledger: Ledger): { stream: string; pr: number; head: string; files: string[] }[] {
+  const out: { stream: string; pr: number; head: string; files: string[] }[] = [];
+  for (const s of ledger.listStreams()) {
+    const rec = LIVE.has(s.status) ? readWait(ledger, s.id) : undefined;
+    const pr = rec?.head ? savedPr(ledger, s.id) : undefined;
+    if (rec && pr && rec.pr === pr.number) out.push({ stream: s.id, pr: rec.pr, head: rec.head, files: rec.files });
+  }
+  return out;
+}
+
+/** Add or take away the `conflict` wait on the stream's record, as the end-of-pass check found it (conflicts.ts). */
+export function markConflict(ledger: Ledger, stream: string, on: boolean): void {
+  const rec = readWait(ledger, stream);
+  if (!rec || rec.kinds.includes("conflict") === on) return;
+  rec.kinds = on ? [...rec.kinds, "conflict"] : rec.kinds.filter((k) => k !== "conflict");
+  ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }

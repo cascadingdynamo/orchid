@@ -552,3 +552,39 @@ export function blobAt(root: string, rev: string, file: string, side: "branch" |
   if (!text.ok) return fail(text, `git could not show ${file} at ${short(rev)}`);
   return ok({ kind: "file", text: text.out });
 }
+
+/** For tests: a git version to report instead of asking git (none asks git again). */
+const pretend: { version?: [number, number] } = {};
+
+/** For tests: pretend git is `v`, or (undefined) ask git again. */
+export function setGitVersion(v?: [number, number]): void {
+  pretend.version = v;
+}
+
+/**
+ * The paths where merging `a` and `b` conflicts, by name, empty when they merge cleanly
+ * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
+ * or the checkout. Not ok when git can't merge them (an unknown commit, a lock, a timeout) or is
+ * older than 2.38, which has no `--write-tree`: the caller can't tell clean from conflicting then.
+ */
+export function mergeConflicts(root: string, a: string, b: string): GateRead<string[]> {
+  // Asked each time, never remembered: git can be updated under a running daemon, and this runs
+  // only for a pair of heads not checked yet (conflicts.ts).
+  let version = pretend.version;
+  if (!version) {
+    const v = run(root, ["version"]);
+    if (!v.ok) return fail(v, "git could not say its version");
+    const m = /(\d+)\.(\d+)/.exec(v.out);
+    if (!m) return failed(`git said a version Orchid can't read (${v.out.trim()})`, "Check `git version`; Orchid tries again on its own.");
+    version = [Number(m[1]), Number(m[2])];
+  }
+  const [major, minor] = version;
+  if (major < 2 || (major === 2 && minor < 38)) return failed(`git ${major}.${minor} can't check a merge without making it (that needs 2.38 or newer)`, "Update git to 2.38 or newer; until then Orchid judges conflicts by the files both PRs change.");
+  // Exit 1 is the answer "they conflict"; anything else but 0 is a failure.
+  const r = run(root, ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
+  if (!r.ok) return fail(r, `git could not merge ${short(a)} with ${short(b)}`);
+  // `<tree>\0` then, on a conflict, each conflicted path `\0`-ended.
+  const [tree = "", ...paths] = r.out.split("\0");
+  if (!FULL_SHA.test(tree) || (r.status === 1) !== paths.some(Boolean)) return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
+  return ok([...new Set(paths.filter(Boolean))]);
+}
