@@ -150,8 +150,12 @@ describe("one session's sandbox, for real (#106)", () => {
       for (const d of [path.join(wt, "A"), path.join(wt, "B"), tmp]) mkdirSync(d, { recursive: true });
       const own = agentSocketPath(root, host);
       const worker = workerSocketPath(root, "A", host);
-      // A host whose temp folder is too deep for a short project's sockets can't run the first case.
-      if (inProject && !own.startsWith(root + path.sep)) return ctx.skip(`This temp folder is too deep for a socket in .orchid/run (${own}).`);
+      // A host whose temp folder is too deep for a short project's sockets can't run the first case;
+      // the deep case still runs.
+      if (inProject && !own.startsWith(root + path.sep)) {
+        console.warn(`Skipped the short-project case: this temp folder is too deep for a socket in .orchid/run (${own}).`);
+        continue;
+      }
       expect(worker.startsWith(root + path.sep), worker).toBe(inProject);
       for (const s of [own, worker]) prepareSocketFolder(s, host);
       await listen(own);

@@ -518,8 +518,8 @@ export interface PlanInput {
   /** One agent session's own sandbox (#106): see SessionSandbox. */
   session?: SessionSandbox;
   /**
-   * The daemon's host, whose temp folder and user decide where its sockets go (src/daemon/socket-path.ts);
-   * this machine when not given. The socket folders the plan denies are the ones this host's sockets go in.
+   * The daemon's host, whose temp folder and user decide where its sockets go (src/daemon/socket-path.ts).
+   * Production never sets it, so it is always thisHost(); it exists so tests can plan for other socket layouts.
    */
   socketHost?: SocketHost;
   /**

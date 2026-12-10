@@ -12,8 +12,11 @@ import { agentSocketPath, socketFolders, socketRoots, workerSocketPath, type Soc
  * daemon's temp folder), a deep one with a long temp folder (/tmp), and one deep enough that the
  * shared socket stays in `.orchid/run` while a long-named worker's goes to the temp folder.
  *
- * Readable means what bubblewrap and Seatbelt do with the plan: of the rules that cover a path, the
- * deepest decides, and an allow at the same depth as a deny counts as readable (the strict side).
+ * Readable is bubblewrap's model of the plan (Linux): of the rules that cover a path, the deepest
+ * decides, and an allow at the same depth as a deny counts as readable (the strict side). On macOS a
+ * socket is reached through allowUnixSockets (Seatbelt's network rule), not a read of its file, so
+ * the test also asserts that list holds only the session's own socket. The real runtime is probed in
+ * test/authority/guarantees-probe.test.ts (Linux and macOS CI).
  */
 const UID = 1000;
 const host = (platform: NodeJS.Platform, tmpdir: string): SocketHost => ({ platform, tmpdir, uid: UID, real: (p) => path.posix.resolve(p) });

@@ -148,7 +148,9 @@ and `.orchid/run`, with the worker's own cache as the control.
 
 Tested today: test/authority/guarantees-probe.test.ts, in a worker's real sandbox on Linux and macOS CI: the worker
 reaches its own socket, and not another worker's, the shared `agent.sock` or a host socket in the
-runtime folder (a stand-in session bus). test/supervisor/workers-sandbox.test.ts checks the first
+runtime folder (a stand-in session bus). In its own real sandbox, the orchestrator connects to
+`agent.sock` and not to either worker's socket (#393). test/authority/socket-reach.test.ts checks
+the plans for every socket layout. test/supervisor/workers-sandbox.test.ts checks the first
 three too, also with an `extraWrite` of home, and that the orchestrator can't reach a decoy ssh-agent
 socket in its temp folder, in a folder there or directly in it, while the temp folder stays writable
 (#408).
