@@ -2,10 +2,12 @@ import { execRunner } from "../forge/cli.js";
 /**
  * The latest result of each check name, one run per name in first-seen order (#446). Several
  * results of one name are reruns or retries, and only the newest one says what the head's CI is:
- * an older success never outweighs a newer failure, nor an older failure a newer pass. A run that
+ * an older success never outweighs a newer failure, nor an older failure a newer pass. Latest means
+ * most recently created: a rerun or retry is always created after the run it repeats, while an
+ * older run (another pipeline or suite on the same commit) can finish after a newer one. A run that
  * has not finished is newer than every finished one (a rerun in flight), the one in progress before
- * one still queued. Finished runs are ordered by completion time, else by the forge's id (a rerun's
- * id is higher), else by the forge's order (the later one). Every verdict over a commit's checks
+ * one still queued. Finished runs are ordered by the forge's id; only where either has no id, by
+ * completion time; else by the forge's order (the later one). Every verdict over a commit's checks
  * reads through this, never some()/every() over the raw list (guard: test/github/latest-check.test.ts).
  */
 export function latestPerCheck(runs) {
@@ -16,6 +18,12 @@ export function latestPerCheck(runs) {
             latest.set(r.name, r);
     }
     return [...latest.values()];
+}
+/**
+ * The forge could not give every result on the commit (more than an adapter reads), so the latest
+ * result of a check can't be told. Never green: ciWait says why (#446).
+ */
+export class UnreadableChecks extends Error {
 }
 /** A commit's checks, the latest result of each name: the one way Orchid reads them (#446). */
 export async function latestRuns(ci, sha) {
@@ -28,11 +36,11 @@ function newer(b, a) {
     const live = (r) => (r.status === "completed" ? 0 : WAITING.has(r.status) ? 1 : 2);
     if (live(a) !== live(b))
         return live(b) > live(a);
+    if (a.id !== undefined && b.id !== undefined)
+        return a.id === b.id || b.id > a.id;
     const ta = Date.parse(a.completedAt ?? ""), tb = Date.parse(b.completedAt ?? "");
     if (live(b) === 0 && !Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb)
         return tb > ta;
-    if (a.id !== undefined && b.id !== undefined && a.id !== b.id)
-        return b.id > a.id;
     return true;
 }
 /** GitHub run statuses that have not finished. */
