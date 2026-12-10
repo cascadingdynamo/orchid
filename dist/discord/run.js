@@ -1,4 +1,4 @@
-import { onStopSignals } from "../cli/stop-signals.js";
+import { onStopSignals } from "../process/stop-signals.js";
 import { DiscordJsChatClient } from "./discordjs.js";
 import { HelloBot } from "./hello.js";
 function required(name) {
