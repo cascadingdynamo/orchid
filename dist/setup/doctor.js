@@ -16,7 +16,7 @@ import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee 
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
-import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
+import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
@@ -424,6 +424,17 @@ export function agentCdCheck(env, home = os.homedir()) {
  * ignored (#303): not yours alone, or left by an Orchid that is no longer running.
  */
 export function userDirCheck(env, platform = process.platform, home = os.homedir()) {
+    // Two running Orchids, each with its own folder: this shell's and the default (review of #499).
+    const live = readRunningRecords(env, platform, home).flatMap((r) => (r.state === "ok" ? [r] : []));
+    if (live.length > 1 && new Set(live.map((r) => path.resolve(r.dir))).size > 1) {
+        const [shell, standard] = live;
+        return {
+            name: "Orchid's folder",
+            level: "warn",
+            detail: `two running Orchids use different private folders: ${shell.dir} (process ${shell.pid}) and ${standard.dir} (process ${standard.pid}); your dashboard commands use ${standard.dir}`,
+            fix: "Stop the Orchid you don't mean to run, or set XDG_CONFIG_HOME in this shell as that Orchid has it.",
+        };
+    }
     const record = readRunningRecord(env, platform, home);
     const file = record.state === "none" ? runningUserDirRecord(env, platform, home) : record.file;
     if (record.state === "untrusted") {

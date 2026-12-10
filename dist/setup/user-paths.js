@@ -111,13 +111,39 @@ function pause(ms) {
  * src/authority/sandbox.ts). A record names the folder it is in, or it is not trusted (#495): every
  * Orchid records itself in its own folder, so a record can only confirm that folder, never point
  * elsewhere. A shell's own folder may be one the running Orchid's sandbox does not deny; a record
- * planted there could otherwise send the owner's commands to a folder an agent reads. Of the
- * records in runningRecordFiles, the first ok one is used; with none ok, the first there (stale or
- * not trusted) is returned, for the doctor to say why.
+ * planted there could otherwise send the owner's commands to a folder an agent reads. Its process
+ * must also be running `orchid supervise` (runsSupervise). Of the records in runningRecordFiles,
+ * an ok one is used, the default folder's when both are (readRunningRecords); with none ok, the
+ * first there (stale or not trusted) is returned, for the doctor to say why.
  */
 export function readRunningRecord(env = process.env, platform = process.platform, home = os.homedir(), o = {}) {
-    const read = runningRecordFiles(env, platform, home).map((file) => readRunningRecordFile(file, o));
-    return read.find((r) => r.state === "ok") ?? read.find((r) => r.state !== "none") ?? { state: "none" };
+    const read = readRunningRecords(env, platform, home, o);
+    const ok = read.filter((r) => r.state === "ok");
+    return ok.at(-1) ?? read.find((r) => r.state !== "none") ?? { state: "none" };
+}
+/**
+ * Each record in runningRecordFiles, judged, in that order: this shell's, then the default
+ * folder's. When both are ok, the default one is used (readRunningRecord): it is always denied to
+ * agents, and the shell's folder may not be; the doctor warns that two Orchids run with
+ * different folders.
+ */
+export function readRunningRecords(env = process.env, platform = process.platform, home = os.homedir(), o = {}) {
+    return runningRecordFiles(env, platform, home).map((file) => readRunningRecordFile(file, o));
+}
+/**
+ * Whether `pid` runs `orchid supervise`, by its arguments: "supervise" after an argument that names
+ * orchid (the `orchid` command, or a path through an orchid folder to its main.js). True where the
+ * arguments can't be read (not Linux): the pid and start token are all there is. This process
+ * counts as itself: it reads a record it may have written (and tests run supervise in-process).
+ */
+export function runsSupervise(pid, probe = osProcessProbe) {
+    if (pid === process.pid)
+        return true;
+    const argv = probe.commandLine?.(pid);
+    if (argv === undefined)
+        return true;
+    const at = argv.indexOf("supervise");
+    return at > 0 && argv.slice(0, at).some((a) => /orchid/i.test(a));
 }
 /** One record file, judged as readRunningRecord says. Also what `orchid supervise` asks before it writes its own (src/setup/env.ts). */
 export function readRunningRecordFile(file, o = {}) {
@@ -164,7 +190,13 @@ export function readRunningRecordFile(file, o = {}) {
     if (badDir)
         return { state: "untrusted", file, reason: badDir };
     const record = { dir, pid: rec.pid, token: rec.token ?? null };
-    return { state: (o.probe ?? osProcessProbe).alive(rec.pid, rec.token) ? "ok" : "stale", file, ...record };
+    const probe = o.probe ?? osProcessProbe;
+    if (!probe.alive(rec.pid, rec.token))
+        return { state: "stale", file, ...record };
+    // A live process that is not an Orchid (pid 1, say): anyone could name it (review of #499).
+    if (!runsSupervise(rec.pid, probe))
+        return { state: "untrusted", file, reason: `${file} names process ${rec.pid}, which is not \`orchid supervise\`` };
+    return { state: "ok", file, ...record };
 }
 /** The private folder the running Orchid recorded, when the record is to be trusted (readRunningRecord). */
 export function runningUserDir(env = process.env, platform = process.platform, home = os.homedir(), o = {}) {
