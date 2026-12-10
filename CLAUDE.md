@@ -69,4 +69,5 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
   undo; `src/backup/` snapshots before agent commands; `src/daemon/` the socket agents act
   through (docs/guide/sandbox.md, docs/guide/authority.md).
 - `src/text/` line endings: the one reader and line splitter for project text (CRLF checkouts).
+- `src/process/` process lifecycle: the one way a process listens for stop signals.
 - `test/` vitest suites, mirroring `src/`.

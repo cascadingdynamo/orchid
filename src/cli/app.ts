@@ -2792,10 +2792,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         writeKeeperPid(process.pid, deps.env);
         let child: import("node:child_process").ChildProcess | undefined;
         // A stop asked of the keeper reaches the child, and ends a wait before a restart with no new child (#489 review).
+        // The child takes repeats of it in its stride (src/process/stop-signals.ts). On Windows it is
+        // never sent on: kill() there ends the child at once, and the child gets the console's Ctrl+C itself.
+        const { forwardsStopSignals } = await import("../process/stop-signals.js");
         const stopping = new AbortController();
         const forward = (sig: NodeJS.Signals) => () => {
           stopping.abort();
-          if (child && child.exitCode === null && child.signalCode === null) child.kill(sig);
+          if (forwardsStopSignals() && child && child.exitCode === null && child.signalCode === null) child.kill(sig);
         };
         process.on("SIGINT", forward("SIGINT"));
         process.on("SIGTERM", forward("SIGTERM"));
@@ -2863,14 +2866,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
       // How this run ends: a stop (Ctrl+C, SIGTERM, the dashboard's Stop) or a restart for an update.
       // The stop signals are listened for from here, before the daemon starts and writes its lock:
-      // a signal during the start stops it once the start is done, never mid-way. A stop signal can
-      // come twice (a terminal's Ctrl-C reaches this child and its keeper, which sends it on): the
-      // handlers stay installed and only the first acts, so a repeat can't kill this process in
-      // the middle of the stop below (#517, src/cli/stop-signals.ts).
-      const { onStopSignals } = await import("./stop-signals.js");
+      // a signal during the start stops it once the start is done, never mid-way. One Ctrl+C can
+      // arrive more than once (the terminal sends it to this child and its keeper, which sends it
+      // on): the handlers stay installed and only the first acts, so a copy can't kill this process
+      // in the middle of the stop below. A later press says the stop is still running; the one after
+      // forces the exit, so a start or stop that hangs stays stoppable (#517, src/process/stop-signals.ts).
+      const { onStopSignals } = await import("../process/stop-signals.js");
+      let started = false;
       let end!: (restarting: boolean) => void;
       const ended = new Promise<boolean>((resolve) => (end = resolve));
-      const signals = onStopSignals(() => end(false));
+      const signals = onStopSignals(
+        () => {
+          if (!started) deps.out("Stopping once the start finishes...");
+          end(false);
+        },
+        { say: deps.out },
+      );
       // A stop begun from the dashboard or for an update: a signal after it is a no-op too.
       const stop = () => {
         signals.begin();
@@ -2926,6 +2937,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         follower = followDashboardSetting({ settingsFile: dashboardSettingsFile(deps.env), log: deps.out, start: (plan) => serve(plan.port, plan.host, { allowHosts: plan.allowHosts, accessKey: plan.accessKey }) });
         await follower.check();
       }
+      started = true;
       const restarting = await ended;
       deps.out(restarting ? "Stopping for the update..." : "Stopping...");
       if (restarting) hookExit = RESTART_CODE;
