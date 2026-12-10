@@ -4,14 +4,16 @@ import { describe, expect, it } from "vitest";
 import type { CliRunner } from "../../src/forge/cli.js";
 import { GlabCiSource } from "../../src/forge/gitlab.js";
 import { TeaCiSource } from "../../src/forge/gitea.js";
-import { checksState } from "../../src/forge/pulls.js";
-import { ciVerdict, GhCiSource, latestPerCheck, latestRuns, type CheckRun, type CiSource } from "../../src/github/ci.js";
+import { checksState, FakePullRequests } from "../../src/forge/pulls.js";
+import { ciVerdict, GhCiSource, latestPerCheck, latestRuns, UnreadableChecks, type CheckRun, type CiSource } from "../../src/github/ci.js";
+import { ciWait } from "../../src/streams/merge.js";
 
 /**
  * #446, class: several results of one check name reduced to one verdict with some()/every(), so an
  * older success outweighed a newer failure (and an older failure a newer pass). Only the latest
- * result of each check name on the head counts: by completion time, else the forge's id (a rerun's
- * id is higher), else the forge's order. Guard: the one reader of a commit's checks is latestRuns.
+ * result of each check name on the head counts, latest meaning most recently created: by the forge's
+ * id (a rerun or retry is always created after the run it repeats), else by completion time, else
+ * the forge's order. Guard: the one reader of a commit's checks is latestRuns.
  */
 
 const SHA = "a".repeat(40);
@@ -28,9 +30,12 @@ describe("only the latest result of a check counts (#446)", () => {
     expect(checksState(passedLast, ["test"])).toMatchObject({ green: true, passed: ["test"], failed: [] });
   });
 
-  it("orders by completion time, then by the forge's id, then by the forge's order", () => {
+  it("orders by the forge's id (creation), then by completion time, then by the forge's order", () => {
     expect(latestPerCheck([done("failure", undefined, 9), done("success", undefined, 4)])).toEqual([done("failure", undefined, 9)]);
-    expect(latestPerCheck([done("failure", "2026-12-09T10:00:00Z", 9), done("success", "2026-12-09T11:00:00Z", 4)])[0]!.conclusion).toBe("success");
+    // The run created last counts even when an older one finished after it (#479 review).
+    expect(latestPerCheck([done("failure", "2026-12-09T10:00:00Z", 9), done("success", "2026-12-09T11:00:00Z", 4)])[0]!.conclusion).toBe("failure");
+    // Completion time only where either side has no id.
+    expect(latestPerCheck([done("failure", "2026-12-09T10:00:00Z", 9), done("success", "2026-12-09T11:00:00Z")])[0]!.conclusion).toBe("success");
     expect(latestPerCheck([done("failure"), done("success")])[0]!.conclusion).toBe("success");
     expect(latestPerCheck([done("success"), done("failure")])[0]!.conclusion).toBe("failure");
   });
@@ -67,6 +72,9 @@ describe("each forge adapter gives what the latest result needs (#446)", () => {
     expect(await verdicts(passThenFail)).toMatchObject({ green: false, failed: ["test"] });
     const failThenPass = new GhCiSource("me/app", "gh", fake({ check_runs: [check(8, "success", "2026-12-09T11:00:00Z"), check(7, "failure", "2026-12-09T10:00:00Z")] }));
     expect(await verdicts(failThenPass)).toMatchObject({ green: true, passed: ["test"] });
+    // Two suites on one commit: the run created last failed first, the older one passed later.
+    const newerFailedFirst = new GhCiSource("me/app", "gh", fake({ check_runs: [check(7, "success", "2026-12-09T10:05:00Z"), check(8, "failure", "2026-12-09T10:00:00Z")] }));
+    expect(await verdicts(newerFailedFirst)).toMatchObject({ green: false, failed: ["test"] });
   });
 
   it("GitLab: every status of the commit, with finished_at and the job's id", async () => {
@@ -75,6 +83,31 @@ describe("each forge adapter gives what the latest result needs (#446)", () => {
     expect(await verdicts(passThenFail)).toMatchObject({ green: false, failed: ["test"] });
     const failThenPass = new GlabCiSource("g/app", undefined, fake([status(1, "failed", "2026-12-09T10:00:00Z"), status(2, "success", "2026-12-09T11:00:00Z")]));
     expect(await verdicts(failThenPass)).toMatchObject({ green: true, passed: ["test"] });
+    // A branch pipeline and a detached MR pipeline on one commit: the MR pipeline's job (created
+    // last) failed at 10:00, the branch pipeline's passed at 10:05. The newer job counts.
+    const twoPipelines = new GlabCiSource("g/app", undefined, fake([status(10, "success", "2026-12-09T10:05:00Z"), status(11, "failed", "2026-12-09T10:00:00Z")]));
+    expect(await verdicts(twoPipelines)).toMatchObject({ green: false, failed: ["test"] });
+  });
+
+  it("GitLab: reads every page of statuses, so a retry on page 2 counts", async () => {
+    const status = (id: number, name: string, s: string) => ({ id, name, status: s, finished_at: "2026-12-09T10:00:00Z" });
+    const page1 = [status(1, "test", "success"), ...Array.from({ length: 99 }, (_, i) => status(i + 2, `job ${i}`, "success"))];
+    const page2 = [...Array.from({ length: 30 }, (_, i) => status(i + 101, `late ${i}`, "success")), status(131, "test", "failed")];
+    const pages: CliRunner = async (_bin, args) => JSON.stringify(args.includes("page=2") ? page2 : args.includes("page=1") ? page1 : []);
+    const runs = await latestRuns(new GlabCiSource("g/app", undefined, pages), SHA);
+    expect(runs).toHaveLength(130);
+    expect(checksState(runs, ["test"])).toMatchObject({ green: false, failed: ["test"] });
+  });
+
+  it("GitLab: past the page cap the checks can't be read, and the gate says so instead of passing", async () => {
+    const full = Array.from({ length: 100 }, (_, i) => ({ id: i, name: "test", status: "success" }));
+    const ci = new GlabCiSource("g/app", undefined, async () => JSON.stringify(full));
+    await expect(latestRuns(ci, SHA)).rejects.toThrow(UnreadableChecks);
+    const pulls = new FakePullRequests();
+    pulls.protection.set("main", ["test"]);
+    const wait = await ciWait({ pulls, ci, config: { merge: { requirePr: true } } as never }, "main", SHA);
+    expect(wait).toMatchObject({ kind: "setup", noRunner: [], neverStarted: [] });
+    expect(wait!.text).toMatch(/more than \d+ statuses/);
   });
 
   it("Gitea: updated_at and the status's id", async () => {
@@ -96,13 +129,14 @@ describe("guard: one reader of a commit's checks (#446 class)", () => {
   it("no code outside src/github/ci.ts reads a commit's checks except through latestRuns", () => {
     // A raw read gives every result of a check name, old and new: some()/every() over it lets an
     // older result decide. latestRuns gives one result per name, the latest.
-    const raw = /\.checkRuns\s*\(/;
+    // Any mention counts (a call, ["checkRuns"], { checkRuns } = ...), except an adapter's own method.
+    const raw = /\bcheckRuns\b/;
     const found = sources
       .filter((f) => f !== "src/github/ci.ts")
       .flatMap((f) =>
         readFileSync(path.join(root, f), "utf8")
           .split("\n")
-          .flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && raw.test(l) && !/^\s*async checkRuns\s*\(/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])),
+          .flatMap((l, i) => (!/^\s*(\/\/|\*|\/\*)/.test(l) && raw.test(l) && !/^\s*async checkRuns\s*\(sha: string\): Promise<CheckRun\[\]> \{$/.test(l) ? [`${f}:${i + 1}: ${l.trim()}`] : [])),
       );
     expect(found).toEqual([]);
   });

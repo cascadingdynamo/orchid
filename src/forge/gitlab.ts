@@ -1,4 +1,4 @@
-import type { CheckRun, CiRun, CiSource } from "../github/ci.js";
+import { UnreadableChecks, type CheckRun, type CiRun, type CiSource } from "../github/ci.js";
 import { getIssue, isNotFound, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest } from "../github/issues.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { execRunner, firstLine, type CliRunner } from "./cli.js";
@@ -181,9 +181,13 @@ export class GlabIssueSource implements IssueSource {
   }
 }
 
+/** The most pages of 100 commit statuses read: past that, the checks can't be read (UnreadableChecks). */
+const GL_STATUS_PAGES = 20;
+
 /**
- * Commit statuses (pipeline jobs report here), every one, retries included, with the job's id and
- * when it finished: latestPerCheck keeps the latest of each name (#446).
+ * Commit statuses (pipeline jobs report here), every one on every page, retries included, with the
+ * job's id and when it finished: latestPerCheck keeps the latest of each name (#446). GitLab lists
+ * them oldest first, so the newest retries are on the last page.
  */
 export class GlabCiSource implements CiSource {
   private readonly gl: Glab;
@@ -192,7 +196,14 @@ export class GlabCiSource implements CiSource {
   }
 
   async checkRuns(sha: string): Promise<CheckRun[]> {
-    const rows = (await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", all: "true" })) as { id: number; name: string; status: string; allow_failure?: boolean; target_url?: string | null; finished_at?: string | null }[];
+    type Row = { id: number; name: string; status: string; allow_failure?: boolean; target_url?: string | null; finished_at?: string | null };
+    const rows: Row[] = [];
+    for (let page = 1; ; page++) {
+      const got = ((await this.gl.api("GET", `${this.gl.project}/repository/commits/${sha}/statuses`, { per_page: "100", page: String(page), all: "true" })) ?? []) as Row[];
+      rows.push(...got);
+      if (got.length < 100) break;
+      if (page === GL_STATUS_PAGES) throw new UnreadableChecks(`GitLab reports more than ${GL_STATUS_PAGES * 100} statuses on ${sha.slice(0, 7)}, more than Orchid reads, so it can't tell the latest result of each check. Push a new commit, or land it on GitLab yourself`);
+    }
     return rows.map((r) => {
       const conclusion = { success: "success", failed: r.allow_failure ? "neutral" : "failure", canceled: "cancelled", skipped: "skipped", manual: "skipped" }[r.status] ?? null;
       return { id: r.id, name: r.name, status: conclusion ? "completed" : r.status === "running" ? "in_progress" : "queued", conclusion, url: r.target_url ?? undefined, ...(r.finished_at ? { completedAt: r.finished_at } : {}) };
