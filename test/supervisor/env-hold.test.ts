@@ -324,7 +324,7 @@ describe("the class guard: every worker start path goes through the hold (#500)"
     };
     walk(src);
     // A session is made by a runner's start(): the orchestrator's in the supervisor, a worker's in the pool.
-    const starters = files.filter((f) => /\brunner\.start\(/.test(readFileSync(f, "utf8"))).map((f) => path.relative(src, f));
+    const starters = files.filter((f) => /\brunner\.start\(/.test(readFileSync(f, "utf8"))).map((f) => path.relative(src, f).split(path.sep).join("/"));
     expect(starters.sort()).toEqual(["supervisor/supervisor.ts", "supervisor/workers.ts"]);
     const pool = readFileSync(path.join(src, "supervisor/workers.ts"), "utf8");
     const startBody = pool.slice(pool.indexOf("async start(req: WorkerStart)"));
