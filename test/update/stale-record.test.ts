@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import Database from "../../src/db/sqlite.js";
 import { SCHEMA_VERSION } from "../../src/ledger/schema.js";
 import { runCli } from "../../src/cli/app.js";
 import { runKeeper } from "../../src/update/keeper.js";
-import { currentUpdateRecord } from "../../src/update/record.js";
+import { currentUpdateRecord, staleUpdatesDir } from "../../src/update/record.js";
 import { countMigrations, knownLedgers } from "../../src/update/schema-guard.js";
 import { readUpdateState, realShell, schemaVersionAt, updateStateFile, writeUpdateState, type Shell, type UpdateState } from "../../src/update/update.js";
 import { git, tempDir } from "../helpers.js";
@@ -67,7 +68,7 @@ function project(version: number): string {
 
 const record = (o: Partial<UpdateState> & Pick<UpdateState, "status" | "from" | "to">): UpdateState => ({ allowMigration: false, pluginOnly: false, requestedAt: "2026-12-08T18:40:16.018Z", ...o });
 
-const keptCopies = (env: NodeJS.ProcessEnv) => readdirSync(path.dirname(updateStateFile(env))).filter((f) => f.startsWith("update.json.stale-"));
+const keptCopies = (env: NodeJS.ProcessEnv) => (existsSync(staleUpdatesDir(env)) ? readdirSync(staleUpdatesDir(env)) : []);
 
 describe("the ledger schema a commit reads, without running it", () => {
   it("counts this repository's own migrations as SCHEMA_VERSION", () => {
@@ -144,7 +145,7 @@ describe("a stale update record (#488)", () => {
     expect(first.dropped).toContain("changed nothing");
     const second = currentUpdateRecord(shell, i.root, i.env, { drop: true });
     expect(second).toEqual({});
-    const kept = JSON.parse(readFileSync(path.join(path.dirname(updateStateFile(i.env)), keptCopies(i.env)[0]!), "utf8"));
+    const kept = JSON.parse(readFileSync(path.join(staleUpdatesDir(i.env), keptCopies(i.env)[0]!), "utf8"));
     expect(kept).toMatchObject({ status: "rolled-back", from, to });
     expect(git(i.root, "rev-parse", "HEAD")).toBe(manual);
   });
@@ -170,6 +171,68 @@ describe("a stale update record (#488)", () => {
     // Applied, crashed at once, rolled back: same schema, so the rollback is allowed.
     expect(heads).toEqual([from, to, from]);
     expect(readUpdateState(i.env)).toMatchObject({ status: "rolled-back" });
+    expect(keptCopies(i.env)).toHaveLength(0);
+  });
+});
+
+describe("a record names its install (#488 review)", () => {
+  it("another checkout sharing the state folder neither drops nor acts on it", async () => {
+    const a = install();
+    const from = a.commit(8, "old");
+    const to = a.commit(8, "new");
+    // Checkout B (a development clone) shares A's state folder, at a commit of its own.
+    const b = install();
+    b.commit(8, "dev");
+    writeUpdateState(record({ status: "applied", root: a.root, from, to, appliedAt: new Date().toISOString() }), a.env);
+    const other = currentUpdateRecord(shell, b.root, a.env, { drop: true });
+    expect(other.state).toBeUndefined();
+    expect(other.elsewhere).toContain(a.root);
+    expect(readUpdateState(a.env)).toMatchObject({ status: "applied", root: a.root });
+    expect(keptCopies(a.env)).toHaveLength(0);
+    // A's own keeper still sees it, and its rollback window still works.
+    expect(currentUpdateRecord(shell, a.root, a.env, { drop: true }).state).toMatchObject({ status: "applied" });
+    const exits = [1, 0];
+    expect(await runKeeper({ spawnChild: async () => exits.shift()!, shell, root: a.root, env: a.env, log: () => {} })).toBe(0);
+    expect(git(a.root, "rev-parse", "HEAD")).toBe(from);
+    // A keeper running from B leaves A's record and both checkouts alone.
+    writeUpdateState(record({ status: "requested", root: a.root, from, to }), a.env);
+    const bHead = git(b.root, "rev-parse", "HEAD");
+    const bExits = [75, 0];
+    expect(await runKeeper({ spawnChild: async () => bExits.shift()!, shell, root: b.root, env: a.env, log: () => {} })).toBe(0);
+    expect(readUpdateState(a.env)).toMatchObject({ status: "requested" });
+    expect(git(b.root, "rev-parse", "HEAD")).toBe(bHead);
+  });
+
+  it("a record rewritten while a stale one is moved aside is put back, never over a newer one, and nothing throws", () => {
+    const i = install();
+    const from = i.commit(8, "old");
+    const to = i.commit(8, "new");
+    i.commit(8, "manual");
+    const stale = record({ status: "rolled-back", from, to });
+    writeUpdateState(stale, i.env);
+    // The race: another process writes a new record after this one read the stale one, just
+    // before the move. Node's own fs is patched (and synced into its ESM exports) to do that.
+    const file = updateStateFile(i.env);
+    const fresh = record({ status: "requested", from: git(i.root, "rev-parse", "HEAD"), to, requestedAt: "now" });
+    const fs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+    const origRename = fs.renameSync;
+    let swapped = false;
+    fs.renameSync = ((a: string, b: string) => {
+      if (!swapped && a === file) {
+        swapped = true;
+        writeFileSync(file, JSON.stringify(fresh, null, 2) + "\n");
+      }
+      return origRename(a, b);
+    }) as typeof fs.renameSync;
+    syncBuiltinESMExports();
+    try {
+      expect(currentUpdateRecord(shell, i.root, i.env, { drop: true })).toEqual({});
+    } finally {
+      fs.renameSync = origRename;
+      syncBuiltinESMExports();
+    }
+    expect(swapped).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ status: "requested", requestedAt: "now" });
     expect(keptCopies(i.env)).toHaveLength(0);
   });
 });

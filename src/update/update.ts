@@ -1,7 +1,7 @@
 import { spawnGit } from "../git/daemon-git.js";
 import { failureOf, type Checked, type FailureKind } from "../git/process.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultJobsDbPath } from "../jobs/queue.js";
@@ -132,6 +132,22 @@ export interface UpdateState {
   announced?: boolean;
   /** How Orchid is installed: a git checkout (default) or a global npm install, which moves by reinstalling. */
   kind?: InstallKind;
+  /**
+   * The install this record moves (installIdentity): several Orchid checkouts can share one state
+   * folder, and only this one may act on it (#488). Records written before it have none.
+   */
+  root?: string;
+}
+
+/** An install's identity for update records: its real path, case-folded where the file system ignores case. */
+export function installIdentity(root: string): string {
+  let real: string;
+  try {
+    real = realpathSync.native(root);
+  } catch {
+    real = path.resolve(root);
+  }
+  return process.platform === "win32" || process.platform === "darwin" ? real.toLowerCase() : real;
 }
 
 export type InstallKind = "checkout" | "npm";

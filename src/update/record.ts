@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, renameSync } from "node:fs";
-import { installedVersion, installKind, readUpdateState, shellGit, updateStateFile, type Shell, type UpdateState, type UpdateStatus } from "./update.js";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import path from "node:path";
+import { BESIDE_JOBS_DB } from "../setup/user-paths.js";
+import { installedVersion, installIdentity, installKind, readUpdateState, shellGit, updateStateFile, type Shell, type UpdateState, type UpdateStatus } from "./update.js";
 
 /**
  * Whether the update record (update.json) still describes this install (#488). The record is an
@@ -41,39 +43,72 @@ export interface RecordCheck {
   dropped?: string;
   /** The record is stale, but `drop` was off: what `orchid update --status` shows. */
   stale?: string;
-  /** Where the install is could not be read: act on nothing this time. */
+  /** The record belongs to another install sharing this state folder: neither acted on nor dropped here. */
+  elsewhere?: string;
+  /** Where the install is could not be read, or a stale record could not be moved aside safely: act on nothing this time. */
   unverified?: string;
 }
 
 const short = (x: string) => (/^[0-9a-f]{40,64}$/.test(x) ? x.slice(0, 7) : x);
 
+/** The folder stale records are moved to, beside update.json (one fixed name, so the sandbox can hide it). */
+export function staleUpdatesDir(env: NodeJS.ProcessEnv): string {
+  return path.join(path.dirname(updateStateFile(env)), BESIDE_JOBS_DB.staleUpdates);
+}
+
 /**
- * The update record if it still describes the install at `root`. A stale one is moved aside to
- * update.json.stale-<time> beside it (kept, not deleted) when `drop` is set, and `dropped` says so;
- * the move is a rename, so of several processes reading at once only one says it.
+ * The update record if it still describes the install at `root`. A record written for another
+ * install (several checkouts can share one state folder) is left alone. A stale one is moved
+ * aside into update-stale/ beside it (kept, not deleted) when `drop` is set, and `dropped` says
+ * so; the move is a rename, so of several processes reading at once only one says it. This never
+ * throws: what it cannot do safely comes back as `unverified`, and nothing acts on the record.
  */
 export function currentUpdateRecord(shell: Shell, root: string, env: NodeJS.ProcessEnv, o: { drop: boolean }): RecordCheck {
   const state = readUpdateState(env);
   if (!state) return {};
+  if (state.root && installIdentity(state.root) !== installIdentity(root)) {
+    return { elsewhere: `The update record (${state.status}, ${short(state.from)} → ${short(state.to)}) is for the Orchid install at ${state.root}, not this one (${root}).` };
+  }
   const where = installAt(shell, root, state);
   if ("why" in where) return { unverified: `Could not tell whether the update record still applies, so Orchid does not act on it: ${where.why}` };
   const expected = EXPECTED[state.status]?.map((k) => state[k]) ?? [];
   if (expected.includes(where.at)) return { state };
   const what = `The update record (${state.status}, ${short(state.from)} → ${short(state.to)}, from ${state.requestedAt || "an unknown time"}) no longer matches the install, which is at ${short(where.at)}`;
   if (!o.drop) return { stale: `${what}. Orchid drops it at its next start and changes nothing.` };
+  try {
+    return dropStale(state, env, what);
+  } catch (err) {
+    return { unverified: `${what}, and it could not be moved aside safely (${(err as Error).message}); Orchid does not act on it.` };
+  }
+}
+
+function dropStale(state: UpdateState, env: NodeJS.ProcessEnv, what: string): RecordCheck {
   const file = updateStateFile(env);
-  const kept = `${file}.stale-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const dir = staleUpdatesDir(env);
+  mkdirSync(dir, { recursive: true });
+  const kept = path.join(dir, `update-${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}.json`);
   try {
     renameSync(file, kept);
   } catch (err) {
     // Another process moved it first and says so; anything else leaves it unacted-on.
     if (!existsSync(file)) return {};
-    return { unverified: `${what}, and it could not be moved aside (${(err as Error).message}); Orchid does not act on it.` };
+    throw err;
   }
-  // A new record written between the read and the move is not the stale one: put it back untouched.
-  if (JSON.stringify(JSON.parse(readFileSync(kept, "utf8"))) !== JSON.stringify(state)) {
-    if (!existsSync(file)) renameSync(kept, file);
-    return {};
+  let same = false;
+  try {
+    same = JSON.stringify(JSON.parse(readFileSync(kept, "utf8"))) === JSON.stringify(state);
+  } catch {
+    // Unreadable: not provably the stale record, so it goes back.
   }
-  return { dropped: `${what}. Orchid dropped it and changed nothing; it is kept at ${kept}.` };
+  if (same) return { dropped: `${what}. Orchid dropped it and changed nothing; it is kept at ${kept}.` };
+  // A new record written between the read and the move is not the stale one: put it back, never
+  // over a record written since (a hard link fails if the name exists), and keep the moved copy
+  // if that happened.
+  try {
+    linkSync(kept, file);
+    unlinkSync(kept);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  return {};
 }

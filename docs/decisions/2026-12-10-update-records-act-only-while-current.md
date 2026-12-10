@@ -30,10 +30,18 @@ guards end it, each at one place every path goes through:
   `rolled-back` at `from`; `applied` and `done` at `to`; `ready` and `failed` at either (the
   keeper moves the install between them while it applies, and a failed rollback can leave
   either). For a global npm install the "commit" is the version it reports. Anything else is
-  stale: the keeper and the daemon move the file aside to `update.json.stale-<time>` (kept, not
+  stale: the keeper and the daemon move the file aside into `update-stale/` beside it (kept, not
   deleted), say so once, and act on nothing. The move is a rename, so when two processes read at
-  once only one says it, and a record rewritten between the read and the move is put back.
-  `--status` only reports a stale record. When the install's commit cannot be read, nothing acts.
+  once only one says it, and a record rewritten between the read and the move is put back with
+  a hard link, which never replaces a record written since. The folder has one fixed name so the
+  agent sandbox hides it with the other files beside the job queue. `--status` only reports a
+  stale record. When the install's commit cannot be read, or the move cannot be done safely,
+  nothing acts and nothing throws.
+- **A record names its install.** Several Orchid checkouts can share one state folder (on the
+  owner's machine, the development checkout and the installed one). Each record carries the
+  install it moves (`root`, its real path); a reader from another checkout leaves it alone,
+  never dropping or acting on it. Records written before this have no `root` and are judged as
+  above.
 - **A schema floor in `rollback` (src/update/update.ts, src/update/schema-guard.ts).** `rollback`
   is the one way Orchid moves its install backwards, and its callers must pass the known ledgers.
   Before moving, it reads the target commit's ledger schema without running it: `git show
