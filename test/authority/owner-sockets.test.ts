@@ -35,13 +35,13 @@ describeUnix("ownerSocketDenies (#536)", () => {
 
   it("hides a folder holding the owner's socket at any depth, and a bare socket by itself", async () => {
     const tmp = tempDir();
-    await listen(path.join(tmp, "tmux-1000", "default"));
-    await listen(path.join(tmp, "zellij-1000", "0.40", "session"));
+    await listen(path.join(tmp, `tmux-${uid}`, "default"));
+    await listen(path.join(tmp, `zellij-${uid}`, "0.40", "session"));
     await listen(path.join(tmp, "kitty-1"));
     mkdirSync(path.join(tmp, "plain", "deeper"), { recursive: true });
     writeFileSync(path.join(tmp, "notes.txt"), "x");
     const denies = ownerSocketDenies({ env: {}, uid, places: [tmp], needed: [], writes: [] });
-    expect(denies.sort()).toEqual([path.join(tmp, "kitty-1"), path.join(tmp, "tmux-1000"), path.join(tmp, "zellij-1000")].sort());
+    expect(denies.sort()).toEqual([path.join(tmp, "kitty-1"), path.join(tmp, `tmux-${uid}`), path.join(tmp, `zellij-${uid}`)].sort());
   });
 
   it("leaves another user's sockets and the sandbox runtime's own proxy sockets alone", async () => {
@@ -56,12 +56,12 @@ describeUnix("ownerSocketDenies (#536)", () => {
   it("looks inside a folder the session writes or needs to reach, and never hides what it needs", async () => {
     const shared = tempDir();
     const ownTmp = path.join(shared, "orchestrator-tmp");
-    await listen(path.join(ownTmp, "tmux-1000", "default"));
+    await listen(path.join(ownTmp, `tmux-${uid}`, "default"));
     const project = path.join(shared, "home", "p", "repo");
     await listen(path.join(project, ".orchid", "run", "agent.sock"));
     await listen(path.join(shared, "home", "elsewhere", "s"));
     const denies = ownerSocketDenies({ env: {}, uid, places: [shared], needed: [project], writes: [ownTmp] });
-    expect(denies.sort()).toEqual([path.join(ownTmp, "tmux-1000"), path.join(shared, "home", "elsewhere")].sort());
+    expect(denies.sort()).toEqual([path.join(ownTmp, `tmux-${uid}`), path.join(shared, "home", "elsewhere")].sort());
   });
 
   it("hides the sockets the environment names (TMUX, KITTY_LISTEN_ON), but not one the session needs", async () => {
@@ -75,12 +75,12 @@ describeUnix("ownerSocketDenies (#536)", () => {
 
   it("looks in the folders the multiplexers' settings name (TMUX_TMPDIR), and hides a private one whole (SCREENDIR)", async () => {
     const home = tempDir();
-    await listen(path.join(home, "tm", "tmux-1000", "default"));
+    await listen(path.join(home, "tm", `tmux-${uid}`, "default"));
     const screens = path.join(home, ".screen");
     mkdirSync(screens, { mode: 0o700 });
     await listen(path.join(screens, "123.pts-0.host"));
     const denies = ownerSocketDenies({ env: { TMUX_TMPDIR: path.join(home, "tm"), SCREENDIR: screens }, uid, places: [], needed: [], writes: [] });
-    expect(denies.sort()).toEqual([path.join(home, "tm", "tmux-1000"), screens].sort());
+    expect(denies.sort()).toEqual([path.join(home, "tm", `tmux-${uid}`), screens].sort());
   });
 
   it("hides a socket inside Claude Code's own temp folder by itself, never the folder its commands write", async () => {
