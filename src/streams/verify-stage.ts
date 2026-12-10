@@ -218,8 +218,9 @@ export function cancelledByOrchid(ledger: Ledger, stream: string, sha: string): 
 /**
  * A required check no runner took on the head of one of Orchid's own PRs (#260): the job was
  * cancelled before any step started (the forge's step data, CheckRun.started), which is runner
- * capacity, not a verification result. On a landing candidate, Orchid reruns it through the same
- * rerun call #445 uses, once per head and check, recorded on the stage record. If no runner takes
+ * capacity, not a verification result. On a landing candidate, and only when nothing else holds
+ * CI (ciWait), Orchid reruns exactly that job (CiSource.rerunJobs), once per head and check,
+ * recorded on #445's stage record. If no runner takes
  * it after that, or the forge can't rerun it, it is an infrastructure blocker, said with the check
  * and the commit, never "CI failed". A head sent back for fixes is not rerun; runs Orchid
  * cancelled itself are said by cancelledByOrchid, which the land pass asks first. Returns what to
@@ -237,12 +238,12 @@ export async function noRunnerWait(env: StageEnv, stream: Stream, pr: { number: 
   const parts: string[] = [];
   const blocked: string[] = names.filter((n) => done.includes(n)).map((n) => `${n} on ${short}, even after Orchid reran it once`);
   if (fresh.length) {
-    const ids = [...new Set(runs.filter((r) => fresh.includes(r.name) && r.runId !== undefined).map((r) => r.runId!))];
-    const started = ids.length && ci.rerunRuns ? await ci.rerunRuns(ids) : [];
+    const ids = [...new Set(runs.filter((r) => fresh.includes(r.name) && r.id !== undefined).map((r) => r.id!))];
+    const started = ids.length && ci.rerunJobs ? await ci.rerunJobs(ids) : [];
     // Recorded whatever the forge said: each check is rerun once per head.
     const raw = readStage(ledger, stream.id);
     ledger.setSetting(stageKey(stream.id), JSON.stringify({ ...(raw?.pr === pr.number ? raw : { pr: pr.number }), noRunner: { sha, rerun: [...done, ...fresh] } }));
-    const rerun = fresh.filter((n) => runs.some((r) => r.name === n && r.runId !== undefined && started.includes(r.runId)));
+    const rerun = fresh.filter((n) => runs.some((r) => r.name === n && r.id !== undefined && started.includes(r.id)));
     const refused = fresh.filter((n) => !rerun.includes(n));
     if (rerun.length) parts.push(`Orchid reran ${rerun.join(", ")} once for this commit`);
     blocked.push(...refused.map((n) => `${n} on ${short}, and Orchid could not rerun it`));

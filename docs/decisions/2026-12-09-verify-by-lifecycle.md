@@ -69,13 +69,16 @@ the release PR and a schedule only, changes branch protection, so it is the owne
 
 **#260, decided (owner, 2026-12-09).** macOS stays required, with no ruleset change. Class: a
 capacity cancellation counted as a verification failure. Guard: `checksState` puts a check whose
-every run was cancelled before any step started (GitHub's job steps, `CheckRun.started === false`;
-unknown is never read as "no runner") in `noRunner`, which `ciWait` reports as `ci-queued`. The
-land pass reruns it on a landing candidate through the same `rerunRuns` call as above, once per
-head and check (`noRunner` on the `land.stage:` record), and after that reports an infrastructure
-blocker naming the check and the short commit. `rerunRuns` on GitHub now uses
-`rerun-failed-jobs`, as GitLab's pipeline retry already did, so jobs that passed on the commit
-are not run again.
+every run was cancelled before anything ran (GitHub's job data: no step ran and no runner was
+assigned, `CheckRun.started === false`; unknown is never read as "no runner") in `noRunner`,
+which `ciWait` reports as `ci-queued`. `ciWait` hands it on for a rerun only when no required
+check failed, skipped, or is still running or queued, so a real failure is never rerun beside it
+and the one retry is never spent on a run that is still going. The land pass then reruns exactly
+that job (`CiSource.rerunJobs`, GitHub's per-job rerun) on a landing candidate, once per head and
+check (`noRunner` on the `land.stage:` record), and after that reports an infrastructure blocker
+naming the check and the short commit. #445's `rerunRuns` is unchanged. (Independent review of
+#460: a first version reran the whole run with `rerun-failed-jobs`, which also reran a job that
+really failed in it; the gate and the per-job rerun replace that.)
 
 **After the independent review (2026-12-09, same day).** Four fixes, each with a test:
 a rerun the forge refused threw before the stage was recorded, so every pass reran the ids that
