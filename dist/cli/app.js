@@ -2070,6 +2070,8 @@ export async function runCli(argv, deps) {
     let hookExit = 0;
     /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
     let supervising = false;
+    /** The daemon `orchid supervise` started here: a failure after its start stops it, so its hold lets the process end (#515). */
+    let startedDaemon;
     program
         .command("run [kind] [command...]")
         .description("Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. " +
@@ -2962,6 +2964,7 @@ export async function runCli(argv, deps) {
             onRestart: opts.child ? () => restart?.() : undefined,
             checkUpdates: true,
         });
+        startedDaemon = daemon;
         let server;
         let follower;
         // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
@@ -3049,6 +3052,10 @@ export async function runCli(argv, deps) {
     }
     finally {
         project?.close();
+        // A failure after the daemon started (a dashboard port in use, say) stops it too: its hold
+        // would otherwise keep this process up with nothing running. A clean stop has let it go already.
+        if (startedDaemon?.held())
+            await startedDaemon.stop().catch((err) => deps.err(`orchid: stopping after the failure: ${err.message}`));
     }
 }
 /** The package version, plus the commit when Orchid runs from a git checkout (npm link). */

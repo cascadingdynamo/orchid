@@ -26,6 +26,7 @@ import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LAB
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
+import { holdOpen } from "./daemon/keep-alive.js";
 import { makeProcessGitSafe } from "./git/safe.js";
 import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
@@ -185,6 +186,10 @@ export interface Daemon {
   offerUpdates(now?: number): void;
   /** Check every supervised project for owner writes the daemon did not make (also every watchMs). */
   checkOwners(): void;
+  /** True while the daemon holds its process open: from start until stop() (#515). */
+  held(): boolean;
+  /** Settles once stop() has finished: the daemon's lifetime, whatever its projects run. */
+  stopped: Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -873,6 +878,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       return [tidy(), releases()];
     }, 3_600_000, { live, onError: onError("daemon sweep") }));
 
+    // The daemon runs until stopped, whatever its projects do: its timers are unref'd, and a
+    // watch-only project runs no supervisor, session or bot that would hold the process (#515).
+    const alive = holdOpen();
+    let stopped!: () => void;
+    const done = new Promise<void>((resolve) => (stopped = resolve));
+
     return {
       projects: running,
       checkUpdate,
@@ -885,7 +896,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       land,
       tidyBranches: tidy,
       checkOwners: () => checks.forEach((c) => c()),
-      stop: () => stopProjects(running),
+      held: () => alive.held,
+      stopped: done,
+      async stop() {
+        try {
+          await stopProjects(running);
+        } finally {
+          // Last, and even when a step above failed: the process may now end once its caller is done.
+          alive.release();
+          stopped();
+        }
+      },
     };
   } catch (err) {
     // A start that failed stops all it started, records why once in each project's ledger, and

@@ -22,6 +22,7 @@ import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LAB
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
+import { holdOpen } from "./daemon/keep-alive.js";
 import { makeProcessGitSafe } from "./git/safe.js";
 import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch } from "./authority/watch.js";
@@ -862,6 +863,11 @@ export async function startDaemon(options) {
             sweep();
             return [tidy(), releases()];
         }, 3_600_000, { live, onError: onError("daemon sweep") }));
+        // The daemon runs until stopped, whatever its projects do: its timers are unref'd, and a
+        // watch-only project runs no supervisor, session or bot that would hold the process (#515).
+        const alive = holdOpen();
+        let stopped;
+        const done = new Promise((resolve) => (stopped = resolve));
         return {
             projects: running,
             checkUpdate,
@@ -874,7 +880,18 @@ export async function startDaemon(options) {
             land,
             tidyBranches: tidy,
             checkOwners: () => checks.forEach((c) => c()),
-            stop: () => stopProjects(running),
+            held: () => alive.held,
+            stopped: done,
+            async stop() {
+                try {
+                    await stopProjects(running);
+                }
+                finally {
+                    // Last, and even when a step above failed: the process may now end once its caller is done.
+                    alive.release();
+                    stopped();
+                }
+            },
         };
     }
     catch (err) {
