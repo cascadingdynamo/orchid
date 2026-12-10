@@ -1,5 +1,5 @@
 import path from "node:path";
-import { callerOf, requireOwner } from "../authority/index.js";
+import { callerOf, requireOwner, supervision } from "../authority/index.js";
 import { actorHeld } from "../actors/registry.js";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
@@ -125,7 +125,7 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
     });
     plan
         .command("apply")
-        .description("Owner only, in your own terminal: apply your answers about the intent and the plan pieces now, and ask the next pieces. Orchid does this itself every minute while it runs; from anyone else this applies nothing.")
+        .description("Owner only, in your own terminal with Orchid stopped: apply your answers about the intent and the plan pieces now, and ask the next pieces. Orchid does this itself every minute while it runs; from anyone else this applies nothing.")
         .action(() => {
         const p = ctx.open();
         const cfg = loadConfig(p.paths.root);
@@ -134,9 +134,12 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
             // An agent, or a terminal Orchid cannot tell from one while it runs agents: the owner's
             // answers become decisions only in Orchid's own pass or the owner's own terminal (#495).
             const held = actorHeld(p.ledger, cfg, "approvals");
+            const who = "Nothing applied: only Orchid itself, or the owner in their own terminal with Orchid stopped, applies the owner's answers.";
             deps.out(held
-                ? `Nothing applied: only Orchid itself or the owner's own terminal applies the owner's answers, and Orchid's approvals pass is ${held === "off" ? "turned off (actors.approvals)" : held}, so the answers wait until it runs again.`
-                : "Nothing applied: only Orchid itself or the owner's own terminal applies the owner's answers. Orchid applies the owner's answers itself on its next pass, within a minute.");
+                ? `${who} Orchid's approvals pass is ${held === "off" ? "turned off (actors.approvals)" : held}, so the answers wait until it runs again.`
+                : supervision(p.paths.dir).running
+                    ? `${who} Orchid applies them itself on its next pass, within a minute.`
+                    : `${who} Orchid applies them itself when it next runs.`);
             return;
         }
         // Carried out as the approvals actor, as the daemon does; the owner's authority is the caller's own.
