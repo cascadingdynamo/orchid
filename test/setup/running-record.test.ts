@@ -5,8 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { osProcessProbe } from "../../src/jobs/process-probe.js";
 import { clearRunningUserDir, recordRunningUserDir } from "../../src/setup/env.js";
-import { SetupProblem } from "../../src/setup/setup-problem.js";
-import { orchidUserDir, runningUserDirRecord } from "../../src/setup/user-paths.js";
+import { orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecordFile, runningUserDirRecord } from "../../src/setup/user-paths.js";
 import { NO_SUCH_PID, onCleanup, stubHome, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 /**
@@ -42,7 +41,7 @@ function otherProcess(): { pid: number; token: string | null } {
 
 function writeRecord(file: string, body: unknown): void {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
+  writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body), { mode: 0o600 });
 }
 
 const recordAt = (file: string) => JSON.parse(readFileSync(file, "utf8")) as { dir: string; pid: number; token: string | null };
@@ -91,16 +90,16 @@ describe.runIf(posix)("a record another Orchid owns (#495)", () => {
     expect(recordAt(file)).toEqual({ dir, ...other });
   });
 
-  it("refuses to start, saying which Orchid, when a live Orchid's record there names another folder", () => {
+  it("is not trusted, and is replaced, when it names a folder other than the one it is in", () => {
     const { home, env } = isolated();
     const other = otherProcess();
     const elsewhere = path.join(tempDir(), "orchid");
     mkdirSync(elsewhere, { mode: 0o700 });
     const file = runningUserDirRecord(env, "linux", home);
     writeRecord(file, { dir: elsewhere, ...other });
-    expect(() => recordRunningUserDir(env, "linux", home)).toThrow(SetupProblem);
-    expect(() => recordRunningUserDir(env, "linux", home)).toThrow(`Another Orchid (process ${other.pid}) is running`);
-    expect(recordAt(file)).toEqual({ dir: elsewhere, ...other });
+    expect(readRunningRecordFile(file)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("not the folder it is in") });
+    recordRunningUserDir(env, "linux", home);
+    expect(recordAt(file)).toMatchObject({ dir: orchidUserDir(env, "linux", home), pid: process.pid });
   });
 
   it("is taken over when its Orchid is gone", () => {
@@ -121,6 +120,49 @@ describe.runIf(posix)("a record another Orchid owns (#495)", () => {
     writeRecord(file, { dir, pid: process.pid, token: "not-this-process" });
     clearRunningUserDir(home, env, "linux");
     expect(existsSync(file)).toBe(true);
+  });
+});
+
+// Review of #499: this shell's own folder may be one the running Orchid's sandbox does not deny.
+describe.runIf(posix)("what the owner's commands read (#495)", () => {
+  /** The #188 case: the service sets no XDG_CONFIG_HOME and records itself in ~/.config/orchid; the shell sets one. */
+  function serviceAndShell(): { home: string; shell: NodeJS.ProcessEnv; serviceDir: string; shellFile: string } {
+    const home = tempDir();
+    recordRunningUserDir({}, "linux", home);
+    const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell-config") };
+    const shellFile = runningUserDirRecord(shell, "linux", home);
+    mkdirSync(path.dirname(shellFile), { recursive: true, mode: 0o700 });
+    return { home, shell, serviceDir: orchidUserDir({}, "linux", home), shellFile };
+  }
+
+  it("ignores a record planted in the shell's folder that names another folder, even with a live pid", () => {
+    const { home, shell, serviceDir, shellFile } = serviceAndShell();
+    const planted = path.join(tempDir(), "orchid");
+    mkdirSync(planted, { mode: 0o700 });
+    writeRecord(shellFile, { dir: planted, ...otherProcess() });
+    expect(ownerUserDir(shell, "linux", home)).toBe(serviceDir);
+    // With no service record either, the shell's own folder, never the planted one.
+    const lone = tempDir();
+    const loneFile = runningUserDirRecord(shell, "linux", lone);
+    writeRecord(loneFile, { dir: planted, ...otherProcess() });
+    expect(ownerUserDir(shell, "linux", lone)).toBe(orchidUserDir(shell, "linux", lone));
+  });
+
+  it("uses a live default record when the shell's folder holds a stale or untrusted one", () => {
+    const { home, shell, serviceDir, shellFile } = serviceAndShell();
+    writeRecord(shellFile, { dir: path.dirname(shellFile), pid: NO_SUCH_PID, token: null });
+    expect(ownerUserDir(shell, "linux", home)).toBe(serviceDir);
+    expect(readRunningRecord(shell, "linux", home)).toMatchObject({ state: "ok", dir: serviceDir });
+    writeRecord(shellFile, "not json");
+    expect(ownerUserDir(shell, "linux", home)).toBe(serviceDir);
+  });
+
+  it("still reports a stale record for the doctor when none is live", () => {
+    const home = tempDir();
+    const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell-config") };
+    const file = runningUserDirRecord(shell, "linux", home);
+    writeRecord(file, { dir: path.dirname(file), pid: NO_SUCH_PID, token: null });
+    expect(readRunningRecord(shell, "linux", home)).toMatchObject({ state: "stale", file });
   });
 });
 

@@ -2657,7 +2657,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("dashboard")
     .description("Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.")
     .option("--open", "open the dashboard in your browser, signed in (asks the running dashboard for a new one-time link if needed)")
-    .option("--link", "write a new one-time link to the dashboard's link file (~/.config/orchid/dashboard-link)")
+    .option("--link", "write a new one-time link to the dashboard's link file (dashboard-link in Orchid's private folder)")
     .option("--install-launcher", "add Orchid dashboard to your app menu (Linux)")
     .action(async (opts: { open?: boolean; link?: boolean; installLauncher?: boolean }) => {
       if (opts.installLauncher) {

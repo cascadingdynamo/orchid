@@ -19,18 +19,27 @@ bad state.
   said, so a shell with another `XDG_CONFIG_HOME` could find it. But then two Orchids on one
   machine wrote the same file even with every XDG variable set apart, each replacing the other's
   record, and a failed start left it behind. Now each Orchid keeps its record in its own folder,
-  which its sandbox denies (`orchidPrivateDirs`). It never replaces a live Orchid's record: one
-  that names the same folder is kept as it is (it already tells the owner's commands all they
-  need), and one that names another folder (left by an older Orchid) stops the start with a
-  setup problem that names the Orchid to stop. A record whose Orchid is gone, or one not to be
-  trusted, is replaced. On every stop (a clean one, a failed start, a signal) supervise removes
-  the record only while it still has its pid and start token. The owner's `orchid dashboard`
-  commands (`--open`, `on`, `off`, `key`, the status line) and the doctor's dashboard line use the
-  recorded folder (`ownerUserDir`), looking first in this shell's folder and then in the default
-  `~/.config/orchid` (`runningRecordFiles`). So a shell that sets `XDG_CONFIG_HOME` while the
-  service does not (the usual mismatch: a shell profile is not a service's environment) still
-  reaches the link the dashboard wrote. The other way round it does not, and the guide says to
-  set the same variable in the shell. `orchid doctor` warns when this shell's folder differs from
+  which its sandbox denies (`orchidPrivateDirs`). It never replaces a live Orchid's record: a
+  trusted one names this same folder (below), so it already tells the owner's commands all they
+  need and is kept as it is. A record whose Orchid is gone, or one not to be trusted (one naming
+  another folder, as an older Orchid's could), is replaced. On every stop that reaches supervise's own exit (a clean one, a failed
+  start, a signal once its stop handlers are set) supervise removes the record only while it
+  still has its pid and start token; a record left by a crash, or by a signal in the first moments
+  of a start, names a dead process, so readers ignore it and the next start replaces it. The
+  owner's `orchid dashboard` commands (`--open`, `on`, `off`, `key`, the status line) and the
+  doctor's dashboard line use the recorded folder (`ownerUserDir`), reading this shell's folder
+  and the default `~/.config/orchid` (`runningRecordFiles`) and using the first record whose
+  Orchid runs. So a shell that sets `XDG_CONFIG_HOME` while the service does not (the usual
+  mismatch: a shell profile is not a service's environment) still reaches the link the dashboard
+  wrote. The other way round it does not, and the guide says to set the same variable in the
+  shell; a different `%APPDATA%` has no fallback either. **A record names the folder it is in**
+  (review of #499): this shell's folder may be one the running Orchid's sandbox does not deny, so
+  a record planted there naming another folder would send the owner's commands to a folder an
+  agent reads. Since every Orchid records itself in its own folder, a record never needs to point
+  elsewhere, and one that does is not trusted, wherever it is (also in the default folder, which
+  is always denied: one rule, and no record an older Orchid left there with another folder is
+  followed). The sandbox no longer write-denies another Orchid's non-default folder; it did so
+  before only when that Orchid happened to write the shared record last, so it never reliably did. `orchid doctor` warns when this shell's folder differs from
   the recorded one, because `orchid setup` there would save secrets the running Orchid neither
   reads nor denies. Other options: the deny side could read a list of every folder ever written.
   We rejected that because it changes the deny side for every caller and does nothing for a

@@ -7,8 +7,7 @@ import { describe, expect, it } from "vitest";
  * named by one resolver, orchidUserDir in src/setup/user-paths.ts, and the deny side's list of every
  * candidate (orchidPrivateDirs) beside it. A path built from the home folder elsewhere ignores
  * XDG_CONFIG_HOME: supervise once wrote ~/.config/orchid/running-dir that way, so two Orchids on one
- * machine overwrote each other's record. This fails when a file in src builds `.config/orchid`
- * itself.
+ * machine overwrote each other's record. This fails when a file in src names `.config` itself.
  */
 
 const RESOLVER = path.join("src", "setup", "user-paths.ts");
@@ -16,49 +15,54 @@ const RESOLVER = path.join("src", "setup", "user-paths.ts");
 /**
  * Allowed outside the resolver, each with why. The deny side's literal list of credential folders
  * keeps the default folder whatever the environment says (test/authority/orchid-user-dir.test.ts,
- * "the deny side keeps the literal too"); it only denies, never names where Orchid writes.
+ * "the deny side keeps the literal too"); it only denies, never names where Orchid writes. git's
+ * own global config is found as git finds it, XDG_CONFIG_HOME first. `.config` is one of the names
+ * an agent may not create in a project (PROTECTED_NAMES), not a path.
  */
-const ALLOWED: { file: string; text: string }[] = [{ file: path.join("src", "authority", "sandbox.ts"), text: '"~/.config/orchid"' }];
+const ALLOWED: { file: string; text: string }[] = [
+  { file: path.join("src", "authority", "sandbox.ts"), text: '"~/.config/orchid"' },
+  { file: path.join("src", "git", "daemon-git.ts"), text: '".config"' },
+  { file: path.join("src", "authority", "paths.ts"), text: '".config"' },
+];
 
 /** The text without comments, so a doc comment that names the default folder is not a hit. */
 function code(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
-/** The text of the call's arguments, from the open parenthesis at `at`. */
-function argsAt(text: string, at: number): string {
-  let depth = 0;
-  for (let i = at; i < text.length; i++) {
-    if (text[i] === "(") depth++;
-    else if (text[i] === ")" && --depth === 0) return text.slice(at + 1, i);
-  }
-  return text.slice(at + 1);
-}
+/** A `.config` segment on its own, quoted: path.join(home, ".config"), split over calls or not. */
+const SEGMENT = /(["'`])\.config\1/g;
+/** A literal or template holding `.config/orchid` (or with backslashes), wherever it starts. */
+const JOINED = /(["'`])[^"'`\n]*\.config(?:[/\\])+orchid[^"'`\n]*\1/g;
 
-/** Where `text` builds Orchid's folder under `.config` itself: each offending piece. */
+/**
+ * Where `text` names `.config` itself: each offending literal. Catches path.join(home, ".config",
+ * "orchid"), path.join(home, ".config") then path.join(cfg, "orchid"), path.join(home,
+ * ".config/orchid"), homedir() + "/.config/orchid", `${home}/.config/orchid` and "~/.config/orchid".
+ */
 export function builtUserDirs(text: string): string[] {
   const src = code(text);
-  const hits: string[] = [];
-  // path.join(home, ".config", "orchid", ...) and the like: ".config" then "orchid" in one call.
-  for (const m of src.matchAll(/\b(?:join|resolve)\s*\(/g)) {
-    const args = argsAt(src, m.index + m[0].length - 1);
-    if (/["'`]\.config["'`]/.test(args) && /["'`]orchid["'`]/.test(args)) hits.push(`${m[0]}${args})`);
-  }
-  // A literal or template that starts at home or a variable: "~/.config/orchid", `${home}/.config/orchid`.
-  for (const m of src.matchAll(/["'`](?:~|\$\{[^}]*\})[/\\]\.config[/\\]+orchid[^"'`]*["'`]/g)) hits.push(m[0]);
-  return hits;
+  return [...src.matchAll(SEGMENT), ...src.matchAll(JOINED)].map((m) => m[0]);
 }
 
-/** In the resolver's file: the functions other than the two allowed that name ".config". */
-function configOutside(text: string): string[] {
-  const src = code(text);
-  const out: string[] = [];
-  for (const m of src.matchAll(/["'`]\.config["'`]/g)) {
-    const fns = [...src.slice(0, m.index).matchAll(/\bfunction\s+(\w+)/g)];
-    const name = fns.at(-1)?.[1] ?? "(top level)";
-    if (name !== "orchidUserDir" && name !== "orchidPrivateDirs") out.push(name);
+/** A function's body, as offsets: from the first `{` after `function name(...)` to its matching `}`. */
+function bodySpan(src: string, name: string): [number, number] | undefined {
+  const at = src.search(new RegExp(`\\bfunction\\s+${name}\\s*\\(`));
+  if (at < 0) return undefined;
+  const open = src.indexOf("{", src.indexOf(")", at));
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return [open, i];
   }
-  return [...new Set(out)];
+  return [open, src.length];
+}
+
+/** In the resolver's file: the offset of each `.config` outside the bodies of orchidUserDir and orchidPrivateDirs. */
+function configOutside(text: string): number[] {
+  const src = code(text);
+  const spans = ["orchidUserDir", "orchidPrivateDirs"].map((n) => bodySpan(src, n)).filter((x): x is [number, number] => x !== undefined);
+  return [...src.matchAll(/\.config/g)].map((m) => m.index).filter((i) => !spans.some(([a, b]) => i > a && i < b));
 }
 
 function sources(dir: string): string[] {
@@ -73,12 +77,15 @@ describe("Orchid's user folder comes from the one resolver (#495)", () => {
     expect(builtUserDirs(`const f = path.join(os.homedir(), ".config", "orchid", "running-dir");`)).toHaveLength(1);
     expect(builtUserDirs("const f = `${home}/.config/orchid/running-dir`;")).toHaveLength(1);
     expect(builtUserDirs(`const f = expandHome("~/.config/orchid");`)).toHaveLength(1);
+    expect(builtUserDirs(`const f = path.join(home, ".config/orchid");`)).toHaveLength(1);
+    expect(builtUserDirs(`const f = homedir() + "/.config/orchid";`)).toHaveLength(1);
+    expect(builtUserDirs(String.raw`const f = path.join(home, ".config\\orchid");`)).toHaveLength(1);
+    expect(builtUserDirs(`const cfg = path.join(home, ".config");\nconst f = path.join(cfg, "orchid");`)).toHaveLength(1);
     expect(builtUserDirs(`const d = path.join(orchidUserDir(env), "running-dir");`)).toEqual([]);
     expect(builtUserDirs(`/** Kept in ~/.config/orchid (XDG_CONFIG_HOME). */\nconst x = 1;`)).toEqual([]);
-    expect(builtUserDirs(`const g = path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config");`)).toEqual([]);
   });
 
-  it("no file in src builds .config/orchid from the home folder outside the resolver", () => {
+  it("no file in src names .config outside the resolver", () => {
     const root = path.resolve(__dirname, "..", "..");
     const found: string[] = [];
     for (const file of sources(path.join(root, "src"))) {
@@ -96,6 +103,10 @@ describe("Orchid's user folder comes from the one resolver (#495)", () => {
   // the resolver and the deny side's list of candidates name `.config`.
   it("inside the resolver's file, only orchidUserDir and orchidPrivateDirs name .config", () => {
     expect(configOutside(readFileSync(path.resolve(__dirname, "..", "..", RESOLVER), "utf8"))).toEqual([]);
-    expect(configOutside(`export function orchidUserDir() {\n  return path.join(home, ".config");\n}\nexport function runningUserDirRecord(home) {\n  return path.join(home, ".config", "orchid", "running-dir");\n}`)).toEqual(["runningUserDirRecord"]);
+    const ok = `export function orchidUserDir(env = {}): string {\n  if (x) { y(); }\n  return path.join(home, ".config");\n}\n`;
+    expect(configOutside(ok)).toEqual([]);
+    // After the allowed body, however it is declared: a function, or an arrow function.
+    expect(configOutside(`${ok}export function runningUserDirRecord(home) {\n  return path.join(home, ".config", "orchid", "running-dir");\n}`)).toHaveLength(1);
+    expect(configOutside(`${ok}export const record = (home: string) => path.join(home, ".config/orchid", "running-dir");`)).toHaveLength(1);
   });
 });
