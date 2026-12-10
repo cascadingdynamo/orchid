@@ -1,5 +1,5 @@
 import { holderGone, isOwnProcess, ownHolder, parseHolder } from "../fs/process-holder.js";
-import { inWriteTransaction } from "./open.js";
+import { inWriteTransaction, waitingUntil } from "./open.js";
 const POLL_MS = 50;
 /** The `code` of the error a lease wait that ran out throws. */
 export const LEASE_WAIT = "ORCHID_LEASE_WAIT";
@@ -40,20 +40,25 @@ export function withLease(ledger, name, fn, options = {}) {
     let last;
     for (;;) {
         try {
-            last = ledger.getSetting(key);
-            if (heldHere(last))
-                break;
-            if (free(last, options.startOf)) {
-                const took = ledger.transaction(() => {
+            // A ledger write waits while other writers keep committing (src/db/sqlite.ts waitForLock), but
+            // never past this wait's own deadline: then "database is locked" comes back here, and the
+            // deadline check below reports the lease wait.
+            const done = waitingUntil(deadline, () => {
+                last = ledger.getSetting(key);
+                if (heldHere(last))
+                    return true;
+                if (!free(last, options.startOf))
+                    return false;
+                return ledger.transaction(() => {
                     const now = ledger.getSetting(key);
                     if (!free(now, options.startOf))
                         return false;
                     ledger.setSetting(key, text);
                     return true;
                 });
-                if (took)
-                    break;
-            }
+            });
+            if (done)
+                break;
         }
         catch (err) {
             if (!busy(err))
