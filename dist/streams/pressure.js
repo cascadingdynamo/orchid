@@ -78,6 +78,7 @@ export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files
         externalSince: external ? (same && old.externalSince) || at : undefined,
         files: changed,
         pass: passesDone(ledger) + 1,
+        blocker: waits.find((w) => w.blocker)?.blocker,
     };
     ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
@@ -157,7 +158,7 @@ export function integrationPressure(ledger, config, now = Date.now()) {
             continue;
         const rec = readWait(ledger, s.id);
         const known = rec && rec.pr === pr.number ? rec : undefined;
-        const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [] };
+        const base = { stream: s.id, pr: pr.number, kinds: known?.kinds ?? [], files: known?.files ?? [], ...(known?.blocker ? { blocker: known.blocker } : {}) };
         if (holdsSlot(ledger, s)) {
             stuck.push({ ...base, state: "fixing", since: known?.actionableSince });
             continue;
@@ -201,7 +202,10 @@ export function blockedBy(ledger, task, p) {
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** The norm in plain words: "about 2 PRs waiting". */
 const usual = (b) => plural(Math.max(1, Math.round(b)), "PR", "PRs");
-/** The status lines about integration pressure: at most one sentence each for stuck and outside waits. */
+/**
+ * The status lines about integration pressure: at most one sentence each for stuck and outside
+ * waits, then one per infrastructure blocker (#260), which names the check and the commit.
+ */
 export function pressureLines(p) {
     const out = [];
     const n = p.stuck.length;
@@ -214,6 +218,9 @@ export function pressureLines(p) {
     const ci = p.external.filter((w) => w.kinds.includes("ci-queued")).length;
     if (p.external.length) {
         out.push(`${plural(p.external.length, "of Orchid's PRs waits", "of Orchid's PRs wait")} only on others${ci ? ` (${ci} for a CI runner)` : ""}; that does not hold new work.`);
+    }
+    for (const w of [...p.stuck, ...p.external].filter((x) => x.blocker && x.kinds.includes("ci-queued"))) {
+        out.push(`Infrastructure blocker on PR #${w.pr}: ${w.blocker}. Rerun it on the forge when runners are free; it is not a failed check.`);
     }
     return out;
 }
@@ -230,6 +237,8 @@ export function waitLabel(ledger, stream) {
         return "waiting on review fixes";
     if (kinds.includes("ci-failed"))
         return "CI failed";
+    if (kinds.includes("ci-queued") && rec?.blocker)
+        return "blocked: no CI runner";
     if (kinds.includes("review-pending"))
         return "waiting on review";
     if (kinds.includes("owner"))
