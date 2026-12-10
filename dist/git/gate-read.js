@@ -535,36 +535,21 @@ export function blobAt(root, rev, file, side = "branch") {
         return fail(text, `git could not show ${file} at ${short(rev)}`);
     return ok({ kind: "file", text: text.out });
 }
-/** For tests: a git version to report instead of asking git (none asks git again). */
-const pretend = {};
-/** For tests: pretend git is `v`, or (undefined) ask git again. */
-export function setGitVersion(v) {
-    pretend.version = v;
-}
+/** git's empty tree: always known to git, never written. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /**
  * The paths where merging `a` and `b` conflicts, by name, empty when they merge cleanly
  * (`merge-tree --write-tree`, #429). It writes the merged tree's objects, never a ref, the index
- * or the checkout. Not ok when git can't merge them (an unknown commit, a lock, a timeout) or is
- * older than 2.38, which has no `--write-tree`: the caller can't tell clean from conflicting then.
+ * or the checkout. Attributes come from the empty tree (`--attr-source`, git 2.40), so the
+ * checkout's .gitattributes can't pick a merge driver or change the result; `$GIT_DIR/info/attributes`
+ * and core.attributesFile, the owner's, still apply. A configured merge driver is the caller's to
+ * refuse first (mergeDrivers). Not ok when git can't merge them (an unknown commit, a lock, a
+ * timeout) or is too old for `--write-tree` (2.38) or `--attr-source` (2.40), which git refuses
+ * with exit 129: the caller can't tell clean from conflicting then.
  */
 export function mergeConflicts(root, a, b) {
-    // Asked each time, never remembered: git can be updated under a running daemon, and this runs
-    // only for a pair of heads not checked yet (conflicts.ts).
-    let version = pretend.version;
-    if (!version) {
-        const v = run(root, ["version"]);
-        if (!v.ok)
-            return fail(v, "git could not say its version");
-        const m = /(\d+)\.(\d+)/.exec(v.out);
-        if (!m)
-            return failed(`git said a version Orchid can't read (${v.out.trim()})`, "Check `git version`; Orchid tries again on its own.");
-        version = [Number(m[1]), Number(m[2])];
-    }
-    const [major, minor] = version;
-    if (major < 2 || (major === 2 && minor < 38))
-        return failed(`git ${major}.${minor} can't check a merge without making it (that needs 2.38 or newer)`, "Update git to 2.38 or newer; until then Orchid judges conflicts by the files both PRs change.");
     // Exit 1 is the answer "they conflict"; anything else but 0 is a failure.
-    const r = run(root, ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
+    const r = run(root, [`--attr-source=${EMPTY_TREE}`, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", "--end-of-options", a, b], [1]);
     if (!r.ok)
         return fail(r, `git could not merge ${short(a)} with ${short(b)}`);
     // `<tree>\0` then, on a conflict, each conflicted path `\0`-ended.
@@ -572,4 +557,14 @@ export function mergeConflicts(root, a, b) {
     if (!FULL_SHA.test(tree) || (r.status === 1) !== paths.some(Boolean))
         return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
     return ok([...new Set(paths.filter(Boolean))]);
+}
+/**
+ * The merge drivers git config names (`merge.<driver>.driver`, from any config file git reads
+ * here): each is a program a merge would run. Empty when there are none (config's exit 1).
+ */
+export function mergeDrivers(root) {
+    const r = run(root, ["config", "--get-regexp", String.raw `^merge\..*\.driver$`], [1]);
+    if (!r.ok)
+        return fail(r, "git could not list the merge drivers its config names");
+    return ok(r.out.split(GIT_OUTPUT).filter(Boolean).map((l) => l.split(" ")[0]));
 }
