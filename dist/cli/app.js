@@ -57,6 +57,8 @@ import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
+import { admitFinish } from "../streams/finish.js";
+import { reservedIdReason } from "../ledger/task-ids.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { checkLane, streamLane, taskLane } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
@@ -71,6 +73,7 @@ import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDisco
 import { confirmInDiscord } from "./owner-confirm.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
+import { registerRegenerateCommand } from "./regenerate.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -1004,6 +1007,12 @@ export async function runCli(argv, deps) {
         // (#286 D2), checked in the write's own transaction (#317).
         const t = open().ledger.transaction(() => {
             const before = open().ledger.getTask(id);
+            // A task Orchid made itself (a finish task, a review finding, a merge-main task) keeps what it
+            // says: an agent moves its status, never its title, section or dependencies (#428 review).
+            const reserved = reservedIdReason(open().ledger, id);
+            const rewrites = [opts.title, opts.ref, opts.depends, opts.issue, opts.milestone].some((v) => v !== undefined);
+            if (before && reserved && rewrites && who().kind !== "owner")
+                throw new Error(`Refused: ${reserved.replace(/\. Choose another id$/, "")}; only its status moves.`);
             const frozen = before ? admittedLock(open().ledger, id) : undefined;
             const moves = before && ((opts.milestone !== undefined && opts.milestone !== before.milestone) || (opts.ref !== undefined && opts.ref !== before.roadmap_ref));
             if (frozen && moves) {
@@ -1915,6 +1924,18 @@ export async function runCli(argv, deps) {
                 ].join("\n"));
                 break;
             }
+            case "finish": {
+                // The one way finishing work is admitted (#428): only the stream `orchid next` just named,
+                // and admitFinish works the offer out again from the ledger before it writes.
+                const t = admitFinish(p.ledger, config, next.stream.id, who().id);
+                refresh();
+                deps.out([
+                    `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}.`,
+                    `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
+                    `Point the agent at: the stream notes ${streamNotesPath(p.paths.dir, next.stream.id)}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}, and PR #${next.pr}'s open findings.`,
+                ].join("\n"));
+                break;
+            }
             case "open":
                 deps.out([
                     `Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`,
@@ -2657,6 +2678,7 @@ export async function runCli(argv, deps) {
     registerSetupCommands(program, deps, (code) => (hookExit = code));
     registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+    registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
     registerActorCommands(program, { deps, open, json });
     registerUndoCommands(program, { deps, open });
     /** The private folder the owner's dashboard commands share with the running Orchid (src/setup/user-paths.ts). */

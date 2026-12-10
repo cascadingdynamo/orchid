@@ -46,6 +46,9 @@ export const OWNER_CONFIG_KEYS = [
   // The models sessions run on (#256): a lower floor or a remapped tier puts critical work on a
   // weaker model, and allowTop spends more usage. An agent changing them waits for the owner.
   "model", "models",
+  // Which paths a merge settles by rebuilding them (#339 P8): an agent naming sources there would
+  // have `orchid stream regenerate` drop main's side of a source conflict, with CI still green.
+  "generated",
 ] as const;
 /**
  * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
@@ -277,7 +280,7 @@ export const PROTECTED: readonly Protected[] = [
   {
     match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("orchid.config.json"),
     why: () =>
-      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget) and the models it runs on (model, models) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
+      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget), the models it runs on (model, models) and the generated paths a merge rebuilds (generated) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
     partial: "config",
   },
   { match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },

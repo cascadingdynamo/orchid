@@ -5,6 +5,8 @@ import { Option } from "commander";
 import { applyApproved, listArchiveRequests, moveToArchive, checkPaths, requestArchive } from "../archive/archive.js";
 import { loadConfig } from "../config.js";
 import { applyMerges, backfillTopics, decisionPairs, markDistinct, readDecisions, requestMerge } from "../docs/decisions.js";
+import { projectPaths } from "../ledger/project.js";
+import { decisionIndex } from "../docs/lean.js";
 import { formatRecall, recall, recallShow } from "../recall/recall.js";
 import { quote, sandboxProblem, setStreamSandbox, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { addSchedule, BUILTIN_JOBS, formatSchedules, removeSchedule, updateSchedule } from "../schedule/schedule.js";
@@ -257,6 +259,14 @@ export function registerOpsCommands(program, ctx) {
             "\nRead a pair with `orchid decisions pair <a> <b>`, then merge them, or mark them distinct.");
         if (pairs.some((x) => x.why === "same-topic"))
             ctx.setExit(1);
+    });
+    decisions
+        .command("list")
+        .description("Every decision in the decisions folder, oldest first: date, title, file and its one-line description. Derived from the files each time, never kept in a committed list (#329).")
+        .action(() => {
+        const root = projectPaths(deps.cwd, deps.env).root;
+        const cfg = loadConfig(root).docs;
+        deps.out(decisionIndex(root, cfg) || `No decisions in ${cfg.decisions}/ yet.`);
     });
     decisions
         .command("pair <a> <b>")

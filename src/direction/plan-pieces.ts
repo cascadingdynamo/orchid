@@ -1,3 +1,4 @@
+import { reservedIdReason } from "../ledger/task-ids.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { asksToRunCommand } from "../ledger/questions.js";
@@ -209,6 +210,8 @@ export function proposeTask(
   if (title.length > TITLE_MAX) throw new Error(`The title is ${title.length} characters; keep it to ${TITLE_MAX} or fewer, and put the detail in --text.`);
   const lane = input.lane?.trim() ? checkLane(input.lane, input.lanes) : undefined;
   if (ledger.getTask(task)) throw new Error(`There is already a task ${task}.`);
+  const reserved = reservedIdReason(ledger, task);
+  if (reserved) throw new Error(`Refused: ${reserved}.`);
   const goal = getGoal(ledger, input.goal);
   const goalPiece = getPiece(ledger, goalPieceId(input.goal));
   if (!goal) {

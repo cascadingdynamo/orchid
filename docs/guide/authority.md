@@ -107,6 +107,27 @@ won't fix; archive now; choose a sandbox; turn skills on or off; get a one-time 
 (`orchid dashboard --link`, or `--open`, which no agent may run); and change the owner keys of orchid.config.json. An agent asks for these with an action question, whose button runs the
 command as you.
 
+## Work an agent may start without you
+
+Work an agent files goes to the inbox, and you promote it. Finishing work is the one exception
+(#428), and it never extends the scope you approved. When one of Orchid's own PRs is stuck, the
+stream's approved work lets `orchid next` add one fix task to that stream. The task covers only
+that PR's open findings: changes requested by a reviewer with write access, or Orchid's own open
+review warnings. Orchid sets everything the task says (its id, title, stream, branch, PR and the
+approved task it completes), and nothing an agent passes in changes it. It can't name new work,
+open a stream or branch, or change a plan. Each one is logged as `stream.finish_admitted` with the
+stream and task that authorise it and who asked.
+
+You decide the rest:
+- change requests from anyone without write access;
+- open review threads;
+- your own no to a merge or to protected files;
+- conflicts;
+- a PR still stuck after 3 finish rounds (Orchid tells you once, at the last round).
+
+Ids of the forms Orchid makes itself (`-finish-`, `-sync-`, `PRE-`, `REV-`) can't be filed or
+proposed by anyone. An agent can change such a task's status but not what it says.
+
 ## Questions
 
 Only your answers count. An agent's `orchid question answer` is refused, the ledger records who
@@ -160,7 +181,8 @@ its own worktree and never under `.orchid/`. In a worktree's orchid.config.json 
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks,
 release.remote/branch, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling and
-apiBudget), and the models sessions run on (model and models), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+apiBudget), the models sessions run on (model and models), and the generated paths a merge
+rebuilds (generated), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced

@@ -21,7 +21,8 @@ import { savedPr } from "./work-state.js";
 /** Why a PR does not merge yet, as one kind; the text is what the land pass says about it. */
 export const WAIT_KINDS = [
     // Orchid can act on these now.
-    "changes", // a reviewer asked for changes, or review threads are open
+    "changes", // a reviewer with write access asked for changes
+    "changes-held", // changes only the owner turns into work: their no, a review without write access, open threads
     "findings", // review warnings or a blind review's findings with no fix yet
     "ci-failed", // a required check failed
     "stale-head", // the PR is not at the branch's head
@@ -34,7 +35,7 @@ export const WAIT_KINDS = [
     // Orchid sorts these out on its own next pass (no PR yet, links, the base can't be read).
     "setup",
 ];
-const ACTIONABLE = new Set(["changes", "findings", "ci-failed", "stale-head", "tasks"]);
+const ACTIONABLE = new Set(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks"]);
 const EXTERNAL = new Set(["ci-queued", "ci-running", "review-pending", "owner"]);
 export const isActionable = (k) => ACTIONABLE.has(k);
 const waitKey = (stream) => `land.wait:${stream}`;
@@ -79,6 +80,7 @@ export function recordWait(ledger, o, stream, pr, waits, now = Date.now(), files
         files: changed,
         pass: passesDone(ledger) + 1,
         blocker: waits.find((w) => w.blocker)?.blocker,
+        at,
     };
     ledger.setSetting(waitKey(stream), JSON.stringify(rec));
 }
@@ -104,7 +106,7 @@ export function landPassDone(ledger) {
 export function headWaits(ledger, stream) {
     const rec = readWait(ledger, stream);
     const pr = savedPr(ledger, stream);
-    return rec && pr && rec.pr === pr.number ? { pr: rec.pr, head: rec.head, kinds: rec.kinds } : undefined;
+    return rec && pr && rec.pr === pr.number ? { pr: rec.pr, head: rec.head, kinds: rec.kinds, at: rec.at } : undefined;
 }
 /** A merged, dropped or closed PR's stream waits on nothing. */
 export function clearWait(ledger, stream) {
@@ -233,7 +235,7 @@ export function waitLabel(ledger, stream) {
     const rec = readWait(ledger, stream.id);
     const pr = savedPr(ledger, stream.id);
     const kinds = rec && pr && rec.pr === pr.number ? rec.kinds : [];
-    if (kinds.includes("changes") || kinds.includes("findings"))
+    if (kinds.includes("changes") || kinds.includes("changes-held") || kinds.includes("findings"))
         return "waiting on review fixes";
     if (kinds.includes("ci-failed"))
         return "CI failed";
