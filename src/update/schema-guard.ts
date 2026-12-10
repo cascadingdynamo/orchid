@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import Database from "../db/sqlite.js";
+import { ledgerFileVersion } from "../ledger/open.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
 
 /**
@@ -99,16 +99,6 @@ export interface LedgerAt {
   /** The backup the rollback restores over it, whose version this is. */
   restoredFrom?: string;
   unreadable?: string;
-}
-
-/** A ledger file's schema version (PRAGMA user_version), read without migrating or changing it. */
-export function ledgerFileVersion(file: string): number {
-  const db = new Database(file, { busyTimeoutMs: 5000, readOnly: true });
-  try {
-    return db.pragma("user_version", { simple: true }) as number;
-  } finally {
-    db.close();
-  }
 }
 
 /** The newest ledger backup in `root` taken at or after `since` (a migration the old version cannot read). */
