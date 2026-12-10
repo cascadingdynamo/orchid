@@ -24,11 +24,11 @@ export class GhCiSource {
         for (const c of out.filter((r) => r.status === "completed" && r.conclusion === "cancelled" && r.id)) {
             try {
                 const job = JSON.parse(await this.run(this.gh, ["api", "-X", "GET", `repos/${this.repo}/actions/jobs/${c.id}`]));
-                if (typeof job.run_id === "number")
-                    c.runId = job.run_id;
-                // Any sign that a step ran counts as started: a wrong "started" only leaves a failure as it was.
+                // Never started only when no step shows a sign of running and no runner was assigned. Any
+                // sign counts as started: a wrong "started" only leaves a failure as it was.
+                const stepRan = (s) => !!s.started_at || s.status === "in_progress" || s.conclusion === "success" || s.conclusion === "failure";
                 if (Array.isArray(job.steps))
-                    c.started = job.steps.some((s) => !!s.started_at || s.status === "in_progress" || s.conclusion === "success" || s.conclusion === "failure");
+                    c.started = job.steps.some(stepRan) || !!job.runner_id || !!job.runner_name;
             }
             catch {
                 // Not an Actions job, or not readable: no step data, so no claim about it.
@@ -57,12 +57,25 @@ export class GhCiSource {
         const started = [];
         for (const id of ids) {
             try {
-                // Only the cancelled and failed jobs: the jobs that passed on this commit stand.
-                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun-failed-jobs`]);
+                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/runs/${id}/rerun`]);
                 started.push(id);
             }
             catch {
                 // Too old to rerun, or not allowed: the caller logs which did not start, and never asks again.
+            }
+        }
+        return started;
+    }
+    async rerunJobs(ids) {
+        const started = [];
+        for (const id of ids) {
+            try {
+                // This job and the jobs that need it; no other job of its run.
+                await this.run(this.gh, ["api", "-X", "POST", `repos/${this.repo}/actions/jobs/${id}/rerun`]);
+                started.push(id);
+            }
+            catch {
+                // Too old, its run still going, or not allowed: the caller reports a blocker and never asks again.
             }
         }
         return started;

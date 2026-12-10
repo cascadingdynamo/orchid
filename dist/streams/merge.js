@@ -305,8 +305,11 @@ export async function ciWait(o, base, sha) {
     if (state.green)
         return undefined;
     // A skipped required check is the project's CI to fix, like a failed one: no runner will ever report it.
-    // A required check no runner took is a wait for a runner, never a failure (#260).
-    const noRunner = runs.filter((r) => state.noRunner.includes(r.name));
+    // A required check no runner took is a wait for a runner, never a failure (#260). It is handed
+    // on for a rerun only when it is all that stands in the way: no required check failed, skipped,
+    // still running or queued, so a rerun can't run anything else again or land on a run still going.
+    const alone = !state.failed.length && !state.skipped.length && !state.pending.length && !state.queued.length;
+    const noRunner = alone ? runs.filter((r) => state.noRunner.includes(r.name)) : [];
     return { kind: state.failed.length || state.skipped.length ? "ci-failed" : state.pending.length ? "ci-running" : "ci-queued", text: describeChecks(state), noRunner };
 }
 /**
