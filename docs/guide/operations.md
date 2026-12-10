@@ -125,6 +125,17 @@ streams can worsen a backlog too.
   `orchid next` continues streams with an open PR before others. The norm is the project's own landing rate times its median time to
   land, over its last 20 landings. Until it has 3, the norm is half `maxStreams`. No threshold is
   a fixed count.
+- **A finish action for a stuck PR.** When one of Orchid's PRs has changes requested, open review
+  warnings or a recorded conflict with Orchid's own work, its stream's tasks are all done and no
+  fix round is under way, `orchid next` adds one fix task to that stream under integration
+  pressure and tells the orchestrator to continue it. The task inherits its authority from the
+  stream's approved work, and only for completing it: its title, stream, branch, PR and parent
+  task all come from the ledger, and nothing an agent passes in reaches it. It can't name new work,
+  open a stream or branch, or change the plan, and it is offered once per PR head. The admission is
+  logged as `stream.finish_admitted` with the authorising stream and task. No action is offered for
+  a stream that is not open, is a spike, has no accepted work done, or whose PR Orchid did not open,
+  nor for a PR with only CI or other waits. Work an agent files with `orchid task add` still goes to
+  the inbox (src/streams/finish.ts).
 - **Other projects on the account.** A backlogged project wants only work that does not worsen
   its backlog, and its place in the line falls with how far past its norm it is. The slots it leaves go to
   other projects, except its fix-round floor, which no project's new work takes. The floor is never

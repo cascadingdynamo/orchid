@@ -59,6 +59,7 @@ import { QUESTION_KINDS } from "../ledger/questions.js";
 import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
+import { admitFinish } from "../streams/finish.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { checkLane, streamLane, taskLane } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
@@ -1887,6 +1888,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
               `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
               `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
               ...reachLines(p.paths.root, config.docs, taskFiles(p.paths.dir, p.paths.root, t, next.stream.owned_paths), "task"),
+            ].join("\n"),
+          );
+          break;
+        }
+        case "finish": {
+          // The one way finishing work is admitted (#428): only the stream `orchid next` just named,
+          // and admitFinish works the offer out again from the ledger before it writes.
+          const t = admitFinish(p.ledger, config, next.stream.id);
+          refresh();
+          deps.out(
+            [
+              `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}.`,
+              `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
+              `Point the agent at: the stream notes ${streamNotesPath(p.paths.dir, next.stream.id)}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}, and PR #${next.pr}'s open findings.`,
             ].join("\n"),
           );
           break;
