@@ -7,6 +7,7 @@ import path from "node:path";
 import { creditLines, DEFAULT_ATTRIBUTION, VIA_ORCHID } from "../attribution/attribution.js";
 import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, OPEN_THREADS } from "../forge/pulls.js";
+import { latestRuns, UnreadableChecks } from "../github/ci.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
@@ -300,7 +301,16 @@ export async function ciWait(o, base, sha) {
     const required = (await o.pulls.requiredChecks(base)) ?? o.config.merge?.requiredChecks;
     if (!required?.length)
         return { kind: "setup", text: `no required checks are known: the forge's branch protection for ${base} could not be read and merge.requiredChecks is not set. Set merge.requiredChecks in orchid.config.json to the CI checks that must pass`, noRunner: [], neverStarted: [] };
-    const runs = await o.ci.checkRuns(sha);
+    let runs;
+    try {
+        runs = await latestRuns(o.ci, sha);
+    }
+    catch (err) {
+        // Not every result could be read: never green, and the reason says why (#446).
+        if (err instanceof UnreadableChecks)
+            return { kind: "setup", text: err.message, noRunner: [], neverStarted: [] };
+        throw err;
+    }
     const state = checksState(runs, required);
     if (state.green)
         return undefined;

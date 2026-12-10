@@ -1,3 +1,4 @@
+import { latestRuns } from "../github/ci.js";
 import { NOT_READY_LABEL } from "../forge/pulls.js";
 import { baseOf } from "./landed.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
@@ -151,13 +152,11 @@ async function settleCancelled(env, stream, rec) {
     };
     if (!pr || pr.state !== "open" || pr.headSha !== rec.sha)
         return done([]);
-    const runs = await ci.checkRuns(rec.sha);
+    // The latest result of each check (#446): a check whose latest run is the cancelled one has not run again.
+    const runs = await latestRuns(ci, rec.sha);
     if (runs.some((r) => r.status !== "completed"))
         return undefined;
-    const byName = new Map();
-    for (const r of runs)
-        byName.set(r.name, [...(byName.get(r.name) ?? []), r.conclusion ?? ""]);
-    const stale = !runs.length || [...byName.values()].some((c) => c.every((x) => x === "cancelled"));
+    const stale = !runs.length || runs.some((r) => r.conclusion === "cancelled");
     return done(stale ? await rerunOnce(ci, rec.cancelled, rec.sha) : []);
 }
 /**
