@@ -77,9 +77,11 @@ export function readBaseFromGit(root, remote) {
     const dirs = resolveGitDirs(root);
     return reads.get(`${root}\0${remote}\0${ranBefore}`, () => joinStamps(stampRefs(dirs, ["refs/heads", "refs/remotes", "logs"])), () => {
         const found = fromGit(root, remote);
-        // An upgrade never moves where an existing project's work lands: it landed on main before.
-        if (ranBefore && found.branch !== UNRESOLVED_BASE && found.source !== "none" && branchExists(root, UNRESOLVED_BASE))
-            return { branch: UNRESOLVED_BASE, source: "kept-main", remote, git: found.branch };
+        // An upgrade never moves where an existing project's work lands: it landed on main before,
+        // also when git now has no evidence (unsure) of the main line.
+        if (ranBefore && found.source !== "none" && (found.source === "unsure" || found.branch !== UNRESOLVED_BASE) && branchExists(root, UNRESOLVED_BASE)) {
+            return { branch: UNRESOLVED_BASE, source: "kept-main", remote, ...(found.source === "unsure" ? { candidates: found.candidates } : { git: found.branch }) };
+        }
         return found;
     });
 }
@@ -141,9 +143,13 @@ export function describeBase(b) {
 }
 /**
  * What the owner should know about the base, once, at init and daemon start: for "kept-main",
- * that git names another branch and how to switch. Undefined otherwise.
+ * that git names another branch (or can't tell) and how to switch. Undefined otherwise; a kept
+ * answer carries neither, so it is said once.
  */
 export function baseNotice(b) {
+    if (b.source === "kept-main" && b.candidates) {
+        return `Orchid keeps landing work on main, as it did before; git can't tell which branch is this repository's main line. To land work on another branch, set "merge": {"base": "<branch>"} in orchid.config.json.`;
+    }
     if (b.source === "kept-main" && b.git) {
         return `Orchid keeps landing work on main, as it did before; git names ${b.git} as this repository's main line. To land work on ${b.git}, set "merge": {"base": "${b.git}"} in orchid.config.json.`;
     }
