@@ -11,6 +11,7 @@ import { readText } from "../text/lines.js";
 import { taskOrder } from "../ledger/rank.js";
 import { blockedBy, floorReason, integrationPressure, pressureLines } from "./pressure.js";
 import { savedPr } from "./work-state.js";
+import { finishOffer } from "./finish.js";
 /**
  * The queue (design doc, "Queue, lanes and intake"). The orchestrator no longer picks
  * what to do next; it asks `orchid next`, which works this out from the ledger.
@@ -158,7 +159,7 @@ export function planFiles(task) {
 function depsDone(ledger, t) {
     return t.depends_on.every((id) => ledger.getTask(id)?.status === "done");
 }
-function unstreamedReady(ledger) {
+export function unstreamedReady(ledger) {
     return ledger.tasksWithStatus(["ready"]).filter((t) => !t.stream_id && depsDone(ledger, t));
 }
 const GENERIC_DIRS = new Set(["src", "lib", "test", "tests", "app", "packages", "pkg", "internal", "cmd", "docs", "__tests__", "spec"]);
@@ -255,6 +256,12 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
         const { stream, task } = candidates[0];
         return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };
     }
+    // 1a. Under integration pressure, a stuck PR with no fix round gets one (finish.ts, #428): the
+    // slot the floor keeps for it is used for finishing, never for new work. finishOffer holds the
+    // rest: not in Maintenance, and critical work first.
+    const finish = finishOffer(ledger, config);
+    if (finish)
+        return { action: "finish", stream: finish.stream, pr: finish.pr, kinds: finish.kinds, authorisedBy: finish.authorisedBy };
     // 1b. An idle open stream takes a ready task in its own area (by the files its plan names)
     // before a new stream opens for it (round 3: M2 and M3 waited while the math stream sat idle).
     // Only a stream that holds no work adopts here (the check below and takesNewWork), so tiers and

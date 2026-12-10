@@ -7,7 +7,7 @@ import { savedPr } from "./work-state.js";
 import { LINE_BREAK } from "../text/lines.js";
 export { NOT_READY_LABEL };
 /** Wait kinds that mean the PR's head goes back for fixes: a new head will replace it. */
-const SENT_BACK = new Set(["changes", "findings"]);
+const SENT_BACK = new Set(["changes", "changes-held", "findings"]);
 export function verifyStage(ledger, stream) {
     if (!awaitingMerge(ledger, stream)) {
         const open = ledger.streamTasks(stream.id).filter((t) => t.status !== "done" && t.status !== "dropped");

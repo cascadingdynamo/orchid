@@ -64,6 +64,10 @@ export class GhPullRequests {
         const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}/reviews`, "-f", "per_page=100"]));
         return latestReviewers(rows.map((r) => ({ who: r.user?.login ?? "someone", state: r.state })), "CHANGES_REQUESTED", ["COMMENTED", "PENDING"]);
     }
+    async trustedChangesRequested(number) {
+        const rows = (await this.api(["-X", "GET", `repos/${this.repo}/pulls/${number}/reviews`, "-f", "per_page=100"]));
+        return latestReviewers(rows.filter((r) => r.user && WRITE_ACCESS.has(r.author_association ?? "")).map((r) => ({ who: r.user.login, state: r.state })), "CHANGES_REQUESTED", ["COMMENTED", "PENDING"]);
+    }
     async requiredChecks(branch) {
         try {
             const r = (await this.api(["-X", "GET", `repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`]));
@@ -163,6 +167,11 @@ export class FakePullRequests {
     async changesRequested(number) {
         return this.reviews.get(number) ?? [];
     }
+    /** Reviewers without write access to the repository; everyone else has it. */
+    outsiders = new Set();
+    async trustedChangesRequested(number) {
+        return (this.reviews.get(number) ?? []).filter((r) => !this.outsiders.has(r));
+    }
     async comments(number, limit) {
         return (this.conversation.get(number) ?? []).slice(-limit);
     }
@@ -190,6 +199,17 @@ export const OPEN_THREADS = "open review threads";
  * The reviewers whose latest say is `blocking`. Only a review that decides (approve, request
  * changes, dismiss) replaces an earlier one; a comment does not.
  */
+/**
+ * The GitHub `author_association` values Orchid trusts with a change request (#428 review):
+ * - OWNER: the repository's owner;
+ * - MEMBER: any member of the organization that owns it, whatever their permission;
+ * - COLLABORATOR: anyone invited to the repository, at any permission level, read included.
+ * This is not "write access". On a user-owned repository it is enough: MEMBER never appears, and a
+ * collaborator is someone the owner invited by name, so a stranger's review never becomes work. On
+ * an organization's repository it is wider than write access; #470 confirms the permission there
+ * (`repos/{repo}/collaborators/{login}/permission`).
+ */
+const WRITE_ACCESS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 export function latestReviewers(reviews, blocking, ignore) {
     const last = new Map();
     for (const r of reviews)
