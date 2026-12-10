@@ -49,7 +49,7 @@ function withoutControls(input) {
         if (!CONTROLS.test(bad))
             return text;
         if (own)
-            return newlines ? text.split("\n").map((l) => l.replace(CONTROLS_ALL, "")).join("\n") : text.replace(/[\r\n]+/g, " ").replace(CONTROLS_ALL, "");
+            return newlines ? text.split(LINE_BREAK).map((l) => l.replace(CONTROLS_ALL, "")).join("\n") : text.replace(/[\r\n]+/g, " ").replace(CONTROLS_ALL, "");
         const code = bad.match(CONTROLS)[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
         throw new Error(`The question's ${name} has a control character (U+${code}). Write plain text${newlines ? "; a plain newline is the only break allowed" : " on one line"}.`);
     };
