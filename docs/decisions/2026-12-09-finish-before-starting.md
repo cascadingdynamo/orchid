@@ -49,9 +49,24 @@ so nothing tied new starts to how much unmerged work was piling up.
   record is cleared, so a wait no pass watches never holds work. Age is counted in the daemon's
   completed passes (`landPassDone`, whatever the pass did), never in wall-clock time, so a slow
   pass, a daemon that was down or a machine that slept drops no stuck PR (#434).
+- **Real conflicts between Orchid's PRs** (#429). File overlap is the cheap filter, and git
+  decides: at the end of the land pass, `checkConflicts` (src/streams/conflicts.ts) runs
+  `merge-tree --write-tree` through gate-read, under its budget, only for pairs of Orchid's open
+  PR heads whose changed files overlap outside generated output (`dist/`, node_modules,
+  minified `.js`; the owner's `generated` setting, #463, becomes the source once it lands). A
+  real conflict adds the `conflict` wait, with the conflicting paths, to the later PR. It counts
+  as stuck, but it holds only work in those paths (`blockedBy` never widens it to the stream's
+  folders) and is not actionable, so no fix-round slot is kept for it. Generated files never hold
+  work for any stuck PR. Answers are kept in the ledger (`land.pairs`) by the sorted pair of
+  heads, so each pair runs git once, a restart does not repeat it, and an answer is dropped when
+  either head moves. A failed or timed-out read, or a git too old for the options (exit 129), is
+  unknown: never read as clean or as a conflict, the pair keeps the overlap rule, and it is asked
+  again after 2, 4, 8, then every 12 land passes. While git config names any merge driver, no
+  pair is merged (logged once). Bug classes ended: a false hold from files that merge cleanly, and
+  a costly git read repeated per scheduling decision. Guards: only conflicts.ts calls the merge
+  read, and only the land pass calls `checkConflicts`.
 - **Review and verification unchanged** (clarification 5). Nothing here touches a gate.
 
 **Left for later** (follow-up issues): `orchid next` naming a finishing action for a stuck PR with
-no fix round under way, since finished streams have no path for a fix task yet; detecting real
-merge conflicts between Orchid's PRs (`git merge-tree`) rather than file overlap; the dashboard
+no fix round under way, since finished streams have no path for a fix task yet; the dashboard
 badge; and cancelling Orchid's own queued CI runs when a PR goes back for fixes, which #339 owns.

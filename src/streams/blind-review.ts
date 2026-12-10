@@ -39,6 +39,12 @@ export interface BlindReview {
   byOwner?: boolean;
   /** For a pre-merge review: which round on this stream it is (1 for the first head reviewed). */
   round?: number;
+  /**
+   * Set when no reviewer read this head: the review of `from` (its first parent) still covers it,
+   * because the head only merges the base's `merge` and nothing the PR's code uses changed
+   * (rereview.ts, #339 P6). It keeps that review's round.
+   */
+  reused?: { from: string; merge: string; files: string[] };
 }
 
 /** Who records a finding or ends a review: the head the reviewer was registered to review, or the owner. */
@@ -190,12 +196,25 @@ function save(ledger: Ledger, r: BlindReview): void {
  * Ask for a fresh pre-merge review of the PR at `head` (a new head needs a new review). Returns
  * the review of that head, asking for it only when there is none yet.
  */
-export function requestPreMergeReview(ledger: Ledger, stream: string, diff: { start?: string; head: string; areas: string[] }): BlindReview {
+export function requestPreMergeReview(ledger: Ledger, stream: string, diff: { start?: string; head: string; areas: string[]; fullBecause?: string }): BlindReview {
   const existing = preMergeReview(ledger, stream);
   if (existing?.head === diff.head) return existing;
   const r: BlindReview = { stream, when: "before-merge", start: diff.start, head: diff.head, status: "pending", findings: [], round: (existing?.round ?? 0) + 1 };
   save(ledger, r);
-  ledger.logEvent("stream.blind_review_requested", { stream, before_merge: true, round: r.round, areas: diff.areas, start: r.start ?? null, head: r.head });
+  // Why the passed review of the head before could not be reused for this one (rereview.ts), for the audit.
+  ledger.logEvent("stream.blind_review_requested", { stream, before_merge: true, round: r.round, areas: diff.areas, start: r.start ?? null, head: r.head, ...(diff.fullBecause ? { full_because: diff.fullBecause } : {}) });
+  return r;
+}
+
+/**
+ * Record that the passed pre-merge review of `prior` covers `head` too (rereview.ts decides when,
+ * #339 P6): a done, clean review of `head` with what was reused and why, at `prior`'s round, so it
+ * never counts as a new round. Logged as `stream.premerge_review_reused`.
+ */
+export function reusePreMergeReview(ledger: Ledger, stream: string, prior: BlindReview, at: { start?: string; head: string; merge: string; files: string[]; why: string }): BlindReview {
+  const r: BlindReview = { stream, when: "before-merge", start: at.start, head: at.head, status: "done", findings: [], verdict: "clean", flagged: [], round: prior.round ?? 1, reused: { from: prior.head!, merge: at.merge, files: at.files } };
+  save(ledger, r);
+  ledger.logEvent("stream.premerge_review_reused", { stream, head: at.head, reviewed_head: prior.head ?? null, merge: at.merge, main_files: at.files, round: r.round, why: at.why }, "supervisor");
   return r;
 }
 

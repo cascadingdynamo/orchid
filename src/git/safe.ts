@@ -45,7 +45,7 @@ const shellWord = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
  * (daemon-git.ts), since git reads `-c` after `GIT_CONFIG_*` and the last value wins: no `-c` that
  * reaches Orchid's git can beat them.
  *
- * Keys that take a name (`filter.<driver>.*`, `diff.<driver>.command`, `remote.<name>.uploadpack`,
+ * Keys that take a name (`filter.<driver>.*`, `diff.<driver>.command`, `merge.<driver>.driver`, `remote.<name>.uploadpack`,
  * `url.<base>.insteadOf`, `alias.*`, `credential.<url>.helper`, `include.path`, `includeIf.*`) cannot
  * be overridden this way, nor can `diff.external`, which has no value that means "none", nor
  * `gc.recentObjectsHook`, a list (an empty value adds a program that fails, so gc stops, and the

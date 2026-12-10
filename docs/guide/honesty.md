@@ -189,6 +189,23 @@ go unheld (#340).
   on your yes for that exact commit: the worker's `--reason` asks you, and never passes the
   gate itself.
 - A review with no findings passes the PR; the rest of the landing check goes on as before.
+- A new head gets a fresh full review, with one exception (#339 P6): a head that only merges the
+  base into the head a full review passed keeps that review when every file the base changed is
+  a user guide (`docs/guide/**.md`, a regular file), and all of these hold. The merge is the clean
+  merge (no file changed on both sides, and nothing else changed in the merge commit). The base
+  changed none of the PR's files, nothing in a before-merge area (its code or its docs), and no
+  doc of an area the PR's files are in, since a guide can add a promise about code the review
+  never judged against it. No task in the stream is high-risk or
+  strict. The kept review was a reviewer's full review, not your own record (your yes covers one
+  commit) and not itself a kept one. Any other file on the base side means a full review: code,
+  decision records, `docs/principles.md`, the doc map, README, ROADMAP, CHANGELOG, CLAUDE.md and
+  `.orchid-rules/`, because Orchid's code or agents decide on them. So does any git read that
+  fails. A kept review is recorded on the head with what was kept (event
+  `stream.premerge_review_reused`, with why) and isn't a new round; when a passed review can't be
+  kept, the request for the new review says why (`full_because`). Judging code changes by which
+  files import which was tried and rejected: code also relies on what no import shows (an event
+  name, a ledger key, an environment variable), so that could never be certain
+  ([decision](../decisions/2026-12-09-reuse-a-review-only-across-guide-only-merges.md)).
 - Only the reviewer registered for that stream records the review (`review finding` and
   `review done`), and only for the head it was registered for: a push while the review is
   pending needs a fresh reviewer. The stream's worker and the orchestrator are refused. The
