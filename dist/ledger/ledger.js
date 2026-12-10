@@ -3,7 +3,7 @@ import { branchKey, holderConflict, placeClaimProblem, readPlace, samePlaceOrIns
 import { hostname } from "node:os";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
-import { isOwnerEvent, isOwnerSetting, noteOwnerWrite } from "../authority/applied.js";
+import { isOwnerEvent, isOwnerPiece, isOwnerSetting, noteOwnerWrite, PIECE_PREFIX } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { AGENT_ROLES, AGENT_STATUSES, RISKS, SEVERITIES, STREAM_STATUSES, TASK_STATUSES, TERMINAL_AGENT_STATUSES, migrate, } from "./schema.js";
@@ -872,11 +872,13 @@ export class Ledger {
         return this.db.prepare("SELECT key, value FROM kv WHERE key >= ? AND key < ? ORDER BY key").all(prefix, prefixEnd(prefix));
     }
     setSetting(key, value) {
+        // A plan piece settled by the owner, or unsettled again, is the owner's decision (isOwnerPiece).
+        const piece = key.startsWith(PIECE_PREFIX) && (isOwnerPiece(value) || isOwnerPiece(this.getSetting(key)));
         if (value === undefined)
             this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
         else
             this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
-        if (isOwnerSetting(key))
+        if (isOwnerSetting(key) || piece)
             this.ownerWrote(`setting:${key}`);
     }
     // ---- the owner watch (src/authority/watch.ts) ----------------------------
@@ -890,7 +892,7 @@ export class Ledger {
         const events = all.filter((e) => isOwnerEvent(e.kind, e.actor));
         const tasks = this.db.prepare("SELECT id, status FROM tasks").all();
         const streams = this.db.prepare("SELECT id, status FROM streams").all();
-        return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams };
+        return { questions, settings, events, lastEvent, eventCount: all.length, tasks, streams, pieces: this.settingsWithPrefix(PIECE_PREFIX) };
     }
     /** Put a task's status back as it was before a forged owner action. For the watch only. */
     restoreTaskStatus(id, status) {

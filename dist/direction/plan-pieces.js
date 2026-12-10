@@ -72,6 +72,11 @@ function refuseCommandWording(p) {
  * A goal piece as it holds its name: one the owner accepted lets go of it once the owner dropped
  * that goal (`goal drop`), so the goal can be proposed again as a new piece (#211).
  */
+/** Whether the goal `name`'s piece still waits on the owner: drafted or asked, not settled. */
+function goalWaits(ledger, name) {
+    const g = getPiece(ledger, goalPieceId(name));
+    return g?.status === "draft" || g?.status === "asked";
+}
 function goalPieceHolding(ledger, name) {
     const p = getPiece(ledger, goalPieceId(name));
     return p?.status === "accepted" && !getGoal(ledger, p.name) ? undefined : p;
@@ -432,6 +437,11 @@ export function applyPieces(ledger, paths, caller, by) {
     const out = [];
     for (const p of listPieces(ledger)) {
         if (p.status !== "asked")
+            continue;
+        // A task whose goal is not set while the goal's own piece still waits on the owner (a forged
+        // Accept the watch put back, #507): its answer waits, untouched, for the goal's. Taken now, it
+        // would be skipped and dropped for good although the owner may yet accept the goal.
+        if (p.kind === "task" && !getGoal(ledger, p.goal ?? "") && goalWaits(ledger, p.goal ?? ""))
             continue;
         const q = consumeAnswer(ledger, p.change ?? p.question);
         if (!q || q.status === "cancelled") {
