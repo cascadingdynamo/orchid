@@ -390,6 +390,37 @@ describe("a required check no runner took (#260)", () => {
     const back = await landReady(env);
     expect(back[0]!.lines.join(" ")).toContain(`Orchid cancelled CI on ${head.slice(0, 7)} when it went back for fixes`);
   });
+
+  /** #461: a job Orchid cancelled while another check still runs. The wording reads the ungated list; the rerun only the gated one. */
+  const cancelledWhileOtherRuns = async () => {
+    const { w, env } = await opened({ merge: { requiredChecks: [UBUNTU, MAC] } });
+    const head = w.head();
+    w.ci.runs.set(head, [{ name: MAC, status: "queued", conclusion: null }]);
+    await landReady(env);
+    w.pulls.reviews.set(100, ["alice"]);
+    await landReady(env);
+    // Sent back: the queued macOS job was cancelled before it started; a new ubuntu job is still running.
+    w.ci.runs.get(head)!.unshift({ name: UBUNTU, status: "in_progress", conclusion: null, id: 1 });
+    w.pulls.reviews.set(100, []);
+    return { w, env, head };
+  };
+
+  it("an Orchid-cancelled job while another check still runs says Orchid cancelled it, not that no runner took it (#461)", async () => {
+    const { env, head } = await cancelledWhileOtherRuns();
+    const back = await landReady(env);
+    const text = back[0]!.lines.join(" ");
+    expect(text).toContain(`Orchid cancelled CI on ${head.slice(0, 7)} when it went back for fixes`);
+    expect(back[0]!.waits?.[0]!.text).toMatch(/^Orchid cancelled CI/);
+  });
+
+  it("guard: the same state reruns nothing and spends no retry (#461)", async () => {
+    const { w, env } = await cancelledWhileOtherRuns();
+    await landReady(env);
+    await landReady(env);
+    expect(w.ci.rerunJobIds).toEqual([]);
+    expect(w.ci.rerun).toEqual([]);
+    expect(JSON.parse(env.ledger.getSetting("land.stage:parser") ?? "{}").noRunner).toBeUndefined();
+  });
 });
 
 /** Answers each call from a list of [match, reply] rules and records the calls. */
