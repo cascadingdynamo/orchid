@@ -200,7 +200,9 @@ export class OwnerWatch {
             // forger's own); the baseline keeps the status as it stands.
             const { held } = this.ledger.restoreStreamStatus(st.id, was);
             if (held) {
-                const where = held.branch ? `on branch ${held.branch}` : `in place ${held.place}`;
+                // The holder's place, and how this stream's own place lies against it when they differ (#410).
+                const how = held.overlap === "contains" ? `, inside ${st.id}'s place ${held.own}` : held.overlap === "inside" ? `, which holds ${st.id}'s place ${held.own}` : "";
+                const where = held.branch ? `on branch ${held.branch}` : `in place ${held.place}${how}`;
                 const works = held.making ? `is being opened ${where}` : `now works ${where}`;
                 kept.push(`${st.id} stays ${st.status} because ${held.by} ${works}. To bring ${st.id} back, finish or drop ${held.by}, then run \`orchid stream update ${st.id} --status ${was}\`.`);
                 continue;

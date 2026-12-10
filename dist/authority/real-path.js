@@ -172,6 +172,32 @@ export function within(inner, outer) {
     const b = pathKey(outer);
     return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
 }
+/**
+ * THE one comparison of two places that may not overlap (#410; #317 class 5): `a` is the same place
+ * as `b`, lies inside it, or contains it, or undefined when neither holds the other. Both are
+ * resolved as real() walks them (links followed, `..` taken after the link, on-disk letter case),
+ * then compared by within() (pathKey: case folded where the disk folds it, either separator on
+ * Windows, a trailing separator ignored), so `w` and `w2` are apart. A path real() cannot resolve (a
+ * link loop, a UNC path) is compared as written, absolute: the rule still sees it, never drops it.
+ * The place rule (src/ledger/stream-place.ts holderConflict) and placeTaken (src/git/admin.ts) ask
+ * only this; a static guard in test/ledger/stream-place.test.ts keeps it the only one.
+ */
+export function placeOverlap(a, b) {
+    const x = placeOf(a);
+    const y = placeOf(b);
+    if (pathKey(x) === pathKey(y))
+        return "same";
+    if (within(x, y))
+        return "inside";
+    if (within(y, x))
+        return "contains";
+    return undefined;
+}
+/** A place where it really leads (real()), or as written, absolute, when that cannot be told; path.resolve drops a trailing separator. */
+function placeOf(p) {
+    const abs = path.resolve(p);
+    return tryReal(abs) ?? abs;
+}
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
 /** The start of a UNC path (`\\server\share`), in either slash. */
