@@ -162,7 +162,7 @@ describe("a stale choice number (#503 review)", () => {
       const l2 = ledgerOf(repo);
       const card = l2.listQuestions("open").find((q) => q.agent_id === "terminal:confirm")!;
       expect(card.text).toContain("(choice 1: alpha)");
-      expect(card.action).toEqual(["question", "answer", "1", "--choice", "1", "--of", choiceStamp(l2.questionRevision(1))]);
+      expect(card.action).toEqual(["question", "answer", "--of", choiceStamp(l2.questionRevision(1)), "1", "--choice", "1"]);
       if (reorder) l2.ask({ text: "Which name?", options: ["beta", "alpha"], subject: "name", recommend: "beta", why: "Now first." });
       l2.close();
       // The owner presses Run: the daemon runs the bound command as them.
@@ -211,8 +211,9 @@ describe("a stale choice number (#503 review)", () => {
       ["question", "answer", "--choice=1", "1"],
       ["question", "answer", "1", "--choice=1", `--of=${rev}`],
       ["question", "answer", `--of=${rev}`, "--choice", "1", "1"],
+      ["question", "answer", "--choice=1", "--", "1"],
     ];
-    for (const i of [0, 1, 2, 3]) {
+    for (const i of [0, 1, 2, 3, 4]) {
       const repo = tempRepo();
       const l = ledgerOf(repo);
       l.ask({ text: "Which name?", options: ["alpha", "beta"], subject: "name", recommend: "alpha", why: "Shorter." });
@@ -224,6 +225,8 @@ describe("a stale choice number (#503 review)", () => {
       expect(card.text, argv.join(" ")).toContain("(choice 1: alpha)");
       expect(card.action!.join(" "), argv.join(" ")).toMatch(/--of[= ]r\d+/);
       l2.ask({ text: "Which name?", options: ["beta", "alpha"], subject: "name", recommend: "beta", why: "Now first." });
+      // The card named the old choice: the re-ask cancels it, so it is not left saying "(choice 1: alpha)".
+      expect(l2.getQuestion(card.id)!.status, argv.join(" ")).toBe("cancelled");
       l2.close();
       const ran = await runAsOwner(repo, card.action!);
       expect(ran.code, argv.join(" ")).toBe(1);
@@ -231,6 +234,19 @@ describe("a stale choice number (#503 review)", () => {
       const l3 = ledgerOf(repo);
       expect(l3.getQuestion(1)!.status).toBe("open");
       l3.close();
+    }
+    // Unchanged, the `--` form runs as bound: --of went in after `answer`, not after `--`.
+    {
+      const repo = tempRepo();
+      const l = ledgerOf(repo);
+      l.ask({ text: "Which name?", options: ["alpha", "beta"], subject: "name", recommend: "alpha", why: "Shorter." });
+      l.close();
+      await orchid(repo, ["question", "answer", "--choice=1", "--", "1"], {}, RUN_DISCORD);
+      const l2 = ledgerOf(repo);
+      const card = l2.listQuestions("open").find((q) => q.agent_id === "terminal:confirm")!;
+      expect(card.action).toEqual(["question", "answer", "--of", revisionOf(repo, 1), "--choice=1", "--", "1"]);
+      l2.close();
+      expect(await runAsOwner(repo, card.action!)).toMatchObject({ code: 0, output: "#1 answered: alpha" });
     }
     // A --choice whose question cannot be found is refused (here by the CLI itself, before any confirm), never asked unbound.
     const repo = tempRepo();
