@@ -48,10 +48,13 @@ export type RegenerateOutcome =
 
 const nulList = (out: string) => out.split("\0").filter(Boolean);
 
-/** The paths git still has unmerged in this worktree. */
+/**
+ * The paths git still has unmerged in this worktree, from the index's conflict stages: unlike a
+ * porcelain diff (which leaves submodules out), it lists a conflicted submodule link too.
+ */
 function unmerged(deps: RegenerateDeps): string[] | { why: string } {
-  const r = deps.git(["diff", "--name-only", "--diff-filter=U", "-z"]);
-  return r.ok ? [...new Set(nulList(r.out))] : { why: r.why };
+  const r = deps.git(["ls-files", "-u", "-z"]);
+  return r.ok ? [...new Set(nulList(r.out).map((l) => l.slice(l.indexOf("\t") + 1)))] : { why: r.why };
 }
 
 /**
