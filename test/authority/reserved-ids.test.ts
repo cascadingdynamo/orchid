@@ -5,7 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { healAfterFailure } from "../../src/streams/heal.js";
-import { tempRepo, testLedger } from "../helpers.js";
+import { tempRepo, testLedger, testEnv } from "../helpers.js";
 
 /** The caller as actor() names it from an environment alone (no socket binding). */
 // Plain unit calls: Orchid has checked and no supervisor runs, unless the case says otherwise.
@@ -22,7 +22,7 @@ const RESERVED = [...RESERVED_TAG_PREFIXES.map((p) => `${p}T7`), ...RESERVED_NAM
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 const ledgerOf = (repo: string) => testLedger(path.join(repo, ".orchid", "orchid.db"));

@@ -10,7 +10,7 @@ import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { NO_SUCH_PID, tempDir, tempRepo } from "../helpers.js";
+import { NO_SUCH_PID, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 const RUNNING: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
 const NO_DISCORD: Supervision = { ...RUNNING, discord: false };
@@ -18,7 +18,7 @@ const NO_DISCORD: Supervision = { ...RUNNING, discord: false };
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, sup?: Supervision) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = await runCli(argv, { cwd, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => err.push(t), supervision: sup ? () => sup : () => ({ running: false }) });
+  const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), supervision: sup ? () => sup : () => ({ running: false }) });
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 const ledgerOf = (repo: string) => new Ledger(path.join(repo, ".orchid", "orchid.db"));

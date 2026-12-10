@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { runCli } from "../../src/cli/app.js";
 import { landedOutcomes, measureRework, refreshRework, reworkLine, reworkRatio } from "../../src/streams/rework.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testEnv } from "../helpers.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 
 function commit(repo: string, file: string, text: string, message: string) {
@@ -72,7 +72,7 @@ describe("rework ratio", () => {
     const status = async (env: NodeJS.ProcessEnv) => {
       const out: string[] = [];
       const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
-      await runCli(["status", "--no-reconcile"], { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: (t) => out.push(t), err: (t) => out.push(t), jobs, jobPollMs: 10, echoRuns: false });
+      await runCli(["status", "--no-reconcile"], { cwd: repo, env: testEnv(env), out: (t) => out.push(t), err: (t) => out.push(t), jobs, jobPollMs: 10, echoRuns: false });
       jobs.close();
       return out.join("\n");
     };

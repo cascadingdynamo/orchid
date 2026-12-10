@@ -3,7 +3,7 @@ import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { asksToRunCommand, planAskInput, referencedQuestions, reminderPings } from "../../src/ledger/questions.js";
 import { ownerAction } from "../../src/ledger/owner-actions.js";
-import { tempRepo, testProject } from "../helpers.js";
+import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 function setup() {
   const repo = tempRepo();
@@ -11,7 +11,7 @@ function setup() {
   const run = async (argv: string[], env: NodeJS.ProcessEnv = {}) => {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd: repo, env: { PATH: process.env.PATH, ...env }, out: (x) => out.push(x), err: (x) => err.push(x) });
+    const code = await runCli(argv, { cwd: repo, env: testEnv(env), out: (x) => out.push(x), err: (x) => err.push(x) });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
   return { repo, project, ledger: project.ledger, run };

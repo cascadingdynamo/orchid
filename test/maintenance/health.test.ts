@@ -9,7 +9,7 @@ import { ownsPath } from "../../src/streams/next.js";
 import { formatFinding, healthConfig, initialBaseline, judge, measure, plannedRegressions, readBaseline, updateBaseline, emptyBaseline, type Measurement } from "../../src/maintenance/health.js";
 import { escalateRatchet, healthRecord, metricBlocks, requestException, runHealthCheck } from "../../src/maintenance/ratchet.js";
 import { Project, projectPaths } from "../../src/ledger/project.js";
-import { FakeSessionProbe, addWorktree, git, tempDir, tempRepo } from "../helpers.js";
+import { FakeSessionProbe, addWorktree, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 
 const cfg = healthConfig({ metrics: { fileLines: { on: true, budget: 10 }, coverage: { on: true, budget: 80, minLines: 50 }, typeErrors: { on: true, budget: 0 } } as never });
 
@@ -225,7 +225,7 @@ describe("the ratchet at the done gate", () => {
   function cli(repo: string) {
     const out: string[] = [];
     const err: string[] = [];
-    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    const env = testEnv({ ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") });
     const run = (...args: string[]) => runCli(args, { cwd: repo, env, out: (s) => out.push(s), err: (s) => err.push(s), echoRuns: false });
     return { run, out, err };
   }
@@ -243,7 +243,7 @@ describe("the ratchet at the done gate", () => {
     write(t.repo, "src/new.ts", lines(20));
     commitAll(t.repo);
 
-    await c.run("run", "test", "--task", "T1", "--", "true");
+    await runPassed(c.run("run", "test", "--task", "T1", "--", "true"), c.err);
     // No health check on the head commit yet: refused, but not counted against the retry budget.
     expect(await c.run("task", "done", "T1")).not.toBe(0);
     expect(c.err.join("\n")).toContain("has no health check");
@@ -257,7 +257,7 @@ describe("the ratchet at the done gate", () => {
     t.ledger.addTask({ id: "T2", title: "y", status: "verifying" });
     write(t.repo, "types.txt", "src/new.ts(1,1): error TS2322: bad\n");
     commitAll(t.repo);
-    await c.run("run", "test", "--task", "T2", "--", "true");
+    await runPassed(c.run("run", "test", "--task", "T2", "--", "true"), c.err);
     expect(await c.run("health", "--task", "T2")).toBe(1);
     expect(c.out.join("\n")).toContain("WORSE typeErrors");
     expect(await c.run("task", "done", "T2")).not.toBe(0);
@@ -285,7 +285,7 @@ describe("the ratchet at the done gate", () => {
     expect(await c.run("task", "spike", "T1")).toBe(0);
     write(t.repo, "types.txt", "src/x.ts(1,1): error TS1: bad\n");
     commitAll(t.repo);
-    await c.run("run", "test", "--task", "T1", "--", "true");
+    await runPassed(c.run("run", "test", "--task", "T1", "--", "true"), c.err);
     // No ratchet refusal for a spike.
     await c.run("task", "done", "T1");
     expect(t.ledger.eventsSince(0, "gate.blocked").filter((e) => e.payload.task === "T1" && String(e.payload.gate).startsWith("ratchet"))).toHaveLength(0);
