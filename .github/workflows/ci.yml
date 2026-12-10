@@ -80,11 +80,11 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
-      # From .github/ci-plan.json, less the platforms that wait for a landing candidate. Windows and
-      # macOS run the suite in two parts on two runners (#336): Windows' test files add up to about
-      # 3,600 s, split by vitest --shard into about 1,600 s and 2,000 s; macOS, unsplit, reached
-      # 918-1,045 s of its 1,200 s (PR #519, run 48518000208), past the 75% guard. Linux takes
-      # 140-210 s. macOS runs only the oldest and newest supported Node.
+      # From .github/ci-plan.json, less the platforms that wait for a landing candidate. Windows runs
+      # the suite in three parts and macOS in two, each part on its own runner (#336): Windows' test
+      # files add up to about 3,600 s, and in two parts part 1 reached 820-1,403 s of its 1,800 s
+      # (PR #513), past the 75% guard; macOS, unsplit, reached 918-1,045 s of its 1,200 s (PR #519,
+      # run 48518000208). Linux takes 140-210 s. macOS runs only the oldest and newest supported Node.
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.test) }}
     steps:
