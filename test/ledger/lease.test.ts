@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { LEASE_WAIT, withLease } from "../../src/ledger/lease.js";
+import { LEASE_WAIT, PLACE_STALE_MS, withLease } from "../../src/ledger/lease.js";
+import { failureCategory } from "../../src/backup/index.js";
 import { contend as contendLock } from "../db/contend.js";
 import { NO_SUCH_PID, tempDir, testLedger } from "../helpers.js";
 import { budget } from "../time-budget.js";
@@ -302,6 +303,113 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
       }
       expect(err?.code).toBe(LEASE_WAIT);
       expect(other.busy).toBe(3);
+    } finally {
+      ledger.close();
+    }
+  });
+  it("skips a place that stopped moving, though its pid looks alive or it is another host's (#549)", () => {
+    const ledger = fresh();
+    // A crashed waiter whose pid now belongs to a live process (Windows records no start), then
+    // another host's waiter: neither is provably gone, but neither rewrites its place.
+    for (const extra of [{ pid: process.ppid }, { pid: NO_SUCH_PID, host: "elsewhere" }]) {
+      ledger.setSetting("lease-wait:backup:aa01", JSON.stringify({ host: os.hostname(), start: "", token: "aa01", ticket: 1, beat: 1, ...extra }));
+      const t0 = performance.now();
+      expect(withLease(ledger, "backup", () => 8, { waitMs: 10_000, startOf: () => undefined })).toBe(8);
+      const took = performance.now() - t0;
+      expect(took).toBeGreaterThanOrEqual(PLACE_STALE_MS - 100);
+      expect(took).toBeLessThan(PLACE_STALE_MS + 3_000);
+      // The claim removed it.
+      expect(ledger.settingsWithPrefix("lease-wait:")).toEqual([]);
+    }
+  });
+
+  it("takes a new place when its own was removed by someone else, instead of waiting behind later arrivals (#549)", () => {
+    const ledger = fresh();
+    ledger.setSetting(KEY, row(process.ppid));
+    const real = ledger.settingsWithPrefix.bind(ledger);
+    const mine = () => real("lease-wait:backup:").filter((r) => JSON.parse(r.value).pid === process.pid);
+    let reads = 0;
+    let later: { ticket: number; beat: number } | undefined;
+    // Each read of the line outside a transaction moves the story on: on the 3rd, this waiter's place
+    // is removed (a ledger reset, say); on the 6th, the lease is freed and a later waiter, which keeps
+    // its place moving, joins the line.
+    const spy = vi.spyOn(ledger, "settingsWithPrefix").mockImplementation((prefix: string) => {
+      if (!ledger.db.inTransaction) {
+        reads++;
+        if (reads === 3) for (const r of mine()) ledger.setSetting(r.key, undefined);
+        if (reads === 6) {
+          later = { ticket: real("lease-wait:backup:").reduce((max, r) => Math.max(max, JSON.parse(r.value).ticket), 0) + 1, beat: 0 };
+          ledger.setSetting(KEY, undefined);
+        }
+        if (later) ledger.setSetting("lease-wait:backup:ff99", JSON.stringify({ pid: process.ppid, host: os.hostname(), start: "", token: "ff99", ticket: later.ticket, beat: ++later.beat }));
+      }
+      return real(prefix);
+    });
+    try {
+      expect(withLease(ledger, "backup", () => 9, { waitMs: 1_500, startOf: () => undefined })).toBe(9);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(reads).toBeGreaterThanOrEqual(6);
+    // It came before the later waiter, whose place stays.
+    expect(real("lease-wait:backup:").map((r) => r.key)).toEqual(["lease-wait:backup:ff99"]);
+  });
+
+  it(
+    "removes its place within its deadline though the ledger stays busy, and a place it could not remove holds up no one (#549, #438)",
+    async () => {
+      const file = path.join(tempDir(), "orchid.db");
+      const ledger = testLedger(file);
+      ledger.setSetting(KEY, row(process.ppid));
+      // Every removal of a place meets another writer that keeps committing; each busy attempt takes
+      // 1 s on the clock contend drives. Unbounded, the removal alone waits LOCK_WAIT_WINDOWS of them.
+      const other = contendLock(file, {
+        match: /^DELETE FROM kv WHERE key = \?$/,
+        times: Number.POSITIVE_INFINITY,
+        progress: true,
+        advanceMs: 1_000,
+        commit: "INSERT INTO events (ts, actor, kind, payload) VALUES ('', 'test', 'test', '{}')",
+      });
+      const t0 = performance.now();
+      let err: (Error & { code?: string }) | undefined;
+      try {
+        withLease(ledger, "backup", () => undefined, { waitMs: 0, startOf: () => undefined });
+      } catch (e) {
+        err = e as Error & { code?: string };
+      }
+      expect(err?.code).toBe(LEASE_WAIT);
+      expect(other.busy).toBeLessThanOrEqual(2);
+      expect(performance.now() - t0).toBeLessThanOrEqual(2_000);
+      // Its place is left behind, naming this live process.
+      const left = ledger.settingsWithPrefix("lease-wait:backup:");
+      expect(left.map((r) => JSON.parse(r.value).pid)).toEqual([process.pid]);
+      // The holder ends; another process then gets the lease once the leftover place stops moving.
+      ledger.setSetting(KEY, row(NO_SUCH_PID));
+      const outcome = await Promise.race([
+        holdInChild(file, 0).then(async ({ exited }) => ({ held: true, code: await exited })),
+        new Promise<{ held: boolean; code: number }>((resolve) => setTimeout(() => resolve({ held: false, code: -1 }), 15_000)),
+      ]);
+      expect(outcome).toEqual({ held: true, code: 0 });
+    },
+    budget(30_000, "a child process starts tsx and waits out a leftover place"),
+  );
+
+  it("waits on a ledger it cannot write as before the line: the wait runs out as a lease wait, not a ledger failure", () => {
+    const file = path.join(tempDir(), "orchid.db");
+    const writer = new Ledger(file);
+    writer.setSetting(KEY, row(process.ppid));
+    writer.close();
+    const ledger = Ledger.openReadOnly(file);
+    try {
+      let err: unknown;
+      try {
+        withLease(ledger, "backup", () => undefined, { waitMs: 200, startOf: () => undefined });
+      } catch (e) {
+        err = e;
+      }
+      expect((err as { code?: string }).code).toBe(LEASE_WAIT);
+      // The snapshot's failure says another Orchid process held backup.git (src/supervisor/sandboxing.ts).
+      expect(failureCategory(err)).toBe("lease");
     } finally {
       ledger.close();
     }

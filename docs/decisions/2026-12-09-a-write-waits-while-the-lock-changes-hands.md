@@ -53,8 +53,15 @@ code 5), and never after it.
 - The lease had the same starvation one level up (#549): a holder that released and claimed again
   at once always beat waiters that read the row every 50 ms, so the third of three busy processes
   waited out its whole `waitMs` on a slow Windows runner. Waiters now take turns in a line of
-  `lease-wait:<name>:<token>` rows, first come first served, with crashed waiters' places skipped
-  by the same holderGone check as a crashed holder.
+  `lease-wait:<name>:<token>` rows, first come first served. One rule (livePlace) says whether a
+  place counts, for every reader of the line: its waiter is not provably gone (holderGone, as for a
+  holder) and its row still moves. A waiter rewrites its place with a new beat every 250 ms, and a
+  reader that has seen the same row for 2 s on its own monotonic clock skips it, so a place left by
+  a crash, a reused pid (Windows records no start), another host, or a removal that failed holds
+  the line up for 2 s at most, with no wall clock compared. Removing a place on give-up is bounded
+  by the wait's deadline like every other write here, so it never stretches the wait past `waitMs`.
+  A waiter whose place vanished (a ledger reset) takes a new one, and a ledger it cannot write
+  (read-only) is waited on without a place, so the wait still ends as a lease wait.
 - `get` and `all` only read: in WAL a reader never waits for a writer, so they do not wait for the
   write lock or pay for the extra pragma. They refuse, before running, any SQL that is not a read:
   SELECT, VALUES, EXPLAIN, WITH whose main statement is a SELECT or VALUES, or a PRAGMA from a list
