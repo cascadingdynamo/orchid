@@ -16,7 +16,7 @@ import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -624,10 +624,12 @@ export async function startDaemon(options) {
                         act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
                     for (const m of applyMerges(ledger, root, cfg.docs, now, by))
                         act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
-                    // The owner's intent and the plan's pieces (#97): one answer applies to one piece.
-                    for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), by, now))
+                    // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
+                    // pass, in the daemon's own process, is where the owner's answers become owner decisions:
+                    // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
+                    for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), OWNER, by, now))
                         act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
-                    for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, by)) {
+                    for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, OWNER, by)) {
                         // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
                         if (o.outcome === "dropped" || o.outcome === "change-asked")
                             continue;
@@ -821,19 +823,36 @@ export async function runAsOwner(root, argv) {
 }
 /**
  * Owner writes the daemon did not make were found and put back: record it, turn Idle on so no new
- * work starts, and tell the owner once, in #alerts, what was changed and when.
+ * work starts, and tell the owner once, in #alerts (or the terminal without Discord), what was
+ * changed and when. The Idle label and the alert name what happened; what to do next follows how
+ * Orchid runs: from Discord with it, the exact terminal steps without (#495).
  */
 function forged(project, bot, log, found) {
     const ledger = project.ledger;
     const running = ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
     ledger.logEvent("authority.forgery_detected", { found, running }, "supervisor");
-    enterIdle(ledger, "Orchid (a change made as you, not from Discord)");
-    const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
-    const text = `Something changed your decisions without you, and Orchid put them back: ${list}. ` +
-        `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
-        "An agent may have written the ledger or the config directly. If it was you, do it again from Discord, or stop Orchid first; then turn Idle off.";
+    enterIdle(ledger, forgedIdleLabel(found));
+    const text = forgedAlert(found, running, !!bot);
     log(text);
     void bot?.alert(text);
+}
+const OUTSIDE = "written outside Orchid's own process";
+/** Who turned Idle on after a forgery, as `orchid idle status` shows it: "Orchid, after an owner decision (setting purpose) was written outside Orchid's own process". */
+export function forgedIdleLabel(found) {
+    const first = found[0]?.what ?? "unknown";
+    const what = first.length > 80 ? `${first.slice(0, 79).trimEnd()}…` : first;
+    return `Orchid, after ${found.length > 1 ? `${found.length} owner decisions (${what}, and more) were` : `an owner decision (${what}) was`} ${OUTSIDE}`;
+}
+/** The alert for a forgery: what was undone, that Idle is on, and how the owner goes on with the way Orchid runs now (`discord`). */
+export function forgedAlert(found, running, discord) {
+    const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
+    const one = found.length === 1;
+    const recovery = discord
+        ? "If it was you, do it again from Discord, or stop Orchid first; then turn Idle off."
+        : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
+    return (`${one ? "An owner decision was" : `${found.length} owner decisions were`} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
+        `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
+        `An agent may have written the ledger or the config directly. ${recovery}`);
 }
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */
 function lockTampered(project, bot, log, what) {

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { callerOf, requireOwner } from "../authority/index.js";
+import { actorHeld } from "../actors/registry.js";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
@@ -124,13 +125,23 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
     });
     plan
         .command("apply")
-        .description("Apply the owner's answers about the intent and the plan pieces now, and ask the next pieces (the daemon does this every minute).")
+        .description("Owner only, in your own terminal: apply your answers about the intent and the plan pieces now, and ask the next pieces. Orchid does this itself every minute while it runs; from anyone else this applies nothing.")
         .action(() => {
         const p = ctx.open();
         const cfg = loadConfig(p.paths.root);
-        // Carried out as the approvals actor, as the daemon does: the owner's part is each answer.
-        const intent = applyIntent(p.ledger, roadmapFile(p), "approvals");
-        const pieces = applyPieces(p.ledger, { orchidDir: p.paths.dir, root: p.paths.root, roadmap: cfg.roadmap }, "approvals");
+        const caller = callerOf(deps);
+        if (caller.kind !== "owner") {
+            // An agent, or a terminal Orchid cannot tell from one while it runs agents: the owner's
+            // answers become decisions only in Orchid's own pass or the owner's own terminal (#495).
+            const held = actorHeld(p.ledger, cfg, "approvals");
+            deps.out(held
+                ? `Nothing applied: only Orchid itself or the owner's own terminal applies the owner's answers, and Orchid's approvals pass is ${held === "off" ? "turned off (actors.approvals)" : held}, so the answers wait until it runs again.`
+                : "Nothing applied: only Orchid itself or the owner's own terminal applies the owner's answers. Orchid applies the owner's answers itself on its next pass, within a minute.");
+            return;
+        }
+        // Carried out as the approvals actor, as the daemon does; the owner's authority is the caller's own.
+        const intent = applyIntent(p.ledger, roadmapFile(p), caller, "approvals");
+        const pieces = applyPieces(p.ledger, { orchidDir: p.paths.dir, root: p.paths.root, roadmap: cfg.roadmap }, caller, "approvals");
         const asked = askPieces(p.ledger);
         ctx.refresh();
         const lines = [
