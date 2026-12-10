@@ -68,6 +68,8 @@ const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (r
 export const rulesNothingOut = (text) => NOTHING.test(text.trim());
 const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
 const OUT_END = "<!-- /orchid:out-of-scope -->";
+/** Whether `roadmap` has the out-of-scope section. */
+export const hasOutOfScopeSection = (roadmap) => roadmap.includes(OUT_START) && roadmap.includes(OUT_END);
 /** ROADMAP.md with the out-of-scope section, right after the purpose's. */
 export function withOutOfScope(roadmap, text) {
     return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), END);
@@ -94,6 +96,18 @@ export function withOwnerSection(roadmap, key, raw) {
 export function writePurpose(roadmapFile, p) {
     rewriteText(roadmapFile, (before) => withPurposeSection(before, p), { missing: "# Roadmap\n" });
 }
+/**
+ * Why a roadmap file could not be written, after its name: "isn't a plain file" (an agent may have
+ * put a folder or a named pipe there), or "couldn't be written (EACCES)". Never the absolute path.
+ */
+export function fileProblemOf(err) {
+    const e = err;
+    if (e?.code === "EISDIR" || e?.code === "ELOOP" || /not a regular file/.test(String(e?.message)))
+        return "isn't a plain file";
+    return `couldn't be written (${e?.code ?? "unknown error"})`;
+}
+/** Whether `roadmap` has the purpose's marked section. */
+export const hasPurposeSection = (roadmap) => roadmap.includes(START) && roadmap.includes(END);
 /** Set the purpose: the owner's applies at once (ledger and ROADMAP.md); anyone else's asks the owner. */
 export function setPurpose(ledger, roadmapFile, sentence, test, who, why) {
     const s = sentence.trim();
@@ -125,8 +139,9 @@ export function setPurpose(ledger, roadmapFile, sentence, test, who, why) {
         writePurpose(roadmapFile, purpose);
     }
     catch (err) {
-        const fileProblem = `${path.basename(roadmapFile)} could not be written: ${err.message}`;
-        return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${fileProblem}. Fix the file, then set the purpose again to write it there.` };
+        const fileProblem = fileProblemOf(err);
+        const name = path.basename(roadmapFile);
+        return { set: true, purpose, fileProblem, message: `${before ? "Changed" : "Set"} the purpose, but ${name} ${fileProblem}, so the purpose isn't in it. Make ${name} a plain file again, then run this again to write it there.` };
     }
     return { set: true, purpose, message: `${before ? "Changed" : "Set"} the purpose; ${path.basename(roadmapFile)} has it at the top. Commit it.` };
 }
