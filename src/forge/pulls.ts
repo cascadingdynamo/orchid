@@ -287,7 +287,15 @@ export interface ChecksState {
   missing: string[];
   /** Required checks whose every finished run was skipped: no evidence that they ran (#339). */
   skipped: string[];
+  /**
+   * Checks whose every run was cancelled before any step started (#260): no runner took the job.
+   * That is runner capacity, not a result, so they are neither failed nor passed.
+   */
+  noRunner: string[];
 }
+
+/** A run cancelled before any of its steps started, as the forge's step data says (never a guess). */
+export const neverRan = (r: CheckRun) => r.status === "completed" && r.conclusion === "cancelled" && r.started === false;
 
 /**
  * Whether a commit's checks allow it into main. With a required list, each named check must
@@ -300,7 +308,7 @@ export function checksState(runs: CheckRun[], required?: string[]): ChecksState 
   const byName = new Map<string, CheckRun[]>();
   for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
   const names = required?.length ? required : [...byName.keys()];
-  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [] };
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
   const passing = (r: CheckRun) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
   for (const name of names) {
     const mine = byName.get(name);
@@ -308,19 +316,23 @@ export function checksState(runs: CheckRun[], required?: string[]): ChecksState 
     else if (mine.some((r) => r.status !== "completed")) (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
     else if (mine.some(passing)) s.passed.push(name);
     else if (required?.length && mine.every((r) => r.conclusion === "skipped")) s.skipped.push(name);
+    // A run that started and was then cancelled or timed out is a real result: only runs that
+    // never started a step are capacity. One run that started makes the check failed.
+    else if (mine.every(neverRan)) s.noRunner.push(name);
     else s.failed.push(name);
   }
   s.green = names.length > 0 && s.passed.length === names.length;
   return s;
 }
 
-/** "failed: a, b; still running: c; waiting for a CI runner: d; not reported: e", for refusals. */
+/** "failed: a, b; still running: c; waiting for a CI runner: d; not reported: e; no runner took: f", for refusals. */
 export function describeChecks(s: ChecksState): string {
   const parts = [
     s.failed.length ? `failed: ${s.failed.join(", ")}` : "",
     s.pending.length ? `still running: ${s.pending.join(", ")}` : "",
     s.queued.length ? `waiting for a CI runner: ${s.queued.join(", ")}` : "",
     s.missing.length ? `not reported: ${s.missing.join(", ")}` : "",
+    s.noRunner.length ? `no runner took: ${s.noRunner.join(", ")}` : "",
     s.skipped.length ? `skipped, which is not a pass: ${s.skipped.join(", ")}` : "",
   ].filter(Boolean);
   return parts.length ? parts.join("; ") : "no checks ran";

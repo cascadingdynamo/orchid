@@ -1,4 +1,4 @@
-import type { CiSource } from "../github/ci.js";
+import type { CheckRun, CiSource } from "../github/ci.js";
 import type { Ledger, Stream } from "../ledger/ledger.js";
 import { NOT_READY_LABEL, type PullRequests } from "../forge/pulls.js";
 import { baseOf } from "./landed.js";
@@ -57,6 +57,8 @@ interface StageRecord {
   cancelled?: number[];
   /** The cancelled runs are settled: started again, or other runs of that head reported instead. */
   settled?: boolean;
+  /** Required checks no runner took on `sha` that Orchid reran, each once per head (#260). Kept across stage changes. */
+  noRunner?: { sha: string; rerun: string[] };
 }
 
 const stageKey = (stream: string) => `land.stage:${stream}`;
@@ -65,6 +67,17 @@ function readStage(ledger: Ledger, stream: string): StageRecord | undefined {
   try {
     const v = JSON.parse(ledger.getSetting(stageKey(stream)) ?? "null") as StageRecord | null;
     return v && typeof v.pr === "number" && (v.stage === "candidate" || v.stage === "working") ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The no-runner reruns recorded for the stream's PR `pr` (#260), whatever its stage record holds. */
+function readNoRunner(ledger: Ledger, stream: string, pr: number): StageRecord["noRunner"] {
+  try {
+    const v = JSON.parse(ledger.getSetting(stageKey(stream)) ?? "null") as Partial<StageRecord> | null;
+    const n = v?.pr === pr ? v.noRunner : undefined;
+    return n && typeof n.sha === "string" && Array.isArray(n.rerun) ? n : undefined;
   } catch {
     return undefined;
   }
@@ -102,7 +115,8 @@ export async function syncVerifyStage(env: StageEnv, stream: Stream): Promise<st
     return undefined;
   }
   const labelled = (pr.labels ?? []).includes(NOT_READY_LABEL);
-  const rec: StageRecord = { pr: pr.number, stage: want.stage, ...(want.stage === "candidate" && pr.headSha ? { sha: pr.headSha } : {}) };
+  const noRunner = readNoRunner(ledger, stream.id, pr.number);
+  const rec: StageRecord = { pr: pr.number, stage: want.stage, ...(want.stage === "candidate" && pr.headSha ? { sha: pr.headSha } : {}), ...(noRunner ? { noRunner } : {}) };
   const did: string[] = [];
   const failKey = `land.stage_failed:${stream.id}`;
   try {
@@ -199,6 +213,45 @@ export function cancelledByOrchid(ledger: Ledger, stream: string, sha: string): 
   const rec = readStage(ledger, stream);
   if (!rec?.cancelled?.length || rec.sha !== sha || rec.settled) return undefined;
   return `Orchid cancelled CI on ${sha.slice(0, 7)} when it went back for fixes, so its checks did not finish. Rerun them on the forge, or push a new commit`;
+}
+
+/**
+ * A required check no runner took on the head of one of Orchid's own PRs (#260): the job was
+ * cancelled before any step started (the forge's step data, CheckRun.started), which is runner
+ * capacity, not a verification result. On a landing candidate, and only when nothing else holds
+ * CI (ciWait), Orchid reruns exactly that job (CiSource.rerunJobs), once per head and check,
+ * recorded on #445's stage record. If no runner takes
+ * it after that, or the forge can't rerun it, it is an infrastructure blocker, said with the check
+ * and the commit, never "CI failed". A head sent back for fixes is not rerun; runs Orchid
+ * cancelled itself are said by cancelledByOrchid, which the land pass asks first. Returns what to
+ * say, or undefined.
+ */
+export async function noRunnerWait(env: StageEnv, stream: Stream, pr: { number: number; headSha: string }, runs: CheckRun[]): Promise<{ text: string; blocker?: string } | undefined> {
+  const { ledger, ci } = env;
+  const sha = pr.headSha;
+  if (!runs.length || verifyStage(ledger, stream).stage !== "candidate") return undefined;
+  const short = sha.slice(0, 7);
+  const names = [...new Set(runs.map((r) => r.name))];
+  const before = readNoRunner(ledger, stream.id, pr.number);
+  const done = before?.sha === sha ? before.rerun : [];
+  const fresh = names.filter((n) => !done.includes(n));
+  const parts: string[] = [];
+  const blocked: string[] = names.filter((n) => done.includes(n)).map((n) => `${n} on ${short}, even after Orchid reran it once`);
+  if (fresh.length) {
+    const ids = [...new Set(runs.filter((r) => fresh.includes(r.name) && r.id !== undefined).map((r) => r.id!))];
+    const started = ids.length && ci.rerunJobs ? await ci.rerunJobs(ids) : [];
+    // Recorded whatever the forge said: each check is rerun once per head.
+    const raw = readStage(ledger, stream.id);
+    ledger.setSetting(stageKey(stream.id), JSON.stringify({ ...(raw?.pr === pr.number ? raw : { pr: pr.number }), noRunner: { sha, rerun: [...done, ...fresh] } }));
+    const rerun = fresh.filter((n) => runs.some((r) => r.name === n && r.id !== undefined && started.includes(r.id)));
+    const refused = fresh.filter((n) => !rerun.includes(n));
+    if (rerun.length) parts.push(`Orchid reran ${rerun.join(", ")} once for this commit`);
+    blocked.push(...refused.map((n) => `${n} on ${short}, and Orchid could not rerun it`));
+    ledger.logEvent("stream.verify_stage", { stream: stream.id, pr: pr.number, stage: "candidate", why: "no runner took a required check", sha, did: [...(rerun.length ? [`reran ${rerun.join(", ")} on ${short}`] : []), ...(refused.length ? [`could not rerun ${refused.join(", ")}`] : [])] }, "supervisor");
+  }
+  const blocker = blocked.length ? `no runner was available for ${blocked.join("; ")}` : undefined;
+  if (blocker) parts.push(`infrastructure blocker: ${blocker}. Rerun it on the forge when runners are free; it is not a failed check`);
+  return { text: parts.join(". "), ...(blocker ? { blocker } : {}) };
 }
 
 const LIVE = new Set(["open", "review"]);
