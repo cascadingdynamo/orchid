@@ -765,6 +765,25 @@ export class Ledger {
     })();
   }
 
+  /**
+   * A question's revision: the id of its last question.asked or question.updated event. Every
+   * re-ask moves it, whatever changed, and no agent picks it; a printed `--choice` is bound to it
+   * (src/ledger/answer-how.ts choiceStamp). 0 for a question with no such event.
+   */
+  questionRevision(id: number): number {
+    const row = this.db
+      .prepare(
+        "SELECT MAX(id) AS id FROM events WHERE (kind = 'question.asked' AND json_valid(payload) AND json_extract(payload, '$.question.id') = ?) OR (kind = 'question.updated' AND json_valid(payload) AND json_extract(payload, '$.id') = ?)",
+      )
+      .get(id, id) as { id: number | null };
+    return row.id ?? 0;
+  }
+
+  /** A question with its revision, as the terminal renders it (src/ledger/answer-how.ts). */
+  withRevision<T extends Question>(q: T): T & { revision: number } {
+    return { ...q, revision: this.questionRevision(q.id) };
+  }
+
   getQuestion(id: number): Question | undefined {
     const row = this.db.prepare("SELECT * FROM questions WHERE id = ?").get(id) as RawQuestion | undefined;
     return row ? parseQuestion(row) : undefined;

@@ -57,7 +57,7 @@ export function askOwnerIntent(root: string, deps: Pick<CliDeps, "env">, input: 
     return [
       `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`,
       "Answer each here; orchid question list shows them in full:",
-      ...answerLines(r.asked),
+      ...answerLines(r.asked.map((q) => p.ledger.withRevision(q))),
     ].join("\n");
   } finally {
     p.close();

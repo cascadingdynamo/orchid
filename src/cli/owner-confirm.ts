@@ -47,27 +47,38 @@ export function confirmInDiscord(ledger: Ledger, argv: string[], why: ConfirmInD
 }
 
 /**
- * For `orchid question answer <id> --choice <n>...`: which option(s) the numbers mean now, and the
- * argv to run with the choices' stamp (--of) added, so Run refuses if they change before it.
- * Undefined for any other command, or one the CLI will refuse anyway.
+ * For `orchid question answer ... --choice <n>` in any order commander accepts (options before or
+ * after the id, `--choice 1` or `--choice=1`): which option(s) the numbers mean now, and the argv to
+ * run with the question's revision (--of) added, so Run refuses if it is asked again before then.
+ * A `--choice` whose question cannot be found here is refused, never asked unbound (#503).
+ * Undefined for a command without --choice.
  */
 function choiceBinding(ledger: Ledger, argv: string[]): { argv: string[]; names: string } | { problem: string } | undefined {
-  if (argv[0] !== "question" || argv[1] !== "answer") return undefined;
   const values: string[] = [];
   let stamp: string | undefined;
-  for (let i = 3; i < argv.length; i++) {
+  const words: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (a === "--choice" && argv[i + 1] !== undefined) values.push(argv[++i]!);
-    else if (a.startsWith("--choice=")) values.push(a.slice("--choice=".length));
-    else if (a === "--of" && argv[i + 1] !== undefined) stamp = argv[++i];
+    // The answer command's two options that take a value; anything else starting with - is a flag.
+    if (a === "--choice" || a === "--of") {
+      const v = argv[++i];
+      if (v === undefined) return { problem: `${a} needs a value.` };
+      if (a === "--choice") values.push(v);
+      else stamp = v;
+    } else if (a.startsWith("--choice=")) values.push(a.slice("--choice=".length));
     else if (a.startsWith("--of=")) stamp = a.slice("--of=".length);
+    else if (a === "--") words.push(...argv.slice(i + 1)), (i = argv.length);
+    else if (!a.startsWith("-")) words.push(a);
   }
   if (!values.length) return undefined;
-  const q = /^\d+$/.test(argv[2] ?? "") ? ledger.getQuestion(Number(argv[2])) : undefined;
-  if (!q) return undefined;
-  const r = pickChoices(q, values, stamp);
+  const typed = "Type it as orchid question answer <id> --choice <n>, with the id orchid question list shows.";
+  if (words[0] !== "question" || words[1] !== "answer") return { problem: `--choice is for orchid question answer. ${typed}` };
+  const q = /^\d+$/.test(words[2] ?? "") ? ledger.getQuestion(Number(words[2])) : undefined;
+  if (!q) return { problem: `No question #${oneLine(words[2] ?? "?").slice(0, 20)} to pick a choice in. ${typed}` };
+  const bound = ledger.withRevision(q);
+  const r = pickChoices(bound, values, stamp);
   if ("problem" in r) return r;
   const nums = choiceNumbers(values)!;
   const names = [...new Set(nums)].map((n) => `choice ${n}: ${oneLine(q.options[n - 1]!).slice(0, 80)}`).join("; ");
-  return { argv: stamp === undefined ? [...argv, "--of", choiceStamp(q)] : argv, names };
+  return { argv: stamp === undefined ? [...argv, "--of", choiceStamp(bound.revision)] : argv, names };
 }

@@ -183,7 +183,7 @@ const oneLine = (s: string) => s.split(LINE_BREAK)[0]!.trim();
 const minutesSince = (iso: string, now: number) => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
 
 /** The same command the terminal prints (answer-how.ts): agent text never inside it. */
-const questionCommand = (q: Question): string => answerCommand(q);
+const questionCommand = (q: Question & { revision: number }): string => answerCommand(q);
 
 /** Open questions, finished streams waiting to merge, blocked tasks and a halted orchestrator. */
 export function waitingRows(src: ViewSource, now: number): WaitingRow[] {
@@ -197,7 +197,7 @@ export function waitingRows(src: ViewSource, now: number): WaitingRow[] {
     const taskId = questionTaskId(q, (a) => ledger.getAgent(a)?.task_id);
     const task = taskId ? ledger.getTask(taskId) : undefined;
     const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
-    rows.push({ key: `q:${q.id}`, kind: "question", critical: task?.severity === "critical", title: oneLine(q.text), from, minutes: minutesSince(q.created_at, now), command: questionCommand(q) });
+    rows.push({ key: `q:${q.id}`, kind: "question", critical: task?.severity === "critical", title: oneLine(q.text), from, minutes: minutesSince(q.created_at, now), command: questionCommand(ledger.withRevision(q)) });
   }
   // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
   const landsItself = src.root !== undefined && prRequired(src.root, src.config).on;

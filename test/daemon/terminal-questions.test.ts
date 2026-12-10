@@ -162,7 +162,7 @@ describe("the supervise terminal without Discord (#495)", () => {
       expect(printed).toHaveLength(1);
       expect(printed[0]).toContain(">> [app] Orchid needs you: question #1 (changed), a choice");
       expect(printed[0]).toContain(">>   Choice 3: nom");
-      expect(printed[0]).toMatch(/>> {5}orchid question answer 1 --choice 3 --of v[0-9a-f]{8} {3}\(recommended\)/);
+      expect(printed[0]).toMatch(/>> {5}orchid question answer 1 --choice 3 --of r\d+ {3}\(recommended\)/);
       expect(printed[0]).toContain(">>   | Which parser now?");
     } finally {
       await daemon.stop();
