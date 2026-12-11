@@ -11,6 +11,11 @@ export function discordError(err) {
     const e = (err ?? {});
     return { code: typeof e.code === "number" ? e.code : undefined, status: typeof e.status === "number" ? e.status : undefined };
 }
+/** Whether Discord refused an edit for good: the message is gone, or is another bot's (this one was replaced). Not a rate limit, an outage or a network error. */
+export function cantEdit(err) {
+    const { code, status } = discordError(err);
+    return code === DISCORD_ERRORS.unknownMessage || (status !== undefined && status >= 400 && status < 500 && status !== 429);
+}
 /** Split long text into chunks Discord accepts, preferring line breaks. */
 export function splitMessage(text, max = MAX_MESSAGE) {
     const chunks = [];

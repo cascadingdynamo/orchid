@@ -367,7 +367,7 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
         else if (t.status === "verifying")
             parts.push(`${t.id} is built and being checked: record its self-check, then \`${config.hookCommand} task done ${t.id}\``);
         else if (t.status === "blocked")
-            parts.push(`${t.id} is blocked${asked.has(t.id) ? " until the owner answers its question" : ""}`);
+            parts.push(`${t.id} is blocked${asked.has(t.id) ? " until the owner answers its question" : `: once what stopped it is gone, \`${config.hookCommand} task update ${t.id} --status ready\``}`);
         else if (t.status === "running" || t.status === "paused")
             parts.push(`${t.id} is ${t.status}`);
         else if (t.status === "ready" && !ready.includes(t))
@@ -399,11 +399,14 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
     };
 }
 /** The approved work that waits while nothing is running: what `orchid next` would offer, as a task or a stream. The caller knows the orchestrator is idle. */
-export function idleWork(ledger, config, orchidDir) {
-    if (ledger.listAgents({ active: true }).some((a) => a.role === "worker" && a.status === "running"))
+export function idleWork(ledger, config, orchidDir, root) {
+    const next = nextWork(ledger, config, orchidDir, root);
+    if (next.action === "finish")
+        return { stream: next.stream };
+    // A plan while ready work waits for a slot or usage pacing, or one that waits for the owner's yes, is no idle work.
+    if (!("task" in next) || (next.action === "plan" && next.waiting))
         return undefined;
-    const next = nextWork(ledger, config, orchidDir);
-    return next.action === "finish" ? { stream: next.stream } : "task" in next ? { task: next.task } : undefined;
+    return tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id).has(next.task.id) ? undefined : { task: next.task };
 }
 /** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */
 export function ownsPath(patterns, file) {
