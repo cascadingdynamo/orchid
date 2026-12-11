@@ -378,16 +378,20 @@ describe("every git with an agent's place as its work tree runs in the place jai
     try {
       const starts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
       const orchid = path.join(repo, ".orchid");
+      const linked = path.join(worktreesRoot(repo), "lw");
       const home = process.env.HOME ?? "";
       const xdg = process.env.XDG_CONFIG_HOME ?? "";
       // Every folder a jail binds, and how (#537 re-review): the system's, the place, the project's
       // .git, the place's own mirror, the owner's global git config, and a scratch folder made for
       // that one git. Never backup.git or any other folder of Orchid's; never the place writable.
-      const allowed = (dir: string, how: string) =>
+      // The main .git is writable only to a git that writes the repository (READS_ONLY in daemon-git.ts).
+      const reads = (line: string) => / (status|diff|ls-files|rev-parse|log|show|cat-file|for-each-ref|describe|merge-base|ls-tree|diff-files|diff-index) /.test(line);
+      const allowed = (dir: string, how: string, line: string) =>
         ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/nix"].includes(dir) ||
-        (dir === place && how === "--ro-bind") ||
-        dir === path.join(repo, ".git") ||
-        dir.startsWith(path.join(repo, ".git") + path.sep) ||
+        ((dir === place || dir === linked) && how === "--ro-bind") ||
+        (dir === path.join(repo, ".git") && (how === "--ro-bind" || !reads(line))) ||
+        // A linked worktree's own admin folder only is writable; nothing else of the main .git.
+        (how === "--bind" && /\/\.git\/worktrees\/[^/]+$/.test(dir) && dir.startsWith(path.join(repo, ".git", "worktrees") + path.sep)) ||
         dir.startsWith(path.join(orchid, "mirrors", "worktrees-s1")) ||
         dir.startsWith(path.join(orchid, "staging", "jail-")) ||
         (how === "--ro-bind" && (dir.startsWith(home + path.sep) || (xdg !== "" && dir.startsWith(xdg + path.sep))) && /(\.gitconfig|git\/(config|ignore|attributes))$/.test(dir));
@@ -397,12 +401,16 @@ describe("every git with an agent's place as its work tree runs in the place jai
         run();
         const mine = starts().slice(before);
         if (word) expect(mine.filter((l) => word.test(l)), what).not.toEqual([]);
-        for (const l of mine) expect(binds(l).filter((b) => !allowed(b.dir, b.how)), `${what}: ${l}`).toEqual([]);
+        for (const l of mine) expect(binds(l).filter((b) => !allowed(b.dir, b.how, l)), `${what}: ${l}`).toEqual([]);
         return mine;
       };
       seen("status", () => execGit(["-C", place, "status", "--porcelain"], { cwd: place, encoding: "utf8" }), / status /);
       seen("diff", () => execGit(["diff", "HEAD"], { cwd: place, encoding: "utf8" }), / diff /);
       seen("snapshot", () => backupNow(rootLedger(repo), repo, place), / add -A /);
+      // A linked worktree (as places were made before clones): its admin folder writable, the main .git read-only.
+      git(repo, "worktree", "add", "-q", "-b", "lw", linked);
+      const lw = seen("status in a linked worktree", () => execGit(["status", "--porcelain"], { cwd: linked, encoding: "utf8" }), / status /);
+      expect(lw.some((l) => l.includes(`--ro-bind ${path.join(repo, ".git")} `) && /--bind \S+\/\.git\/worktrees\/lw /.test(l)), lw.join("\n")).toBe(true);
       writeFileSync(path.join(place, "work.txt"), "changed\n");
       seen("snapshot of a change", () => backupNow(rootLedger(repo), repo, place), / add -A /);
       const commit = latestSnapshot(repo, worktreeKey(place))!.commit;

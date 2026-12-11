@@ -1222,6 +1222,8 @@ function globalConfigFiles(env) {
  * bound. Without a jail on this machine (native Windows, Linux without bubblewrap) git runs as
  * before: the agent then runs unsandboxed, as the owner, and reads those files itself.
  */
+/** Subcommands that write nothing in a repository: the main .git is bound read-only to them (placeJailFor). */
+const READS_ONLY = new Set(["status", "diff", "diff-files", "diff-index", "diff-tree", "ls-files", "ls-tree", "rev-parse", "rev-list", "log", "show", "cat-file", "for-each-ref", "describe", "merge-base", "blame", "annotate", "whatchanged", "check-ignore", "check-attr"]);
 function placeJailFor(args, env, cwd) {
     const trees = workTreesOf(args, env, cwd).filter((t) => {
         try {
@@ -1269,7 +1271,7 @@ function placeJailFor(args, env, cwd) {
     if (env?.GIT_INDEX_FILE)
         named.push(path.dirname(join(dir, env.GIT_INDEX_FILE)));
     // Bound read-only: the places; the main repository's .git (a linked worktree's git folder and
-    // objects are there; the folders of it the git names are writable, as they are to the agent); a
+    // objects are there; only the place's own admin folder in it is writable, as it is to the agent); a
     // clone's own mirror when the git names it (writable: git locks its index), which holds only what
     // came from that clone or from the main .git (syncMirror); and the owner's global git config.
     // Agents read all of these themselves. Otherwise writable: only a folder made for this one git
@@ -1278,14 +1280,27 @@ function placeJailFor(args, env, cwd) {
     // whatever is bound, git can be made to read.
     const mainGits = [...new Set(places.map((p) => path.join(p.root, ".git")))];
     const mirrors = places.flatMap((p) => (isRealDir(path.join(p.place, ".git")) ? [mirrorDir(p)] : []));
+    const admins = places.flatMap((p) => {
+        const admin = isRealDir(path.join(p.place, ".git")) ? undefined : linkedAdmin(p);
+        return admin ? [admin] : [];
+    });
     const ro = new Set([...places.map((p) => p.place), ...mainGits.filter((g) => existsSync(g))]);
     const rw = new Set();
     for (const d of named) {
         const scratch = jailScratchOf(d);
         if (scratch)
             rw.add(scratch);
-        else if (mainGits.some((g) => d === g || d.startsWith(g + path.sep)))
+        // The place's own admin folder of a linked worktree (.git/worktrees/<name>, found from the main
+        // repository's records) is writable, as it is to the agent: git locks its index there. The rest
+        // of the main .git (GIT_COMMON_DIR) is read-only to a git that only reads (READS_ONLY), and
+        // writable to one that stores objects or moves refs (a stream's regenerated merge), as it is to
+        // the agent that works in that linked worktree.
+        else if (admins.includes(d))
             rw.add(d);
+        else if (mainGits.some((g) => d === g || d.startsWith(g + path.sep))) {
+            if (!READS_ONLY.has(args[at] ?? ""))
+                rw.add(d);
+        }
         else if (mirrors.includes(d))
             rw.add(d);
         else

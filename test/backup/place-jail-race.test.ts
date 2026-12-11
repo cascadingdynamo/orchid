@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { backupDir, backupNow, latestSnapshot, restoreFiles, worktreeKey } from "../../src/backup/index.js";
-import { forceJail, placeJail } from "../../src/authority/place-jail.js";
+import { forceJail, placeJail, readPlaceFiles } from "../../src/authority/place-jail.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { git, rootLedger, tempDir, tempRepo } from "../helpers.js";
 import { budget } from "../time-budget.js";
@@ -13,7 +13,9 @@ import { budget } from "../time-budget.js";
  * place. The agent swaps a folder `d/` of its place with a link to a folder it is denied, atomically
  * (renameat2 RENAME_EXCHANGE), again and again. Outside the jail git followed the link on try 32 and
  * stored the denied file in backup.git. Every git with a place as its work tree now runs in the place
- * jail: the denied file never enters backup.git, and a restore never writes outside the place.
+ * jail: the denied file never enters backup.git, and a restore never writes outside the place. The
+ * control is deterministic (expectLinkReadOnlyUnjailed); the loops are bounded by tries, and check
+ * only that the swapping happened, never that it won.
  */
 
 afterEach(() => forceJail(undefined));
@@ -21,8 +23,11 @@ afterEach(() => forceJail(undefined));
 const EXCHANGE = `import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 a, b, stop = (s.encode() for s in sys.argv[1:4])
+n = 0
 while not os.path.exists(sys.argv[3]):
-    libc.renameat2(-100, a, -100, b, 2)
+    if libc.renameat2(-100, a, -100, b, 2) == 0:
+        n += 1
+open(sys.argv[3] + ".n", "w").write(str(n))
 `;
 
 /** Why the exchange loop can't run here, or undefined. */
@@ -51,26 +56,48 @@ function startExchanging(place: string) {
   const stop = path.join(tempDir(), "stop");
   const child = spawn("python3", ["-c", EXCHANGE, path.join(place, "d"), path.join(place, "l"), stop], { stdio: "ignore" });
   return {
-    stop: async () => {
+    /** Stop swapping; how many swaps it made. */
+    stop: async (): Promise<number> => {
       writeFileSync(stop, "");
       await new Promise((resolve) => child.once("exit", resolve));
+      return Number(readFileSync(`${stop}.n`, "utf8"));
     },
   };
+}
+
+/**
+ * The control, deterministic: `file` is reached through the agent's link. Read inside the place jail
+ * (readPlaceFiles, the same jail and binds as every git on the place), it is not there; read with no
+ * jail, it is (holding `text` when given). So what the loops below assert is the jail's doing.
+ */
+function expectLinkReadOnlyUnjailed(root: string, place: string, file: string, text?: string): void {
+  expect(readPlaceFiles(root, place, [{ file, max: 1 << 20 }])[0], "read through the link inside the jail").toBeUndefined();
+  forceJail(null);
+  try {
+    const bytes = readPlaceFiles(root, place, [{ file, max: 1 << 20 }])[0];
+    expect(bytes, "read through the link with no jail").toBeDefined();
+    if (text) expect(bytes!.toString("utf8")).toContain(text);
+  } finally {
+    forceJail(undefined);
+  }
 }
 
 const holds = (gitdir: string, sha: string) => spawnSync("git", ["--git-dir", gitdir, "cat-file", "-e", sha], { stdio: "ignore" }).status === 0;
 
 describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothing outside the place (#537 re-review)", () => {
   it(
-    "snapshot: the denied file never enters backup.git inside the jail, and does without it (the control)",
+    "snapshot: the denied file never enters backup.git while the agent swaps a folder for a link to it",
     async (ctx) => {
       const why = cantRace() ?? (placeJail() ? undefined : "no jail on this machine");
       if (why) return ctx.skip(why);
       const { root, place, secretBlob } = setUp();
+      // The control, with no race: through the link, outside the jail the denied file is there to read, inside it is not.
+      expectLinkReadOnlyUnjailed(root, place, path.join(place, "l", "x"), "SECRET");
       const ledger = rootLedger(root);
       const exchanging = startExchanging(place);
-      let leakedUnjailed = false;
+      let swaps = 0;
       try {
+        // Bounded by tries, not time: each faces the same swapping, and none may take the denied file.
         for (let i = 0; i < 60; i++) {
           writeFileSync(path.join(place, "tick"), String(i));
           try {
@@ -80,23 +107,12 @@ describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothin
           }
           expect(holds(backupDir(root), secretBlob), `try ${i}: the denied file is in backup.git`).toBe(false);
         }
-        // The control: the same loop with git outside the jail does take the denied file, so the race is live.
-        forceJail(null);
-        for (let i = 0; i < 300 && !leakedUnjailed; i++) {
-          writeFileSync(path.join(place, "tick"), `c${i}`);
-          try {
-            backupNow(ledger, root, place);
-          } catch {
-            // As above.
-          }
-          leakedUnjailed = holds(backupDir(root), secretBlob);
-        }
       } finally {
-        await exchanging.stop();
+        swaps = await exchanging.stop();
       }
-      expect(leakedUnjailed, "outside the jail the exchange never won: the test is not racing").toBe(true);
+      expect(swaps, "the agent's side swapped the folder and the link while the snapshots ran").toBeGreaterThan(0);
     },
-    budget(60_000, "hundreds of snapshots of a place while a second process swaps a folder for a link"),
+    budget(60_000, "sixty snapshots of a place while a second process swaps a folder for a link"),
   );
 
   for (const mode of ["inside the jail", "with no jail (daemon-write)"] as const) {
@@ -132,7 +148,7 @@ describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothin
   }
 
   it(
-    "snapshot: no object of backup.git (another place's snapshot) ever enters a place's snapshot through a link into backup.git, and does without the jail (the control)",
+    "snapshot: no object of backup.git (another place's snapshot) ever enters a place's snapshot through a link into backup.git",
     async (ctx) => {
       const why = cantRace() ?? (placeJail() ? undefined : "no jail on this machine");
       if (why) return ctx.skip(why);
@@ -157,8 +173,10 @@ describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothin
           .split("\n")
           .filter((f) => f.startsWith("d/") && f !== "d/x");
       };
+      // The control, with no race: through the link, outside the jail backup.git's object is there to read, inside it is not.
+      expectLinkReadOnlyUnjailed(root, place, path.join(place, "l", blob.slice(2)));
       const exchanging = startExchanging(place);
-      let leakedUnjailed = false;
+      let swaps = 0;
       try {
         for (let i = 0; i < 60; i++) {
           writeFileSync(path.join(place, "tick"), String(i));
@@ -169,21 +187,11 @@ describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothin
           }
           expect(foreign(), `try ${i}: backup.git's objects are in this place's snapshot`).toEqual([]);
         }
-        forceJail(null);
-        for (let i = 0; i < 300 && !leakedUnjailed; i++) {
-          writeFileSync(path.join(place, "tick"), `c${i}`);
-          try {
-            backupNow(ledger, root, place);
-          } catch {
-            // As above.
-          }
-          leakedUnjailed = foreign().length > 0;
-        }
       } finally {
-        await exchanging.stop();
+        swaps = await exchanging.stop();
       }
-      expect(leakedUnjailed, "outside the jail the exchange never won: the test is not racing").toBe(true);
+      expect(swaps, "the agent's side swapped the folder and the link while the snapshots ran").toBeGreaterThan(0);
     },
-    budget(60_000, "hundreds of snapshots of a place while a second process swaps a folder for a link into backup.git"),
+    budget(60_000, "sixty snapshots of a place while a second process swaps a folder for a link into backup.git"),
   );
 });
