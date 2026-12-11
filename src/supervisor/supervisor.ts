@@ -296,7 +296,7 @@ export class Supervisor {
   private replying = false;
   private replyText = "";
   /** Owner decisions this turn reads, up to this event: delivered once it ends (src/supervisor/owner-decisions.ts). */
-  private decisionsRead?: number;
+  private decisionsRead?: { last: number; draft: boolean };
   private compactions = 0;
   private sessionStartEvent = 0;
   private lastText = "";
@@ -1537,11 +1537,11 @@ export class Supervisor {
 
   /** The message for what the owner decided and the orchestrator has not read, now being sent. */
   private takeDecisions(): string | undefined {
-    // Sent to this session, in a turn that failed: it has it. A new session gets it again.
-    if (this.decisionsRead !== undefined) return undefined;
     const { ledger } = this;
     const since = Number(ledger.getSetting(DELIVERED_KEY) ?? "0");
-    const look = () => ownerDecisions(ledger, this.options.config.hookCommand, since);
+    const look = (from = since) => ownerDecisions(ledger, this.options.config.hookCommand, from);
+    // Already sent to this session, in a turn that failed: sent again only with something new (or to the next session).
+    if (this.decisionsRead && !look(this.decisionsRead.last).text) return undefined;
     let found = look();
     if (found.text && this.options.checkOwner) {
       // The watch puts back what the owner did not decide first, so nothing forged is relayed.
@@ -1557,8 +1557,7 @@ export class Supervisor {
       if (found.last > since) ledger.setSetting(DELIVERED_KEY, String(found.last));
       return undefined;
     }
-    this.decisionsRead = found.last;
-    if (found.draft) ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
+    this.decisionsRead = { last: found.last, draft: found.draft };
     for (const q of found.answered) {
       if (tellingActs(q)) consumeAnswer(ledger, q);
       trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
@@ -1568,9 +1567,12 @@ export class Supervisor {
 
   /** The turn that read the owner's decisions ended. Interrupted, or cut off by a usage limit: they are sent again. */
   private decisionsDelivered(end: Extract<SessionEvent, { type: "turn_end" }>): void {
-    if (this.decisionsRead === undefined) return;
+    if (!this.decisionsRead) return;
     const read = end.ok && !end.rateLimited;
-    if (read) this.ledger.setSetting(DELIVERED_KEY, String(this.decisionsRead));
+    if (read) {
+      this.ledger.setSetting(DELIVERED_KEY, String(this.decisionsRead.last));
+      if (this.decisionsRead.draft) this.ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
+    }
     if (read || this.interrupting) this.decisionsRead = undefined;
   }
 

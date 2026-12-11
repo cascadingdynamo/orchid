@@ -69,7 +69,8 @@ still holds, Orchid goes back to waiting for its reset. The pause is stored and 
 does it for every Orchid project on the machine, so a pause set here can be lifted without
 Discord (while Orchid runs, the terminal's command asks you to confirm it in #inbox, and takes
 effect at once; with `--no-discord`, stop Orchid, run `orchid resume`, and start it again). Talk to the orchestrator
-in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox. Each stream gets
+in #orchestrator. Inbox items get Promote, Merge and Drop buttons in #inbox.
+Whatever you press or answer reaches the orchestrator within seconds, once it is free. Each stream gets
 one thread in the `tasks` forum, and its agents post in #activity under the stream's name.
 The thread also says when Orchid merges the stream's PR, or what the PR still waits for. It
 opens with "Why this, why now" and has a Not now button ([what the work serves](direction.md)).

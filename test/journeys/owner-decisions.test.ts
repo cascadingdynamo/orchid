@@ -246,6 +246,26 @@ describe("nothing is lost, and nothing forged is passed on", () => {
     expect(t.heard()).toEqual([1, 1]);
   });
 
+  it("a turn that failed is not retried in a loop, and the owner's next decision brings the first one with it", async () => {
+    let fail = true;
+    const t = alone((m, session) => {
+      if (fail && m.includes("answered question")) session.endTurn(false, "API error");
+    });
+    const s = t.make();
+    await s.start();
+    await idle(s);
+    t.ledger.answerQuestion(t.ask().id, "Approved", OWNER);
+    s.relayDecisions();
+    await idle(s);
+    expect(s.relayDecisions()).toBe(false);
+    fail = false;
+    t.ledger.logEvent("task.retry_requested", { task: "T5" }, "owner");
+    s.relayDecisions();
+    await idle(s);
+    expect(t.runner.current!.received.at(-1)).toMatch(/answered question[\s\S]*retry T5/);
+    expect(s.relayDecisions()).toBe(false);
+  });
+
   it("an answer given while there is no session waits for the next one, and a clear does not repeat it", async () => {
     const t = alone();
     const s = t.make();

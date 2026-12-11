@@ -39,6 +39,8 @@ export interface OwnerDecisions {
 
 /** Orchid's own questions whose answer it carries out itself; the orchestrator hears it so as to carry on. */
 const ORCHID_APPLIES = /^(piece|archive|skill-proposal|decision-merge|release|land):/;
+/** One command's approval: the command takes the answer itself (src/authority/approval.ts). */
+const APPROVAL = /^approval:/;
 /** Orchid's own questions that concern only its own process: it acts on the answer and tells the orchestrator what follows. */
 const ORCHID_ALONE = /^(orchid-update|schedule):/;
 
@@ -46,7 +48,7 @@ const ORCHID_ALONE = /^(orchid-update|schedule):/;
  * Whether telling the orchestrator is what acts on this answer, so a later change goes to it as a new
  * decision. Not one Orchid carries out, or an approval its command still has to take: those act on it.
  */
-export const tellingActs = (q: Question): boolean => !ORCHID_APPLIES.test(q.agent_id ?? "") && !q.agent_id?.startsWith("approval:");
+export const tellingActs = (q: Question): boolean => !ORCHID_APPLIES.test(q.agent_id ?? "") && !APPROVAL.test(q.agent_id ?? "");
 
 /** Whether the orchestrator need not hear this answer, because Orchid or the asking agent already has it. */
 function notForOrchestrator(q: Question, firstPlan: boolean): boolean {
@@ -54,7 +56,7 @@ function notForOrchestrator(q: Question, firstPlan: boolean): boolean {
   if (asker === ORCHID_SUPERVISOR_ASKER || ORCHID_ALONE.test(asker)) return true;
   if (ENV_CAUSES.some((c) => asker === envTag(c))) return true;
   // The agent whose command waited for this has run it, or was told no.
-  if (asker.startsWith("approval:")) return !!q.acted_at;
+  if (APPROVAL.test(asker)) return !!q.acted_at;
   // Told once applied, with the drafting commands (intent.applied).
   if (INTENT_KINDS.some((k) => asker === intentTag(k))) return firstPlan;
   return asker === TERMINAL_ASKER && q.answer === "Declined";
