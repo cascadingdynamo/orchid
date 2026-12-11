@@ -1,6 +1,9 @@
 import { laneFor } from "../streams/lane.js";
 import { workState } from "../streams/work-state.js";
 import { NEXT_RELEASE } from "./goals.js";
+/** The `ref` markPromoted records: an improvement the owner promoted from the inbox, not their own request. */
+export const PROMOTED_BY_OWNER = "promoted by the owner";
+export const isPromoted = (rec) => rec.kind === "request" && rec.ref.startsWith(PROMOTED_BY_OWNER);
 const KEY = (task) => `task.serves:${task}`;
 const FOUND = (task) => `task.found:${task}`;
 export function setFoundBy(ledger, taskId, by) {

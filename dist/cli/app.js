@@ -892,7 +892,7 @@ export async function runCli(argv, deps) {
         .option("--owner <agentId>")
         .option("--lane <lane>", "fix or feature (default: fix for a bug report, else feature)")
         .addOption(new Option("--severity <severity>").choices(SEVERITIES))
-        .option("--priority <n>", "higher runs sooner within its lane", parseIntStrict)
+        .option("--priority <n>", "higher runs sooner", parseIntStrict)
         .option("--parent <id>", "the task this one follows up")
         .option("--stream <id>", "stream to work it in")
         .option("--area <path>", "a file or folder it touches; routes it to the stream that owns that area")
@@ -1196,7 +1196,7 @@ export async function runCli(argv, deps) {
     });
     task
         .command("priority <id> <n>")
-        .description("Set a task's priority; higher runs sooner within its lane.")
+        .description("Set a task's priority; higher runs sooner.")
         .action((id, n) => {
         const t = open().ledger.updateTask(id, { priority: parseIntStrict(n) });
         refresh();
