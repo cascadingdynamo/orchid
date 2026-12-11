@@ -33,6 +33,26 @@ Claude login) exits with code 70 (`EX_SOFTWARE`), and the keeper stops too, unle
 applied, which it rolls back. Fix it, then start Orchid again. Every other failure, at start or
 later (a network blip at Discord's login, a ledger another Orchid held for a moment), is a crash:
 the keeper restarts it at once, then after 2, 4, 8 and 16 seconds, and stops after five in a row.
+A daemon ended by a signal while the keeper was not stopping it (the out-of-memory killer's
+SIGKILL, a native crash) is a crash too, reported as 128 plus the signal's number (137, 139).
+
+## Stopping
+
+Ctrl+C (SIGINT) or SIGTERM stops Orchid once: it stops its agents, saves their work and the
+ledger, clears its lock, then exits. In a terminal one Ctrl+C reaches both the keeper and the
+daemon, and the keeper passes it on too; the daemon acts on the first and ignores the copies, so
+the stop always finishes. Pressed while Orchid is still starting, it says
+`Stopping once the start finishes...` and stops as soon as the start is done.
+
+If a start or stop hangs (a network call that never answers), press Ctrl+C again: it says
+`Still stopping... press Ctrl+C again to force.`, and the next press ends it at once (exit 130),
+leaving its lock for the next start to clear. Presses less than a second apart count as one.
+
+Without a terminal, the keeper's process ID is in `daemon.json` in Orchid's state folder (beside
+the job queue, `~/.local/state/orchid` by default on Linux), or find it with
+`pgrep -f "orchid supervise"`. `kill <pid>` stops it as Ctrl+C does; send it three times, a second
+apart, to force. As a last resort `kill -KILL -- -<pid>` ends the keeper's whole process group
+(a keeper started from a terminal leads its own group).
 
 ### Running Orchid as a service
 

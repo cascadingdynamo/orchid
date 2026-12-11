@@ -1,7 +1,7 @@
 import { mkdirSync, utimesSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyReady, restoreLedgerBackups, runKeeper } from "../../src/update/keeper.js";
+import { applyReady, childExit, restoreLedgerBackups, runKeeper } from "../../src/update/keeper.js";
 import { applyUpdate, describePlan, planUpdate, readUpdateState, realShell, RESTART_CODE, writeUpdateState, type Shell } from "../../src/update/update.js";
 import { EXIT_CONFIG } from "../../src/setup/setup-problem.js";
 import { claudeVersionProblem, compareVersions, parseClaudeVersion } from "../../src/update/versions.js";
@@ -119,6 +119,31 @@ describe("orchid update", () => {
 });
 
 describe("keeper", () => {
+  // #517: a child a signal ended, with no stop asked of the keeper, crashed (the OOM killer, a
+  // native crash): restarted, never taken for a clean stop that ends the keeper with 0.
+  it("restarts a child a signal ended, and reports it as 128 + the signal", async () => {
+    expect(childExit(null, "SIGKILL")).toBe(137);
+    expect(childExit(null, "SIGSEGV")).toBe(139);
+    expect(childExit(3, null)).toBe(3);
+    const c = checkout();
+    const exits = [childExit(null, "SIGKILL"), 0];
+    const logs: string[] = [];
+    let spawned = 0;
+    const code = await runKeeper({ spawnChild: async () => (spawned++, exits.shift()!), shell: shell().s, root: c.root, env: c.env, log: (t) => logs.push(t) });
+    expect(code).toBe(0);
+    expect(spawned).toBe(2);
+    expect(logs.join("\n")).toContain("Orchid exited with 137; restarting (1).");
+  });
+
+  it("restarts a child that ended with no exit code at all", async () => {
+    const c = checkout();
+    const exits: (number | null)[] = [null, 0];
+    let spawned = 0;
+    const code = await runKeeper({ spawnChild: async () => (spawned++, exits.shift()!), shell: shell().s, root: c.root, env: c.env, log: () => {} });
+    expect(code).toBe(0);
+    expect(spawned).toBe(2);
+  });
+
   // #303 review, round 4 (N5): a setup problem (a bad secrets file) is not a crash to restart.
   it("stops, without restarting, when Orchid exits on a setup problem", async () => {
     const c = checkout();
