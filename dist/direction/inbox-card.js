@@ -47,6 +47,8 @@ export function inboxLines(ledger, task) {
     const lines = [
         ...(e?.relevance ? [`Relevance: ${RELEVANCE[e.relevance]}.`] : []),
         ...(e?.impact ? [`Impact: ${e.impact}`] : []),
+        // Findings joined to this one by their root cause: the owner sees each.
+        ...(e?.also ?? []).map((x) => `Same cause: ${x.title}`),
     ];
     // The owner's own items need no advice; Orchid's always say whether there is any.
     if (rec)

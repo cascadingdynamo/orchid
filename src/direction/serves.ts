@@ -123,8 +123,8 @@ export interface Admitted {
   runs: number[];
   /** What they are evidence of (evidence.ts evidenceIdentity): each admits this task and no other (record.ts claimEvidence). */
   claims: string[];
-  /** The parent's stream: an admitted follow-up is worked there, where the failure is. None once it landed. */
-  stream?: string;
+  /** The parent's stream: an admitted follow-up is worked there, where the failure is. */
+  stream: string;
 }
 
 /**
@@ -197,16 +197,16 @@ export function admissionFor(ledger: Ledger, ctx: EvidenceContext, facts: Admiss
   const request = !goal && facts.reviewed && from?.kind === "request" ? from : undefined;
   if (!goal && !request) return {};
   const stream = ledger.getStream(parent.stream_id);
-  const landed = parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped");
-  // The blind review of a merged stream is part of its landing: its correction still finishes that work (#623).
-  if (landed && !(facts.reviewed && stream?.status === "merged" && facts.reviewed.stream === stream.id)) return {};
+  if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped")) return {};
+  // A review's correction is fixed without asking only before merge, inside the stream under review (#623).
+  if (facts.reviewed && (facts.reviewed.stream !== parent.stream_id || !stream || stream.status === "merged" || stream.status === "dropped")) return {};
   const review = ledger.listQuestions("open").find((q) => q.agent_id === followUpsTag(parent.id));
   if (review) return { why: `the owner is reviewing ${parent.id}'s follow-ups (question #${review.id})` };
   if (facts.stream && facts.stream !== parent.stream_id) return { why: `it is filed in stream ${facts.stream}, not ${parent.id}'s stream ${parent.stream_id}` };
   const milestone = goal?.name ?? parent.milestone ?? undefined;
   if (facts.reviewed) {
     const r = facts.reviewed;
-    return { admitted: { goal: goal?.name ?? describeServes(request!), ...(milestone ? { milestone } : {}), parent: parent.id, evidence: `reproduced by the blind review of ${r.stream}`, runs: [], claims: [`finding:${r.stream}:${r.head ?? ""}:${r.cause}`], ...(landed ? {} : { stream: parent.stream_id }) } };
+    return { admitted: { goal: goal?.name ?? describeServes(request!), ...(milestone ? { milestone } : {}), parent: parent.id, evidence: `reproduced by the blind review of ${r.stream}`, runs: [], claims: [`finding:${r.stream}:${r.head ?? ""}:${r.cause}`], stream: parent.stream_id } };
   }
   const proof = failureEvidence(ledger, ctx, facts.serves.ref, parent.stream_id);
   if (!proof.proven) return proof.why ? { why: proof.why } : {};

@@ -152,14 +152,20 @@ finding says how it relates to it (`--relevance`), its practical impact and its 
 line each, and goes through the same admission as `orchid task add` (evidence, the parent's
 follow-up cap, what it serves):
 
-- **A correction** (`request`: the owner's request is not met; `plan`: the accepted plan is
-  broken; `security`: a security defect) finishes authorized work, so it is admitted under the
-  parent's goal or request: before merge, a ready fix in the stream; after landing, planned work,
-  with a notice in #inbox you can Drop. While you review the parent's follow-ups (the cap), it
-  waits in the inbox.
-- **Anything else** (`improvement`, or `outside` the request, such as functionality it excludes)
-  waits in the inbox under Next release for you, and never holds the work.
-- Findings that name the same root cause are one task; later ones are added to its evidence.
+- **Before merge, a correction** (`request`: the owner's request is not met; `plan`: the accepted
+  plan is broken; `security`: a security defect) is fixed in the stream under review without
+  asking, and the PR waits for it. While you review the parent's follow-ups (the cap), it waits in
+  the inbox.
+- **Everything else**, and **every finding after landing**, waits in the inbox under Next release
+  for you. A label alone never makes work after landing.
+- A second party checks the label: the orchestrator, with your request in view, gives each such
+  inbox item a recommendation (Promote for a correction), and a pre-merge PR waits until it has.
+  When a pre-merge finding the reviewer called an improvement is really a correction, the
+  orchestrator marks it so (`orchid task update <id> --correction`): it is fixed in the stream and
+  the PR waits for it.
+- Findings that name the same root cause are one task, at the most serious relevance of them
+  (security, then request, then plan, then the rest); each one's evidence is shown in
+  `orchid task show`, its issue and its card.
 
 An inbox card shows the item's relevance to your request, its practical impact, and the
 orchestrator's recommendation (Promote, keep as a note, or Drop) with one reason, which it gives
@@ -256,8 +262,8 @@ go unheld (#340).
 - Only corrections hold the PR; an improvement found before merge waits in the inbox. From round
   three the orchestrator reassesses with that rule: corrections stay until fixed (an unmet
   request, a correctness or a security defect is never set aside), and any further refinement must
-  justify its value. You are told (in #alerts, and in the stream's landing line) only while an
-  unmet requirement, a security defect or a critical one found before merge is still open, with
+  justify its value. You are told (in #alerts, and in the stream's landing line) while a
+  correction found before merge (an unmet request, a broken plan, a security defect) is still open, with
   the class the stream's plan names, quoted as the plan's words (or that it names none yet).
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.

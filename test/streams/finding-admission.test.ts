@@ -10,7 +10,7 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier } from "../../src/discord/notify.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { blindBrief, finishBlindReview, findingEvidence, recordFinding, requestBlindReview, requestPreMergeReview } from "../../src/streams/blind-review.js";
+import { blindBrief, evidenceLines, finishBlindReview, findingEvidence, recordFinding, requestBlindReview, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { tempDir, tempRepo, testEnv, testProject } from "../helpers.js";
 
 /**
@@ -49,7 +49,7 @@ const json = {
 };
 
 describe("review findings go through admission (#623)", () => {
-  it("the link checker case: a finding in excluded functionality waits in the inbox; a defect in requested behavior is fixed", () => {
+  it("the link checker case: after landing, every finding waits in the inbox for the owner, a correction included", () => {
     const ledger = new Ledger(":memory:");
     linkChecker(ledger);
     ledger.updateStream("link-checker", { status: "merged" });
@@ -62,10 +62,11 @@ describe("review findings go through admission (#623)", () => {
 
     const excluded = recordFinding(ledger, "link-checker", timeout, "rev-1", undefined, at);
     expect(excluded).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE, stream_id: null, parent: "LC" });
+    // A label alone never makes work after landing: the owner promotes it, advised by the card.
     const fix = recordFinding(ledger, "link-checker", json, "rev-1", undefined, at);
-    expect(fix).toMatchObject({ status: "planned", parent: "LC" });
-    expect(ledger.listEvents({ kind: "task.admitted" }).map((e) => e.payload.task)).toEqual([fix.id]);
-    expect(finishBlindReview(ledger, "link-checker", "rev-1")).toMatchObject({ verdict: "issues" });
+    expect(fix).toMatchObject({ status: "inbox", milestone: NEXT_RELEASE, stream_id: null });
+    expect(inboxLines(ledger, fix)[0]).toBe("Relevance: your request is not met.");
+    expect(ledger.listEvents({ kind: "task.admitted" })).toEqual([]);
     ledger.close();
   });
 
@@ -83,17 +84,24 @@ describe("review findings go through admission (#623)", () => {
     ledger.close();
   });
 
-  it("two findings with one named root cause become one task", () => {
+  it("two findings with one named root cause become one task, showing both, at the graver relevance", () => {
     const ledger = new Ledger(":memory:");
-    linkChecker(ledger);
-    ledger.updateStream("link-checker", { status: "merged" });
-    requestBlindReview(ledger, "link-checker");
-    const a = recordFinding(ledger, "link-checker", json, "rev-1", undefined, at);
-    const b = recordFinding(ledger, "link-checker", { ...json, title: "--json drops fragment errors in nested files", cause: "The JSON writer skips fragment results." }, "rev-1", undefined, at);
+    linkChecker(ledger, "lc", "running");
+    requestPreMergeReview(ledger, "lc", { head: "a".repeat(40), areas: ["authority"] });
+    const a = recordFinding(ledger, "lc", { ...json, relevance: "improvement" }, "rev-1", undefined, at);
+    expect(a).toMatchObject({ status: "inbox", stream_id: null });
+    const b = recordFinding(ledger, "lc", { ...json, title: "--json drops fragment errors in nested files", evidence: "$ mdlinks --json sub/\n[]", relevance: "security", cause: "The JSON writer skips fragment results." }, "rev-1", undefined, at);
     expect(b.id).toBe(a.id);
-    expect(ledger.listTasks().filter((t) => t.id.startsWith("REV-"))).toHaveLength(1);
-    expect(findingEvidence(ledger, a.id)!.also).toEqual([expect.objectContaining({ title: "--json drops fragment errors in nested files" })]);
-    expect(finishBlindReview(ledger, "link-checker", "rev-1").findings).toEqual([a.id]);
+    expect(ledger.listTasks().filter((t) => t.id.startsWith("PRE-"))).toHaveLength(1);
+    // The graver relevance wins, and a correction before merge is fixed in its stream.
+    expect(findingEvidence(ledger, a.id)!.relevance).toBe("security");
+    expect(ledger.getTask(a.id)).toMatchObject({ status: "ready", stream_id: "lc" });
+    // The second finding's evidence is shown wherever the first's is.
+    const lines = evidenceLines(ledger, a.id).join("\n");
+    expect(lines).toContain("**Same cause:** --json drops fragment errors in nested files");
+    expect(lines).toContain("$ mdlinks --json sub/");
+    expect(inboxLines(ledger, ledger.getTask(a.id)!)).toContain("Same cause: --json drops fragment errors in nested files");
+    expect(finishBlindReview(ledger, "lc", "rev-1")).toMatchObject({ findings: [a.id], verdict: "issues" });
     ledger.close();
   });
 

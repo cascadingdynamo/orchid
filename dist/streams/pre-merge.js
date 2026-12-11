@@ -3,6 +3,7 @@ import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
 import { findingEvidence, isCorrection, isPreMergeFix, preMergeReview, requestPreMergeReview, reusePreMergeReview } from "./blind-review.js";
 import { reviewReuse } from "./rereview.js";
+import { inboxRecommendation } from "../direction/inbox-card.js";
 import { CLASS_SECTION, planClass } from "../ledger/spec.js";
 import { readText } from "../text/lines.js";
 import { codeSpan } from "../cli/hint.js";
@@ -148,8 +149,8 @@ export function classRoundBrief(ledger, taskId, cmd = "orchid") {
     ];
 }
 /**
- * What the owner is told from pre-merge review round 3 (#623), or undefined: only while an unmet
- * requirement, a security defect or a critical one found before merge is still open in the stream.
+ * What the owner is told from pre-merge review round 3 (#623), or undefined: while a correction
+ * found before merge (an unmet request, a broken plan, a security defect) is still open in the stream.
  * Logged once per round as `stream.premerge_rounds`, which Discord posts to the owner; the reviews
  * and the stream's fixes go on either way.
  */
@@ -159,7 +160,6 @@ export function roundNotice(ledger, root, stream, rounds, pr) {
     const serious = ledger
         .listTasks()
         .filter((t) => t.status !== "done" && t.status !== "dropped" && findingEvidence(ledger, t.id)?.stream === stream && isPreMergeFix(ledger, t.id) && isCorrection(ledger, t.id))
-        .filter((t) => ["request", "security"].includes(findingEvidence(ledger, t.id)?.relevance ?? "") || t.severity === "critical")
         .map((t) => t.id);
     if (!serious.length)
         return undefined;
@@ -175,10 +175,10 @@ export function roundNotice(ledger, root, stream, rounds, pr) {
     }
     return text;
 }
-/** Why an open correction is the owner's concern, in their words. */
+/** What an open correction is, in the owner's words. */
 function seriousLabel(ledger, id) {
     const rel = findingEvidence(ledger, id)?.relevance;
-    return rel === "security" ? "a security defect" : rel === "request" ? "your request is not met" : "a critical defect";
+    return rel === "security" ? "a security defect" : rel === "request" ? "your request is not met" : rel === "plan" || rel === undefined ? "the accepted plan is broken" : "marked a correction by the orchestrator";
 }
 /** The class a plan of the stream names, for the owner's notice. */
 function streamClass(ledger, root, stream) {
@@ -228,6 +228,11 @@ export function preMergeHold(ledger, root, config, stream, pr) {
     const told = tell ? ` ${tell}` : "";
     if (r.status === "pending")
         return { kind: "review-pending", text: `It changes critical areas (${list}), so ${label} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${told}` };
+    // A second party (#623): the orchestrator, with the request in view, gives each finding the reviewer
+    // did not call a correction a recommendation (or marks it one) before the PR merges past it.
+    const unread = r.findings.filter((id) => ledger.getTask(id)?.status === "inbox" && !isCorrection(ledger, id) && !inboxRecommendation(ledger, id));
+    if (!fixes.length && unread.length)
+        return { kind: "findings", text: `${label} waits for the orchestrator's look at ${unread.join(", ")}, which the blind review did not call a correction: \`${config.hookCommand} task update <id> --recommend promote|note|drop --why "..."\`, or \`--correction\` when it is one.${told}` };
     if (fixes.length)
         return { kind: "findings", text: `The blind review of ${label} before merge found ${fixes.length} problem(s) for the stream to fix: ${fixes.join(", ")}.${told}` };
     return undefined;

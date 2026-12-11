@@ -227,9 +227,35 @@ describe("review before merge for critical areas (#110)", () => {
     const later = recordFinding(env.ledger, "parser", { ...issue, title: "The grant message is vague", relevance: "improvement", cause: "message wording" }, "rev-3", undefined, env);
     expect(later).toMatchObject({ status: "inbox", stream_id: null });
     expect(finishBlindReview(env.ledger, "parser", "rev-3")).toMatchObject({ verdict: "clean", findings: [later.id] });
+    // A second party: the PR waits until the orchestrator has looked at it with the request in view.
+    const waiting = (await landReady(env))[0]!;
+    expect(waiting.action).toBe("waiting");
+    expect(waiting.lines.join(" ")).toContain(`waits for the orchestrator's look at ${later.id}`);
+    expect((await w.orchid("task", "update", later.id, "--recommend", "note", "--why", "Wording only; nothing breaks.")).code).toBe(0);
     expect((await landReady(env))[0]!.action).toBe("merged");
     expect(w.pulls.prs[0]!.merged).toBe(true);
     expect(env.ledger.listEvents({ kind: "stream.premerge_rounds" })).toHaveLength(0);
+  });
+
+  it("the orchestrator marks a mislabelled pre-merge finding a correction: fixed in the stream, and the PR waits (#623)", async () => {
+    const { w, env } = await roundThree();
+    const real = recordFinding(env.ledger, "parser", { ...issue, title: "Grant works for anyone", relevance: "outside", cause: "grant has no owner check" }, "rev-3", undefined, env);
+    expect(real).toMatchObject({ status: "inbox", stream_id: null });
+    finishBlindReview(env.ledger, "parser", "rev-3");
+    expect((await w.orchid("task", "update", real.id, "--correction")).code).toBe(0);
+    expect(env.ledger.getTask(real.id)).toMatchObject({ status: "ready", stream_id: "parser" });
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ verdict: "issues" });
+    await landReady(env);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    // From round 3 the owner hears of it, as of any open correction.
+    expect(String(env.ledger.listEvents({ kind: "stream.premerge_rounds" }).at(-1)?.payload.text ?? "")).toContain(`${real.id} (marked a correction by the orchestrator)`);
+  });
+
+  it("from round 3, an open plan correction is told to the owner too (#623)", async () => {
+    const { env } = await roundThree();
+    const fix = recordFinding(env.ledger, "parser", { ...issue, title: "Grant ignores --expires", relevance: "plan", cause: "expires flag unread" }, "rev-3", undefined, env);
+    expect(fix).toMatchObject({ status: "ready", stream_id: "parser" });
+    expect(String(env.ledger.listEvents({ kind: "stream.premerge_rounds" }).at(-1)?.payload.text ?? "")).toContain(`${fix.id} (the accepted plan is broken) open`);
   });
 
   it("from review round 3, a finding's fix is a class round, and the owner's notice names the plan's class (#339 P3)", async () => {

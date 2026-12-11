@@ -7,7 +7,7 @@ import { isCheckerFor, taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
 import { fileTask } from "../direction/admit.js";
 import { roundNotice } from "./pre-merge.js";
-import { ownerRequest } from "../direction/record.js";
+import { assignStream, ownerRequest } from "../direction/record.js";
 import { LINE_BREAK } from "../text/lines.js";
 const key = (stream) => `review.blind:${stream}`;
 const preKey = (stream) => `review.premerge:${stream}`;
@@ -239,8 +239,51 @@ export function blindBrief(ledger, stream, cmd = "orchid", dir, around = []) {
 export const FINDING_RELEVANCE = ["request", "plan", "security", "improvement", "outside"];
 /** A correction to authorized work. A finding recorded before relevance existed counts as one. */
 export const isCorrectionRelevance = (r) => r === undefined || r === "request" || r === "plan" || r === "security";
-/** Whether a finding's task is a correction (the work is not done without it). */
-export const isCorrection = (ledger, taskId) => isCorrectionRelevance(findingEvidence(ledger, taskId)?.relevance);
+const MARKED = (task) => `task.correction:${task}`;
+/** Whether a finding's task is a correction (the work is not done without it): by its relevance, or marked so by the orchestrator. */
+export const isCorrection = (ledger, taskId) => isCorrectionRelevance(findingEvidence(ledger, taskId)?.relevance) || markedCorrection(ledger, taskId);
+/** The orchestrator marked this pre-merge finding a correction, whatever the reviewer's label (#623). */
+export const markedCorrection = (ledger, taskId) => !!ledger.getSetting(MARKED(taskId));
+/** Most serious first: a finding that joins another gives the task the more serious relevance. */
+const RELEVANCE_RANK = ["security", "request", "plan", "improvement", "outside"];
+const graver = (a, b) => (a && RELEVANCE_RANK.indexOf(a) <= RELEVANCE_RANK.indexOf(b) ? a : b);
+/** A live, non-spike stream's pre-merge review: the only place a correction is fixed without asking the owner. */
+const fixesInStream = (ledger, stream) => {
+    const s = ledger.getStream(stream);
+    return !!s && s.status !== "merged" && s.status !== "dropped" && !isSpikeStream(ledger, stream) && preMergeReview(ledger, stream) !== undefined;
+};
+/** A pre-merge correction waiting in the inbox goes to its stream as a ready fix, so the PR waits for it. */
+function intoStream(ledger, taskId, stream) {
+    const t = ledger.getTask(taskId);
+    if (t?.status !== "inbox")
+        return;
+    assignStream(ledger, taskId, stream, (why) => {
+        throw new Error(`Refused: ${why}.`);
+    });
+    ledger.updateTask(taskId, { status: "ready" });
+}
+/**
+ * The orchestrator's second look at a pre-merge finding the reviewer called an improvement or
+ * outside (#623): with the owner's request in view, it marks it a correction. It is fixed in its
+ * stream like any correction, and the PR waits for it. Only before merge, in the stream reviewed.
+ */
+export function markCorrection(ledger, taskId, by, root) {
+    const e = findingEvidence(ledger, taskId);
+    if (e?.when !== "before-merge")
+        throw new Error(`${taskId} is not a pre-merge review finding; only those are marked corrections. After landing, recommend Promote instead.`);
+    if (!fixesInStream(ledger, e.stream))
+        throw new Error(`Stream ${e.stream} is not before merge any more; recommend Promote on ${taskId} instead.`);
+    ledger.transaction(() => {
+        ledger.setSetting(MARKED(taskId), by);
+        intoStream(ledger, taskId, e.stream);
+        const r = preMergeReview(ledger, e.stream);
+        if (r?.status === "done" && r.findings.includes(taskId))
+            save(ledger, { ...r, verdict: "issues" });
+        ledger.logEvent("task.marked_correction", { task: taskId, stream: e.stream }, by);
+    });
+    roundNotice(ledger, root, e.stream, preMergeReview(ledger, e.stream)?.round ?? 1, savedPr(ledger, e.stream)?.number);
+    return ledger.getTask(taskId);
+}
 const causeKey = (s) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
 /** The owner's request the stream's work serves (#620), found up each task's parents, if it is a message they sent. */
 function streamRequest(ledger, tasks) {
@@ -281,13 +324,21 @@ export function recordFinding(ledger, stream, f, actor, by, at) {
     const found = { scenario: f.scenario, evidence: f.evidence, stream, head: r.head ?? null, relevance: f.relevance, impact: f.impact.trim(), cause: f.cause.trim(), ...(pre ? { when: "before-merge", round: r.round ?? 1 } : {}) };
     const same = ledger.listTasks().find((t) => {
         const e = t.status !== "done" && t.status !== "dropped" ? findingEvidence(ledger, t.id) : undefined;
-        return !!e && e.stream === stream && !!e.cause && causeKey(e.cause) === cause && isCorrectionRelevance(e.relevance) === correction;
+        return !!e && e.stream === stream && !!e.cause && causeKey(e.cause) === cause;
     });
     if (same) {
         const e = findingEvidence(ledger, same.id);
-        ledger.setSetting(evidenceKey(same.id), JSON.stringify({ ...e, also: [...(e.also ?? []), { title: f.title, scenario: f.scenario, evidence: f.evidence }] }));
+        // The joined task takes the more serious relevance; a correction found before merge is fixed in the stream.
+        const relevance = graver(e.relevance, f.relevance);
+        ledger.transaction(() => {
+            ledger.setSetting(evidenceKey(same.id), JSON.stringify({ ...e, relevance, also: [...(e.also ?? []), { title: f.title, scenario: f.scenario, evidence: f.evidence }] }));
+            if (pre && e.when === "before-merge" && isCorrectionRelevance(relevance) && fixesInStream(ledger, stream))
+                intoStream(ledger, same.id, stream);
+        });
         save(ledger, { ...r, findings: [...new Set([...r.findings, same.id])] });
         ledger.logEvent("stream.blind_finding", { stream, task: same.id, title: f.title, same_cause: true, ...(pre ? { before_merge: true } : {}), ...(by?.byOwner ? { by_owner: true } : {}) }, actor);
+        if (pre)
+            roundNotice(ledger, at.root, stream, r.round ?? 1, savedPr(ledger, stream)?.number);
         return ledger.getTask(same.id);
     }
     const prefix = pre ? `PRE-${stream}-` : `REV-${stream}-`;
@@ -304,7 +355,8 @@ export function recordFinding(ledger, stream, f, actor, by, at) {
             serves: `bug:review:${stream}`,
             repro: f.evidence,
             observed: f.scenario,
-            ...(correction && (live || !pre) ? { reviewed: { stream, head: r.head ?? null, cause } } : {}),
+            // Only before merge, in the stream under review, is a correction fixed without asking (#623).
+            ...(correction && live ? { reviewed: { stream, head: r.head ?? null, cause } } : {}),
             followUpCap: at.config.followUpCap,
             ctx: { root: at.root, config: at.config },
         });
@@ -353,5 +405,14 @@ export function evidenceLines(ledger, taskId) {
     const e = findingEvidence(ledger, taskId);
     if (!e)
         return [];
-    return ["", `Found by the ${e.when === "before-merge" ? "pre-merge " : ""}blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`, "", `**Scenario:** ${e.scenario}`, "", "**Evidence:**", "```", e.evidence, "```"];
+    const one = (x) => [`**Scenario:** ${x.scenario}`, "", "**Evidence:**", "```", x.evidence, "```"];
+    return [
+        "",
+        `Found by the ${e.when === "before-merge" ? "pre-merge " : ""}blind review of stream ${e.stream}${e.head ? ` at ${e.head.slice(0, 10)}` : ""}.`,
+        ...(e.cause ? ["", `**Root cause:** ${e.cause}`] : []),
+        "",
+        ...one(e),
+        // Later findings that named the same root cause, each with its own evidence.
+        ...(e.also ?? []).flatMap((x) => ["", `**Same cause:** ${x.title}`, "", ...one(x)]),
+    ];
 }

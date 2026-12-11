@@ -25,7 +25,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writ
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
-import { activeReview, bindReviewer, blindReview, evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
+import { activeReview, bindReviewer, blindReview, evidenceLines, isPreMergeFix, markCorrection } from "../streams/blind-review.js";
 import { classRoundBrief } from "../streams/pre-merge.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
@@ -1076,9 +1076,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .addOption(new Option("--status <status>").choices(TASK_STATUSES))
     .addOption(new Option("--recommend <action>", "the orchestrator's advice on an inbox item, shown on its card: promote, note (keep it here) or drop; with --why").choices([...RECOMMENDATIONS]))
     .option("--why <text>", "the one reason for --recommend")
+    .option("--correction", "the orchestrator: a pre-merge review finding the reviewer called an improvement is a correction; it is fixed in its stream and the PR waits")
     .option("--force", "owner only: move past a gate anyway (logged)")
     .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
     .action((id: string, opts) => {
+      if (opts.correction) {
+        if (who().kind === "worker") throw new Error("Refused: only the orchestrator marks a finding a correction.");
+        const t = markCorrection(open().ledger, id, who().id, open().paths.root);
+        refresh();
+        deps.out(`${id}: a correction, now ${t.status} in stream ${t.stream_id ?? "?"}; its PR waits for it.`);
+        return;
+      }
       if (opts.recommend !== undefined || opts.why !== undefined) {
         // The orchestrator's (or the owner's) call; a worker's advice on its own findings is not a second opinion.
         if (who().kind === "worker") throw new Error("Refused: only the orchestrator recommends what the owner does with an inbox item.");

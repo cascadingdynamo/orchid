@@ -135,9 +135,10 @@ export function admissionFor(ledger, ctx, facts) {
     if (!goal && !request)
         return {};
     const stream = ledger.getStream(parent.stream_id);
-    const landed = parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped");
-    // The blind review of a merged stream is part of its landing: its correction still finishes that work (#623).
-    if (landed && !(facts.reviewed && stream?.status === "merged" && facts.reviewed.stream === stream.id))
+    if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped"))
+        return {};
+    // A review's correction is fixed without asking only before merge, inside the stream under review (#623).
+    if (facts.reviewed && (facts.reviewed.stream !== parent.stream_id || !stream || stream.status === "merged" || stream.status === "dropped"))
         return {};
     const review = ledger.listQuestions("open").find((q) => q.agent_id === followUpsTag(parent.id));
     if (review)
@@ -147,7 +148,7 @@ export function admissionFor(ledger, ctx, facts) {
     const milestone = goal?.name ?? parent.milestone ?? undefined;
     if (facts.reviewed) {
         const r = facts.reviewed;
-        return { admitted: { goal: goal?.name ?? describeServes(request), ...(milestone ? { milestone } : {}), parent: parent.id, evidence: `reproduced by the blind review of ${r.stream}`, runs: [], claims: [`finding:${r.stream}:${r.head ?? ""}:${r.cause}`], ...(landed ? {} : { stream: parent.stream_id }) } };
+        return { admitted: { goal: goal?.name ?? describeServes(request), ...(milestone ? { milestone } : {}), parent: parent.id, evidence: `reproduced by the blind review of ${r.stream}`, runs: [], claims: [`finding:${r.stream}:${r.head ?? ""}:${r.cause}`], stream: parent.stream_id } };
     }
     const proof = failureEvidence(ledger, ctx, facts.serves.ref, parent.stream_id);
     if (!proof.proven)
