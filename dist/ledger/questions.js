@@ -39,8 +39,8 @@ const CONTROLS_ALL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
  * Orchid's own questions (its reserved tags, a terminal confirm, a quoted command or repo heading)
  * quote text it did not write, so theirs are cleaned instead of refused.
  */
-function withoutControls(input) {
-    const own = !!input.terminal || !!input.quotesCommand || (input.agent_id !== undefined && isReservedTag(input.agent_id));
+function withoutControls(input, parts) {
+    const own = !!input.terminal || parts || (input.agent_id !== undefined && isReservedTag(input.agent_id));
     const field = (name, v, newlines = false) => {
         if (v === undefined)
             return v;
@@ -67,15 +67,19 @@ function withoutControls(input) {
     };
 }
 export function normalizeQuestion(raw, now) {
-    const input = withoutControls(raw);
+    const parts = typeof raw.text === "string" ? undefined : raw.text;
+    if (parts?.some(isQuotedCommand) && !raw.agent_id?.startsWith("approval:"))
+        throw new Error("Only an approval question quotes a command for Allow or Deny.");
+    const input = withoutControls({ ...raw, text: parts ? renderQuestionText(parts) : raw.text }, !!parts);
     const options = (input.options ?? []).map((o) => o.trim()).filter(Boolean);
     const kind = input.kind ?? (input.run || input.terminal ? "action" : options.length ? "choose" : "confirm");
     if (!QUESTION_KINDS.includes(kind))
         throw new Error(`Question type must be one of ${QUESTION_KINDS.join(", ")}.`);
     if (!input.text.trim())
         throw new Error("The question is empty.");
-    // A terminal confirm names the command that was run; it asks the owner to run nothing.
-    const command = input.terminal || input.quotesCommand ? undefined : asksToRunCommand(input.text);
+    // A terminal confirm names the command that was run; it asks the owner to run nothing. A question
+    // built from parts was checked part by part (renderQuestionText).
+    const command = input.terminal || parts ? undefined : asksToRunCommand(input.text);
     if (command)
         throw new Error(refuseCommand(command));
     if (new Set(options.map((o) => o.toLowerCase())).size !== options.length)
@@ -232,6 +236,72 @@ export function asksToRunCommand(text) {
         return run[1].trim();
     const flag = /(?:^|\s)(--force\b[^.?!\n]*)/.exec(text);
     return flag ? flag[1].trim() : undefined;
+}
+// ---- Orchid's own words, and words it only quotes (#503) -------------------------------------
+/**
+ * The "no commands in questions" rule has one kind of exemption: Orchid's own fixed words, such as
+ * the env hold's "run `orchid doctor`". Anything else in a question (a worker's or a tool's words,
+ * Claude Code's error, a repo's headings, a ledger note) is untrusted: it is checked on its own and,
+ * when it asks the owner to run a command, replaced by LEFT_OUT. Which is which is decided by
+ * construction, not by a flag on the whole text: an OwnText is made only by the `own` tag, from the
+ * literal text of a template, and its `${}` slots take only other OwnText or numbers, never a
+ * string. So untrusted text can never be marked exempt; it can only be passed as a plain string part.
+ */
+const OWN = Symbol("orchid.ownText");
+const QUOTED = Symbol("orchid.quotedCommand");
+/** What stands in for untrusted words that ask the owner to run a command. */
+export const LEFT_OUT = "[left out: it asked you to run a command]";
+/** Orchid's own fixed words: a tagged template only, whose slots take OwnText or numbers. */
+export function own(strings, ...values) {
+    if (!Array.isArray(strings) || !Object.isFrozen(strings) || !Array.isArray(strings.raw))
+        throw new Error("own`...` takes literal template text only.");
+    let text = strings[0];
+    values.forEach((v, i) => {
+        if (typeof v === "number")
+            text += String(v);
+        else if (isOwnText(v))
+            text += v[OWN];
+        else
+            throw new Error("own`...` slots take Orchid's own text or numbers, never a string: pass untrusted words as their own part.");
+        text += strings[i + 1];
+    });
+    return Object.freeze({ [OWN]: text });
+}
+/** An agent's command, to be shown in a fence for the owner to Allow or Deny; nothing else in it is exempt. */
+export function quotedCommand(command) {
+    return Object.freeze({ [QUOTED]: command });
+}
+const isOwnText = (p) => typeof p === "object" && p !== null && typeof p[OWN] === "string";
+const isQuotedCommand = (p) => typeof p === "object" && p !== null && typeof p[QUOTED] === "string";
+/** An untrusted part as the owner may see it: without control characters (a plain newline stays), and never asking them to run a command. */
+function checkedPart(text) {
+    const clean = text.replace(/\r\n?/g, "\n").replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
+    return asksToRunCommand(clean) === undefined ? clean : LEFT_OUT;
+}
+/**
+ * The question's text from its parts. Consecutive plain strings are checked together, so words split
+ * across two parts are still caught; Orchid's own text sits between them and is not checked.
+ */
+export function renderQuestionText(parts) {
+    let out = "";
+    let pending;
+    const flush = () => {
+        if (pending !== undefined)
+            out += checkedPart(pending);
+        pending = undefined;
+    };
+    for (const p of parts) {
+        if (typeof p === "string")
+            pending = (pending ?? "") + p;
+        else if (isOwnText(p))
+            (flush(), (out += p[OWN]));
+        else if (isQuotedCommand(p))
+            (flush(), (out += "```\n" + p[QUOTED].replace(/`{3,}/g, (m) => m.split("").join(" ")) + "\n```"));
+        else
+            throw new Error("A question part is Orchid's own text, a quoted command or a plain string.");
+    }
+    flush();
+    return out;
 }
 function refuseCommand(command) {
     return (`Refused: the question asks the owner to run a command (${command.slice(0, 80)}). The owner is remote and does not use a terminal. ` +

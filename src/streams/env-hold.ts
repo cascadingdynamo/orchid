@@ -1,4 +1,5 @@
 import type { Ledger } from "../ledger/ledger.js";
+import { own, renderQuestionText, type QuestionPart } from "../ledger/questions.js";
 
 /**
  * Holds for a cause in the machine, not in the work (#500): generalised from the usage-limit hold
@@ -281,8 +282,16 @@ export function sinceText(iso: string): string {
  * adds what the doctor check looks at, for the owner's question.
  */
 export function envFix(hold: EnvHold, cmd = "orchid", full = false): string {
-  if (/this is a bug/.test(hold.detail)) return "update Orchid (Orchid chose a folder that is too long: a bug)";
-  return `run \`${cmd} doctor\` and fix what it reports${full ? " (it lists the sandbox's missing programs: bubblewrap and socat on Linux)" : ""}`;
+  return renderQuestionText(envFixParts(hold, cmd, full));
+}
+
+/**
+ * The fix as question parts (#503): Orchid's own words may quote the doctor check; the command's
+ * name comes from the config, so it is a checked part like any other words Orchid did not write here.
+ */
+export function envFixParts(hold: EnvHold, cmd = "orchid", full = false): QuestionPart[] {
+  if (/this is a bug/.test(hold.detail)) return [own`update Orchid (Orchid chose a folder that is too long: a bug)`];
+  return [own`run \``, cmd, own` doctor\` and fix what it reports`, ...(full ? [own` (it lists the sandbox's missing programs: bubblewrap and socat on Linux)`] : [])];
 }
 
 /** What the owner does about it, in one short clause. */

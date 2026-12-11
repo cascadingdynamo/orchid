@@ -152,7 +152,7 @@ describe("a question with a control character is refused on the way in (#495 rev
 
   it("cleans Orchid's own questions instead of refusing them, since they quote what they did not write", () => {
     const p = testProject(tempRepo());
-    const q = p.ledger.askQuestion({ text: `What should the next release do? Found: "Fast${ERASE}"`, agent_id: "intent:release", kind: "text", quotesCommand: true });
+    const q = p.ledger.askQuestion({ text: `What should the next release do? Found: "Fast${ERASE}"`, agent_id: "intent:release", kind: "text" });
     expect(q.text).toBe('What should the next release do? Found: "Fast[2K[1A"');
     expect(q.text).not.toMatch(CONTROL_CHARS);
     p.close();

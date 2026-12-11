@@ -111,8 +111,10 @@ refused with your earlier answer. An answer counts again only in the same scope,
 file, commit, version, package or other identifier must match exactly: a yes to "$20" does not
 cover "$200". If its question differs in scope, the agent asks again starting with "Changed since
 #12: ..."; if not, it acts on #12's answer. Orchid's own approvals for one command, terminal run,
-landing commit or ratchet exception, and every action question, are never reused. Questions never ask you to run a command;
-owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
+landing commit or ratchet exception, and every action question, are never reused. Questions never ask you to run a command.
+Only Orchid's own fixed words may name one (the doctor check for a held sandbox); words it quotes from a worker,
+a tool's error or the repo are left out of the question when they ask you to run something.
+Owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs
 once: a second press while it runs, or after it ran, is refused; changing a done action's answer

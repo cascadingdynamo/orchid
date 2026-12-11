@@ -3,7 +3,7 @@ import { confirmTarget } from "./answer-how.js";
 import { openLedgerDb } from "./open.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace } from "./stream-place.js";
 import { hostname } from "node:os";
-import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, renderQuestionText, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
 import { isOwnerEvent, isOwnerPiece, isOwnerSetting, noteOwnerWrite, PIECE_PREFIX } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -341,15 +341,16 @@ export class Ledger {
      */
     ask(input) {
         const q = normalizeQuestion(input, Date.parse(this.ts()));
+        const asked = typeof input.text === "string" ? input.text : renderQuestionText(input.text);
         let refused;
         const planned = () => {
             try {
-                const existing = planAskInput(input.text, q.subject, {
+                const existing = planAskInput(asked, q.subject, {
                     openQuestions: () => this.listQuestions("open"),
                     question: (id) => this.getQuestion(id),
                     answeredWithSubject: (subject) => this.answeredQuestionsWithSubject(subject),
                 });
-                return planAsk(q, existing, input.text, (a) => this.getAgent(a)?.task_id);
+                return planAsk(q, existing, asked, (a) => this.getAgent(a)?.task_id);
             }
             catch (err) {
                 if (!(err instanceof RepeatRefused))

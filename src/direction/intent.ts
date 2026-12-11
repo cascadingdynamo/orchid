@@ -6,6 +6,7 @@ import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { roadmapLeaves } from "../ledger/plans.js";
+import { own, type QuestionPart } from "../ledger/questions.js";
 import { listGoals, type Who } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
@@ -74,22 +75,28 @@ export function foundInRepo(root: string, input: { roadmap?: string; description
   return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings: openSections(root, input.roadmap) };
 }
 
-const quoteList = (xs: string[], max = 4) => xs.slice(0, max).map((x) => `"${x}"`).join(", ") + (xs.length > max ? `, and ${xs.length - max} more` : "");
+/** quoteList in parts: each quoted item is its own checked part (#503). */
+const quoteParts = (xs: string[], max = 4): QuestionPart[] => [
+  ...xs.slice(0, max).flatMap((x, i) => (i ? [own`, `, `"${x}"`] : [`"${x}"`])),
+  ...(xs.length > max ? [own`, and `, own`${xs.length - max} more`] : []),
+];
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 
 /** The question for each kind, with its recommended answer when the repo suggests one. */
-export function intentQuestions(name: string, found: FoundInRepo): Record<IntentKind, { text: string; recommend?: string; why?: string; unblocks: string }> {
+export function intentQuestions(name: string, found: FoundInRepo): Record<IntentKind, { text: QuestionPart[]; recommend?: string; why?: string; unblocks: string }> {
   const firstSentence = found.description ? /^(.+?[.!?])(\s|$)/.exec(found.description)?.[1] ?? found.description : undefined;
   const purpose = found.purpose
     ? { recommend: found.purpose.sentence, why: `${found.purpose.file} already says so; take it if it still holds.` }
     : firstSentence
       ? { recommend: firstSentence, why: "The first sentence of the README; take it if it says what the project is for." }
       : {};
-  const inputs: string[] = [];
-  if (found.milestones.length) inputs.push(`open milestones ${quoteList(found.milestones)}`);
+  // The repo's milestones and headings are not Orchid's words: each is its own checked part, so one
+  // that reads as a command for the owner is left out on its own and the question is still asked (#503).
+  const inputs: QuestionPart[][] = [];
+  if (found.milestones.length) inputs.push([own`open milestones `, ...quoteParts(found.milestones)]);
   const byFile = new Map<string, string[]>();
   for (const h of found.headings) byFile.set(h.file, [...(byFile.get(h.file) ?? []), h.heading]);
-  for (const [file, hs] of byFile) inputs.push(`${file} sections ${quoteList(hs)}`);
+  for (const [file, hs] of byFile) inputs.push([file, own` sections `, ...quoteParts(hs)]);
   const release = found.milestones.length
     ? { recommend: found.milestones[0]!, why: "It is the first open milestone." }
     : found.headings.length
@@ -97,17 +104,22 @@ export function intentQuestions(name: string, found: FoundInRepo): Record<Intent
       : {};
   return {
     purpose: {
-      text: `What is ${name} for, in one sentence? It becomes the project's purpose: every release goal says how it serves it.`,
+      text: [own`What is `, name, own` for, in one sentence? It becomes the project's purpose: every release goal says how it serves it.`],
       ...purpose,
       unblocks: "the purpose the plan serves",
     },
     release: {
-      text: `What should the next release of ${name} do? Orchid drafts release goals and tasks from your answer, and asks you to accept, change or drop each one.${inputs.length ? ` Found in the repo: ${inputs.join("; ")}.` : ""}`,
+      text: [
+        own`What should the next release of `,
+        name,
+        own` do? Orchid drafts release goals and tasks from your answer, and asks you to accept, change or drop each one.`,
+        ...(inputs.length ? [own` Found in the repo: `, ...inputs.flatMap((parts, i) => (i ? [own`; `, ...parts] : parts)), own`.`] : []),
+      ],
       ...release,
       unblocks: "the first plan",
     },
     "out-of-scope": {
-      text: `What is out of scope for ${name} for now? Orchid keeps your answer at the top of ROADMAP.md and plans no work for it.`,
+      text: [own`What is out of scope for `, name, own` for now? Orchid keeps your answer at the top of ROADMAP.md and plans no work for it.`],
       recommend: NOTHING_YET,
       why: "Nothing in the repo rules anything out; you can add to it later.",
       unblocks: "the first plan",
@@ -143,8 +155,6 @@ export function askIntent(ledger: Ledger, name: string, found: FoundInRepo): Int
       subject: intentTag(kind),
       text: q.text,
       unblocks: q.unblocks,
-      // The release question quotes the repo's headings, which may name a command; the owner is asked to run none.
-      quotesCommand: kind === "release",
       ...(q.recommend ? { recommend: cut(q.recommend, 300), why: q.why } : {}),
     });
     ledger.logEvent("intent.asked", { kind, question: ask.id });

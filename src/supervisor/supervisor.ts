@@ -1,4 +1,4 @@
-import { questionTaskId, reminderPings } from "../ledger/questions.js";
+import { own, questionTaskId, reminderPings, type QuestionPart } from "../ledger/questions.js";
 import { isCheckerFor } from "../streams/verify.js";
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { sessionModel } from "../models/session.js";
@@ -35,7 +35,7 @@ import { existsSync } from "node:fs";
 import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFix, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck, type EnvHold } from "../streams/env-hold.js";
+import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck, type EnvHold } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
@@ -1734,24 +1734,27 @@ export class Supervisor {
     if (hold.checking) return;
     const asked = hold.question !== undefined ? this.ledger.getQuestion(hold.question) : undefined;
     if (asked?.status === "open" || (asked?.status === "answered" && !asked.acted_at)) return;
-    const again = hold.note ? `${hold.note} ` : asked ? "Still held. " : "";
-    const said = hold.said ? ` Claude Code said: ${hold.said}` : "";
     // Everything the owner needs is in the one question (#503): the cause, since when, its own fix
     // (an update for Orchid's own bug, the doctor check for the machine), and what answering does.
-    const cmd = this.options.config.hookCommand;
-    const cause = `${again}Workers can't start: the ${envCauseText(hold.cause)} (since ${sinceText(hold.since)}).`;
-    const fix = `To fix it: ${envFix(hold, cmd, true)}.`;
-    const text =
-      `${cause}${said} Orchid holds ${hold.tasks.join(", ") || "worker starts"} with their worktrees and notes, and starts no worker until it is fixed. ` +
-      `${fix} Once fixed, answer "${CHECK_AGAIN}": Orchid starts one worker to check, then the rest.`;
-    const ask = (body: string) => this.ledger.askQuestion({ agent_id: envTag(hold.cause), subject: envTag(hold.cause), text: body, options: [CHECK_AGAIN], recommend: CHECK_AGAIN, why: "Press it once it is fixed: a check that still fails holds the work again.", quotesCommand: true });
-    let q: ReturnType<typeof ask>;
-    try {
-      q = ask(text);
-    } catch {
-      // Words from a tool (Claude Code's error) the question rules refuse: ask without them, never not at all.
-      q = ask(`${cause} Orchid holds ${hold.tasks.join(", ") || "worker starts"} and starts no worker until it is fixed. ${fix} Once fixed, answer "${CHECK_AGAIN}".`);
-    }
+    // Only Orchid's own words (own`...`) may quote the doctor check; the note and Claude Code's error
+    // are plain parts, checked on their own and left out if they ask the owner to run a command.
+    const text: QuestionPart[] = [
+      ...(hold.note ? [hold.note, own` `] : asked ? [own`Still held. `] : []),
+      own`Workers can't start: the `,
+      envCauseText(hold.cause),
+      own` (since `,
+      sinceText(hold.since),
+      own`).`,
+      ...(hold.said ? [own` Claude Code said: `, hold.said] : []),
+      own` Orchid holds `,
+      hold.tasks.join(", ") || "worker starts",
+      own` with their worktrees and notes, and starts no worker until it is fixed. To fix it: `,
+      ...envFixParts(hold, this.options.config.hookCommand, true),
+      own`. Once fixed, answer "`,
+      CHECK_AGAIN,
+      own`": Orchid starts one worker to check, then the rest.`,
+    ];
+    const q = this.ledger.askQuestion({ agent_id: envTag(hold.cause), subject: envTag(hold.cause), text, options: [CHECK_AGAIN], recommend: CHECK_AGAIN, why: "Press it once it is fixed: a check that still fails holds the work again." });
     setHoldQuestion(this.ledger, hold.cause, q.id);
   }
 
